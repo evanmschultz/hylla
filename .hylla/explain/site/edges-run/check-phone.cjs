@@ -28,7 +28,6 @@ async function check(browser, width, height, origin) {
           // Dense frames may extend down the stage. The player never overlays that scroll area.
           const box=document.querySelector('.drawing'),drawing=box.getBoundingClientRect();
           const reachable=box.scrollHeight===box.clientHeight&&box.scrollWidth===box.clientWidth;
-          const scroll=document.querySelector('.stage'),limit=scroll.getBoundingClientRect().top+scroll.scrollHeight;
           const heading=document.querySelector('h1').getBoundingClientRect(),lead=document.querySelector('.lead').getBoundingClientRect();
           const readout = document.querySelector('.fx-v').getBoundingClientRect();
           const stage = document.querySelector('.stage').getBoundingClientRect();
@@ -36,7 +35,7 @@ async function check(browser, width, height, origin) {
           const bottom = Math.min(innerHeight, stage.bottom, document.querySelector('.player').getBoundingClientRect().top);
           const fits = box => box.top >= top - 1 && box.bottom <= bottom + 1 && box.left >= -1 && box.right <= innerWidth + 1;
           const lever=document.querySelector('.lever').getBoundingClientRect(), tables=document.querySelector('.tables').getBoundingClientRect(), why=document.querySelector('.why').getBoundingClientRect();
-          return [(!reachable||!fits(heading)||!fits(lead)||lead.bottom>lever.top+1)&&'title, lead or scrollable drawing',document.querySelector('.brand .sub').getBoundingClientRect().right>document.querySelector('.tools').getBoundingClientRect().left&&'brand under Appearance',lever.bottom>tables.top+1&&'switch covers tables',tables.bottom>drawing.top+1&&tables.right>drawing.left+1&&'tables cover drawing',[why,drawing,readout].some(r=>!r.height||r.bottom>limit||r.left<0||r.right>innerWidth)&&'unreachable drawing or readout',stage.bottom>bottom+1&&'player covers stage', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
+          return [(!reachable||!fits(heading)||!fits(lead)||lead.bottom>lever.top+1)&&'title, lead or scrollable drawing',document.querySelector('.brand .sub').getBoundingClientRect().right>document.querySelector('.tools').getBoundingClientRect().left&&'brand under Appearance',lever.bottom>tables.top+1&&'switch covers tables',drawing.bottom>tables.top+1&&'tables cover drawing',[why,readout,...(innerWidth===844&&innerHeight===390?[]:[drawing])].some(r=>!r.height||!fits(r))&&'drawing or readout not visible',stage.bottom>bottom+1&&'player covers stage', document.documentElement.scrollWidth !== innerWidth && 'page width'].filter(Boolean).join(', ');
         });
         if (issue) failures.push(`run ${i+1}, ${await page.locator('.p-count').innerText()}: ${issue}`);
         if(!await next.isEnabled())break;

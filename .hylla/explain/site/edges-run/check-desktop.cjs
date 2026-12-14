@@ -23,9 +23,10 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
         for(let run=0;run<5;run++){
           document.querySelectorAll('.run')[run].click();let scale;
           for(const pt of document.querySelectorAll('.pt')){
-            pt.click();let before;
+            let before;
             for(const phase of document.querySelectorAll('.phase')){
-              phase.click();const svg=document.querySelector('.drawing svg'),current=svg.getScreenCTM().a;
+              if(!pt.matches('[aria-current=step]')||phase.getAttribute('aria-pressed')!=='true')click('.controls button:last-child');
+              if(!pt.matches('[aria-current=step]')||phase.getAttribute('aria-pressed')!=='true')throw Error('Next missed expected frame');const svg=document.querySelector('.drawing svg'),current=svg.getScreenCTM().a;
               if(scale!==undefined&&Math.abs(scale-current)>.001)issues.push(`run ${run+1}: scale changed`);scale=current;
               if([...svg.querySelectorAll('text')].some(t=>parseFloat(getComputedStyle(t).fontSize)*t.getScreenCTM().a<11))issues.push(`run ${run+1}: caption below 11px`);
               const d=document.querySelector('.drawing'), dr=d.getBoundingClientRect(), sr=svg.getBoundingClientRect();
@@ -33,6 +34,7 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
               const after=phase.textContent==='After', prior=data.states[station.before], state=data.states[after?station.after:station.before];
               const name=`${run+1}/${pt.getAttribute('aria-label')} ${phase.textContent}`, fail=m=>issues.push(`${name}: ${m}`);
               if(d.scrollHeight>d.clientHeight||d.scrollWidth>d.clientWidth)fail('drawing needs inner scroll');
+              if(svg.querySelectorAll('.wire .pipe').length!==state.edges.length||svg.querySelectorAll('.wire rect').length!==state.edges.length)fail('missing wire or label background');
               const ids=[...state.nodes.map(n=>n.id),...(state.edges.some(e=>e.window)?['A','B']:[])];
               const eq=(actual,expected)=>JSON.stringify(actual.sort())===JSON.stringify(expected.sort());
               if(!eq([...svg.querySelectorAll('.graph-node')].map(g=>g.querySelector('text')?.textContent),ids))fail('missing row');
@@ -41,14 +43,29 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
               if(!eq([...d.querySelectorAll('.tag')].map(e=>e.textContent),chips))fail('missing change chip');
               const inside=(r,b)=>r.width>0&&r.height>0&&r.left>=b.left-.5&&r.right<=b.right+.5&&r.top>=b.top-.5&&r.bottom<=b.bottom+.5;
               const client={left:dr.left+d.clientLeft,top:dr.top+d.clientTop,right:dr.left+d.clientLeft+d.clientWidth,bottom:dr.top+d.clientTop+d.clientHeight};
-              for(const el of d.querySelectorAll('ellipse,svg text,.wire rect,.tag')){
+              for(const el of d.querySelectorAll('ellipse,svg text,.wire rect,.tag,.legend')){
                 const boxes=[el.getBoundingClientRect()];if(el.textContent){const range=document.createRange();range.selectNodeContents(el);boxes.push(...range.getClientRects());}
                 if(!el.checkVisibility({opacityProperty:true,visibilityProperty:true})||boxes.some(r=>!inside(r,client)||(el.closest('svg')&&!inside(r,sr))))fail(`clipped ${el.textContent||el.getAttribute('class')}`);
               }
               const stage=document.querySelector('.stage'),player=rect('.player');
-              const reachableBottom=stage.getBoundingClientRect().top+stage.scrollHeight-stage.scrollTop;
-              if(rect('.stage').bottom>player.top+1||rect('.model-comparison').bottom>reachableBottom+1)fail('player covers stage or claims unreachable');
-              if([900,1024].includes(innerWidth)&&(rect('.reader').top<rect('.stage').top||rect('.reader').bottom>player.top))fail('readout not visible above player');
+              const bounds=stage.getBoundingClientRect(),visible={left:bounds.left,right:bounds.right,top:bounds.top,bottom:Math.min(bounds.bottom,player.top)};
+              const onScreen=el=>{const range=document.createRange();range.selectNodeContents(el);return inside(el.getBoundingClientRect(),visible)&&[...range.getClientRects()].every(r=>inside(r,visible))};
+              const landscape=innerWidth===844&&innerHeight===390;
+              if(!landscape){
+                for(const el of d.querySelectorAll('ellipse,svg text,.wire rect,.tag,.legend'))if(!onScreen(el))fail(`off screen: ${el.textContent||el.getAttribute('class')}`);
+                for(const el of document.querySelectorAll('.wire .pipe')){const r=el.getBoundingClientRect();if(r.left<visible.left||r.right>visible.right||r.top<visible.top||r.bottom>visible.bottom)fail('off screen wire')}
+                for(const el of document.querySelectorAll(innerWidth<=1150?'.reader strong,.reader button':'.reader strong,.reader .nlink'))if(!onScreen(el))fail(`off screen: ${el.textContent}`);
+              }
+              if(innerWidth===390&&rect('.tables table:nth-child(2)').top<=rect('.tables table:first-child').bottom)fail('tables not vertically separated');
+              if(innerWidth===1440&&[...document.querySelectorAll('.cell')].some(el=>!onScreen(el)))fail('claim or citation outside visible stage');
+              // After checking entry without scrolling, prove each line is reachable by scrolling the stage alone.
+              const saved=stage.scrollTop;
+              const readable=landscape?'.cell p,.cell cite,.drawing svg text,.drawing ellipse,.drawing .wire rect,.drawing .tag':'.cell p,.cell cite';
+              for(const el of document.querySelectorAll(readable)){
+                const r=el.getBoundingClientRect();stage.scrollTop+=(r.top+r.bottom-visible.top-visible.bottom)/2;
+                if(!onScreen(el))fail(`unreachable by stage scroll: ${el.textContent||el.tagName}`);
+                stage.scrollTop=saved;
+              }
               for(const cell of document.querySelectorAll('.tables td:nth-child(2)'))if(cell.textContent==='main + branch'){
                 const textBounds=e=>{const range=document.createRange();range.selectNodeContents(e);return range.getBoundingClientRect()};
                 if(textBounds(cell.nextElementSibling).left-textBounds(cell).right<4)fail('state touches Window');
@@ -56,7 +73,7 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
               const summary=document.querySelector('.tables .reads')?.getBoundingClientRect();
               if(summary){for(const other of ['.reader','.legend']){const r=rect(other);if(Math.min(summary.right,r.right)>Math.max(summary.left,r.left)&&Math.min(summary.bottom,r.bottom)>Math.max(summary.top,r.top))issues.push(`run ${run+1}: table summary overlaps ${other}`);}if(summary.bottom>rect('.machine').bottom+1)issues.push(`run ${run+1}: summary outside machine`);}
               const pos=['.tables table:first-child','.tables table:nth-child(2)','.model-comparison'].flatMap(s=>[rect(s).y,...(s.includes('table')?[rect(s).height]:[])]);
-              if(before&&pos.some((v,i)=>Math.abs(before[i]-v)>1))issues.push(`run ${run+1}: toggle moved table or claim`);before=pos;
+              if(before&&pos.some((v,i)=>Math.abs(before[i]-v)>1))fail(`toggle moved table or claim: ${before} → ${pos}`);before=pos;
             }
           }
           click('.player .x');
@@ -90,12 +107,10 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
                 const exact=d.nodes.find(n=>n.id===spec.node).deep.filter(p=>p.type==='quote')[spec.quote].text;
                 const positions=['.machine','.cell'].flatMap(s=>{const r=document.querySelector(s).getBoundingClientRect();return [r.y,...(s==='.machine'?[r.height]:[])]});
                 const bottom=document.querySelector('.stage').getBoundingClientRect().bottom;
-                const lines=[...document.querySelectorAll('.cell')].map(cell=>{const range=document.createRange();range.selectNodeContents(cell.querySelector('q,p'));return Math.round(bottom-range.getClientRects()[0].bottom)});
-                return {positions,lines,authentic:(decisive?quote===exact&&cell.textContent.includes('Developer ruling'):!quote&&cell.textContent.includes('Rule · see '+d.nodes.find(n=>n.id===spec.decisive).title))&&cell.querySelector('cite').textContent===d.sources[spec.source].title&&cell.textContent.includes('Interpretation'),visible:[...document.querySelectorAll('.cell p,.cell cite')].every(el=>el.getBoundingClientRect().bottom<=bottom+1)};
+                return {positions,authentic:(decisive?quote===exact&&cell.textContent.includes('Developer ruling'):!quote&&cell.textContent.includes('Rule · see '+d.nodes.find(n=>n.id===spec.decisive).title))&&cell.querySelector('cite').textContent===d.sources[spec.source].title&&cell.textContent.includes('Interpretation'),visible:[...document.querySelectorAll('.cell p,.cell cite')].every(el=>el.getBoundingClientRect().bottom<=bottom+1)};
               });
               if(!result.authentic)issue(`run ${run+1}.${j+1} ${phase}: no sourced quote separate from interpretation`);
-              if(!result.visible&&run<3)issue(`run ${run+1}.${j+1} ${phase}: claim or source below fold`);
-              if(run>=3&&phase==='After')console.log(`${width} run ${run+1}.${j+1}: first target/main line clearance ${result.lines.join('/')} px`);
+              if(!result.visible)issue(`run ${run+1}.${j+1} ${phase}: claim or source below fold`);
               if(before&&JSON.stringify(before)!==JSON.stringify(result.positions))issue(`run ${run+1}.${j+1}: toggle shifted frame ${before} → ${result.positions}`);
               before=result.positions;
             }
@@ -109,6 +124,7 @@ const local = require('node:fs').readFileSync(require('node:path').join(__dirnam
         return stage.getBoundingClientRect().bottom>player.getBoundingClientRect().top+1 || [...document.querySelectorAll('.cell cite,.cell small')].some(e=>e.getBoundingClientRect().bottom>player.getBoundingClientRect().top+1) || document.documentElement.scrollWidth!==innerWidth;
       });
       if(obscured)issue('claim citations unreachable above player or sideways scroll');
+      console.log(`${width}×${height}: ${issues.some(msg=>msg.startsWith(`${width}×${height}:`))?'FAIL':'PASS'} · five runs, every Before/After`);
       await page.close();
     }
     assert.equal(issues.length,0,issues.join('\n'));
