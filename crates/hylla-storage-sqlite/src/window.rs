@@ -337,7 +337,7 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
 ///   end-stamp is a first edit not yet promoted, and it hides the committed
 ///   original only once a committed successor exists
 ///   ([`committed_successor_exists_sql`]). And rows that start in a working
-///   band are left out ([`push_exclude_working_band`]), so an in-flight row
+///   band are left out ([`exclude_working_band`]), so an in-flight row
 ///   never shows at a later committed point.
 /// - `Before`, `AtOrBefore`, `After` and `AtOrAfter` compare the row's start,
 ///   so one identity can give several rows. Each keeps committed rows only
@@ -380,7 +380,7 @@ pub(crate) fn push_snapshot_predicate(
                 params.push(Value::Integer(Snapshot::SCALE)); // end % ? <> 0
                 params.push(Value::Integer(Snapshot::SCALE)); // succ start % ?
                 params.push(Value::Integer(v.value())); // succ start <= ?
-                push_exclude_working_band(clauses, params, q);
+                clauses.push(exclude_working_band(params, q));
             } else {
                 clauses.push(format!("({open} OR {q}{END} > ?)"));
                 params.push(Value::Integer(v.value()));
@@ -418,9 +418,54 @@ pub(crate) fn push_snapshot_predicate(
     }
 }
 
+/// Point visibility of a corpus edge. A published binding follows the two
+/// exact node rows; a provisional binding also needs its own working window.
+/// Other readers keep the edge's ordinary row predicate.
+pub(crate) fn push_edge_visibility(
+    layout: Layout,
+    role: crate::StoreRole,
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+) {
+    if role == crate::StoreRole::Work || !matches!(pred, None | Some(SnapshotPredicate::At(_))) {
+        push_snapshot_predicate(layout, clauses, params, pred, EDGE_IDENTITY);
+        return;
+    }
+
+    let published = exclude_working_band(params, "edges.");
+    if matches!(pred, Some(SnapshotPredicate::At(v)) if !is_gdd_working_band(v)) {
+        clauses.push(published);
+    } else {
+        let mut working = Vec::new();
+        push_snapshot_predicate(layout, &mut working, params, pred, EDGE_IDENTITY);
+        clauses.push(format!("({published} OR ({}))", working.join(" AND ")));
+    }
+
+    let endpoint = |column: &str, params: &mut Vec<Value>| {
+        let mut point = vec![format!("n.uuid = edges.{column}")];
+        push_snapshot_predicate(layout, &mut point, params, pred, ALIASED_NODE_IDENTITY);
+        format!(
+            "EXISTS (SELECT 1 FROM nodes n WHERE {})",
+            point.join(" AND ")
+        )
+    };
+    clauses.push(endpoint("from_row", params));
+    let target = endpoint("to_row", params);
+    // 42a5c470-e3c5-40f6-b78c-ac878bf2853d: a cross-scope expresses target
+    // belongs to the corpus clock, not the artifact's snapshot.
+    let corpus_head = open(layout, "n.");
+    clauses.push(format!(
+        "({target} OR (edges.to_row IS NULL AND edges.scope_kind = 'artifact' \
+         AND edges.edge_family = 'depends_on' AND edges.relation_kind = 'expresses' \
+         AND EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind = 'corpus' \
+         AND n.artifact_id = '' AND n.branch = '' AND n.node_id = edges.to_id AND {corpus_head})))"
+    ));
+}
+
 /// Keeps rows that start on a committed boundary only: `start % SCALE = 0`.
 ///
-/// Stricter than [`push_exclude_working_band`]: it also drops raw band-0 rows.
+/// Stricter than [`exclude_working_band`]: it also drops raw band-0 rows.
 /// `SCALE` is bound as a parameter like every other bound here.
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
     clauses.push(format!("{q}{START} % ? = 0"));
@@ -432,10 +477,10 @@ fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &s
 ///
 /// It keeps committed rows and raw band-0 rows, which a committed
 /// point-in-time read must still answer from.
-fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
-    clauses.push(format!("({q}{START} < ? OR {q}{START} % ? = 0)"));
+fn exclude_working_band(params: &mut Vec<Value>, q: &str) -> String {
     params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
+    format!("({q}{START} < ? OR {q}{START} % ? = 0)")
 }
 
 /// The clause [`push_snapshot_predicate`] pushes for `At` and `AtOrBefore` on an

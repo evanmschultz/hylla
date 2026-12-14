@@ -4212,8 +4212,8 @@ END;"
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
-                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', ?4)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str(), hylla_model::Snapshot::committed(1).unwrap().value()),
             )
             .await
             .expect("seed legacy artifact edge");
@@ -4271,11 +4271,14 @@ END;"
             "corpus node hydrates None veracity"
         );
 
-        // Edge hydrates through `row_to_edge` with veracity None.
+        // Read the stored legacy row, whose endpoint UUIDs were never recorded.
         let edge_page = storage
             .edges_page(
                 EdgeQuery {
                     scope: Some(Scope::Artifact(artifact)),
+                    snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(
+                        hylla_model::Snapshot::committed(1).unwrap(),
+                    )),
                     ..Default::default()
                 },
                 limit,
@@ -4558,8 +4561,8 @@ END;"
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
-                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', ?4)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str(), hylla_model::Snapshot::committed(1).unwrap().value()),
             )
             .await
             .expect("seed legacy edge");
@@ -4674,6 +4677,10 @@ END;"
             .edges_page(
                 EdgeQuery {
                     scope: Some(Scope::Artifact(edge.artifact.clone())),
+                    // The rebuild preserves stored rows, including edges without endpoint bindings.
+                    snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(
+                        hylla_model::Snapshot::committed(1).unwrap(),
+                    )),
                     ..Default::default()
                 },
                 std::num::NonZeroU32::new(16).expect("non-zero"),

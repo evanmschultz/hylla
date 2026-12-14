@@ -45,10 +45,44 @@ use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, Layout, NODE_IDENTITY, PerLayout, end_from_stored, open_end, per_layout,
+    Layout, NODE_IDENTITY, PerLayout, end_from_stored, open_end, per_layout, push_edge_visibility,
     push_snapshot_predicate, without_start_seek,
 };
-use crate::{SqliteError, SqliteStorage, scope_columns};
+use crate::{SqliteError, SqliteStorage, StoreRole, scope_columns};
+
+#[derive(Clone, Copy)]
+struct EdgeRead {
+    layout: Layout,
+    role: StoreRole,
+}
+
+impl EdgeRead {
+    fn work(layout: Layout) -> Self {
+        Self {
+            layout,
+            role: StoreRole::Work,
+        }
+    }
+}
+
+impl From<&SqliteStorage> for EdgeRead {
+    fn from(store: &SqliteStorage) -> Self {
+        Self {
+            layout: store.layout(),
+            role: store.role(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<Layout> for EdgeRead {
+    fn from(layout: Layout) -> Self {
+        Self {
+            layout,
+            role: StoreRole::Corpus,
+        }
+    }
+}
 
 /// `kind`, `name` and `content` are cast to BLOB because each is raw text that
 /// may legally contain U+0000 — a tier-2 node's `name` is its whole source
@@ -446,18 +480,12 @@ impl SqliteStorage {
         }
     }
 
-    /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
-    /// marker for `scope` — open (HEAD) node/edge counts + the greatest open
-    /// `snapshot_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
-    /// drain (that would defeat a poll marker's whole point).
+    /// Backs [`hylla_storage::Storage::graph_head`]. Each table contributes a
+    /// count and the greatest start among its visible rows, without loading payloads.
     ///
-    /// `snapshot_end IS NULL` restricts to the currently-open window — the SAME
-    /// HEAD predicate `get_node`/`nodes(snapshot=None)` use — so a closed
-    /// history row never inflates a count, and a re-ingest that closes then
-    /// reopens windows advances `max_snapshot`. `max_snapshot` folds the max
-    /// over BOTH tables so an edges-only write (a new relationship between
-    /// existing nodes) still moves the marker. Empty scope → all-zero
-    /// (`COALESCE(MAX, 0)`), never a `NULL`/error.
+    /// Each table uses its HEAD read predicate, including endpoint visibility
+    /// for corpus edges. `max_snapshot` includes both tables so an edges-only
+    /// write can move the marker. An empty scope returns all zeros.
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a driver/transport failure.
@@ -465,11 +493,11 @@ impl SqliteStorage {
         // One operation over both aggregates: a write committing between them
         // would pair one table's pre-write count with the other's post-write
         // count.
-        let layout = self.layout();
+        let read = EdgeRead::from(self);
         self.conn
             .with_read(move |conn| {
-                let (node_count, node_max) = head_count_max(conn, layout, "nodes", scope.as_ref())?;
-                let (edge_count, edge_max) = head_count_max(conn, layout, "edges", scope.as_ref())?;
+                let (node_count, node_max) = head_count_max(conn, read, "nodes", scope.as_ref())?;
+                let (edge_count, edge_max) = head_count_max(conn, read, "edges", scope.as_ref())?;
                 Ok(GraphHead {
                     node_count,
                     edge_count,
@@ -524,7 +552,7 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure;
     /// [`SqliteError::CorruptRow`] for a stored family or tier no writer makes.
     pub async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, SqliteError> {
-        let (sql, params) = edge_count_sql(self.layout(), &q);
+        let (sql, params) = edge_count_sql(self, &q);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -622,12 +650,17 @@ pub(crate) fn row_count(stored: i64) -> Result<u64, SqliteError> {
 /// param, matching this module's zero-string-interpolation posture.
 fn head_count_max(
     conn: &Connection,
-    layout: Layout,
+    read: EdgeRead,
     table: &str,
     scope: Option<&Scope>,
 ) -> Result<(u64, i64), SqliteError> {
-    let mut clauses = vec![crate::window::open(layout, "")];
-    let mut params: Vec<Value> = Vec::new();
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+    if table == "edges" {
+        push_edge_visibility(read.layout, read.role, &mut clauses, &mut params, None);
+    } else {
+        clauses.push(crate::window::open(read.layout, ""));
+    }
     if let Some(scope) = scope {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         clauses.push("scope_kind = ?".to_string());
@@ -1023,12 +1056,11 @@ impl SqliteStorage {
         kind: &str,
         at: Snapshot,
     ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
-        let layout = self.layout();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let (mut clauses, params) = edge_predicates(
-            layout,
+        let (mut clauses, params) = visible_edge_predicates(
+            self.into(),
             &EdgeQuery {
                 scope: Some(scope.clone()),
                 kinds: vec![kind.into()],
@@ -1723,11 +1755,10 @@ impl SqliteStorage {
         kinds: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
-        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
-        let read = bulk_edge_keyset_read(layout, scope, ids, incoming, kinds, at);
+        let read = bulk_edge_keyset_read(self, scope, ids, incoming, kinds, at);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1756,7 +1787,14 @@ impl SqliteStorage {
             // A Compact file keeps no Legacy receipt projection, so every
             // receipt edge into `ids` is read, as on a Legacy file whose
             // projection is not ready.
-            bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at)
+            bulk_edge_keyset_read(
+                EdgeRead::work(layout),
+                scope,
+                ids,
+                true,
+                &["receipt_of".into()],
+                at,
+            )
         } else {
             Self::work_receipt_edge_read(layout, scope, ids, recipients, at)
         };
@@ -1775,7 +1813,14 @@ impl SqliteStorage {
         recipients: &[String],
         at: Snapshot,
     ) -> KeysetRead {
-        let mut read = bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at);
+        let mut read = bulk_edge_keyset_read(
+            EdgeRead::work(layout),
+            scope,
+            ids,
+            true,
+            &["receipt_of".into()],
+            at,
+        );
         let (mut clauses, params) = node_predicates(
             layout,
             &NodeQuery {
@@ -1973,10 +2018,9 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
-        let layout = self.layout();
         Box::pin(row_stream(
             self.conn.clone(),
-            graph_edge_keyset_read(layout, &q),
+            graph_edge_keyset_read(self, &q),
             row_to_graph_edge,
             chunk_rows,
         ))
@@ -2088,11 +2132,10 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
-        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = edge_keyset_read(layout, &q);
+        let read = edge_keyset_read(self, &q);
         Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
 
@@ -2109,9 +2152,8 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, SqliteError> {
-        let layout = self.layout();
         refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
-        let read = edge_keyset_read(layout, &q);
+        let read = edge_keyset_read(self, &q);
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
     }
@@ -2580,6 +2622,10 @@ fn node_predicates(layout: Layout, q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
 pub(crate) fn edge_predicates(layout: Layout, q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+    visible_edge_predicates(EdgeRead::work(layout), q)
+}
+
+fn visible_edge_predicates(read: EdgeRead, q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -2616,7 +2662,13 @@ pub(crate) fn edge_predicates(layout: Layout, q: &EdgeQuery) -> (Vec<String>, Ve
         params.push(Value::Text(to.as_str().to_string()));
     }
 
-    push_snapshot_predicate(layout, &mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
+    push_edge_visibility(
+        read.layout,
+        read.role,
+        &mut clauses,
+        &mut params,
+        q.snapshot,
+    );
 
     (clauses, params)
 }
@@ -2771,8 +2823,8 @@ fn id_prefix_read(layout: Layout, scope: &Scope, prefix: &str) -> KeysetRead {
 
 /// The statement [`SqliteStorage::edge_counts`] runs for `q`, and its bound
 /// params.
-fn edge_count_sql(layout: Layout, q: &EdgeQuery) -> (String, Vec<Value>) {
-    let (mut clauses, params) = edge_predicates(layout, q);
+fn edge_count_sql(read: impl Into<EdgeRead>, q: &EdgeQuery) -> (String, Vec<Value>) {
+    let (mut clauses, params) = visible_edge_predicates(read.into(), q);
     if q.scope.is_some() && q.from.is_some() {
         // As in [`edge_keyset_read`]: a usable pin bound draws the planner to a
         // range over every edge opened before the pin, not the seek on `from_id`.
@@ -2789,8 +2841,9 @@ fn edge_count_sql(layout: Layout, q: &EdgeQuery) -> (String, Vec<Value>) {
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
-fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
-    let (mut clauses, params) = edge_predicates(layout, q);
+fn edge_keyset_read(read: impl Into<EdgeRead>, q: &EdgeQuery) -> KeysetRead {
+    let read = read.into();
+    let (mut clauses, params) = visible_edge_predicates(read, q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
@@ -2805,12 +2858,15 @@ fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
     } else {
         keys.extend(["from_id", "to_id", "edge_family", "relation_kind"]);
     }
-    let table = if one_target && q.snapshot.is_none() {
+    let table = if one_target && q.snapshot.is_none() && read.role == StoreRole::Work {
         // Each open edge into the target, sought by the target alone; the sort
         // that follows holds that target's open edges and nothing else. Left
         // to choose, the planner walks the whole scope in primary-key order to
         // spare that sort.
         "edges INDEXED BY idx_edges_open_by_to"
+    } else if one_target && read.role == StoreRole::Corpus && !selects_several_windows(q.snapshot) {
+        // Seek the requested target before testing either endpoint's visibility.
+        "edges INDEXED BY idx_edges_into"
     } else {
         "edges"
     };
@@ -2837,7 +2893,7 @@ fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
 
 /// [`edge_keyset_read`] with [`GRAPH_EDGE_COLUMNS`] as the projection: the
 /// same predicates, keys and order, fewer columns.
-fn graph_edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
+fn graph_edge_keyset_read(layout: impl Into<EdgeRead>, q: &EdgeQuery) -> KeysetRead {
     KeysetRead {
         projection: GRAPH_EDGE_COLUMNS,
         ..edge_keyset_read(layout, q)
@@ -2845,7 +2901,7 @@ fn graph_edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
 }
 
 fn bulk_edge_keyset_read(
-    layout: Layout,
+    layout: impl Into<EdgeRead>,
     scope: &Scope,
     ids: &[NodeId],
     incoming: bool,
@@ -5790,14 +5846,21 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 conn.execute(
+                    &format!("WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES})
+                         INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, uuid, kind, name, snapshot_start)
+                         SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i), printf('row-%d', i), 'code.Function', 'f', {start} FROM n"),
+                    (&columns.0, &columns.1, &columns.2, &columns.3),
+                )?;
+                conn.execute(
                     &format!(
                         "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES}),
                               k(j) AS (VALUES(1) UNION ALL SELECT j + 1 FROM k WHERE j < {FAN_OUT})
                          INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                             relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
+                             relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start, from_row, to_row)
                          SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i),
                                 ?4 || printf('fn_%05d', (i * 7 + j * 1009) % {NODES}),
-                                'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start}
+                                'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start},
+                                printf('row-%d', i), printf('row-%d', (i * 7 + j * 1009) % {NODES})
                          FROM n, k"
                     ),
                     (&columns.0, &columns.1, &columns.2, &columns.3),
@@ -6067,10 +6130,9 @@ mod tests {
                 .collect();
             let kinds = vec!["on".to_owned(), "answers".to_owned()];
             let at = Snapshot::committed(5).expect("pin");
-            let (sql, params) =
-                bulk_edge_keyset_read(Layout::NullOpen, &scope, &ids, false, &kinds, at)
-                    .chunk_sql(None, 256)
-                    .expect("chunk");
+            let (sql, params) = bulk_edge_keyset_read(&storage, &scope, &ids, false, &kinds, at)
+                .chunk_sql(None, 256)
+                .expect("chunk");
             let plan = plan_of(&storage, sql, params).await;
             let what = format!("the outgoing bulk edge read, analyzed {analyzed}");
             // The id list itself is the one scan the read may make.
@@ -10199,7 +10261,8 @@ mod tests {
         let id = ghost.core.id.clone();
         let edge = edge_between(&artifact, "ghost", "other", working.value());
         let target = edge.to.clone();
-        let mut changes = make_changeset(scope.clone(), vec![ghost]);
+        let other = make_node(&artifact, "other", working.value());
+        let mut changes = make_changeset(scope.clone(), vec![ghost, other]);
         changes.edges.push(edge);
         storage.seed_raw(changes).await.expect("working fixture");
 
@@ -10503,6 +10566,14 @@ mod tests {
         assert!(faults.is_empty(), "{faults:#?}");
     }
 
+    // A recursive call has two real endpoints without adding a second node identity.
+    fn recursive_call(artifact: &ArtifactRef, name: &str, version: i64) -> Edge {
+        Edge {
+            relation_kind: Some("calls".into()),
+            ..edge_between(artifact, name, name, version)
+        }
+    }
+
     #[tokio::test]
     async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
         let storage = store().await;
@@ -10516,7 +10587,7 @@ mod tests {
         // fold would leave them mid-session.
         let ghost = make_node(&artifact, "ghost", w.value());
         let mut cs = make_changeset(scope.clone(), vec![ghost]);
-        cs.edges = vec![edge_between(&artifact, "ghost", "other", w.value())];
+        cs.edges = vec![recursive_call(&artifact, "ghost", w.value())];
         storage.seed_raw(cs).await.expect("seed working overlay");
 
         // HEAD keeps the overlay (the live GDD Phase-A read).
@@ -10706,7 +10777,7 @@ mod tests {
             .expect("seed later committed truth");
 
         // EDGE: same shape on the edge stream (both streams carve out).
-        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        let mut stale_e = recursive_call(&artifact, "orig", c1.value());
         stale_e.version.snapshot_end = Some(w1);
         storage
             .seed_raw({
@@ -10716,7 +10787,7 @@ mod tests {
             })
             .await
             .expect("seed stranded edge residue");
-        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        let truth_e = recursive_call(&artifact, "orig", c3.value());
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);
@@ -10839,7 +10910,7 @@ mod tests {
             .await
             .expect("seed later truth");
 
-        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        let mut stale_e = recursive_call(&artifact, "orig", c1.value());
         stale_e.version.snapshot_end = Some(w31);
         storage
             .seed_raw({
@@ -10849,7 +10920,7 @@ mod tests {
             })
             .await
             .expect("seed boundary edge residue");
-        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        let truth_e = recursive_call(&artifact, "orig", c3.value());
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);

@@ -526,9 +526,11 @@ async fn initialize_content_never_rewrites_a_rival_edge_from_the_new_id_through_
         store.get_node(&scope, &id).await.is_err(),
         "target not created"
     );
+    // The guard protects stored history, including an edge with no source row.
     let provenances: Vec<String> = store
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrBefore(c1)),
             ..Default::default()
         })
         .map(|row| row.expect("edge"))
@@ -5145,8 +5147,13 @@ where
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
-    // Seed the edge open at v2.
-    let mut seed = make_changeset(scope.clone(), Vec::new());
+    let mut seed = make_changeset(
+        scope.clone(),
+        vec![
+            make_node(&artifact, "efo-from", 1),
+            make_node(&artifact, "efo-to", 1),
+        ],
+    );
     seed.edges.push(edge(2));
     store.apply(seed).await.expect("seed edge v2");
 
@@ -5212,8 +5219,13 @@ where
         version: SnapshotWindow::open(Snapshot::new(version)),
     };
 
-    // Seed the edge open at v2 so a same-identity v1 write is backward.
-    let mut seed = make_changeset(scope.clone(), Vec::new());
+    let mut seed = make_changeset(
+        scope.clone(),
+        vec![
+            make_node(&artifact, "mbr-from", 1),
+            make_node(&artifact, "mbr-to", 1),
+        ],
+    );
     seed.edges.push(edge(2));
     store.apply(seed).await.expect("seed edge v2");
 
@@ -7477,6 +7489,7 @@ where
     let b_edges: Vec<_> = store
         .edges(EdgeQuery {
             scope: Some(scope_b.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrBefore(committed)),
             ..Default::default()
         })
         .map(|r| r.expect("scope-B edge stream item"))
@@ -7485,7 +7498,11 @@ where
     assert_eq!(
         b_edges.len(),
         1,
-        "the scope-B edge must survive a scope-A eviction (open at HEAD), found {b_edges:?}"
+        "the scope-B edge row must survive a scope-A eviction, found {b_edges:?}"
+    );
+    assert!(
+        b_edges[0].version.is_open(),
+        "eviction must not close the foreign scope's stored row"
     );
 }
 

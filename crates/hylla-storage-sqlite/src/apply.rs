@@ -9154,6 +9154,75 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn historical_membership_reads_the_foreign_concept_at_head_and_prevents_retirement() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let project_pin = Snapshot::committed(2).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let mut concept = race_concept(concept_start);
+        let source = node_at(project_pin.value());
+        let member = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        let query = EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(member.clone()),
+            snapshot: Some(SnapshotPredicate::At(project_pin)),
+            ..Default::default()
+        };
+        let id = concept.core.id.clone();
+        let edge = Edge {
+            from: member.clone(),
+            to: id.clone(),
+            scope: scope.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(project_pin),
+        };
+        storage
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![source],
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .unwrap();
+        let read = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        assert!(read().await.unwrap().is_empty(), "no concept row yet");
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        let live = read().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].to, id);
+        concept.version = concept
+            .version
+            .close(Snapshot::committed(21).unwrap())
+            .unwrap();
+        let err = storage
+            .apply_cas(
+                corpus(concept),
+                concept_race_expectation(&id, concept_start, true),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SqliteError::CasDrift { detail, .. } if detail.contains(member.as_str()))
+        );
+    }
+
     /// Two independent real-SQLite handles start from the same exact live
     /// concept read. A membership write and zero-member corpus retirement that
     /// BOTH explicitly use `ConceptMutation` serialize so exactly one lands and

@@ -6,7 +6,7 @@
 //! readers stop agreeing on where a window is stored.
 //!
 //! - A node is read with `SqliteStorage::get_node_at`, at a snapshot pin.
-//! - An edge is read with `SqliteStorage::edges_page`, at a snapshot pin.
+//! - An edge's stored bounds are read with `SqliteStorage::edges_page` over committed history.
 //! - An embedding has no production read at a pin: vector search reads the
 //!   open rows only. So an embedding is read two ways. `VectorIndex::top_k`
 //!   says whether its window is open. The refusal of
@@ -104,9 +104,8 @@ async fn node_at(storage: &SqliteStorage, scope: &Scope, id: &NodeId, pin: i64) 
     }
 }
 
-/// Production read: `SqliteStorage::edges_page` with a point-in-time
-/// predicate, narrowed to one pair of endpoints.
-async fn edge_at(
+/// History retains the edge's stored bounds regardless of endpoint visibility.
+async fn stored_edge(
     storage: &SqliteStorage,
     scope: &Scope,
     from: &NodeId,
@@ -117,7 +116,7 @@ async fn edge_at(
         scope: Some(scope.clone()),
         from: Some(from.clone()),
         to: Some(to.clone()),
-        snapshot: Some(SnapshotPredicate::At(Snapshot::new(pin))),
+        snapshot: Some(SnapshotPredicate::AtOrBefore(Snapshot::new(pin))),
         ..EdgeQuery::default()
     };
     let limit = NonZeroU32::new(8).expect("limit");
@@ -199,7 +198,7 @@ async fn a_closed_node_row_is_read_inside_its_window_only() {
 }
 
 #[tokio::test]
-async fn a_closed_edge_row_is_read_inside_its_window_only() {
+async fn a_closed_edge_row_retains_its_start_and_end() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("edge.sqlite3");
     let storage = open_store(&path).await;
@@ -228,10 +227,10 @@ async fn a_closed_edge_row_is_read_inside_its_window_only() {
         assert_eq!(edge.insert(&conn).expect("insert the edge row"), 1);
     }
 
-    for (pin, expected, why) in four_pins(start, end) {
-        let seen = edge_at(&storage, &scope, &from, &to, pin).await;
-        assert_eq!(seen, expected, "{why}");
-    }
+    assert_eq!(
+        stored_edge(&storage, &scope, &from, &to, FAR).await,
+        Some((start, Some(end)))
+    );
 }
 
 #[tokio::test]
@@ -363,7 +362,7 @@ async fn an_open_row_of_each_kind_is_read_from_its_start_on() {
         (FAR, edge_seen),
         (edge_start - SCALE, None),
     ] {
-        let seen = edge_at(&storage, &scope, &from, &to, pin).await;
+        let seen = stored_edge(&storage, &scope, &from, &to, pin).await;
         assert_eq!(seen, expected, "the open edge at pin {pin}");
     }
 
