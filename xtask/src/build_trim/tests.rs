@@ -245,7 +245,7 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
         "//wt-prune",
         "/wt-prune/",
         "/other/../wt-prune",
-        "no cargo mark",
+        "non-file cargo mark",
         "main",
         "volume root",
     ] {
@@ -268,8 +268,9 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
                 base
             }
             lane if lane.starts_with('/') => base,
-            "no cargo mark" => {
+            "non-file cargo mark" => {
                 fs::remove_file(base.join(BUILD_FOLDER_MARK)).unwrap();
+                fs::create_dir(base.join(BUILD_FOLDER_MARK)).unwrap();
                 base
             }
             "main" => {
@@ -309,6 +310,32 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
         assert!(all_exist(&old), "{case}");
         assert!(!target.join("debug/.cargo-lock").exists(), "{case}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_prune_skips_an_absent_or_owned_unbuilt_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = root.join("hylla-build-wt-prune");
+    let check = || {
+        crate::lane_cleanup::exit_verdict(crate::lane_cleanup::guarded_policy(
+            &root,
+            &root,
+            std::slice::from_ref(&folder),
+            crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+            || Ok(()),
+        ))
+        .unwrap()
+    };
+    assert_eq!(check(), 0, "absent base");
+    assert!(!folder.exists());
+    marked_prune_base(&root);
+    fs::remove_file(folder.join(BUILD_FOLDER_MARK)).unwrap();
+    assert_eq!(check(), 0, "owned base without cargo output");
+    fs::remove_file(folder.join(crate::build_empty::OWNER_MARKER)).unwrap();
+    assert_eq!(check(), 77, "existing base without owner");
+    assert!(!folder.join("debug").exists());
 }
 
 #[cfg(target_os = "macos")]

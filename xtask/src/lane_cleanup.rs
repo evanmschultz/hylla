@@ -253,8 +253,10 @@ pub(super) fn guarded_policy(
         },
         Policy::Prune(lane) => {
             let base = &targets[0];
-            check_prune_base(root, base, lane)?;
-            prune_verified_base(base)?;
+            match check_prune_base(root, base, lane)? {
+                Some(reason) => println!("object files: skipped: {reason}"),
+                None => prune_verified_base(base)?,
+            }
         }
     }
     Ok(0)
@@ -266,11 +268,14 @@ fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf
         matches!(targets, [target] if target.as_os_str() == base.as_os_str()),
         Refused("fresh-volume cleanup requires the marked base target".into())
     );
-    check_prune_base(root, base, lane)
+    if let Some(reason) = check_prune_base(root, base, lane)? {
+        return Err(Refused(reason.into()).into());
+    }
+    Ok(())
 }
 
 /// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
-fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
+fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'static str>> {
     use std::os::unix::fs::OpenOptionsExt as _;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -284,7 +289,10 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
     anyhow::ensure!(
         lane.is_absolute()
             && name.starts_with("wt-")
-            && base == root.join(format!("hylla-build-{}", name.to_ascii_lowercase())),
+            && base.as_os_str()
+                == root
+                    .join(format!("hylla-build-{}", name.to_ascii_lowercase()))
+                    .as_os_str(),
         Refused("not the lane's base build folder".into())
     );
     let metadata = |path: &Path| match std::fs::symlink_metadata(path) {
@@ -294,13 +302,18 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
         result => result.map_err(anyhow::Error::from),
     };
     anyhow::ensure!(
-        metadata(base)?.is_dir(),
-        Refused("not a base directory".into())
+        !lane
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+            && lane.components().collect::<PathBuf>().as_os_str() == lane.as_os_str(),
+        Refused("lane path is not canonical".into())
     );
-    anyhow::ensure!(
-        metadata(&base.join(build_trim::BUILD_FOLDER_MARK))?.is_file(),
-        Refused("not a marked cargo build folder".into())
-    );
+    match std::fs::symlink_metadata(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some("no registered build folder on disk"));
+        }
+        result => anyhow::ensure!(result?.is_dir(), Refused("not a base directory".into())),
+    }
     let real = std::fs::canonicalize(base)?;
     anyhow::ensure!(
         real.as_os_str() == base.as_os_str() && real.parent() != Some(Path::new("/Volumes")),
@@ -318,11 +331,19 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<()> {
     anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
     let owner: Owner = serde_json::from_reader(marker)?;
     anyhow::ensure!(
-        owner.worktree.as_os_str() == lane.as_os_str()
-            && lane.components().collect::<PathBuf>().as_os_str() == lane.as_os_str(),
-        Refused("build folder belongs to another lane or lane path is not canonical".into())
+        owner.worktree.as_os_str() == lane.as_os_str(),
+        Refused("build folder belongs to another lane".into())
     );
-    Ok(())
+    match std::fs::symlink_metadata(base.join(build_trim::BUILD_FOLDER_MARK)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("no Cargo build marker")),
+        result => {
+            anyhow::ensure!(
+                result?.is_file(),
+                Refused("not a marked cargo build folder".into())
+            );
+            Ok(None)
+        }
+    }
 }
 
 /// A write anywhere in the profile protects it. Directory timestamps and the three
