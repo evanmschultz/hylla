@@ -128,7 +128,6 @@ impl QueueRules<'_> {
     }
 }
 
-/// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
 /// The refusal of `state`, a word `queue` does not declare. It lists every word the
 /// queue declares, with what each means to it, so the sender can send one.
 pub(crate) fn undeclared_state(queue: &BoardQueue, state: &str) -> String {
@@ -163,16 +162,15 @@ fn start_ask(queue: &BoardQueue) -> String {
         )
 }
 
-/// What `means` is called in the queue's setting.
-fn means_word(means: QueueStateMeans) -> &'static str {
-    match means {
-        QueueStateMeans::Waiting => "waiting",
-        QueueStateMeans::Active => "active",
-        QueueStateMeans::Held => "held",
-        QueueStateMeans::Finished => "finished",
-    }
+/// What `means` is called in the queue's setting: its stored spelling.
+fn means_word(means: QueueStateMeans) -> String {
+    serde_json::to_value(means)
+        .ok()
+        .and_then(|word| word.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{means:?}"))
 }
 
+/// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
 pub(crate) fn moves_into_fault(queue: &BoardQueue, columns: &BoardColumns) -> Option<String> {
     let into = queue.moves_into.as_deref()?;
     let why = if columns.get(into).is_err() {
