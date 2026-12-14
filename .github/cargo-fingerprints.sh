@@ -9,8 +9,8 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     if (/▶ (?:RUSTDOCFLAGS="[^"]*" )?cargo doc\b/) { $active = 1 }
     if ($ENV{PHASE} eq "docs" && /report saved to/) {
         my $line = $_ =~ s/\e\[[0-9;]*m//gr;
-        if ($line =~ m{^\s*Timing report saved to .*/(cargo-timing-[0-9TZ]+-[0-9a-f]+\.html)\s*$}) {
-            $timing_file = ($ENV{CARGO_TARGET_DIR} // "target") . "/cargo-timings/$1";
+        if ($line =~ m{^\s*Timing report saved to ([^\r\n]*/cargo-timings/cargo-timing-[0-9TZ]+-[0-9a-f]+\.html)\s*$}) {
+            $timing_file = $1;
         }
     }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
@@ -49,9 +49,23 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
                 last if ++$shown == 20;
             }
             print "No timed units reported.\n" unless $shown;
+            seek($html, 0, 0) or die "Cannot rewind Cargo timings: $!";
+            local $/;
+            my $page = <$html>;
+            if ($page =~ /^const UNIT_DATA = (\[.*?^\]);/ms) {
+                require JSON::PP;
+                my $units = JSON::PP::decode_json($1);
+                my @timeline = map {
+                    ["$_->{name} v$_->{version}", $_->{target}, $_->{mode}, $_->{start},
+                     0 + sprintf("%.2f", $_->{start} + $_->{duration})]
+                } @$units;
+                print "DOC_TIMELINE=", JSON::PP::encode_json(\@timeline), "\n";
+            } else {
+                warn "::warning::Cargo unit timeline unavailable\n";
+            }
         }
     }'
 status=("${PIPESTATUS[@]}")
-if (( status[1] != 0 )); then printf '::warning::Cargo fingerprint report unavailable\n' >&2; fi
+if (( status[1] != 0 )); then printf '::warning::Cargo build diagnostics incomplete; see the error above\n' >&2; fi
 printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" | tee -a "$GITHUB_STEP_SUMMARY"
 exit "${status[0]}"

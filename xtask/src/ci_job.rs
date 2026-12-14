@@ -6785,7 +6785,13 @@ pub(crate) mod tests {
                 22 - rank
             ));
         }
-        table.push_str("</tbody></table>");
+        table.push_str(
+            r#"</tbody></table>
+const UNIT_DATA = [
+  {"name":"one","version":"1","target":"lib","mode":"doc","start":1.25,"duration":4.5},
+  {"name":"one","version":"1","target":"bin","mode":"doc","start":2,"duration":1}
+];"#,
+        );
         std::fs::write(&report, table).unwrap();
         let output = Command::new("bash")
             .current_dir(root())
@@ -6806,6 +6812,8 @@ pub(crate) mod tests {
         assert_eq!(units.len(), 20);
         assert_eq!(units[0], "- 21.0s: unit-1 (doc)");
         assert_eq!(units[19], "- 2.0s: unit-20 (doc)");
+        assert!(timings.lines().any(|line| line
+            == r#"DOC_TIMELINE=[["one v1","lib","doc",1.25,5.75],["one v1","bin","doc",2,3]]"#));
     }
 
     #[test]
