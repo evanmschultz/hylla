@@ -1261,9 +1261,11 @@ impl io::Read for Until<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+            // Do not wait, but keep a whole announcement the peer already sent.
+            self.stream.set_nonblocking(true)?;
+        } else {
+            proto::unless_peer_closed(self.stream.set_read_timeout(Some(left)))?;
         }
-        self.stream.set_read_timeout(Some(left))?;
         io::Read::read(self.stream, buf)
     }
 }
@@ -1279,11 +1281,11 @@ impl Watch {
         };
         loop {
             let tab = announced(frame_of(proto::read_frame(&mut reader), budget)?)?;
-            if Instant::now() >= deadline {
-                return Err(ClientError::NoReply { waited: budget });
-            }
             if tab.session == session {
                 return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(ClientError::NoReply { waited: budget });
             }
         }
     }
@@ -2304,6 +2306,31 @@ mod tests {
             Err(e) => panic!("{e:?}"),
         }
         daemon.join().unwrap();
+    }
+
+    #[test]
+    fn a_buffered_matching_announcement_survives_the_peer_closing() {
+        for remaining in [Duration::from_secs(1), Duration::ZERO] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                for expected in [Tag::Hello, Tag::Watch] {
+                    assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
+                }
+                proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
+                let tab = Listed {
+                    session: "desktop-2".into(),
+                    ..Listed::default()
+                };
+                proto::write_json(&mut stream, Tag::Opened, &tab).unwrap();
+            });
+            let watching = watch(&socket, Duration::from_secs(5)).unwrap();
+            daemon.join().unwrap();
+            let result = watching.wait_for_session("desktop-2", Instant::now() + remaining);
+            assert!(result.is_ok(), "remaining {remaining:?}: {result:?}");
+        }
     }
 
     #[test]
