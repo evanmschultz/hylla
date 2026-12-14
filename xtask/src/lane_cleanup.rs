@@ -120,7 +120,10 @@ fn scoped_run(
     volume: Option<std::ffi::OsString>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
-    let result = run_checked(main, args, volume, verify);
+    exit_verdict(run_checked(main, args, volume, verify))
+}
+
+pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
     match result {
         Err(e) if e.is::<Refused>() => {
             eprintln!("lane-cleanup: {e}");
@@ -321,7 +324,8 @@ fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::Sys
     Ok(newest)
 }
 
-/// Removes stale units from an idle lane's `debug/{.fingerprint,build,deps}`. Even the lane's
+/// Removes stale units from `debug/{.fingerprint,build,deps}` only after 24 hours without
+/// a write to build output anywhere in `debug`. Even the lane's
 /// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
 /// An incomplete scan or removal must not be reported as success.
 fn prune_verified_base(base: &Path) -> Result<()> {

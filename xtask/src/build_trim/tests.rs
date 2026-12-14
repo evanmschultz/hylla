@@ -241,7 +241,10 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
     for case in [
         "base link",
         "foreign marker",
-        "lane with trailing dot",
+        "/wt-prune/.",
+        "//wt-prune",
+        "/wt-prune/",
+        "/other/../wt-prune",
         "no cargo mark",
         "main",
         "volume root",
@@ -264,7 +267,7 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
                 .unwrap();
                 base
             }
-            "lane with trailing dot" => base,
+            lane if lane.starts_with('/') => base,
             "no cargo mark" => {
                 fs::remove_file(base.join(BUILD_FOLDER_MARK)).unwrap();
                 base
@@ -281,14 +284,29 @@ fn scoped_prune_refuses_unsafe_bases_before_it_takes_a_cargo_lock() {
             &root,
             &root,
             std::slice::from_ref(&target),
-            crate::lane_cleanup::Policy::Prune(Path::new(if case == "lane with trailing dot" {
-                "/wt-prune/."
+            crate::lane_cleanup::Policy::Prune(Path::new(if case.starts_with('/') {
+                case
             } else {
                 "/wt-prune"
             })),
             || Ok(()),
         );
-        assert!(result.is_err() && all_exist(&old), "{case}: {result:?}");
+        if case.starts_with('/') {
+            assert!(
+                result
+                    .as_ref()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lane path is not canonical"),
+                "{case}: {result:?}"
+            );
+        }
+        assert_eq!(
+            crate::lane_cleanup::exit_verdict(result).unwrap(),
+            77,
+            "{case}"
+        );
+        assert!(all_exist(&old), "{case}");
         assert!(!target.join("debug/.cargo-lock").exists(), "{case}");
     }
 }

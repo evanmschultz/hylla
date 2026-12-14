@@ -43,7 +43,7 @@ pub(crate) const LOCK_FILES: [&str; 3] =
 
 pub const USAGE: &str = "usage: cargo xtask object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\n\
     The default is a dry run. --delete removes stale units from .fingerprint, build and deps.\n\
-    An idle lane can lose its entire compiled set; the next build restores what it needs from the compile cache and recompiles cache misses.\n\
+    Every eligible unit older than the age limit is removed, even if the next build needs it. That build uses the compile cache and recompiles misses.\n\
     Standalone --delete does not require an idle lane: a no-op build that only reads fingerprints does not protect an old unit.";
 
 /// Every entry of one unit hash across the three folders.
