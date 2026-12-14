@@ -1229,7 +1229,7 @@ impl LiveFeApi {
             now,
         )
         .await?;
-        Ok(SearchAnswer::of(answer.page, answer.limited))
+        Ok(SearchAnswer::from_meaning(answer, self.vector_search))
     }
 
     /// Mixed retrieval: keyword and meaning side by side in one scope, fused
@@ -1264,10 +1264,7 @@ impl LiveFeApi {
             |_| true,
         )
         .await?;
-        Ok(SearchAnswer {
-            page: answer.page,
-            limited: answer.limited,
-        })
+        Ok(answer.into())
     }
 
     /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
@@ -1500,7 +1497,7 @@ impl FeApi for LiveFeApi {
         })?;
         match plan {
             hylla_search::SearchPlan::Keyword => {
-                Ok(SearchAnswer::of(self.keyword_leg(q).await?, None))
+                Ok(SearchAnswer::of(self.keyword_leg(q).await?, None, false))
             }
             hylla_search::SearchPlan::Meaning(k) => self.vector_leg(q, k).await,
             hylla_search::SearchPlan::Mixed(k) => self.mixed_leg(q, k).await,
@@ -6819,6 +6816,16 @@ mod tests {
         );
         let wire = serde_json::to_value(&answer).expect("json");
         assert!(wire["items"][0]["reasons"][0]["via"].is_string(), "{wire}");
+        assert_eq!(wire["approximate"], false, "exact mixed page: {wire}");
+        let vector: SearchRequest = serde_json::from_value(serde_json::json!({
+            "query": "alpha",
+            "scope": Scope::Artifact(ArtifactRef::new("github.com/hylla-io/fe-mixed-leg", "main").unwrap()),
+            "mode": "vector",
+            "k": 8,
+        })).expect("vector request");
+        let wire =
+            serde_json::to_value(api.search(vector).await.expect("vector search")).expect("json");
+        assert_eq!(wire["approximate"], false, "exact vector page: {wire}");
     }
 
     /// The vector leg ranks through the same blend as the keyword leg: over

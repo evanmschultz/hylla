@@ -140,6 +140,369 @@ async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicat
         .await
 }
 
+#[tokio::test]
+async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targets() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let committed = Snapshot::committed(2).unwrap().value();
+    let working = Snapshot::working(2, 1).unwrap().value();
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![],
+            edges: vec![],
+            nodes: vec![
+                located_node(&a, "src", committed, "source"),
+                located_node(&a, "dst", committed, "target"),
+            ],
+        })
+        .await
+        .unwrap();
+    let src = id_of(&a, "src");
+    let src_row = store.node_windows(&scope, &src).await.unwrap()[0]
+        .uuid
+        .clone();
+    let dst_row = store.node_windows(&scope, &id_of(&a, "dst")).await.unwrap()[0]
+        .uuid
+        .clone();
+    store
+        .advance_working_set(
+            ["dst", "missing"]
+                .map(|to| {
+                    WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                        edge: edge_at(&a, "src", to, working),
+                    })
+                })
+                .into(),
+        )
+        .await
+        .unwrap();
+    for (to, expected) in [("dst", Some(dst_row)), ("missing", None)] {
+        let rows = store
+            .edge_windows(&scope, &src, &id_of(&a, to), "depends_on", Some("imports"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "working edge to {to} must be written");
+        assert_eq!(
+            store.edge_endpoint_rows(&rows[0].uuid).await.unwrap(),
+            Some((Some(src_row.clone()), expected)),
+            "endpoint pair for {to}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let working = Snapshot::working(2, 1).unwrap();
+    seed_committed_head(&store, &a, 2).await;
+    let target = id_of(&a, "target");
+    store
+        .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+            node: located_node(&a, "target", working.value(), "temporary"),
+        })])
+        .await
+        .unwrap();
+    let edge = edge_at(&a, "anchor", "target", working.value());
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge.clone(),
+        })])
+        .await
+        .unwrap();
+    let before = store
+        .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+        .await
+        .unwrap();
+    let target_rows = store.node_windows(&scope, &target).await.unwrap();
+    assert_eq!(target_rows.len(), 1);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        store
+            .edge_endpoint_rows(&before[0].uuid)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(target_rows[0].uuid.as_str())
+    );
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: target.clone(),
+            expected_snapshot: working,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: a,
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.rows_promoted, 0);
+    assert_eq!(report.residue_deleted, 2, "one node and its open edge");
+    assert!(
+        store
+            .node_windows(&scope, &target)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let remaining = store
+        .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+        .await
+        .unwrap();
+    assert!(
+        remaining.is_empty(),
+        "deleting the target row must delete its incident edge"
+    );
+}
+
+#[tokio::test]
+async fn promote_keeps_open_edge_to_reopened_target() {
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    seed_committed_head(&store, &a, 2).await;
+    let at = |seq| Snapshot::working(2, seq).unwrap();
+    let open = |seq, name| {
+        WorkingSetOp::Open(hylla_storage::WorkingOpen {
+            node: located_node(&a, "target", at(seq).value(), name),
+        })
+    };
+    let edge = edge_at(&a, "anchor", "target", at(3).value());
+    store
+        .advance_working_set(vec![open(2, "first")])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge.clone(),
+        })])
+        .await
+        .unwrap();
+    let windows =
+        || store.edge_windows(&scope, &edge.from, &edge.to, "depends_on", Some("imports"));
+    let original = windows().await.unwrap().remove(0);
+    let first = store
+        .node_windows(&scope, &edge.to)
+        .await
+        .unwrap()
+        .remove(0);
+    let (source, target) = store
+        .edge_endpoint_rows(&original.uuid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.as_deref(), Some(first.uuid.as_str()));
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: edge.to.clone(),
+            expected_snapshot: at(2),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![open(7, "replacement")])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: scope.clone(),
+            id: edge.to.clone(),
+            expected_snapshot: at(7),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![open(10, "last replacement")])
+        .await
+        .unwrap();
+    // The source was committed before this band: its original row stays as history.
+    let committed_source = store
+        .node_windows(&scope, &edge.from)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(source.as_deref(), Some(committed_source.uuid.as_str()));
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "anchor", 0, "edited source"),
+            expected_snapshot: Snapshot::committed(2).unwrap(),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .unwrap();
+    let remaining = windows().await.unwrap();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "open edge to a reopened target must survive promotion"
+    );
+    assert_eq!(remaining[0].uuid, original.uuid);
+    let live = store.node_windows(&scope, &edge.to).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0].uuid, first.uuid);
+    assert_eq!(
+        store.edge_endpoint_rows(&original.uuid).await.unwrap(),
+        Some((source, Some(live[0].uuid.clone())))
+    );
+    assert_eq!(report.rows_promoted, 3, "two live nodes and one open edge");
+    assert_eq!(report.residue_deleted, 2, "both unpublished target rows");
+}
+
+/// A committed edge cannot depend on a discarded working row. Undoing an
+/// unpublished candidate instead removes all edges of that candidate.
+#[tokio::test]
+async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot() {
+    use hylla_storage::{INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest};
+    enum Removal {
+        Reconcile,
+        Abandon,
+        UndoCandidate,
+    }
+    let mut leftover = Vec::new();
+    for (name, route) in [
+        ("reconcile", Removal::Reconcile),
+        ("abandon", Removal::Abandon),
+        ("undo candidate", Removal::UndoCandidate),
+    ] {
+        let (store, a) = fresh().await;
+        let scope = Scope::Artifact(a.clone());
+        let candidate = Snapshot::committed(1).unwrap();
+        let node = |at: Snapshot| located_node(&a, "target", at.value(), "temporary");
+        let undo = matches!(route, Removal::UndoCandidate);
+        let at = if undo {
+            candidate
+        } else {
+            Snapshot::committed(3).unwrap()
+        }
+        .value();
+        let edges = [
+            edge_at(&a, "target", "other", at),
+            edge_at(&a, "other", "target", at),
+            edge_at(&a, "unrelated", "other", at),
+        ];
+        if undo {
+            store
+                .apply_ingest_candidate(IngestCandidateApply {
+                    artifact: a.clone(),
+                    expected_base: None,
+                    expected_mutation_epoch: store.artifact_mutation_epoch(&a).await.unwrap(),
+                    candidate,
+                    publication_mapping: None,
+                    request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+                    write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+                    changes: ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: vec![],
+                        nodes: vec![node(candidate)],
+                        edges: edges.to_vec(),
+                    },
+                    embeddings: vec![],
+                    payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                    receipt_seed: vec![1],
+                })
+                .await
+                .unwrap();
+        } else {
+            seed_committed_head(&store, &a, 2).await;
+            store
+                .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    node: node(Snapshot::working(2, 1).unwrap()),
+                })])
+                .await
+                .unwrap();
+            store
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![],
+                    evict_file_paths: vec![],
+                    edges: edges.to_vec(),
+                })
+                .await
+                .unwrap();
+        }
+        let target = id_of(&a, "target");
+        let target_rows = store.node_windows(&scope, &target).await.unwrap();
+        assert_eq!(target_rows.len(), 1, "{name}");
+        let uuid = &target_rows[0].uuid;
+        for (index, e) in edges.iter().enumerate() {
+            let rows = store
+                .edge_windows(&scope, &e.from, &e.to, "depends_on", Some("imports"))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1, "{name}");
+            let pair = store
+                .edge_endpoint_rows(&rows[0].uuid)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (pair.0.as_ref(), pair.1.as_ref()),
+                (
+                    (undo && index == 0).then_some(uuid),
+                    (undo && index == 1).then_some(uuid)
+                ),
+                "{name}"
+            );
+        }
+        match route {
+            Removal::Reconcile => {
+                store.reconcile_working_band(&a, 2).await.unwrap();
+            }
+            Removal::Abandon => {
+                store.abandon_working_band(&a).await.unwrap();
+            }
+            Removal::UndoCandidate => {
+                store.abandon_ingest_candidate(&a, candidate).await.unwrap();
+            }
+        }
+        assert!(
+            store
+                .node_windows(&scope, &target)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        for (index, e) in edges.iter().enumerate() {
+            let rows = store
+                .edge_windows(&scope, &e.from, &e.to, "depends_on", Some("imports"))
+                .await
+                .unwrap();
+            // Undo removes the whole unpublished candidate, including its unrelated edge.
+            if rows.len() != usize::from(!undo) {
+                leftover.push((name, index, rows.len()));
+            }
+        }
+    }
+    assert!(
+        leftover.is_empty(),
+        "wrong surviving edge counts: {leftover:?}"
+    );
+}
+
 /// mint(EdgeOpen) → promote: an OPEN working edge re-stamps to committed(N+1)
 /// (present at HEAD, no working residue); a CLOSED working edge (open-then-close
 /// mid-session) is DELETED. Folded promote counts include the edge rows.
@@ -348,6 +711,81 @@ async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() 
         "the working edge leg is still swept + counted (no silent cap)"
     );
     assert!(!report.is_clean(), "a swept row ⇒ not clean");
+}
+
+#[tokio::test]
+async fn ingest_refuses_a_working_edit_and_plain_apply_keeps_the_committed_endpoint_across_abandon()
+{
+    use hylla_storage::{
+        INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, StorageError,
+    };
+    let (store, a) = fresh().await;
+    let scope = Scope::Artifact(a.clone());
+    let c2 = Snapshot::committed(2).unwrap();
+    let c3 = Snapshot::committed(3).unwrap();
+    seed_committed_head(&store, &a, 2).await;
+    let target = id_of(&a, "anchor");
+    let original = store.node_windows(&scope, &target).await.unwrap()[0]
+        .uuid
+        .clone();
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "anchor", 0, "edited"),
+            expected_snapshot: c2,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+    let edge = edge_at(&a, "source", "anchor", c3.value());
+    let changes = ChangeSet {
+        scope: scope.clone(),
+        nodes: vec![],
+        edges: vec![edge.clone()],
+        evict_file_paths: vec![],
+    };
+    let candidate = Storage::apply_ingest_candidate(
+        &store,
+        IngestCandidateApply {
+            artifact: a.clone(),
+            expected_base: Some(c2),
+            expected_mutation_epoch: store.artifact_mutation_epoch(&a).await.unwrap(),
+            candidate: c3,
+            publication_mapping: None,
+            request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+            write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            changes: changes.clone(),
+            embeddings: vec![],
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        },
+    )
+    .await;
+    assert!(
+        matches!(candidate, Err(StorageError::IngestWorkingStateDrift { .. })),
+        "{candidate:?}"
+    );
+    store.apply(changes).await.unwrap();
+    for after_abandon in [false, true] {
+        if after_abandon {
+            store.abandon_working_band(&a).await.unwrap();
+        }
+        let rows = store
+            .edge_windows(&scope, &edge.from, &target, "depends_on", Some("imports"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "after abandon: {after_abandon}");
+        assert_eq!(
+            store
+                .edge_endpoint_rows(&rows[0].uuid)
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+                .as_deref(),
+            Some(original.as_str()),
+            "after abandon: {after_abandon}"
+        );
+    }
 }
 
 /// mint(node first-edit + EdgeOpen) → abandon: ALL working rows (nodes AND

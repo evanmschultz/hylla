@@ -1592,8 +1592,8 @@ mod tests {
     const SHIPPED_PROFILES: [&str; 2] = ["claude-code", "codex"];
     /// The shipped line sets no role variable: one fixed role would reach every type that names
     /// this profile, and the role belongs to the type.
-    const CLAUDE_BEFORE: &str = "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla \
-        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
+    const CLAUDE_BEFORE: &str =
+        "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000";
     /// The rows the release before this one shipped, as a store that ran it holds them.
     const BEFORE_COMPONENTS: &str = include_str!("release_before/start_components.json");
     const BEFORE_PROFILES: &str = include_str!("release_before/start_profiles.json");
@@ -1958,8 +1958,7 @@ mod tests {
             [
                 (
                     "before",
-                    "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 \
-                     HYLLA_MADE_UP=1"
+                    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 HYLLA_MADE_UP=1"
                 ),
                 ("claude-model", "claude-opus-5-5"),
                 ("claude-permission-mode", "plan"),
@@ -2789,6 +2788,76 @@ mod tests {
             .find(|entry| entry.component.as_str() == "codex-model")
             .map(|entry| entry.optional);
         assert_eq!(codex_model, Some(true));
+    }
+
+    /// No shipped profile moves a program's config folder: Claude Code keeps its default
+    /// folder, and a set `CLAUDE_CONFIG_DIR` moves even its `.claude.json` into the folder named.
+    ///
+    /// Red: put `CLAUDE_CONFIG_DIR=$HOME/.claude-hylla` back at the start of the claude-code
+    /// before text in `seed/start_profiles.json`.
+    #[test]
+    fn no_shipped_profile_names_a_config_folder() {
+        let profiles: Vec<Json> = serde_json::from_str(SEED_START_PROFILES).expect("profiles");
+        assert_eq!(profiles.len(), SHIPPED_PROFILES.len());
+        for row in &profiles {
+            let profile = row["name"].as_str().expect("a name");
+            let before = row["declaration"]["before_text"]
+                .as_str()
+                .expect("a before text");
+            assert!(!before.contains("CLAUDE_CONFIG_DIR"), "{profile}: {before}");
+        }
+    }
+
+    /// The claude-code body an earlier release shipped: its before text moved
+    /// Claude Code's config folder.
+    fn with_the_config_folder_before() -> String {
+        let mut profiles: Vec<Json> = serde_json::from_str(SEED_START_PROFILES).expect("profiles");
+        let claude = profiles
+            .iter_mut()
+            .find(|row| row["name"] == "claude-code")
+            .expect("the claude-code profile");
+        claude["declaration"]["before_text"] = json!(format!(
+            "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla {CLAUDE_BEFORE}"
+        ));
+        Json::Array(profiles).to_string()
+    }
+
+    /// A store seeded by the release whose claude-code before text set `CLAUDE_CONFIG_DIR`
+    /// moves that unedited profile to this release's before text, and keeps one the user
+    /// edited, named. The codex profile, which did not change, is not rewritten.
+    ///
+    /// Red: put `CLAUDE_CONFIG_DIR=$HOME/.claude-hylla` back at the start of the claude-code
+    /// before text in `seed/start_profiles.json`.
+    #[tokio::test]
+    async fn a_claude_code_profile_drops_the_config_folder_unless_edited() {
+        for (case, edited) in [("unedited", None), ("edited", Some("MINE=1"))] {
+            let db = memory().await;
+            db.seed_start_rows(SEED_START_COMPONENTS, &with_the_config_folder_before())
+                .await
+                .expect("the release that set the config folder");
+            let earlier = profile(&db, "claude-code").await.expect("earlier");
+            assert!(earlier.before.starts_with("CLAUDE_CONFIG_DIR="), "{case}");
+            if let Some(before) = edited {
+                edit_before(&db, "claude-code", before).await;
+            }
+
+            let seeded = db.seed_default_start_rows().await.expect("this release");
+            assert_eq!(seeded.held_back, None, "{case}");
+            let id = [shipped_row_id(PS, "claude-code")];
+            let after = profile(&db, "claude-code").await.expect("after");
+            match edited {
+                None => {
+                    assert_eq!(seeded.report.updated, id, "{case}: {seeded:?}");
+                    assert!(seeded.report.edited_kept.is_empty(), "{case}: {seeded:?}");
+                    assert_eq!(after.before, CLAUDE_BEFORE, "{case}");
+                }
+                Some(before) => {
+                    assert!(seeded.report.updated.is_empty(), "{case}: {seeded:?}");
+                    assert_eq!(seeded.report.edited_kept, id, "{case}: {seeded:?}");
+                    assert_eq!(after.before, before, "{case}");
+                }
+            }
+        }
     }
 
     /// A claude-code profile the user edited under the release before is kept at the next
