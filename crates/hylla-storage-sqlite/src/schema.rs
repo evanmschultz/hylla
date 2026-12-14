@@ -75,6 +75,31 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Sqli
         .any(|name| name == column))
 }
 
+const ENDPOINT_SCHEMA_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_edges_to_row ON edges(to_row);
+CREATE INDEX IF NOT EXISTS idx_edges_from_row ON edges(from_row);
+CREATE TRIGGER IF NOT EXISTS nodes_delete_incident_edges AFTER DELETE ON nodes BEGIN
+    DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
+END;";
+
+fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
+    Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
+        && objects_current(conn, ENDPOINT_SCHEMA_SQL)?)
+}
+
+fn ensure_endpoint_rows(conn: &mut Connection) -> Result<(), SqliteError> {
+    if endpoint_rows_current(conn)? {
+        return Ok(());
+    }
+    let (tx, _) = begin_checked_write(conn, StoreRole::Corpus)?;
+    for column in ["from_row", "to_row"] {
+        if !has_column(&tx, "edges", column)? {
+            tx.execute(&format!("ALTER TABLE edges ADD COLUMN {column} TEXT"), ())?;
+        }
+    }
+    tx.execute_batch(ENDPOINT_SCHEMA_SQL)?;
+    Ok(tx.commit()?)
+}
+
 /// One look of [`SqliteStorage::schema_looks`]: `true` when its step would
 /// write nothing on this file.
 pub(crate) type SchemaLook<'a> = Box<dyn Fn(&Connection) -> Result<bool, SqliteError> + 'a>;
@@ -550,7 +575,8 @@ const EDGE_REBUILD_TABLE: &str = "edges_span_rebuild";
 
 /// The full schema DDL, run as one `execute_batch` call inside the one
 /// operation that owns the store's connection, so no reader of this store sees
-/// it half created.
+/// it half created. Corpus and legacy board files share this CREATE text; the
+/// corpus-only endpoint columns belong to the separate role-checked schema step.
 pub(crate) const SCHEMA_SQL: PerLayout = per_layout!(|w| concat!(
     r#"
 CREATE TABLE IF NOT EXISTS artifacts "#,
@@ -877,6 +903,9 @@ impl SqliteStorage {
         for table in ["nodes", "edges"] {
             conn.execute_batch(&snapshot_trigger_sql(layout, table))?;
         }
+        if self.role == StoreRole::Corpus {
+            ensure_endpoint_rows(conn)?;
+        }
         Ok(format)
     }
 
@@ -1010,6 +1039,10 @@ impl SqliteStorage {
                             && objects_current(conn, &snapshot_trigger_sql(layout, "edges"))?,
                     )
                 }),
+            ),
+            (
+                "corpus edge endpoints",
+                look(move |conn| Ok(role != StoreRole::Corpus || endpoint_rows_current(conn)?)),
             ),
         ]
     }
@@ -4536,12 +4569,14 @@ END;"
             edge_index_names(&storage).await,
             [
                 "idx_edges_closed",
+                "idx_edges_from_row",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",
-                "idx_edges_opened"
+                "idx_edges_opened",
+                "idx_edges_to_row"
             ],
-            "the legacy index survives and temporal read indexes are added after rebuild"
+            "the rebuild preserves the legacy index and installs the temporal and endpoint indexes"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");
