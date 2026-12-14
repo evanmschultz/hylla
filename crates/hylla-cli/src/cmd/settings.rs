@@ -995,17 +995,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
         }
         SettingsAction::Get { key } => {
             if let Some(name) = key.strip_prefix("agent_types/") {
-                let fresh = !common::settings_db_exists(env)?;
                 let db = common::settings_for_read(env).await?;
-                let source = if fresh {
+                let (fields, shipped) = db.agent_type_settings_fields(name).await?;
+                let source = if shipped {
                     "shipped".to_owned()
                 } else {
-                    hylla_runtime::settings_ready(&db).await?;
                     format!("settings:{key}")
                 };
-                let fields = db
-                    .agent_type_settings_fields(name, fresh)
-                    .await?
+                let fields = fields
                     .into_iter()
                     .map(|(field, value)| FieldEntry {
                         key: format!("{key}.{field}"),

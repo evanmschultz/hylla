@@ -51,6 +51,7 @@ playwright-report/
 !/.hylla/explain/site/option-3-walk/
 !/.hylla/explain/site/option-4-machine/
 !/.hylla/explain/site/option-5-wild/
+!/.hylla/explain/site/edges-run/
 **/.hylla/runtime/
 **/.hylla/blobs/
 
