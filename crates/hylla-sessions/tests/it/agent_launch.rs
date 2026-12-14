@@ -21,6 +21,7 @@ use hylla_sessions::{
     AgentLaunchAnswer, AgentLaunchAsk, AgentLaunchError, ClientError, Config, Daemon,
     NOT_HOSTED_CODE, PROTOCOL, agent_launch, list,
 };
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,12 +110,14 @@ fn serving(socket: &Path, handler: LaunchHandler) {
 struct Binary {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Binary {
     /// With `fault` as its declared test fault.
     fn spawn(socket: &Path, fault: Option<&str>) -> Self {
-        let mut command = Command::new(BIN);
+        let program = Program::new(Path::new(BIN));
+        let mut command = Command::new(program.path());
         command
             .args(["serve", "--socket"])
             .arg(socket)
@@ -135,6 +138,7 @@ impl Binary {
         let binary = Self {
             child,
             socket: socket.to_owned(),
+            _program: program,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
