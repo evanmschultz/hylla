@@ -252,9 +252,9 @@ fn capture_outcome(
     until: Option<&'static [u8]>,
     fork_lock: Option<&std::sync::Mutex<()>>,
 ) -> Result<Vec<u8>, Unanswered> {
-    use std::io::Read;
     use std::process::Stdio;
-    use std::sync::{PoisonError, mpsc};
+    use std::sync::PoisonError;
+    use std::time::{Duration, Instant};
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -264,50 +264,78 @@ fn capture_outcome(
         cmd.spawn()
     };
     let mut child = spawned.map_err(|_| Unanswered::NotStarted)?;
-    let Some(mut stdout) = child.stdout.take() else {
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    let result = child
+        .stdout
+        .take()
+        .ok_or(Unanswered::NotStarted)
+        .and_then(|stdout| read_until(stdout, until, deadline));
+    if result.is_ok() && until.is_none() {
+        // EOF need not mean the child exited: it may have closed its output early.
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match child.try_wait() {
+                Ok(Some(_)) => return result,
+                Ok(None) => std::thread::sleep(left.min(Duration::from_millis(10))),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    end(&mut child);
+                    return Err(Unanswered::Unreadable);
+                }
+            }
+        }
         end(&mut child);
-        return Err(Unanswered::NotStarted);
+        return Err(Unanswered::TimedOut);
+    }
+    // End only our shell. Its startup jobs may survive (release child 1aa2b4ed-1805-4e11-886c-65c48f37ad1e).
+    end(&mut child);
+    result
+}
+
+#[cfg(unix)]
+fn read_until(
+    mut stdout: std::process::ChildStdout,
+    until: Option<&[u8]>,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, Unanswered> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::fd::AsRawFd;
+
+    let mut pipe = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
     };
-    let (tx, rx) = mpsc::channel();
-    let reader = std::thread::Builder::new()
-        .name("hylla-shell-env".into())
-        .spawn(move || {
-            let mut buf = Vec::with_capacity(8 * 1024);
-            let mut chunk = [0u8; 8 * 1024];
-            loop {
-                match stdout.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-                if until.is_some_and(|end| buf.windows(end.len()).any(|w| w == end)) {
-                    break;
+    let mut buf = Vec::with_capacity(8 * 1024);
+    let mut chunk = [0u8; 8 * 1024];
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        let millis = i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
+        // SAFETY: poll has one writable entry and stdout owns its fd for this call.
+        match unsafe { libc::poll(&raw mut pipe, 1, millis) } {
+            0 => continue,
+            -1 if Error::last_os_error().kind() == ErrorKind::Interrupted => continue,
+            -1 => return Err(Unanswered::Unreadable),
+            _ => {}
+        }
+        // No competing reader can consume the bytes between poll and this read.
+        match stdout.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(n) => {
+                let old_len = buf.len();
+                buf.extend_from_slice(&chunk[..n]);
+                if until.is_some_and(|marker| {
+                    marker.is_empty() || {
+                        let start = old_len.saturating_sub(marker.len() - 1);
+                        buf[start..].windows(marker.len()).any(|w| w == marker)
+                    }
+                }) {
+                    return Ok(buf);
                 }
             }
-            // WHY: the receiver is gone only after a timeout, when nobody wants the bytes.
-            let _ = tx.send(buf);
-        });
-    if reader.is_err() {
-        end(&mut child);
-        return Err(Unanswered::NotStarted);
-    }
-    match rx.recv_timeout(CAPTURE_TIMEOUT) {
-        Ok(bytes) => {
-            if until.is_some() {
-                // The shell may still be running its logout files; what was asked is read.
-                end(&mut child);
-            } else {
-                // WHY: the child closed its output; a failed reap leaves nothing to act on.
-                let _ = child.wait();
-            }
-            Ok(bytes)
-        }
-        Err(_) => {
-            end(&mut child);
-            Err(Unanswered::TimedOut)
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Unanswered::Unreadable),
         }
     }
+    Err(Unanswered::TimedOut)
 }
 
 /// `env -0` output as a map; `None` when it holds no variable.
@@ -1172,6 +1200,34 @@ mod tests {
         assert_eq!(EnvThenLoginShell::shell("/bin/sh").no_terminal(), None);
         let _named = crate::RestoreVar::set("SHELL", "/bin/sh");
         assert_eq!(EnvThenLoginShell::login_shell().no_terminal(), None);
+    }
+
+    #[test]
+    fn terminal_timeout_releases_stdout_held_by_a_background_job() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let witness = dir.path().join("job");
+        let shell = path_shell(
+            dir.path(),
+            r#"/usr/bin/perl -e 'alarm 30; open my $f, ">", "job" or die; flock $f, 2 or die;
+                $SIG{PIPE} = "IGNORE"; until (-e "returned") { select undef, undef, undef, 0.02 }
+                my $n = syswrite STDOUT, "x";
+                syswrite $f, (!defined($n) && $!{EPIPE} ? "broken pipe" : "reader still open")' &
+                wait"#,
+        );
+        let mut cmd = terminal_shell(&shell, ":");
+        cmd.env_clear().current_dir(dir.path());
+        let (send, done) = std::sync::mpsc::channel();
+        let capture = std::thread::spawn(move || send.send(capture_outcome(&mut cmd, None, None)));
+        let outcome = done.recv_timeout(CAPTURE_TIMEOUT + Duration::from_secs(5));
+        std::fs::write(dir.path().join("returned"), b"").expect("release the writer");
+        let outcome = outcome.expect("capture returned before the writer exited");
+        capture.join().expect("capture thread").expect("sent");
+        let file = std::fs::File::open(&witness).expect("job started");
+        file.lock_shared().expect("bounded writer finished");
+        assert_eq!(outcome, Err(Unanswered::TimedOut));
+        assert_eq!(std::fs::read_to_string(witness).unwrap(), "broken pipe");
     }
 
     /// A shell that did not answer in time is named with the bound it outlived.
