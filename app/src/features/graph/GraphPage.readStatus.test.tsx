@@ -439,3 +439,33 @@ describe("the graph page when a read fails", () => {
     expect(screen.getByTestId("canvas-stub")).toBeTruthy();
   });
 });
+
+describe("the graph page with unfinished parts", () => {
+  it("draws a view whose node has no summary and whose concept has no summary yet", async () => {
+    render(<GraphPage />);
+    await advance(0);
+    const unfinished = {
+      ...VIEW,
+      concept_groups: [
+        {
+          concept_id: "__corpus__@concepts/root-concept",
+          slug: "root-concept",
+          summary: "",
+          summary_missing: true,
+          members: ["big@main/root"],
+        },
+      ],
+    };
+    // The one node is unenriched, so both parts are unfinished.
+    expect(VIEW.nodes[0].enriched).toBe(false);
+    await act(async () => desktop.views[0].answer(unfinished));
+    await advance(0);
+    expect(screen.getByTestId("canvas-stub")).toBeTruthy();
+    expect(screen.queryByText("Graph unavailable")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useGraphStore.getState()).toMatchObject({
+      status: "ready",
+      view: { node_total: 1, concept_groups: unfinished.concept_groups },
+    });
+  });
+});
