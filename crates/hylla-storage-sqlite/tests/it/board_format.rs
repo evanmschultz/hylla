@@ -234,13 +234,11 @@ async fn a_work_open_refuses_every_other_stamp_above_the_corpus_version() {
     }
 }
 
-/// A Legacy board file opens Legacy in the work role, at its first open and
-/// again, keeps the corpus version, and holds exactly the schema the role-free
-/// path gives.
+/// First open and reopen keep the current stamp. Only the corpus has endpoint
+/// columns, their indexes and the incident-edge deletion trigger.
 #[tokio::test]
 async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
     let dir = tempfile::tempdir().expect("dir");
-    let mut shapes = Vec::new();
     for role in [StoreRole::Corpus, StoreRole::Work] {
         let path = dir.path().join(format!("{role:?}.db"));
         let first = open(&path, role).await;
@@ -260,9 +258,38 @@ async fn a_legacy_board_file_opens_exactly_as_the_corpus_path_opens_it() {
             !legacy_objects(&path).is_empty(),
             "a Legacy file keeps its index and projections"
         );
-        shapes.push(master(&path));
     }
-    assert_eq!(shapes[0], shapes[1]);
+    // Plain DDL also fails if the board already has one of the corpus-only objects.
+    let board_path = dir.path().join(format!("{:?}.db", StoreRole::Work));
+    // Before endpoint rows, stamp-4 corpus and Legacy board files shared this schema.
+    let previous = dir.path().join("previous-corpus.db");
+    rusqlite::Connection::open(&board_path)
+        .expect("legacy fixture")
+        .execute("VACUUM INTO ?1", [previous.to_str().unwrap()])
+        .expect("copy the complete pre-endpoint schema");
+    assert_eq!(stamp(&previous), 4);
+    assert_eq!(master(&previous), master(&board_path));
+    let reopened = open(&previous, StoreRole::Corpus).await;
+    Storage::ensure_schema(&reopened)
+        .await
+        .expect("open stamp-4 corpus");
+    drop(reopened);
+    rusqlite::Connection::open(&board_path)
+        .expect("fixture")
+        .execute_batch(
+            "ALTER TABLE edges ADD COLUMN from_row TEXT;
+             ALTER TABLE edges ADD COLUMN to_row TEXT;
+             CREATE INDEX idx_edges_to_row ON edges(to_row);
+             CREATE INDEX idx_edges_from_row ON edges(from_row);
+             CREATE TRIGGER nodes_delete_incident_edges AFTER DELETE ON nodes BEGIN
+    DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
+END;",
+        )
+        .expect("the legacy board must lack all corpus-only endpoint objects");
+    let corpus_path = dir.path().join(format!("{:?}.db", StoreRole::Corpus));
+    assert_eq!(master(&corpus_path), master(&board_path));
+    assert_eq!(master(&previous), master(&board_path));
+    assert_eq!(stamp(&previous), 4);
 }
 
 /// The bell's table exactly as SQLite keeps its definition: the `IF NOT
