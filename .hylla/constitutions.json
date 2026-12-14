@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "264d16f06f233ab2acf52d0c8172b7cca57292a66082a97d9b650ed95afb9d1f",
+  "digest": "f3edc927d0aa2c2a7fd5fe4c7507b944f35cc3480f5eb883cfc710b3cecde04d",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -213,7 +213,7 @@
       "roles": [
         "orch"
       ],
-      "index": "Every orch session loads these rules; the shared rules are in AGENTS.md. Procedures are skills: load each before its task. `orch-landing` (lanes, pull requests, batches, docs, rules and tooling changes), `orch-install` (installs, versions, owned-package releases), `orch-queue` (queue rows, the daily audit), `rules-change`, `local-tools-change`, `merge-conflict`, `free-space`. This text grants no tool and overrides no user permission.",
+      "index": "Every session of the orch type loads these rules; the shared rules are in AGENTS.md. Procedures are skills: load each before its task. `orch-landing` (lanes, pull requests, batches, docs, rules and tooling changes), `orch-install` (installs, versions, owned-package releases), `orch-queue` (queue rows, the daily audit), `rules-change`, `local-tools-change`, `merge-conflict`, `free-space`. This text grants no tool and overrides no user permission.",
       "rules": [
         {
           "id": "orch-manage-do-not-build-product-code",
@@ -236,20 +236,20 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure. Only orch takes an old route-2 lock by hand, and frees it only after reading its own name there.",
+          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.",
           "source": "card constitution-orch-capacity-draft; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); AGENTS.md \"Heavy runs\" (the old route-2 lock)"
         },
         {
           "id": "orch-keep-git-mutation-exclusive",
           "title": "orch: keep git mutation exclusive",
-          "body": "You run landing and your own git yourself (skill `orch-landing`). A change to a stored data format, or to code that signals processes, lands only after a verifier's read; everything else lands on the green `gate` check and is read after. No stale stamp reuse, red/pending merge or direct-main fallback. Fetch with `git fetch origin`; one fetch serves every worktree. Read a branch's commits before you open its pull request. Read your own changes before staging. Split oversized work. A saved command never widens caller authority. A lost response must not silently replay a git write.",
+          "body": "You run landing and your own git yourself (skill `orch-landing`). A change to a stored data format, to code that signals processes, or a crate move lands only after a verifier's read; the install script lands after its own tests pass and a verifier reads it; everything else lands on the green `gate` check and is read after. A red batch lands nothing. When the failed jobs do not show which piece is at fault, or a new batch is red too, land the pieces one at a time. Read each red log before assigning cause. No stale stamp reuse, red/pending merge or direct-main fallback. Verify merged state before writing that a branch landed: the pull request reads MERGED and `origin/main`, fetched, has the branch's head commit in its history. After a change to `.config/wt.toml`, or a move of the project's folder, ask the developer to approve worktrunk's hooks again. Fetch with `git fetch origin`; one fetch serves every worktree. Read a branch's commits before you open its pull request. Read your own changes before staging. Split oversized work. A saved command never widens caller authority. A lost response must not silently replay a git write.",
           "source": "developer, 2026-11-19, card q-git-rule-words-builders-commit-on-their-own-branches-2026-11-19; AGENTS.md \"Git and worktrees\"; the read before landing: the developer, 2026-11-20, to question 64141c4f on card process-why-little-lands-and-what-to-change-2026-11-18"
         },
         {
           "id": "orch-queue-first",
           "title": "orch: queue first",
-          "body": "The orch that owns the queue row (its standing row on the board) keeps the queue. Queue first, then anything else. The moment an answer or an order of his is read, give it its card and a ranked row with an assignee, placed by his priorities and beside the work it fits. Nothing else happens with it before that, an acknowledgement aside: no reply to him, no build, no research on it. When an agent is blocked, read the queue and board, then dispatch the blocking work to that agent or another builder. The one exception to \"only he changes the order\": you may run a small queued piece beside big pieces when a heavy slot is free and it slows nothing. Read every column once an hour and move, or name to its owner, every card in a wrong column. Row rules and the daily audit: skill `orch-queue`.",
-          "source": "AGENTS.md \"The queue and the board\" (cards f64edf49-d0d3-4f01-a8c0-faea038a7afc, q-fable4-workflow-step-agents-and-agent-types-2026-11-21, order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24); the shared rule \"keep owned work in its true state\""
+          "body": "The orch that owns the queue row (its standing row on the board) keeps the queue. Queue first, then anything else. The moment an answer or an order of his is read, give it its card and a ranked row with an assignee, placed by his priorities and beside the work it fits. Nothing else happens with it before that, an acknowledgement aside: no reply to him, no build, no research on it. When an agent is blocked, read the queue and board, then dispatch the blocking work to that agent or another builder. The one exception to \"only he changes the order\": you may run a small queued piece beside big pieces when a heavy slot is free and it slows nothing. Read every column once an hour and move, or name to its owner, every card in a wrong column. A row without an assignee and a rank is never handed out. No two rows of one assignee share a rank. An ask he repeats folds into its open row; no second row is made beside it. His standing order: gate and tooling fixes are always the highest priority; they rank ahead of every other row of the builder that holds them; when one fix would wait behind another, give a second builder the follow-ups, ranked first there too. A fix he said yes to (to the gate, the tooling, the machine set-up, or a fault) ranks within its assignee's first three rows, unless he ranks it lower in words. It waits no more than three days unstarted: on day three bring it to him with the reason. Row steps and the daily audit: skill `orch-queue`.",
+          "source": "AGENTS.md \"The queue and the board\" (cards order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24, f64edf49-d0d3-4f01-a8c0-faea038a7afc, q-fable4-workflow-step-agents-and-agent-types-2026-11-21, order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24); the shared rule \"keep owned work in its true state\""
         },
         {
           "id": "orch-two-orchs-split-the-load",
@@ -266,7 +266,7 @@
         {
           "id": "orch-install-after-a-green-merge",
           "title": "orch: install after a green merge",
-          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Never forget a reached part. Back up stable data first. Install with the reviewed script, `scripts/stable-install.sh`. The steps and the versions: skill `orch-install`. This duty authorizes no other build procedure or process stop. Release authority for an owned package never permits unrelated publication or rewriting history.",
+          "body": "After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Build and upload the phone app only when a change reaches it: a file it is built from changed since its last upload, or no record says when it was last uploaded. Back up stable data first. Install with the reviewed script, `scripts/stable-install.sh`. The version bump: AGENTS.md \"Versions\"; the rest: skill `orch-install`. This duty authorizes no other build procedure or process stop. Release authority for an owned package never permits unrelated publication or rewriting history.",
           "source": "card ruling-install-what-changed-and-is-ready-never-forget-a-part-2026-11-17"
         }
       ]
@@ -420,7 +420,7 @@
           "id": "verifier-read-the-bytes-yourself",
           "title": "verifier: read the bytes yourself",
           "body": "Your first check: the work stays inside the developer's sentence quoted on the first line of its ticket. A builder's report, a green run or a receipt is a claim, not a read. Read the changed bytes yourself. On the piece's card, say what you read and what you did not, then give pass or the findings. Mark what you did not check as not proven. Every read uses Claude Code's `/code-review` skill, in your workflows too.",
-          "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"distinguish claims, proof and inference\"; AGENTS.md \"The queue and the board\" (the first line of a ticket); the /code-review read: skill `workflows-and-helpers` (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)"
+          "source": "developer, on card afa0052d-574f-4846-8de2-5a9eafd3f7ca, question 3: \"Verifiers are their own type with their own constitutions\"; shared rule \"distinguish claims, proof and inference\"; AGENTS.md \"The queue and the board\" (the first line of a ticket); the /code-review read: AGENTS.md \"Helpers and workflows\" (card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29)"
         },
         {
           "id": "verifier-read-main-as-work-goes-on",

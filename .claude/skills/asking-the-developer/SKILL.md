@@ -14,7 +14,7 @@ The steps of a question to the developer. The limits are in always-loaded homes;
 
 1. Check whether it is his to answer: ask your orch first where the matter is the orch's (AGENTS.md "Talking"). A helper asks nothing: its parent asks.
 2. Search the board first, in mixed mode: the shared rule "ask once with a clear decision" and AGENTS.md "Talking". If his words or a rule already answer it, act on them and link them; do not ask.
-3. Pick the card: AGENTS.md "Talking" (a new matter gets a new Q card; an open matter's question goes on its Q card; a grilling asks on its group sub-cards). Several decisions of one matter go on one card, each separately answerable, in one batch.
+3. Pick the card: AGENTS.md "Talking" (your own Q card; a new matter gets a new Q card; a grilling asks on its group sub-cards). Several decisions of one matter go on one card, each separately answerable, in one batch.
 4. Write each question in full, one thing per question: the shared rule "ask once with a clear decision".
 5. Ask a developer-only fork at once, and keep moving on the work that does not depend on it: the shared rule "require scoped approval for outward or destructive acts".
 6. Never edit an asked question; close and re-ask it as AGENTS.md "Talking" says.

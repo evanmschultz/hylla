@@ -12,11 +12,11 @@ How space is freed on this Mac. AGENTS.md "Never touch" applies.
 
 ## free-space: free your own folder in order
 
-Free space yourself, in this order: `cargo xtask build-trim <build folder> --delete`; then `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`; last, the owner of a build folder may empty it whole when `lsof +D <folder>` shows nothing and its piece is ready or landed.
+Free space yourself, in this order: `cargo xtask build-trim <build folder> --delete`; then `cargo xtask object-prune <build folder> --max-age-hours 24 --delete`; last, empty it whole where AGENTS.md "Build folders" allows the owner to.
 
-For one broken crate: `cargo clean -p <crate>`, with no cargo running in that folder.
+For one broken crate: `cargo clean -p <crate>`, as AGENTS.md "Build folders" says.
 
-Every `cargo xtask ci-job` run applies one limit to its build folders, under cargo's locks: build output keeps the newest `XTASK_OBJECT_KEEP_PER_CRATE` (3) builds of each target, mode and feature set by write time, what those were built on, and what the run wrote; it runs at the start and at the end. `cargo xtask build-trim <build folder>` shows what it would remove; `--delete` removes it. A plain cargo run never trims build output until the next `ci-job` or `build-trim` run in that folder: old files in `debug/deps` fill a lane folder; remove those with `object-prune` as above. It refuses a folder a cargo build holds. Use no shorter age: this disk moves a file's read time only once. (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
+Every `cargo xtask ci-job` run applies one limit to its build folders, under cargo's locks: build output keeps the newest `XTASK_OBJECT_KEEP_PER_CRATE` (3) builds of each target, mode and feature set by write time, what those were built on, and what the run wrote; it runs at the start and at the end. `cargo xtask build-trim <build folder>` shows what it would remove; `--delete` removes it. A plain cargo run never trims build output until the next `ci-job` or `build-trim` run in that folder: old files in `debug/deps` fill a lane folder; remove those with `object-prune` as above. It refuses a folder a cargo build holds. Its shortest age: AGENTS.md "Build folders". (card a4f70b51-495d-43cc-baa9-0a0f124a925c)
 
 ## free-space: removals on the build volumes
 

@@ -8,11 +8,11 @@ description: Use when the orch that owns the queue row writes, ranks or audits q
 Type: skill. This file is its only home: edit it here. It grants no authority; the shared
 constitution and your role's limits still apply.
 
-The queue rows and the daily audit. The queue's limits (what leaves the queue, ranks, the standing order for gate and tooling fixes, the three-day limit): AGENTS.md "The queue and the board"; queue first: the orch rule "queue first".
+The queue rows and the daily audit. The queue's limits: AGENTS.md "The queue and the board" (what leaves the queue, a card for every open question) and the orch rule "queue first" (ranks, the standing order for gate and tooling fixes, the three-day limit).
 
 ## queue: rows
 
-Every open question, owed step and later refinement gets a card; the orch that owns the queue row gives it a queue row and links it to the cards it touches. Keep several ranked rows ahead in each managing orch's group, in the order he set, so that the orch starts a fresh builder on the next row when a ticket lands; orch still cuts its branch.
+The orch that owns the queue row gives each such card a queue row and links it to the cards it touches. Keep several ranked rows ahead in each managing orch's group, in the order he set, so that the orch starts a fresh builder on the next row when a ticket lands; orch still cuts its branch.
 
 ## queue: the daily audit
 

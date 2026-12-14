@@ -12,7 +12,10 @@ How a session runs helpers and Claude Code workflows. When a workflow runs, each
 
 ## workflows: the steps
 
-1. Scout the work-list first.
-2. Try the workflow on a slice first.
-3. Brief each helper in full: its task, its limits, its model, and the tests it runs, if any.
-4. Read the result and check it yourself after.
+1. Scout the work-list, then try the workflow on a slice: AGENTS.md "Helpers and workflows".
+2. Brief each helper in full: its task, its limits, its model, and the tests it runs, if any.
+3. Read the result and check it yourself after.
+
+## workflows: each helper's model
+
+In a Claude session: Haiku for a lookup or a count, Sonnet for a mechanical edit or a plain read, Opus for building, judging, refuting and synthesis. Size, complexity and risk decide; when unsure, go one step up. A session of another family picks the matching tier of its own family. The family rule and "never Fable": AGENTS.md "Helpers and workflows". (card q-unblock-agents-2026-10-29)
