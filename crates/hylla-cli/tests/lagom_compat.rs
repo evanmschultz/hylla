@@ -65,7 +65,7 @@ fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

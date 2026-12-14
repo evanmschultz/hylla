@@ -640,7 +640,7 @@ impl Ingested {
         git.commit(BRANCH, None, files);
         git.checkout(BRANCH, files);
         crate::settings_rows::declare_no_language_server(config.as_std_path()).await;
-        let out = Command::new(hylla_bin())
+        let out = crate::settings_rows::command_without_login_shell(hylla_bin())
             .env("HYLLA_DATA_DIR", &config)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
             .args(["--mode", "embeddings", "--artifact-id", ARTIFACT])
@@ -766,7 +766,7 @@ fn path_without_lagom() -> std::ffi::OsString {
 }
 
 fn binary() -> Command {
-    let mut command = Command::new(hylla_bin());
+    let mut command = crate::settings_rows::command_without_login_shell(hylla_bin());
     command.env("PATH", path_without_lagom());
     command
 }
@@ -1005,7 +1005,7 @@ async fn a_fresh_db_run_seeds_its_own_route_and_spawns_through_the_passed_path()
         path_without_lagom().to_str().expect("utf8 PATH")
     );
     let scrubbed = || {
-        let mut command = Command::new(hylla_bin());
+        let mut command = crate::settings_rows::command_without_login_shell(hylla_bin());
         command
             .env("PATH", &path)
             .env("HOME", &home)

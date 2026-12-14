@@ -15,7 +15,7 @@
 //! `tools/call` for `hylla_search` — and asserts the search actually recalls
 //! the ingested function by name.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -59,7 +59,7 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
 
     // --- Step 1: `hylla ingest` the fixture repo through the real binary,
     // exactly the code path `cmd::common::open_storage` guards.
-    let ingest_status = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let ingest_status = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args([
             "ingest",
@@ -90,7 +90,7 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
 
     // --- Step 2: `hylla serve` against that SAME on-disk db, drive a real
     // MCP handshake, then call `hylla_search`.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())
