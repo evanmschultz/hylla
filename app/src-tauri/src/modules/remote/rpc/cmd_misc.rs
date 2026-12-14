@@ -701,6 +701,10 @@ mod tests {
                     "67108864".to_owned(),
                 ),
                 (
+                    "HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS",
+                    "60000".to_owned(),
+                ),
+                (
                     "HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS",
                     "60000".to_owned(),
                 ),
