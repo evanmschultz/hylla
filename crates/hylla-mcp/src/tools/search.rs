@@ -1727,6 +1727,7 @@ mod tests {
             Err(hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
                 algo: hylla_ingest::EMBED_CONTENT_ALGO.to_owned(),
                 var: ABSENT_KEY.to_owned(),
+                looked_in: hylla_config::login_shell::LOOKED_IN_THIS_PROCESS,
             })
         };
         // (case, the server's embedding route, the kind, a word the cause must hold)
