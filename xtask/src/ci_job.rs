@@ -6817,6 +6817,52 @@ const UNIT_DATA = [
     }
 
     #[test]
+    fn docs_sampler_logs_only_resource_fields_and_keeps_build_status() {
+        let proc = tempfile::tempdir().unwrap();
+        for (path, value) in [
+            ("stat", "cpu 10 0 5 80 5 0 0 0\n"),
+            ("loadavg", "1.00 2.00 3.00 1/10 123\n"),
+            (
+                "meminfo",
+                "MemFree: 20 kB\nMemAvailable: 50 kB\nSwapTotal: 100 kB\nSwapFree: 80 kB\n",
+            ),
+        ] {
+            std::fs::write(proc.path().join(path), value).unwrap();
+        }
+        let pid = proc.path().join("42");
+        std::fs::create_dir(&pid).unwrap();
+        std::fs::write(
+            pid.join("stat"),
+            "42 (rustdoc) S 1 1 1 0 0 0 0 0 0 0 100 50 0 0 0 0 1 0 0 0 10\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pid.join("cmdline"),
+            b"rustdoc\0--crate-name\0example\0private-argument\0",
+        )
+        .unwrap();
+        let output = Command::new("bash")
+            .current_dir(root())
+            .arg(".github/sample-docs.sh")
+            .arg(proc.path())
+            .args(["sh", "-c", "printf 'build output\\n'; exit 37"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(37));
+        assert_eq!(output.stdout, b"build output\n");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            log.contains("DOC_SAMPLE") && log.contains("swap_free_kib=80"),
+            "{log}"
+        );
+        assert!(
+            log.contains("rustdoc pid=42 crate=example state=S cpu_s=") && log.contains("rss_kib="),
+            "{log}"
+        );
+        assert!(!log.contains("private-argument"));
+    }
+
+    #[test]
     fn workflow_python_versions_match_the_pin() {
         let mut declarations = 0;
         for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
