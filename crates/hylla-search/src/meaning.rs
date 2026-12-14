@@ -6,7 +6,7 @@
 //! The mark names the kind of the cause ([`LimitedKind`]), the cause in words,
 //! and, where the store counts it cheaply, how many nodes have no vector yet.
 //!
-//! A store with no vectors is checked before the query is embedded, so that
+//! A store without a vector index is checked before the query is embedded, so that
 //! answer does not depend on whether the model is up. An artifact ingested
 //! structural-only and a storage failure stay errors: those are not a model
 //! that is down.
@@ -212,47 +212,47 @@ impl Limited {
     }
 }
 
-/// The store-side check made before any query is embedded: a store that backs
-/// no vector index holds no vectors, and then every node in `scope` lacks one.
-/// `None` when the store backs vectors.
-async fn no_vectors(
-    storage: &dyn Storage,
-    scope: Option<&Scope>,
-) -> Result<Option<(EmbedFailure, Option<u64>)>, SearchError> {
-    if storage.vector().is_some() {
-        return Ok(None);
-    }
-    let counts = storage
-        .node_counts(NodeQuery {
-            scope: scope.cloned(),
-            ..Default::default()
-        })
-        .await?;
-    let missing = counts.iter().map(|count| count.nodes).sum();
-    Ok(Some((
+fn no_vectors(cause: &str, missing: u64) -> (EmbedFailure, Option<u64>) {
+    (
         EmbedFailure {
             kind: LimitedKind::NoVectors,
-            cause: "this store serves no vectors".to_owned(),
+            cause: cause.to_owned(),
         },
         Some(missing),
-    )))
+    )
 }
 
-/// Embeds `text`, unless the store holds no vectors: that is checked first, so
-/// the answer does not depend on whether the model is up.
+/// A store without an index cannot embed for search. With an index, report a
+/// model failure first, or a vectorless scope when the model answers.
 async fn embed_unless_vectorless<E: QueryEmbedder + Sync + ?Sized>(
     storage: &dyn Storage,
     embedder: &E,
     scope: Option<&Scope>,
     text: &str,
 ) -> Result<Result<Vec<f32>, (EmbedFailure, Option<u64>)>, SearchError> {
-    if let Some(vectorless) = no_vectors(storage, scope).await? {
-        return Ok(Err(vectorless));
+    let Some(index) = storage.vector() else {
+        let counts = storage
+            .node_counts(NodeQuery {
+                scope: scope.cloned(),
+                ..Default::default()
+            })
+            .await?;
+        return Ok(Err(no_vectors(
+            "this store serves no vectors",
+            counts.iter().map(|c| c.nodes).sum(),
+        )));
+    };
+    // A configured index reports route failures even when its scope is empty.
+    let embedding = match embedder.embed_query(text).await {
+        Ok(vector) => vector,
+        Err(failure) => return Ok(Err((failure, None))),
+    };
+    if let Some(missing) = index.vectorless_node_count(scope).await? {
+        return Ok(Err(no_vectors("the search scope has no vectors", missing)));
     }
-    Ok(embedder
-        .embed_query(text)
-        .await
-        .map_err(|failure| (failure, None)))
+    // A model response of the wrong width remains a loud storage error in either
+    // search mode, not a limited page (card 0f26d5ab-136e-4dc8-b7f5-9787e07c87b2).
+    Ok(Ok(embedding))
 }
 
 /// A meaning search's answer.
@@ -276,8 +276,8 @@ pub struct MixedAnswer {
 /// Search by meaning: embed `query.query`, then the weighted nearest-neighbour
 /// search over `query.scope`, cut to `k`.
 ///
-/// When the meaning search cannot run (the store holds no vectors, or the
-/// query cannot be embedded), it answers with the keyword hits the same
+/// With a configured index, a vectorless scope and an unavailable model report
+/// the model failure. When meaning search cannot run, it answers with the keyword hits the same
 /// `query` finds, at most `k` rows, and marks the answer [`Limited`]. That
 /// page hands out no cursor: the same request, a meaning search, takes none.
 ///
@@ -339,8 +339,8 @@ pub struct MeaningHalf {
 /// Mixed search: `query` with a meaning leg on `meaning.text`, fused by
 /// [`hybrid`]. The meaning leg is built here, so `query.vector` is replaced.
 ///
-/// When the meaning half cannot run (the store holds no vectors, checked
-/// first, or the text cannot be embedded), the rest of `query` runs alone and
+/// When the meaning half cannot run, the same cause is reported as for
+/// [`meaning_search`]. The rest of `query` runs alone and
 /// the answer is marked [`Limited`]. A query with no keyword leg then gets one
 /// on `meaning.text`, weighed as the meaning leg was, so no search comes back
 /// empty because a model is down.
@@ -398,7 +398,7 @@ pub enum MatchVia {
 pub struct MatchReason {
     /// Keyword or vector.
     pub via: MatchVia,
-    /// That half's score for the hit, on the shared fused range.
+    /// That half's score for the hit, before fusion.
     pub score: f32,
 }
 
@@ -1007,6 +1007,64 @@ mod tests {
             answers[0], answers[1],
             "the model's state changed the answer"
         );
+    }
+
+    #[tokio::test]
+    async fn vectors_in_another_scope_do_not_hide_missing_embeddings() {
+        let storage = fixture().await;
+        let branch = ArtifactRef::new("github.com/hylla-io/meaning-fixture", "pending").unwrap();
+        let pending = Scope::Artifact(branch.clone());
+        let mut nodes = two_nodes();
+        for node in &mut nodes {
+            node.core.id = NodeIdBuilder::new(&branch)
+                .segment(node.core.name.as_str())
+                .build();
+            node.core.scope = pending.clone();
+        }
+        storage
+            .apply(ChangeSet {
+                scope: pending.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed branch without embeddings");
+        let query = SearchQuery {
+            scope: Some(pending.clone()),
+            ..keyword_query()
+        };
+        let blend = shipped_default_weights();
+        let model = works();
+        let k = NonZeroU32::new(4).unwrap();
+        let mode = VectorSearchMode::Exact;
+        let meaning = meaning_search(&storage, &model, query.clone(), k, mode, &blend, now())
+            .await
+            .expect("meaning search");
+        let mixed = mixed_page(
+            &storage,
+            &model,
+            MixedRequest {
+                scope: pending,
+                query,
+                k,
+                mode,
+                now: now(),
+            },
+            &blend,
+            |_| true,
+        )
+        .await
+        .expect("mixed search");
+        for mark in [meaning.limited, mixed.limited] {
+            let mark = mark.expect("branch without embeddings needs a limited mark");
+            assert_eq!(mark.kind, LimitedKind::NoVectors);
+            assert_eq!(mark.not_embedded_yet, Some(2));
+        }
+        assert_eq!(meaning.page.items.len(), 1);
+        assert_eq!(meaning.page.items[0].name.as_str(), "tokenizer");
+        assert_eq!(mixed.page.items.len(), 1);
+        assert_eq!(mixed.page.items[0].hit.name.as_str(), "tokenizer");
     }
 
     /// The one adapter names the kind of each failure: no route is a broken
