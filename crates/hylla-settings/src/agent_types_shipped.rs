@@ -14,7 +14,7 @@ use super::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, COLUMNS, TABLE, WhenCutOff,
     check_model, check_name, check_naming_rule, declared_params, holder_of, row_to_agent_type,
 };
-use crate::db::{Query, Transaction, Value};
+use crate::db::{Query, Transaction, TransactionBehavior, Value};
 use crate::lagom_assets::lagom_asset_declared_on;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::seed::{
@@ -240,29 +240,36 @@ fn name_held_by_another(tx: &Transaction, t: &ShippedAgentType) -> Result<bool, 
 }
 
 impl SettingsDb {
-    /// Reads the settings fields for a type by name. On a fresh root the caller requests
-    /// shipped fields; a missing stored type is never replaced by a shipped one.
+    /// Reads the fields for a type and whether they come from its shipped declaration.
+    /// A shipped type is visible before its first seed, but not after a rename or deletion.
     ///
     /// # Errors
     /// An unreadable declaration or a type not found by name.
     pub async fn agent_type_settings_fields(
         &self,
         name: &str,
-        fresh_root: bool,
-    ) -> Result<serde_json::Map<String, Json>, SettingsError> {
-        let declaration = if fresh_root {
-            shipped_agent_types()?
-                .into_iter()
-                .map(|t| t.declaration)
-                .find(|d| d.name == name)
-        } else {
-            self.agent_type_get_by_name(name)
-                .await?
-                .map(|row| row.declaration)
-        }
-        .ok_or_else(|| SettingsError::AgentTypeNotFound {
-            id: name.to_owned(),
-        })?;
+    ) -> Result<(serde_json::Map<String, Json>, bool), SettingsError> {
+        let name = name.to_owned();
+        let (declaration, shipped) = self
+            .conn()
+            .with_read(move |conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                if let Some(row) = super::agent_type_on(&tx, super::AgentTypeKey::Name(&name))? {
+                    return Ok((row.declaration, false));
+                }
+                let missing = || SettingsError::AgentTypeNotFound { id: name.clone() };
+                let candidate = shipped_agent_types()?
+                    .into_iter()
+                    .find(|t| t.declaration.name == name)
+                    .ok_or_else(missing)?;
+                if crate::seed::seed_record(&tx, AGENT_TYPE_SEED_SET, &candidate.id)?.is_some()
+                    || stored_by_id(&tx, &candidate.id)?.is_some()
+                {
+                    return Err(missing());
+                }
+                Ok((candidate.declaration, true))
+            })
+            .await?;
         let mut fields = declared_json(&declaration)
             .as_object()
             .cloned()
@@ -270,7 +277,7 @@ impl SettingsDb {
         fields.remove("profile");
         fields.insert("start_profile".to_owned(), Json::from(declaration.profile));
         fields.insert("model".to_owned(), Json::from(declaration.model));
-        Ok(fields)
+        Ok((fields, shipped))
     }
 
     /// Seeds the shipped agent types under the dpkg conffile rule, in ONE transaction, taken
