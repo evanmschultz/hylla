@@ -139,25 +139,16 @@ impl RunServe {
         BTreeMap::from([(DATA_DIR_VAR.to_owned(), self.data_dir.clone())])
     }
 
-    /// The secret variables a server this run starts needs that this process knows, name to
-    /// value, read now: from its environment, or the key a new terminal already gave it
-    /// ([`hylla_ingest::content_runtime::known_key`]), so the server asks no terminal of its own.
-    /// A value rides process environments only and is never written to a file. One this process
-    /// does not know is left out: the server starts without it and names it when an embedding
-    /// feature is used.
-    pub fn server_secrets(&self) -> BTreeMap<String, String> {
-        self.secrets_known_by(hylla_ingest::content_runtime::known_key)
-    }
-
-    /// [`Self::server_secrets`], with `known` giving what this process knows of a variable.
-    fn secrets_known_by(
-        &self,
-        known: impl Fn(&EnvVarName) -> Option<String>,
-    ) -> BTreeMap<String, String> {
-        self.embedding_key
-            .iter()
-            .filter_map(|name| known(name).map(|value| (name.as_str().to_owned(), value)))
-            .collect()
+    /// Joins the parent's bounded initial key read at child launch. A value rides only the
+    /// process environment. Without a value, the child keeps its own lookup and retry path.
+    pub async fn server_secrets(&self) -> BTreeMap<String, String> {
+        let mut secrets = BTreeMap::new();
+        if let Some(name) = self.embedding_key()
+            && let Some(value) = hylla_ingest::content_runtime::key_for_child(name).await
+        {
+            secrets.insert(name.as_str().to_owned(), value);
+        }
+        secrets
     }
 
     /// Appends the run's own server flags to a route's upstream `args`.
@@ -329,43 +320,66 @@ mod tests {
 
     /// The key is a server secret under its declared name, never part of the plain environment;
     /// one this process does not hold is left out, and the server is started without it.
-    #[test]
-    fn an_unset_embedding_key_is_left_out() {
+    #[tokio::test]
+    async fn an_unset_embedding_key_is_left_out() {
         const UNSET: &str = "FX_EMBED_KEY_NEVER_SET_7C1";
         assert!(std::env::var_os(UNSET).is_none(), "{UNSET} must be unset");
         let name = EnvVarName::parse("test", UNSET.to_owned()).expect("name");
         let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
         assert!(!serve.server_env().contains_key(UNSET));
-        assert!(serve.server_secrets().is_empty());
+        assert!(serve.server_secrets().await.is_empty());
     }
 
-    /// A key this process knows only from a new terminal is handed on as well, so the server
-    /// asks no terminal of its own.
-    #[test]
-    fn a_key_a_terminal_gave_is_handed_on() {
-        const SHELL_ONLY: &str = "FX_EMBED_KEY_FROM_A_TERMINAL_7C1";
-        assert!(
-            std::env::var_os(SHELL_ONLY).is_none(),
-            "{SHELL_ONLY} must be unset"
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn child_servers_join_the_pending_parent_key_read() {
+        use futures::FutureExt;
+        use hylla_config::login_shell::EnvThenLoginShell;
+        use hylla_ingest::content_runtime::{ask_key_off_runtime, read_keys_from_terminal};
+
+        const KEY: &str = "FX_PENDING_PARENT_KEY_937";
+        static FORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let shell = dir.path().join("fixture-shell");
+        let starts = dir.path().join("starts");
+        hylla_test_support::warm_up::write_admitted_script(
+            &shell,
+            &format!(
+                "#!/bin/sh\nprintf 'start\\n' >> '{}'\nexport {KEY}=fixture\nwhile [ \"$1\" != -c ]; do shift; done\nexec /bin/sh \"$@\"\n",
+                starts.display()
+            ),
         );
-        let name = EnvVarName::parse("test", SHELL_ONLY.to_owned()).expect("name");
-        let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
-        let secrets = serve.secrets_known_by(|asked| {
-            (asked.as_str() == SHELL_ONLY).then(|| "sk-fake-from-a-terminal".to_owned())
-        });
-        assert_eq!(
-            secrets,
-            BTreeMap::from([(SHELL_ONLY.to_owned(), "sk-fake-from-a-terminal".to_owned())])
-        );
+        read_keys_from_terminal(EnvThenLoginShell::shell(shell.to_str().unwrap()), &FORK);
+        let cascade = embedding_cascade(&format!(
+            "base_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{KEY}\"\ntimeout_ms = 1000\nconnect_timeout_ms = 1000"
+        ));
+        let serve = RunServe::new("/r", None, program())
+            .with_embedding_key(embedding_key_name(&cascade).expect("fixture key"));
+        let mut parent = Box::pin(ask_key_off_runtime(&cascade, EMBED_CONTENT_ALGO));
+        let mut child = Box::pin(serve.server_secrets());
+        {
+            let _held = FORK.lock().unwrap();
+            assert!(parent.as_mut().now_or_never().is_none());
+            assert!(
+                child.as_mut().now_or_never().is_none(),
+                "child missed the pending read"
+            );
+        }
+        parent.await;
+        for keys in [child.await, serve.server_secrets().await] {
+            assert!(keys.get(KEY).is_some_and(|v| v == "fixture"));
+        }
+        assert!(!serve.server_env().contains_key(KEY));
+        assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
     }
 
     /// A key this process holds is handed on under its declared name. `PATH` is held by every
     /// process a test runs in, so no variable is written.
-    #[test]
-    fn a_held_embedding_key_is_handed_on() {
+    #[tokio::test]
+    async fn a_held_embedding_key_is_handed_on() {
         let name = EnvVarName::parse("test", "PATH".to_owned()).expect("name");
         let serve = RunServe::new("/r", None, program()).with_embedding_key(name);
-        let secrets = serve.server_secrets();
+        let secrets = serve.server_secrets().await;
         assert_eq!(secrets.keys().collect::<Vec<_>>(), ["PATH"]);
         assert!(!secrets["PATH"].is_empty());
     }
@@ -388,8 +402,8 @@ mod tests {
         refuse_run_bindings("enrichment", &["serve".to_owned()]).expect("unbound serve passes");
     }
 
-    #[test]
-    fn the_bound_profile_is_appended_and_none_appends_nothing() {
+    #[tokio::test]
+    async fn the_bound_profile_is_appended_and_none_appends_nothing() {
         let profile = ProfileName::parse("math-books").expect("profile");
         let serve = RunServe::new("/scratch/root", Some(profile), program());
         let mut args = vec!["serve".to_owned()];
@@ -399,7 +413,7 @@ mod tests {
             serve.server_env(),
             BTreeMap::from([(DATA_DIR_VAR.to_owned(), "/scratch/root".to_owned())])
         );
-        assert!(serve.server_secrets().is_empty());
+        assert!(serve.server_secrets().await.is_empty());
 
         let mut bare = vec!["serve".to_owned()];
         RunServe::new("/r", None, program())

@@ -673,11 +673,27 @@ impl KeyReader {
     /// so a host can hand it to a server it starts.
     #[must_use]
     pub fn known(&self, name: &EnvVarName) -> Option<String> {
-        resolve_secret_from_env(name).ok().or_else(|| {
-            let cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
-            let cell = cells.get(name.as_str())?;
-            cell.lock().completed.as_ref()?.0.as_ref().ok().cloned()
-        })
+        match self.for_child(name)? {
+            Lookup::Answer(answer) => answer.ok(),
+            Lookup::First(_) => None,
+        }
+    }
+
+    fn for_child(&self, name: &EnvVarName) -> Option<Lookup> {
+        if let Ok(value) = resolve_secret_from_env(name) {
+            return Some(Lookup::Answer(Ok(value)));
+        }
+        let cells = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
+        let cell = cells.get(name.as_str())?;
+        let state = cell.lock();
+        // A retry never delays launch: the prior refusal leaves recovery to the child.
+        if let Some((answer, _)) = &state.completed {
+            return Some(Lookup::Answer(answer.clone()));
+        }
+        Some(Lookup::First(Reading {
+            cell: cell.clone(),
+            round: state.active.clone()?,
+        }))
     }
 
     fn lookup(&self, name: &EnvVarName, retry: bool) -> Lookup {
@@ -795,12 +811,16 @@ pub fn read_keys_from_terminal(terminal: EnvThenLoginShell, fork_lock: &'static 
     KEYS.read_from_terminal(terminal, fork_lock);
 }
 
-/// The value of the key variable `name` this process knows now, from its
-/// environment or a terminal already read. It starts and waits for nothing, so
-/// a host hands the key it found to a server it starts.
+/// The key this process knows immediately, without waiting or starting a shell.
 #[must_use]
 pub fn known_key(name: &EnvVarName) -> Option<String> {
     KEYS.known(name)
+}
+
+/// The key to hand to a child. Joins an initial read until its existing deadline,
+/// but neither starts a shell nor waits for a retry. A refusal passes no value.
+pub async fn key_for_child(name: &EnvVarName) -> Option<String> {
+    KEYS.for_child(name)?.wait(&KEYS).await.ok()
 }
 
 /// Reads the key variable `models.<algo>`'s provider names, on a blocking
@@ -2278,6 +2298,10 @@ connect_timeout_ms = 5000
                     reason
                 );
             }
+            assert!(matches!(
+                keys.for_child(&key_name(KEY)),
+                Some(Lookup::Answer(Err(_)))
+            ));
             jobs.try_recv().expect("retry dispatched")();
             assert!(jobs.try_recv().is_err());
             assert_eq!(later.value().await.expect("recovered"), "fixture");
