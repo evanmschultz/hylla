@@ -16,18 +16,20 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     }
     elsif (/:\s+dirty: ([A-Za-z]+)/) { ++$why{$1} }
     END {
-        open(my $s, ">>", $ENV{GITHUB_STEP_SUMMARY}) or die $!;
         my $fresh = $units && $units >= $dirty + $new ? $units - $dirty - $new : "unknown";
-        print $s "### Why cargo rebuilds ($ENV{PHASE})\n\n";
-        print $s "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.\n\n";
-        print $s "First dirty: ", ($first_dirty // "none observed"), "; first new: ", ($first_new // "none observed"), ".\n\n";
+        my $report = "### Why cargo rebuilds ($ENV{PHASE})\n\n";
+        $report .= "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.\n\n";
+        $report .= "First dirty: " . ($first_dirty // "none observed") . "; first new: " . ($first_new // "none observed") . ".\n\n";
         my $i = 0;
         for (sort { $why{$b} <=> $why{$a} || $a cmp $b } keys %why) {
-            last if ++$i > 8; print $s "- $_: $why{$_}\n";
+            last if ++$i > 8; $report .= "- $_: $why{$_}\n";
         }
+        print $report;
+        open(my $s, ">>", $ENV{GITHUB_STEP_SUMMARY}) or die $!;
+        print $s $report;
         close($s) or die $!;
     }'
 status=("${PIPESTATUS[@]}")
 if (( status[1] != 0 )); then printf '::warning::Cargo fingerprint report unavailable\n' >&2; fi
-printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" >> "$GITHUB_STEP_SUMMARY"
+printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" | tee -a "$GITHUB_STEP_SUMMARY"
 exit "${status[0]}"

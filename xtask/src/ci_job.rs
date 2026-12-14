@@ -6740,6 +6740,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn fingerprints_print_the_summary_after_build_output_and_keep_the_build_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let summary = temp.path().join("summary");
+        let output = Command::new("bash")
+            .current_dir(root())
+            .args([
+                ".github/cargo-fingerprints.sh",
+                "archive",
+                "sh",
+                "-c",
+                "printf 'build output\\n'; exit 37",
+            ])
+            .env("GITHUB_STEP_SUMMARY", &summary)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(37));
+        let report = std::fs::read_to_string(summary).unwrap();
+        assert!(report.starts_with("### Why cargo rebuilds (archive)"));
+        assert!(report.contains("Build exit: 37;"));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("build output\n{report}")
+        );
+    }
+
+    #[test]
     fn workflow_python_versions_match_the_pin() {
         let mut declarations = 0;
         for entry in std::fs::read_dir(root().join(".github/workflows")).unwrap() {
