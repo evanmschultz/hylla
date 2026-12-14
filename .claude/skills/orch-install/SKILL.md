@@ -12,7 +12,7 @@ The install duty and the versions.
 
 ## install: what the change reaches
 
-After a green merge, any orch installs what changed and is ready, at any hour, and never asks the developer for a go-ahead. Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. Never forget a reached part. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. Back up stable data first. Install with the reviewed script, `scripts/stable-install.sh`. It keeps the log of each install in `~/Library/Logs/Hylla/stable-install/` and itself removes its logs older than 30 days.
+Who installs, when, and the limits of the duty: the orch rule "install after a green merge". Find the parts the change reaches (the `hylla` program the sessions run, the Mac app, the phone app) and build and install exactly those, from one commit. The `hylla` program and the Mac app share database files: they go together. Name for each install what changed and what did not. The install script keeps the log of each install in `~/Library/Logs/Hylla/stable-install/` and itself removes its logs older than 30 days.
 
 ## install: versions
 
@@ -24,6 +24,4 @@ The phone app has its own version; it moves one patch step only when the phone a
 
 ## install: owned-package releases
 
-For bage/lagom, and Valv when applicable, perform the authorized package release flow, watch its result and update Hylla pins. Re-read actual origins, release workflows and required assets at execution.
-
-Release authority never permits unrelated publication or rewriting history.
+For bage/lagom, and Valv when applicable, perform the authorized package release flow, watch its result and update Hylla pins. Re-read actual origins, release workflows and required assets at execution. The limit of release authority: the orch rule "install after a green merge".

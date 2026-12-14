@@ -8,13 +8,11 @@ description: Use when the orch that owns the queue row writes, ranks or audits q
 Type: skill. This file is its only home: edit it here. It grants no authority; the shared
 constitution and your role's limits still apply.
 
-The queue rows and the daily audit.
+The queue rows and the daily audit. The queue's limits (what leaves the queue, ranks, the standing order for gate and tooling fixes, the three-day limit): AGENTS.md "The queue and the board"; queue first: the orch rule "queue first".
 
 ## queue: rows
 
-Every open question, owed step and later refinement gets a card; the orch that owns the queue row gives it a queue row and links it to the cards it touches. Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it. A row without an assignee and a rank is never handed out. Keep several ranked rows ahead in each managing orch's group, in the order he set, so that the orch starts a fresh builder on the next row when a ticket lands; orch still cuts its branch. No two rows of one assignee share a rank. An ask he repeats folds into its open row; no second row is made beside it.
-
-A standing order of his that moves rows: gate and tooling fixes are always the highest priority. Rank them ahead of every other row of the builder that holds them, and give a second builder the follow-ups when one fix would wait behind another fix; there too they rank first. (cards order-find-why-the-gate-disk-is-too-tight-and-get-the-agreed-gate-and-cargo-fixes-done-2026-11-24, q-orch2-the-rules-read-ten-decisions-that-change-what-agents-do-2026-11-24) A fix he said yes to (to the gate, the tooling, the machine set-up, or a fault) ranks within its assignee's first three rows, unless he ranks it lower in words. It does not wait more than three days unstarted: on day three bring it to him with the reason. (card order-find-why-the-agreed-gate-tooling-and-machine-fixes-are-still-not-in-the-repo-and-get-them-in-2026-11-24)
+Every open question, owed step and later refinement gets a card; the orch that owns the queue row gives it a queue row and links it to the cards it touches. Keep several ranked rows ahead in each managing orch's group, in the order he set, so that the orch starts a fresh builder on the next row when a ticket lands; orch still cuts its branch.
 
 ## queue: the daily audit
 

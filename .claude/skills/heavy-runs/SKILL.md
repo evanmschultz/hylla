@@ -29,6 +29,4 @@ The session's environment holds `CASCADE_SCRATCH_ROOT=/Volumes/HyllaBuild`, and 
 
 A worktree's worktrunk hook claims and marks `/Volumes/Theseus/hylla-build-wt-<name>` (a lane on the two older volumes: `/Volumes/HyllaBuild/hylla-build-wt-<name>`) and writes it into the worktree's `.hylla/cargo-build.toml`. Cargo makes the `-tauri` and `-mobile` siblings on first build, unmarked. Removing the worktree deletes only a build folder that carries its owner marker. The main checkout builds in `hylla-build-main` and has no `jobs` cap.
 
-The caps of a run in a lane: cargo compiles by `jobs = 6` in the worktree's `.hylla/cargo-build.toml`; `cargo nextest run` takes 6 threads by its default profile; vitest takes 4 workers by its config, and `XTASK_VITEST_WORKERS` changes that.
-
-Incremental compilation is off by `[build] incremental = false` in `.cargo/config.toml`: no build writes saved compile state, and our own crates come from the shared compile cache (sccache, this Mac's rustc wrapper) in every lane. A second lane built the same tests in half the time of the first (card 8ee84ee2-bff2-4f33-a49f-a961204633b9).
+The caps of a run in a lane: cargo compiles by `jobs = 6` in the worktree's `.hylla/cargo-build.toml`; `cargo nextest run` takes 6 threads by its default profile; vitest takes 4 workers by its config, and `XTASK_VITEST_WORKERS` changes that. Incremental compilation: AGENTS.md "Build folders".
