@@ -358,6 +358,143 @@ def split_tokens(segment: str):
         return None
 
 
+class Redirect(str):
+    """An operator recognized before shell quoting is removed, including its fd."""
+
+
+class SegmentView(NamedTuple):
+    tokens: list[str]
+
+    @property
+    def words(self):
+        return [word for _, word in self.parts() if _ is None]
+
+    @property
+    def redirects(self):
+        return [(op, word) for op, word in self.parts() if op is not None]
+
+    def parts(self):
+        tokens = iter(self.tokens)
+        for token in tokens:
+            if isinstance(token, Redirect):
+                yield token, next(tokens, '')
+            else:
+                yield None, token
+
+
+_REDIR_SYNTAX = re.compile(r'&?>>?!|&>>?|<<<|<<-|<<|<&|<>|>>|>&|>\||[<>]')
+
+
+def segment_view(segment: str) -> SegmentView | None:
+    """Keep operators separate from their targets; quoted metacharacters are data."""
+    tokens = []
+    begin = i = 0
+    quote = ''
+    while i < len(segment):
+        c = segment[i]
+        if c == '\\' and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ''
+        elif c in "\"'":
+            quote = c
+        elif (match := _REDIR_SYNTAX.match(segment, i)) or c in ' \t\r\n':
+            raw = segment[begin:i]
+            fd = ''
+            if c not in ' \t\r\n' and c != '&' and re.fullmatch(r'[0-9]+', raw):
+                fd = raw
+            elif raw:
+                tokens.extend(shlex.split(raw))
+            if match:
+                tokens.append(Redirect(fd + match[0]))
+                i = match.end() - 1
+            begin = i + 1
+        i += 1
+    if quote or i > len(segment):
+        return None
+    if begin < i:
+        tokens.extend(shlex.split(segment[begin:]))
+    return SegmentView(tokens)
+
+
+# Options whose operand can occupy the following word. Callers decide what a
+# launcher does with its input; the position of its command is common to all.
+LAUNCHER_VALUES = {
+    'env': '-u -C -P -S --unset --chdir --split-string', 'command': '', 'builtin': '',
+    'exec': '-a', 'nohup': '', 'noglob': '', 'nocorrect': '', 'time': '',
+    'nice': '-n --adjustment', 'stdbuf': '-i -o -e --input --output --error',
+    'setsid': '', 'caffeinate': '-t -w', 'doas': '-u -C',
+    'sudo': ('-u -g -C -D -h -p -r -t -U -R -T --user --group --close-from --chdir '
+             '--host --prompt --role --type --other-user --chroot --command-timeout'),
+    'timeout': '-s -k --signal --kill-after', 'gtimeout': '-s -k --signal --kill-after',
+    'xargs': '-E -I -J -L -n -P -R -S -s -a -d --max-args --max-procs --arg-file --delimiter --replace --eof --max-chars --max-lines',
+    'arch': '-arch -e -d', 'ionice': '-c -n -p --class --classdata --pid', 'watch': '-n -d --interval',
+    'unbuffer': '', 'eval': '', 'ssh': '-p -i -l -o -F -J -L -R -D -b -c -E -e -m -O -Q -S -W -w -B -I',
+}
+_LAUNCH_OPTIONS = {name: frozenset(values.split()) for name, values in LAUNCHER_VALUES.items()}
+_LAUNCH_ASSIGN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+
+
+class LaunchStep(NamedTuple):
+    position: int
+    operand: int | None  # None marks the executable, rather than a launcher.
+
+
+def launcher_walk(words, start=0, *, keywords=(), program=os.path.basename, function=False):
+    """Walk command words only. Positions always refer to the caller's word list.
+
+    This does not split command text passed as an env -S option value.
+    It does not reparse the joined command text of eval, watch or ssh.
+    """
+    i = start
+    while i < len(words):
+        word = words[i]
+        if word in keywords or _LAUNCH_ASSIGN.match(word):
+            i += 1
+            continue
+        if function and word == 'function':
+            i += 2
+            continue
+        name = program(word)
+        pos = i
+        i += 1
+        if name == 'rustup':
+            while i < len(words) and words[i].startswith(('+', '-')):
+                i += 1
+            if words[i:i+1] != ['run']:
+                yield LaunchStep(pos, None)
+                return
+            i += 1
+            while i < len(words) and words[i].startswith('-'):
+                i += 1
+            i += 1  # toolchain
+            if words[i:i+1] == ['--']:
+                i += 1
+        elif name in _LAUNCH_OPTIONS:
+            values = _LAUNCH_OPTIONS[name]
+            while i < len(words) and words[i].startswith('-') and (words[i] != '-' or name == 'env'):
+                opt = words[i]
+                i += 1
+                if opt == '--':
+                    break
+                if name == 'command' and not opt.startswith('--') and set(opt) & {'v', 'V'}:
+                    return
+                if opt.startswith('--') or name == 'arch':
+                    i += int(opt in values)
+                else:
+                    for j, ch in enumerate(opt[1:], 1):
+                        if '-' + ch in values:
+                            i += int(j == len(opt) - 1)
+                            break
+            i += int(name in ('timeout', 'gtimeout', 'ssh'))
+        else:
+            yield LaunchStep(pos, None)
+            return
+        yield LaunchStep(pos, i)
+
+
 def shell_script(args: list[str]) -> str | None:
     """The text a shell runs from `-c`: its first operand once a `-c` was given, whatever options
     stand between them and whether or not `--` ends them; None without `-c`."""
