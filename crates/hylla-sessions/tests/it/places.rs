@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::{Client, Listed, Open, dismiss, list, watch};
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,11 +24,13 @@ const CLOSE_GRACE: Duration = Duration::from_millis(300);
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
     fn start(socket: &Path) -> Self {
-        let child = Command::new(BIN)
+        let program = Program::new(Path::new(BIN));
+        let child = Command::new(program.path())
             .args(["serve", "--socket"])
             .arg(socket)
             .args([
@@ -41,15 +44,17 @@ impl Daemon {
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 }
 
