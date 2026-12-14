@@ -352,8 +352,29 @@ fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::Sys
     Ok(newest)
 }
 
+/// Cross builds use host artifacts but take locks and write output in `<target>/debug`.
+/// Discover their real profile folders without following a top-level symlink.
+fn debug_profiles(base: &Path) -> Result<Vec<PathBuf>> {
+    let mut profiles = vec![base.join("debug")];
+    for entry in std::fs::read_dir(base)? {
+        let entry = entry?;
+        if entry.file_name() == "debug" || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let candidate = entry.path().join("debug");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(m) if m.is_dir() => profiles.push(candidate),
+            Ok(_) => bail!("{} is not a real debug directory", candidate.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    profiles.sort();
+    Ok(profiles)
+}
+
 /// Removes stale units from `debug/{.fingerprint,build,deps}` only after 24 hours without
-/// a write to build output anywhere in `debug`. Even the lane's
+/// a write to build output in any host or cross debug profile. Even the lane's
 /// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
 /// An incomplete scan or removal must not be reported as success.
 fn prune_verified_base(base: &Path) -> Result<()> {
@@ -392,14 +413,18 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     if !clear(false)? {
         return Ok(());
     }
-    let _locks = match hold_cargo_locks(&profile, true) {
-        Ok(locks) => locks,
-        Err(e) if e.is::<crate::object_prune::LockHeld>() => {
-            println!("object files: skipped: {e}");
-            return Ok(());
+    let profiles = debug_profiles(base)?;
+    let mut held = Vec::new();
+    for dir in &profiles {
+        match hold_cargo_locks(dir, true) {
+            Ok(locks) => held.extend(locks),
+            Err(e) if e.is::<crate::object_prune::LockHeld>() => {
+                println!("object files: skipped: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
-    };
+    }
     let now = SystemTime::now();
     let limit = Duration::from_secs(24 * 3600);
     let plan = plan_with_fingerprint_reads(&profile, limit, now, false);
@@ -412,7 +437,11 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     if let Some(error) = plan.errors.first() {
         bail!("incomplete prune scan; nothing removed: {error}");
     }
-    if let Some(newest) = newest_profile_write(&profile)? {
+    let mut newest = None;
+    for dir in &profiles {
+        newest = newest.max(newest_profile_write(dir)?);
+    }
+    if let Some(newest) = newest {
         let age = now.duration_since(newest).unwrap_or_default();
         if age < limit {
             println!(
@@ -424,6 +453,10 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     }
     // A runner may open an artifact during planning without holding a Cargo lock.
     // This narrows that window; it cannot exclude an opener after the check.
+    if debug_profiles(base)? != profiles {
+        println!("object files: skipped: debug profiles changed during planning");
+        return Ok(());
+    }
     if !clear(true)? {
         return Ok(());
     }

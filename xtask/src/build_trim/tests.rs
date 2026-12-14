@@ -398,6 +398,27 @@ fn scoped_prune_reports_unreadable_units_and_partial_removal() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn recent_cross_build_protects_old_host_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let folder = marked_prune_base(&root);
+    let now = SystemTime::now();
+    let old = Spec::lib("host", 1).write(&folder.join("debug"), now, 30 * HOUR);
+    let cross = Spec::lib("cross", 2).write(&folder.join("aarch64-apple-ios/debug"), now, HOUR);
+    let result = crate::lane_cleanup::guarded_policy(
+        &root,
+        &root,
+        std::slice::from_ref(&folder),
+        crate::lane_cleanup::Policy::Prune(Path::new("/wt-prune")),
+        || Ok(()),
+    );
+    assert_eq!(result.unwrap(), 0);
+    assert!(all_exist(&old), "cross build used the host profile");
+    assert!(all_exist(&cross));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn scoped_prune_keeps_a_held_build_and_removes_only_unused_day_old_units() {
     let tmp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(tmp.path()).unwrap();
