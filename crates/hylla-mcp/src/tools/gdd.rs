@@ -8015,15 +8015,14 @@ mod tests {
         (server, dir, artifact, id)
     }
 
-    #[tokio::test]
-    async fn tools_gdd_commit_preserves_untouched_head_blob() {
-        let (server, dir, artifact, _) = commit_fixture().await;
+    /// HEAD contains one file; the independent control must see an empty tree instead.
+    fn seed_alternate_head(dir: &tempfile::TempDir, path: &str, bytes: &[u8]) -> gix::ObjectId {
         let git = gix::open(dir.path()).unwrap();
         let empty = git.head_tree_id_or_empty().unwrap().detach();
-        let kept = git.write_blob(b"keep me\n").unwrap().detach();
+        let kept = git.write_blob(bytes).unwrap().detach();
         let mut editor = git.edit_tree(empty).unwrap();
         editor
-            .upsert("notes.txt", gix::object::tree::EntryKind::Blob, kept)
+            .upsert(path, gix::object::tree::EntryKind::Blob, kept)
             .unwrap();
         let original = editor.write().unwrap().detach();
         let sig = gix::actor::SignatureRef {
@@ -8061,7 +8060,39 @@ mod tests {
                 .detach(),
             empty
         );
+        kept
+    }
 
+    #[tokio::test]
+    async fn tools_gdd_abandon_uses_original_head_for_verify_and_restore() {
+        use std::io::Write as _;
+        for (case, already_restored) in [("preflight", true), ("restore", false)] {
+            let (server, dir, artifact, _) = commit_fixture().await;
+            let path = dir.path().join("main.go");
+            let mut config = std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.path().join(".git/config"))
+                .unwrap();
+            writeln!(config, "\n[core]\n\tuseReplaceRefs = true").unwrap();
+            seed_alternate_head(&dir, "main.go", SRC.as_bytes());
+            if already_restored {
+                std::fs::write(&path, SRC).unwrap();
+            }
+            let mut params = abandon_params(&artifact, &repo(&dir));
+            params.force = !already_restored;
+            server
+                .run_gdd_abandon(params)
+                .await
+                .unwrap_or_else(|err| panic!("{case}: {err}"));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), SRC, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_commit_preserves_untouched_head_blob() {
+        let (server, dir, artifact, _) = commit_fixture().await;
+        let kept = seed_alternate_head(&dir, "notes.txt", b"keep me\n");
+        let git = gix::open(dir.path()).unwrap();
         let mut params = commit_params(&artifact, &repo(&dir));
         params.allow_dirty = true;
         let out = server.run_gdd_commit(params).await.unwrap();

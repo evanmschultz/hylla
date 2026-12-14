@@ -179,6 +179,7 @@ impl SqliteStorage {
                 }
                 let report = write_prevalidated_batch(
                     &tx,
+                    role,
                     layout,
                     &cs,
                     batch_version,
@@ -549,7 +550,7 @@ impl SqliteStorage {
                 artifact_id: "",
                 branch: "",
             };
-            let outcome = write_batch(&tx, &corpus_scope, &attempt, batch_version, true)?;
+            let outcome = write_batch(&tx, role, &corpus_scope, &attempt, batch_version, true)?;
             report.nodes_written += attempt.nodes.len() as u64;
             report.edges_written += attempt.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
@@ -565,7 +566,7 @@ impl SqliteStorage {
                 artifact_id,
                 branch,
             };
-            let outcome = write_batch(&tx, &batch_scope, batch, batch_version, true)?;
+            let outcome = write_batch(&tx, role, &batch_scope, batch, batch_version, true)?;
             report.edges_written += batch.edges.len() as u64;
             report.windows_closed += outcome.windows_closed;
             // Membership batches are edge-only (the vocabulary guard rejects a
@@ -998,7 +999,8 @@ impl SqliteStorage {
                 });
             }
         }
-        let (tx, format) = crate::schema::begin_checked_write(conn, self.role)?;
+        let role = self.role;
+        let (tx, format) = crate::schema::begin_checked_write(conn, role)?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -1089,6 +1091,7 @@ impl SqliteStorage {
             };
             let mint_outcome = write_batch(
                 &tx,
+                role,
                 &corpus_scope,
                 &corpus_cs,
                 Some(mint.node.version.snapshot_start),
@@ -1107,7 +1110,7 @@ impl SqliteStorage {
             )?;
         }
 
-        let write_outcome = write_batch(&tx, &cas_scope, &cs_attempt, batch_version, true)?;
+        let write_outcome = write_batch(&tx, role, &cas_scope, &cs_attempt, batch_version, true)?;
 
         // After the batch, never before: its own closes are what clear the
         // edges it retires, and an edge committed since the caller read is
@@ -1238,6 +1241,7 @@ impl SqliteStorage {
     /// vector retirement. Never compiled into the shipping adapter.
     pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), SqliteError> {
         let layout = self.layout();
+        let role = self.role;
         let batch_version = validate_batch(&cs)?;
         self.conn
             .with_conn(move |conn| {
@@ -1257,7 +1261,7 @@ impl SqliteStorage {
                     artifact_id,
                     branch,
                 };
-                let _ = write_batch(&tx, &seed_scope, &cs, batch_version, false)?;
+                let _ = write_batch(&tx, role, &seed_scope, &cs, batch_version, false)?;
                 if let Some(artifact) = artifact {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
@@ -2317,6 +2321,7 @@ pub(crate) fn prevalidate_apply_batch_at(
 /// before committing.
 pub(crate) fn write_prevalidated_batch(
     tx: &Connection,
+    role: StoreRole,
     layout: Layout,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
@@ -2325,6 +2330,7 @@ pub(crate) fn write_prevalidated_batch(
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
     let outcome = write_batch_with(
         tx,
+        role,
         layout,
         cs,
         scope_kind,
@@ -2378,6 +2384,7 @@ pub(crate) fn write_prevalidated_batch(
 /// [`SqliteError::Json`] on a SQLite or serialization failure.
 fn write_batch(
     tx: &Connection,
+    role: StoreRole,
     scope: &LayoutScope<'_>,
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
@@ -2391,6 +2398,7 @@ fn write_batch(
     } = *scope;
     write_batch_with(
         tx,
+        role,
         layout,
         cs,
         scope_kind,
@@ -2408,6 +2416,7 @@ fn write_batch(
 #[allow(clippy::too_many_arguments)]
 fn write_batch_with(
     tx: &Connection,
+    role: StoreRole,
     layout: Layout,
     cs: &ChangeSet,
     scope_kind: &str,
@@ -2478,16 +2487,24 @@ fn write_batch_with(
     let probed_edges: &[Edge] = if probes.edges {
         &cs.edges
     } else {
-        insert_fresh_edges(tx, scope_kind, artifact_id, branch, &cs.edges)?;
+        insert_fresh_edges(tx, role, scope_kind, artifact_id, branch, &cs.edges)?;
         &[]
     };
     if batched {
-        outcome.windows_closed +=
-            apply_edges_batched(tx, layout, scope_kind, artifact_id, branch, probed_edges)?;
+        outcome.windows_closed += apply_edges_batched(
+            tx,
+            role,
+            layout,
+            scope_kind,
+            artifact_id,
+            branch,
+            probed_edges,
+        )?;
     } else {
         for edge in probed_edges {
             outcome.windows_closed += apply_edge(
                 tx,
+                role,
                 layout,
                 scope_kind,
                 artifact_id,
@@ -5014,7 +5031,7 @@ fn node_overlap_error(
 }
 
 pub(crate) use crate::edge_rows::{
-    EDGE_COLUMNS, EDGE_UPSERT_SQL, FRESH_EDGE_ROWS, FULL_FRESH_EDGE_SQL, edge_upsert_rows_sql,
+    EDGE_COLUMNS, FRESH_EDGE_ROWS, cached_edge_sql, edge_upsert_rows_sql,
 };
 pub(crate) use crate::node_rows::{
     FRESH_NODE_ROWS, FULL_FRESH_NODE_SQL, NODE_COLUMNS, NODE_UPSERT_SQL, node_upsert_rows_sql,
@@ -5570,6 +5587,7 @@ fn edge_overlap_error(
 #[allow(clippy::too_many_arguments)]
 fn apply_edge(
     tx: &Connection,
+    role: StoreRole,
     layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
@@ -5620,7 +5638,7 @@ fn apply_edge(
         0
     };
 
-    tx.prepare_cached(EDGE_UPSERT_SQL)?
+    tx.prepare_cached(cached_edge_sql(role, false))?
         .execute(rusqlite::params_from_iter(edge_row(
             scope_kind,
             artifact_id,
@@ -5642,6 +5660,7 @@ fn apply_edge(
 /// write closes no window either, so the batch's close count is unchanged.
 fn insert_fresh_edges(
     tx: &Connection,
+    role: StoreRole,
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
@@ -5652,7 +5671,7 @@ fn insert_fresh_edges(
         for edge in chunk {
             values.extend(edge_row(scope_kind, artifact_id, branch, edge)?);
         }
-        write_edge_chunk(tx, chunk.len(), values)?;
+        write_edge_chunk(tx, role, chunk.len(), values)?;
     }
     Ok(())
 }
@@ -5664,6 +5683,7 @@ fn insert_fresh_edges(
 /// difference in error order hold.
 fn apply_edges_batched(
     tx: &Connection,
+    role: StoreRole,
     layout: Layout,
     scope_kind: &str,
     artifact_id: &str,
@@ -5725,15 +5745,16 @@ fn apply_edges_batched(
                 new_start,
             )?;
         }
-        write_edge_chunk(tx, chunk.len(), values)?;
+        write_edge_chunk(tx, role, chunk.len(), values)?;
     }
     Ok(windows_closed)
 }
 
-/// Writes one chunk of edge rows, bound in [`EDGE_UPSERT_SQL`]'s column
+/// Writes one chunk of edge rows, bound in [`edge_upsert_rows_sql`]'s column
 /// order, in one statement.
 fn write_edge_chunk(
     tx: &Connection,
+    role: StoreRole,
     rows: usize,
     values: Vec<rusqlite::types::Value>,
 ) -> Result<(), SqliteError> {
@@ -5741,8 +5762,8 @@ fn write_edge_chunk(
         tx,
         rows,
         FRESH_EDGE_ROWS,
-        &FULL_FRESH_EDGE_SQL,
-        edge_upsert_rows_sql,
+        cached_edge_sql(role, true),
+        |rows| edge_upsert_rows_sql(role, rows),
         |stmt| {
             stmt.execute(rusqlite::params_from_iter(values))?;
             Ok(())
@@ -5876,7 +5897,7 @@ fn closed_edge_overlaps(
     )
 }
 
-/// One edge's row, in [`EDGE_UPSERT_SQL`]'s column order. Both the row-by-row
+/// One edge's row, in [`edge_upsert_rows_sql`]'s column order. Both the row-by-row
 /// and the many-row write bind this, so the two cannot store different values.
 pub(crate) fn edge_row(
     scope_kind: &str,
@@ -6782,12 +6803,12 @@ mod tests {
             "a fresh scope takes no row-by-row write"
         );
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await,
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await,
             2 + 2 * chunk,
             "two full edge chunks, each row firing its snapshot-time trigger"
         );
         assert_eq!(
-            cached_runs(&storage, EDGE_UPSERT_SQL).await,
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
             0,
             "a fresh scope takes no row-by-row edge write"
         );
@@ -6804,7 +6825,10 @@ mod tests {
         // Each node upsert also fires the keyword-index and snapshot-time
         // triggers, and each edge upsert the snapshot-time one.
         assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 2 * rows);
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
+            2 * rows
+        );
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL.get(layout)).await,
             rows,
@@ -6926,12 +6950,13 @@ mod tests {
         held: HeldScopeWrite,
     ) -> Result<ApplyReport, SqliteError> {
         let layout = storage.layout();
+        let role = storage.role;
         storage
             .conn
             .with_conn(move |conn| {
                 let batch_version = prevalidate_apply_batch(&cs)?;
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let report = write_prevalidated_batch(&tx, layout, &cs, batch_version, held)?;
+                let report = write_prevalidated_batch(&tx, role, layout, &cs, batch_version, held)?;
                 tx.commit()?;
                 Ok(report)
             })
@@ -6957,7 +6982,7 @@ mod tests {
             .await
             .expect("fresh scope at v1");
         let node_writes = cached_runs(&storage, &FULL_FRESH_NODE_SQL).await;
-        let edge_writes = cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await;
+        let edge_writes = cached_runs(&storage, cached_edge_sql(storage.role, true)).await;
 
         let report = ingest_write(
             &storage,
@@ -6977,7 +7002,7 @@ mod tests {
             "two full node chunks, each new row firing its two insert triggers"
         );
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_EDGE_SQL).await - edge_writes,
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await - edge_writes,
             2 + 2 * chunk,
             "two full edge chunks, each new row firing its snapshot-time trigger"
         );
@@ -6997,7 +7022,7 @@ mod tests {
             NODE_UPSERT_SQL,
             OPEN_NODE_WINDOW_SQL.get(layout),
             CLOSED_WINDOW_OVERLAP_SQL.get(layout),
-            EDGE_UPSERT_SQL,
+            cached_edge_sql(storage.role, false),
         ] {
             assert_eq!(
                 cached_runs(&storage, sql).await,
@@ -7011,7 +7036,10 @@ mod tests {
             .await
             .expect("plain apply at v3");
         assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
-        assert_eq!(cached_runs(&storage, EDGE_UPSERT_SQL).await, 2 * rows);
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
+            2 * rows
+        );
     }
 
     /// Writes `cs` as the ingest checkpoint does, `held` choosing how a scope
@@ -7022,6 +7050,7 @@ mod tests {
         held: HeldScopeWrite,
     ) -> Result<String, String> {
         let layout = storage.layout();
+        let role = storage.role;
         storage
             .conn
             .with_conn(move |conn| {
@@ -7030,6 +7059,7 @@ mod tests {
                 let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
                 let outcome = write_batch_with(
                     &tx,
+                    role,
                     layout,
                     &cs,
                     scope_kind,
@@ -7531,8 +7561,10 @@ mod tests {
         let mut names = storage
             .conn
             .query(
-                "SELECT group_concat(name, ', ') FROM pragma_table_info('edges') \
-                 WHERE name <> 'uuid'",
+                "SELECT group_concat(CASE name WHEN 'from_row' THEN \
+                    '(SELECT rowid FROM nodes WHERE uuid = edges.from_row)' \
+                  WHEN 'to_row' THEN '(SELECT rowid FROM nodes WHERE uuid = edges.to_row)' \
+                  ELSE name END, ', ') FROM pragma_table_info('edges') WHERE name <> 'uuid'",
                 (),
             )
             .await
@@ -7544,6 +7576,17 @@ mod tests {
             .expect("one row")
             .get(0)
             .expect("names");
+        // The two fixture stores use the same node insertion order, not the same UUIDs.
+        // Resolve a present reference before comparing it; a dangling UUID must not look absent.
+        let mut broken = storage.conn.query(
+            "SELECT 1 FROM edges e WHERE (e.from_row IS NOT NULL AND NOT EXISTS \
+             (SELECT 1 FROM nodes WHERE uuid = e.from_row)) OR (e.to_row IS NOT NULL AND NOT EXISTS \
+             (SELECT 1 FROM nodes WHERE uuid = e.to_row)) LIMIT 1", (),
+        ).await.expect("validate endpoint references");
+        assert!(
+            broken.next().await.expect("endpoint check").is_none(),
+            "dangling endpoint UUID"
+        );
         let mut stored = Vec::new();
         for read in [
             format!("SELECT rowid, {columns} FROM edges ORDER BY rowid"),
@@ -7616,7 +7659,7 @@ mod tests {
             .expect("receipt triggers");
         chunked.apply(cs.clone()).await.expect("chunked write");
         assert_eq!(
-            cached_runs(&chunked, EDGE_UPSERT_SQL).await,
+            cached_runs(&chunked, cached_edge_sql(chunked.role, false)).await,
             0,
             "the chunked store wrote no edge row by row"
         );
@@ -7639,10 +7682,11 @@ mod tests {
         let text = |s: &str| Text(s.to_owned());
         let id = |i: usize| text(&format!("github.com/me/foo@main/n{i}"));
         let scope = || [text("artifact"), text("github.com/me/foo"), text("main")];
-        let row = |rowid: i64, cells: [rusqlite::types::Value; 13]| {
+        let row = |rowid: i64, cells: [rusqlite::types::Value; 13], endpoints: [i64; 2]| {
             let mut row = vec![Integer(rowid)];
             row.extend(scope());
             row.extend(cells);
+            row.extend(endpoints.map(Integer));
             row
         };
         // A span, a weight and a closed window, with every span value distinct.
@@ -7661,7 +7705,7 @@ mod tests {
             Integer(600),
             Integer(607),
         ];
-        assert_eq!(stored[60], row(61, spanned));
+        assert_eq!(stored[60], row(61, spanned, [61, 62]));
         // A relation kind, a weight and a closed window.
         let related = [
             id(15),
@@ -7678,7 +7722,7 @@ mod tests {
             Null,
             Null,
         ];
-        assert_eq!(stored[15], row(16, related));
+        assert_eq!(stored[15], row(16, related, [16, 17]));
         // No relation kind, no weight, an open window.
         let bare = [
             id(1),
@@ -7695,7 +7739,7 @@ mod tests {
             Null,
             Null,
         ];
-        assert_eq!(stored[1], row(2, bare));
+        assert_eq!(stored[1], row(2, bare, [2, 3]));
     }
 
     /// The per-row probes are skipped only for a scope holding no row. A

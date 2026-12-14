@@ -1,0 +1,1 @@
+{"name":"edges-run","version":"1.0.0","private":true,"scripts":{"build":"node build.mjs","smoke":"node smoke.mjs"}}
