@@ -294,6 +294,21 @@ def _past_options(words: list[str], i: int, values, whole: bool) -> int:
     return i
 
 
+def _rustup_operand(words: list[str], i: int, *, global_options: bool = False) -> int:
+    """Redirections belong to the shell, not to rustup's options or operands."""
+    options = True
+    while i < len(words):
+        span = _redirection_span(words, i)
+        if span is not None:
+            i = span
+        elif options and words[i].startswith(('-', '+') if global_options else '-'):
+            options = words[i] != '--'
+            i += 1
+        else:
+            break
+    return i
+
+
 def _command(words: list[str], *, terminal: bool = False):
     """(index of the command word, whether `xargs` feeds it more words), past assignments,
     redirections, keywords and launchers; (None, False) when no program runs."""
@@ -313,29 +328,31 @@ def _command(words: list[str], *, terminal: bool = False):
             continue
         name = _program(w)
         if name == 'rustup':
-            run = i + 1
-            while run < len(words) and words[run].startswith(('+', '-')):
-                run += 1
+            run = _rustup_operand(words, i + 1, global_options=True)
             if words[run:run + 1] == ['run']:
+                if not terminal:
+                    toolchain = _rustup_operand(words, run + 1)
+                    i = _rustup_operand(words, toolchain + 1)
+                    continue
                 # A conservative guard rule, not a claim of observed rustup dispatch.
                 target = next((j for j in range(run + 1, len(words))
                                if _program(words[j]) in ('cargo', 'hylla')), None)
-                if terminal and target is not None:
+                if target is not None:
                     return target, fed
-                # Preserve other launch rules for an ordinary wrapped command.
                 if run == i + 1 and run + 2 < len(words):
                     i = run + 2
                     continue
         values = LAUNCHERS.get(name)
         if values is None:
             return i, fed
+        operand = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
         if name == "command" and any(
-                a.startswith("-") and not a.startswith("--") and ("v" in a or "V" in a)
-                for a in words[i + 1:i + 3]):
+                not a.startswith("--") and ("v" in a or "V" in a)
+                for a in words[i + 1:operand]):
             # `command -v` only describes the words after it.
             return None, False
         fed |= name == "xargs"
-        i = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
+        i = operand
         if name == "timeout" and i < len(words):
             i += 1
     return None, False
