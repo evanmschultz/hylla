@@ -1349,11 +1349,10 @@ fn retarget_setup_link(repo: &TempDir) {
     .expect("edit setup.md");
 }
 
-/// A re-ingest after one link changed writes that doc's edges only: every
-/// other doc's `links-to` edge keeps the window it opened at the first
-/// ingest, and every other file is kept whole.
+/// Edges into and out of the changed heading get new rows. Links between
+/// unchanged endpoints keep their original windows.
 #[tokio::test]
-async fn a_changed_link_rewrites_only_its_doc_s_edges() {
+async fn a_changed_link_rewrites_only_incident_edges() {
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = embedding_pipeline(storage.clone(), blobs);
@@ -1374,16 +1373,25 @@ async fn a_changed_link_rewrites_only_its_doc_s_edges() {
     let one = Snapshot::committed(1).unwrap().value();
     let two = Snapshot::committed(2).unwrap().value();
     let edges = open_link_edges(&storage, &scope).await;
-    let rewritten: Vec<&(String, String)> = edges
-        .iter()
-        .filter(|(_, at)| **at != one)
-        .map(|(edge, _)| edge)
-        .collect();
-    assert!(
-        rewritten
-            .iter()
-            .all(|(from, _)| from.starts_with("docs/setup.md")),
-        "a doc whose links did not change was rewritten: {rewritten:#?}"
+    for ((from, to), at) in &edges {
+        let changed = "docs/setup.md#Install:1";
+        assert_eq!(
+            *at,
+            if from == changed || to == changed {
+                two
+            } else {
+                one
+            },
+            "{from} -> {to}"
+        );
+    }
+    assert_eq!(
+        edges.get(&(
+            "README.md#Project:3".into(),
+            "docs/setup.md#Install:1".into()
+        )),
+        Some(&two),
+        "the kept source links to the replacement heading"
     );
     assert_eq!(
         edges.get(&(

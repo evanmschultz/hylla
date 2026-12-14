@@ -133,6 +133,17 @@ pub(crate) const PLAN_COPIES: &str = "WITH replacements AS MATERIALIZED (
     WHERE e.to_row=r.prior AND e.snapshot_end IS NULL
 ) INSERT INTO incident_copy_plan SELECT edge, start, max(f), max(t) FROM incident GROUP BY edge, start";
 
+/// An edge starting at or after the replacement has no history on the old
+/// endpoint. Bind it in place without changing its start.
+pub(crate) const REBIND_AT_START: &str = "UPDATE edges SET
+    from_row=coalesce(p.f,edges.from_row), to_row=coalesce(p.t,edges.to_row)
+    FROM (SELECT p.edge, max(p.from_row) AS f, max(p.to_row) AS t FROM incident_copy_plan p
+          JOIN edges e ON e.rowid=p.edge WHERE e.snapshot_start>=p.start GROUP BY p.edge) p
+    WHERE edges.rowid=p.edge";
+
+pub(crate) const REMOVE_REBOUND: &str = "DELETE FROM incident_copy_plan AS p WHERE EXISTS
+    (SELECT 1 FROM edges e WHERE e.rowid=p.edge AND e.snapshot_start>=p.start)";
+
 pub(crate) const INSERT_COPIES: &str = "WITH generations AS (
     SELECT edge, start, lead(start) OVER chain AS end,
            max(from_row) OVER chain AS f, max(to_row) OVER chain AS t

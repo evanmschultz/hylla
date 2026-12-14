@@ -2550,17 +2550,13 @@ fn copy_incident_edges(
     tx.execute_batch(edge_rows::CREATE_COPY_PLAN)?;
     tx.prepare_cached(edge_rows::PLAN_COPIES)?.execute(params)?;
     let mut check = tx.prepare_cached(
-        "SELECT e.from_id, e.snapshot_start, p.start FROM incident_copy_plan p
-         CROSS JOIN edges e WHERE e.rowid=p.edge AND (e.snapshot_start >= p.start OR
-         (e.snapshot_start >= ?1 AND e.snapshot_start % ?1 <> 0)) LIMIT 1",
+        "SELECT e.from_id, e.snapshot_start FROM incident_copy_plan p
+         CROSS JOIN edges e WHERE e.rowid=p.edge AND e.snapshot_start >= ?1
+         AND e.snapshot_start % ?1 <> 0 LIMIT 1",
     )?;
-    if let Some((id, prior, next)) = check
+    if let Some((id, prior)) = check
         .query_row([Snapshot::SCALE], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })
         .optional()?
     {
@@ -2571,8 +2567,9 @@ fn copy_incident_edges(
             "carry incident edge",
             ClobberRemedy::Ingest,
         )?;
-        SnapshotWindow::open(Snapshot::new(prior)).close(Snapshot::new(next))?;
     }
+    tx.execute(edge_rows::REBIND_AT_START, ())?;
+    tx.execute(edge_rows::REMOVE_REBOUND, ())?;
     let copied = tx.prepare_cached(edge_rows::INSERT_COPIES)?.execute(())?;
     tx.prepare_cached(edge_rows::CLOSE_COPY_SOURCES)?
         .execute(())?;
