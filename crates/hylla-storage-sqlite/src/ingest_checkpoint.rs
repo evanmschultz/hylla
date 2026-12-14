@@ -240,6 +240,7 @@ impl SqliteStorage {
                     require_closed_edges_open_at_base(&tx, layout, &request)?;
                     let apply_report = write_prevalidated_batch(
                         &tx,
+                        role,
                         layout,
                         &request.changes,
                         batch_version,
