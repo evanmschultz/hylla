@@ -1147,6 +1147,7 @@ const LSOF: &str = "/usr/sbin/lsof";
 /// `lsof +D`. Twin of `lsof_open_files` in `tools/build-clean/src/sweep.rs`.
 pub struct Lsof;
 
+#[cfg(target_os = "macos")]
 impl Lsof {
     /// During prune the worker itself holds the Cargo locks. Keep every other PID
     /// in the directory search; warnings still mean the search was incomplete.
