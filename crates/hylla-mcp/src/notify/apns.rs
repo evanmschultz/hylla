@@ -691,7 +691,7 @@ fn provider_token(
 }
 
 /// `base64url(header).base64url(claims).base64url(signature)`, ES256: the
-/// signature is the fixed 64-byte `r || s` RFC 7518 §3.4 asks for.
+/// signature is the fixed 64-byte `r || s` RFC 7518, section3.4 asks for.
 fn sign_jwt(key: &EcdsaKeyPair, key_id: &str, team_id: &str, iat: u64) -> Result<String, ()> {
     let header = serde_json::json!({ "alg": "ES256", "kid": key_id });
     let claims = serde_json::json!({ "iss": team_id, "iat": iat });
@@ -719,7 +719,7 @@ fn pkcs8_from_pem(pem: &str) -> Option<Vec<u8>> {
 const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/// RFC 4648 §5 base64url with no padding, as a JWT segment takes it.
+/// RFC 4648, section5 base64url with no padding, as a JWT segment takes it.
 fn base64url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

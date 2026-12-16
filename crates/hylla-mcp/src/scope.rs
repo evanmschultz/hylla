@@ -43,13 +43,11 @@ pub struct ScopeBinding {
     pub tools_allow: Option<HashSet<String>>,
     /// Wire names excluded even if present in `tools_allow`.
     pub tools_deny: HashSet<String>,
-    /// The joined per-spawn AUTHORITY binding: allowed
-    /// artifact+branch, resolved snapshot ceiling/base, optional fixed range,
-    /// optional shadow/session identity. `None` = UNBOUND (manual unrestricted
-    /// serving); `Some` = a lagom-pinned spawn the G14-B/C handlers enforce the
-    /// pins for. This unit stores it ONLY — the kind/language/tool gates above
-    /// remain the sole enforced surface until those handlers land.
+    /// The fixed launch tuple. Manual unrestricted serving has no tuple.
     pub authority: Option<AuthorityBinding>,
+    /// Only the separate graph reader uses the latest publication for each
+    /// read after checking the request against the launch tuple.
+    pub published_graph: bool,
 }
 
 impl ScopeBinding {
@@ -72,6 +70,29 @@ impl ScopeBinding {
         self
     }
 
+    /// Bind a read-only graph serve without changing its launch tuple.
+    ///
+    /// # Errors
+    /// Returns `AuthorityMissing` unless the tuple pins one snapshot without
+    /// a range or a write identity.
+    pub fn for_published_graph(mut self) -> Result<Self, McpError> {
+        if !matches!(
+            &self.authority,
+            Some(AuthorityBinding {
+                version_pin: crate::authority::VersionPin::Snapshot(_),
+                version_range: None,
+                identity: None,
+                ..
+            })
+        ) {
+            return Err(McpError::AuthorityMissing {
+                detail: "--published-graph requires an artifact, branch and concrete snapshot without a range or write identity".into(),
+            });
+        }
+        self.published_graph = true;
+        Ok(self)
+    }
+
     /// True if `kind` is visible/writable under this binding.
     pub fn allows_kind(&self, kind: &str) -> bool {
         allows(kind, &self.kinds_allow, &self.kinds_deny)
@@ -85,13 +106,24 @@ impl ScopeBinding {
     /// True if the `hylla_*` wire name `tool` is exposed under this
     /// binding.
     pub fn allows_tool(&self, tool: &str) -> bool {
-        allows(tool, &self.tools_allow, &self.tools_deny)
+        const GRAPH_READS: [&str; 8] = [
+            "hylla_search",
+            "hylla_node_full",
+            "hylla_graph_nav",
+            "hylla_imports_find",
+            "hylla_god_nodes",
+            "hylla_shortest_path",
+            "hylla_graph_stats",
+            "hylla_query",
+        ];
+        (!self.published_graph || GRAPH_READS.contains(&tool))
+            && allows(tool, &self.tools_allow, &self.tools_deny)
     }
 
     /// Gates a write op by `kind`: write ops raise `out-of-scope-write`
     /// rather than silently succeeding.
     pub fn check_write(&self, kind: &str) -> Result<(), McpError> {
-        if self.allows_kind(kind) {
+        if !self.published_graph && self.allows_kind(kind) {
             Ok(())
         } else {
             Err(McpError::OutOfScopeWrite { kind: kind.into() })
@@ -136,6 +168,31 @@ mod tests {
         assert!(scope.allows_kind("code.Function"));
         assert!(scope.allows_language("rust"));
         assert!(scope.allows_tool("hylla_search"));
+    }
+
+    #[test]
+    fn published_graph_caps_tools_even_without_an_explicit_allow_list() {
+        let mut scope = ScopeBinding::unrestricted();
+        assert!(!scope.published_graph);
+        scope.published_graph = true;
+        for read in [
+            "hylla_search",
+            "hylla_node_full",
+            "hylla_graph_nav",
+            "hylla_imports_find",
+            "hylla_god_nodes",
+            "hylla_shortest_path",
+            "hylla_graph_stats",
+            "hylla_query",
+        ] {
+            assert!(scope.check_tool(read).is_ok(), "{read}");
+        }
+        for other in ["hylla_card_get", "hylla_ingest", "hylla_future_tool"] {
+            assert!(scope.check_tool(other).is_err(), "{other}");
+        }
+        assert!(scope.check_write("code.Function").is_err());
+        scope.tools_deny.insert("hylla_query".into());
+        assert!(scope.check_tool("hylla_query").is_err());
     }
 
     #[test]
