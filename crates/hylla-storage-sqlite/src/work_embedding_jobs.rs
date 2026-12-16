@@ -864,6 +864,7 @@ mod tests {
                 hylla_model::Snapshot::committed(1).unwrap(),
             ),
             enrichment: None,
+            position: None,
         };
         hylla_storage::Storage::apply(
             &store,

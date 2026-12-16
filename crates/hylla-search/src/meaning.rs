@@ -704,6 +704,7 @@ mod tests {
             },
             version: SnapshotWindow::open(now()),
             enrichment: None,
+            position: None,
         }
     }
 

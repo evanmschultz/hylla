@@ -73,6 +73,7 @@ fn node(artifact: &ArtifactRef, segment: &str, kind: &str, enriched: bool) -> No
             status: EnrichmentStatus::Enriched,
             summary: "a grounded summary".to_string(),
         }),
+        position: None,
     }
 }
 

@@ -600,6 +600,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(snap).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 
