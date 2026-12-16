@@ -327,6 +327,91 @@ async fn edge_endpoints_name_the_rows_at_the_edge_start() {
     }
 }
 
+#[tokio::test]
+async fn replacing_a_callee_copies_kept_edges_but_not_a_fresh_close() {
+    use hylla_model::SnapshotWindow;
+    let store = SqliteStorage::open_in_memory().await.unwrap();
+    store.ensure_schema().await.unwrap();
+    let artifact = ArtifactRef::new("example/incident", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let first = Snapshot::committed(1).unwrap();
+    let next = Snapshot::committed(2).unwrap();
+    let nodes: Vec<_> = ["caller", "callee", "dropped", "concept", "alias"]
+        .map(|name| make_node(&artifact, name, first.value()))
+        .into();
+    let mut seed = make_changeset(scope.clone(), nodes.clone());
+    for (from, to, kind) in [
+        (0, 1, "calls"),
+        (2, 1, "calls"),
+        (1, 3, "expresses"),
+        (4, 1, "alias-of"),
+    ] {
+        seed.edges.push(Edge {
+            from: nodes[from].core.id.clone(),
+            to: nodes[to].core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(kind.into()),
+            scope: scope.clone(),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(first),
+        });
+    }
+    let edges = seed.edges.clone();
+    store.apply(seed).await.unwrap();
+    let mut replacement = nodes[1].clone();
+    replacement.version = SnapshotWindow::open(next);
+    let mut batch = make_changeset(scope.clone(), vec![replacement]);
+    let mut dropped = edges[1].clone();
+    dropped.version.snapshot_end = Some(next);
+    batch.edges.push(dropped);
+    let report = store.apply(batch).await.unwrap();
+    assert_eq!(
+        report.edges_written, 4,
+        "one explicit close and three copies"
+    );
+    assert_eq!(report.windows_closed, 5, "one node and four edge windows");
+    for (i, edge) in edges.iter().enumerate() {
+        let windows = store
+            .edge_windows(
+                &scope,
+                &edge.from,
+                &edge.to,
+                "depends_on",
+                edge.relation_kind.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            windows.len(),
+            if i == 1 { 1 } else { 2 },
+            "{} -> {}",
+            edge.from,
+            edge.to
+        );
+        assert_eq!(windows[0].end.as_ref().map(|end| end.snapshot), Some(next));
+        if i != 1 {
+            assert!(windows[1].end.is_none());
+            let from = store.node_windows(&scope, &edge.from).await.unwrap();
+            let to = store.node_windows(&scope, &edge.to).await.unwrap();
+            assert_eq!(
+                store
+                    .edge_endpoint_rows(&windows[1].uuid)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                (
+                    Some(from.last().unwrap().uuid.clone()),
+                    Some(to.last().unwrap().uuid.clone())
+                )
+            );
+        }
+    }
+}
+
 /// Activation is NON-VERSIONED — writing
 /// activations must NOT perturb a temporal read. A snapshot/`as_of` read
 /// returns byte-identical rows before and after `record_activation`, proving

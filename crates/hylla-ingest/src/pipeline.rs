@@ -2870,12 +2870,13 @@ where
             }
         }
         let unchanged = if keeps {
-            crate::unchanged::keep_unchanged(
+            crate::unchanged::keep_unchanged_for_candidate(
                 &mut cs,
                 &prior_nodes,
                 &prior_edges,
                 &restated,
                 version,
+                same_candidate_checkpoint.is_some(),
             )
         } else {
             if !prior_nodes.is_empty() {

@@ -59,6 +59,19 @@ pub fn keep_unchanged(
     restated: &HashSet<NodeId>,
     at: Snapshot,
 ) -> UnchangedReport {
+    keep_unchanged_for_candidate(cs, previous, previous_edges, restated, at, false)
+}
+
+/// On replay, a base edge closed by this same candidate must compare as it
+/// did before the candidate wrote the successor edge.
+pub(crate) fn keep_unchanged_for_candidate(
+    cs: &mut ChangeSet,
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    restated: &HashSet<NodeId>,
+    at: Snapshot,
+    replay: bool,
+) -> UnchangedReport {
     let Some(artifact) = cs.scope.artifact().cloned() else {
         return UnchangedReport::default();
     };
@@ -131,7 +144,7 @@ pub fn keep_unchanged(
             declared.insert(key);
             if old
                 .get(&key)
-                .is_some_and(|prior| prior.version.is_open() && same_edge(prior, edge))
+                .is_some_and(|prior| (prior.version.is_open() || replay) && same_edge(prior, edge))
             {
                 outcome.identical.push(*index);
             }
