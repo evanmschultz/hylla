@@ -26,6 +26,15 @@ async fn split_function_text_is_whole_by_plain_or_piece_id() {
             "{id}"
         );
         assert_eq!(output.content.as_deref(), Some(expected.as_str()));
+        assert_eq!(output.piece_count, 3);
+        assert_eq!(
+            serde_json::to_value(&output).unwrap()["piece_ids"],
+            serde_json::json!([
+                format!("{plain}_0"),
+                format!("{plain}_1"),
+                format!("{plain}_2")
+            ])
+        );
         assert_eq!(output.locator.unwrap().end_byte, expected.len() as u64);
     }
 }
@@ -58,6 +67,11 @@ async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
         .await
         .unwrap_err();
     assert!(wrong.to_string().contains("node"), "{wrong}");
+    let mut altered = first.clone();
+    let token = first["next_cursor"].as_str().unwrap();
+    altered["next_cursor"] = token.replacen("1000000:", "2000000:", 1).into();
+    assert_ne!(altered, first);
+    assert!(graph.run_node_full(resume(&id, &altered)).await.is_err());
     let second =
         serde_json::to_value(graph.run_node_full(resume(&id, &first)).await.unwrap()).unwrap();
     assert_eq!(second["read_at"], 1_000_000);

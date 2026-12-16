@@ -459,6 +459,8 @@ pub struct CommitIdentity {
 #[derive(Clone)]
 pub struct HyllaServer {
     scope: std::sync::Arc<ScopeBinding>,
+    /// Continuations belong to this connection and its clones.
+    source_cursors: std::collections::hash_map::RandomState,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
     #[cfg(test)]
@@ -822,6 +824,7 @@ impl HyllaServer {
     ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
+            source_cursors: std::collections::hash_map::RandomState::new(),
             storage,
             gdd: std::sync::Arc::new(gdd),
             #[cfg(test)]

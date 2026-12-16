@@ -1,5 +1,8 @@
 //! Read declaration bytes from the graph, independently of the working tree.
 
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+
 use futures::TryStreamExt;
 use hylla_model::{Node, NodeQuery, SnapshotPredicate, node::SOURCE_FILE_KIND};
 use hylla_storage::Storage;
@@ -12,6 +15,7 @@ const PAGE_BYTES: usize = 32 * 1024;
 /// A position in the source of one node at a resolved snapshot.
 pub struct SourcePosition<'a> {
     id: &'a str,
+    issuer: &'a RandomState,
     snapshot: hylla_model::Snapshot,
     offset: usize,
 }
@@ -23,12 +27,14 @@ impl<'a> SourcePosition<'a> {
     /// Rejects another node, a future snapshot, working history or a bad offset.
     pub fn resolve(
         id: &'a str,
+        issuer: &'a RandomState,
         ceiling: hylla_model::Snapshot,
         cursor: Option<&str>,
     ) -> Result<Self, SearchError> {
         let Some(cursor) = cursor else {
             return Ok(Self {
                 id,
+                issuer,
                 snapshot: ceiling,
                 offset: 0,
             });
@@ -38,7 +44,11 @@ impl<'a> SourcePosition<'a> {
                 "invalid cursor for this node or snapshot; restart without the cursor".into(),
             )
         };
-        let mut parts = cursor.splitn(3, ':');
+        let (check, position) = cursor.split_once(':').ok_or_else(invalid)?;
+        if check != format!("{:016x}", issuer.hash_one(position)) {
+            return Err(invalid());
+        }
+        let mut parts = position.splitn(3, ':');
         let snapshot = hylla_model::Snapshot::new(
             parts
                 .next()
@@ -59,6 +69,7 @@ impl<'a> SourcePosition<'a> {
         }
         Ok(Self {
             id,
+            issuer,
             snapshot,
             offset,
         })
@@ -90,7 +101,10 @@ impl<'a> SourcePosition<'a> {
             rest.len()
         };
         let end = self.offset + cut;
-        let next = (end < total).then(|| format!("{}:{end}:{}", self.snapshot.value(), self.id));
+        let next = (end < total).then(|| {
+            let position = format!("{}:{end}:{}", self.snapshot.value(), self.id);
+            format!("{:016x}:{position}", self.issuer.hash_one(&position))
+        });
         if self.offset != 0 || end != total {
             *content = Some(rest[..cut].to_owned());
         }
@@ -231,4 +245,114 @@ pub async fn fill_function_text(
             .to_owned(),
     );
     Ok(run.iter().map(|row| row.core.id.clone()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hylla_model::Snapshot;
+    use hylla_storage_sqlite::SqliteStorage;
+    use hylla_test_support::fixtures::{make_changeset, make_located_node, test_artifact};
+
+    #[test]
+    fn source_pages_keep_lines_characters_and_the_issuing_snapshot() {
+        let issuer = RandomState::new();
+        let pin = Snapshot::committed(1).unwrap();
+        let later = Snapshot::committed(2).unwrap();
+        let source = format!("first\nx{}", "é".repeat(17000));
+        let mut cursor = None;
+        for (length, remaining) in [(6, 34001), (32767, 1234), (1234, 0)] {
+            let ceiling = if cursor.is_some() { later } else { pin };
+            let page = SourcePosition::resolve("a:b", &issuer, ceiling, cursor.as_deref()).unwrap();
+            assert_eq!(page.at(), SnapshotPredicate::At(pin));
+            let mut text = Some(source.clone());
+            let (total, left, next) = page.page(&mut text).unwrap();
+            assert_eq!(total, 34007);
+            assert_eq!(text.unwrap().len(), length);
+            assert_eq!(left, remaining);
+            assert_eq!(next.is_some(), remaining > 0);
+            if let Some(token) = &next {
+                assert!(SourcePosition::resolve("other", &issuer, pin, Some(token)).is_err());
+                assert!(
+                    SourcePosition::resolve("a:b", &RandomState::new(), pin, Some(token)).is_err()
+                );
+            }
+            cursor = next;
+        }
+    }
+
+    #[tokio::test]
+    async fn adjacent_same_name_functions_do_not_share_source() {
+        let artifact = test_artifact();
+        let pin = Snapshot::committed(1).unwrap();
+        let row = |id: &str, kind: &str, start, end, text: Option<&str>| {
+            let mut node = make_located_node(&artifact, id, pin.value(), "1111111111111111");
+            node.core.kind = kind.into();
+            node.core.name = "same".into();
+            node.core.content = text.map(str::to_owned);
+            let span = node.core.locator.as_mut().unwrap();
+            span.start_byte = start;
+            span.end_byte = end;
+            node
+        };
+        for (case, cut, hidden) in [
+            ("whole", 2, false),
+            ("hole", 3, false),
+            ("overlap", 1, false),
+            ("hidden", 2, true),
+        ] {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let mut target = row("f_1", "code.Function", 2, 4, None);
+            let head = row("f_0", "code.Function", 0, 2, None);
+            let ids = vec![head.core.id.clone(), target.core.id.clone()];
+            let rows = vec![
+                row("file", SOURCE_FILE_KIND, 0, 8, None),
+                target.clone(),
+                head,
+                row("next_0", "code.Function", 4, 6, Some("ef")),
+                row("next_1", "code.Function", 6, 8, Some("gh")),
+                row("z", "code.interstitial", 0, 2, Some("ab")),
+                row("a", "code.interstitial", cut, 4, Some("cd")),
+            ];
+            storage
+                .apply(make_changeset(target.core.scope.clone(), rows))
+                .await
+                .unwrap();
+            if case == "whole" {
+                // Valid bytes elsewhere must not be mistaken for overlapping source.
+                let mut other = row("other", "code.Function", 0, 2, Some("xy"));
+                other.core.locator.as_mut().unwrap().file_path = "other.rs".into();
+                let mut later = row("later", "code.Function", 0, 2, Some("uv"));
+                later.version = hylla_model::SnapshotWindow::open(Snapshot::committed(2).unwrap());
+                for node in [other, later] {
+                    storage
+                        .apply(make_changeset(node.core.scope.clone(), vec![node]))
+                        .await
+                        .unwrap();
+                }
+                let foreign = hylla_model::ArtifactRef::new("other", "main").unwrap();
+                let node = make_located_node(&foreign, "foreign", pin.value(), "1111111111111111");
+                storage
+                    .apply(make_changeset(node.core.scope.clone(), vec![node]))
+                    .await
+                    .unwrap();
+            }
+            let result =
+                fill_function_text(&storage, SnapshotPredicate::At(pin), &mut target, |_| {
+                    !hidden
+                })
+                .await;
+            if case == "whole" {
+                assert_eq!(result.unwrap(), ids);
+                assert_eq!(target.core.content.as_deref(), Some("abcd"));
+            } else {
+                let message = result.unwrap_err().to_string();
+                assert!(
+                    message.contains(if hidden { "visible" } else { "gap or overlap" }),
+                    "{case}: {message}"
+                );
+            }
+        }
+    }
 }

@@ -66,6 +66,8 @@ pub struct NodeFullOutput {
     pub read_at: i64,
     /// More than one means the locator and source cover the whole split function.
     pub piece_count: usize,
+    /// Physical node ids in source order. An unsplit node lists only itself.
+    pub piece_ids: Vec<String>,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -145,6 +147,7 @@ impl HyllaServer {
         let id = super::search::parse_node_id(params.id.clone());
         let position = hylla_search::analytics::function_text::SourcePosition::resolve(
             id.as_str(),
+            &self.source_cursors,
             hylla_model::Snapshot::new(super::link::read_at(bounded.at)),
             params.cursor.as_deref(),
         )?;
@@ -184,6 +187,11 @@ impl HyllaServer {
             truncated: next_cursor.is_some(),
             next_cursor,
             piece_count: pieces.len().max(1),
+            piece_ids: if pieces.is_empty() {
+                vec![node.core.id.to_string()]
+            } else {
+                pieces.iter().map(ToString::to_string).collect()
+            },
             read_at: super::link::read_at(bounded.at),
             id: node.core.id.to_string(),
             kind: node.core.kind.to_string(),
@@ -238,6 +246,7 @@ mod tests {
         let out = NodeFullOutput {
             read_at: 4,
             piece_count: 1,
+            piece_ids: vec!["n".to_owned()],
             total_bytes: 0,
             remaining_bytes: 0,
             truncated: false,
