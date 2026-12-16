@@ -10,6 +10,8 @@ constitution and your role's limits still apply.
 
 **handoff: when.** Before a close or a restart. Never for a compaction: after a compaction a session reads its queue row and its open cards.
 
+**handoff: when you start or resume.** Read the hand-off card for your name, check it against git and the board, then archive it. If the board sent you none, search the board for `HANDOFF` and your name. What you may read without his yes: AGENTS.md "The queue and the board".
+
 **handoff: put promises on cards first.** Every promise, owed step and open question that lives only in your context gets its own card before the hand-off. The hand-off links them; it does not hold them.
 
 **handoff: one card, for one named session.** Create one card in Running titled `HANDOFF (<your name> to <receiver>): <gist>`. The receiver is a session name. It may be your own name, for the session that starts under it next. Where the board accepts the receiver in `to`, address the card to it.
