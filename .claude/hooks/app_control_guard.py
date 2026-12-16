@@ -201,7 +201,8 @@ def offending_segment(segment: str, cwd: str) -> tuple[bool, str]:
 
 
 def offending_command(command: str, cwd: str) -> bool:
-    for text in filter(None, (*readings(command), bound_expansion(command))):
+    texts = (t for text in readings(command) for t in (text, bound_expansion(text)) if t)
+    for text in texts:
         # A move is carried to every later segment, even past the `)` that undoes it: the
         # docstring lists that as a spelling not judged truly.
         here = cwd

@@ -247,6 +247,7 @@ SECRET_ALLOWED = [
 ]
 
 PRINTER_DENIED = [
+    ("pgrep-command-line", "# don't wait\npgrep -fl claude\n# it's done"),
     ("pgrep-command-line", "pgrep -fl claude"),
     ("pgrep-command-line", "pgrep -lf claude"),
     ("pgrep-command-line", "pgrep -f -l claude"),

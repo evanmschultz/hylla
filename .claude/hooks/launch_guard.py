@@ -207,8 +207,7 @@ TERMINAL_TOOLS = {("launch",): "hylla_agent_launch",
 
 def refusal(command: str, cwd: str, *, helper: bool = False) -> str | None:
     """Why the launch rules refuse `command` run in `cwd`, as the whole deny reason, or None."""
-    bound = bound_expansion(command)
-    texts = [t for t in (*readings(command), bound) if t]
+    texts = [t for text in readings(command) for t in (text, bound_expansion(text)) if t]
     role = os.environ.get("HYLLA_AGENT_TYPE")
     restriction = ("a helper" if helper else "HYLLA_AGENT_TYPE is absent or empty" if not role
                    else f"agent type {role!r}" if role != TERMINAL_ROLE else None)

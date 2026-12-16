@@ -334,6 +334,8 @@ TOKENS = [
 
 READINGS = [
     ("# don't\nls", ["\nls"]),
+    ("# don't\nbash <<E\nps\nE\n# it's", ["\nbash <<E\nps\nE\n"]),
+    ("echo `: # don't`; ps", ["echo `: `; ps"]),
     ("ls # it's\nps", ["ls \nps"]),
     ("ls;#'\nps", ["ls;\nps"]),
     ("echo $(ls # don't\nps)", ["echo $(ls \nps)"]),

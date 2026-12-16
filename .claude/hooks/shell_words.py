@@ -291,7 +291,8 @@ def _mask_substitutions(command: str):
     alone: denying inert text teaches agents to route around a hook. Double
     quotes suppress NEITHER.
 
-    `>(` and `<(` are the same idea with a different sigil — the body is a full
+    `>(` and `<(`, and zsh's `=(` at the start of a word, are the same idea with a
+    different sigil — the body is a full
     command bash runs, so `cat >(git push)` would reach a verdict as the command
     word `cat`. Double quotes DO suppress these two, unlike `$(`.
     The sigil is consumed with the body: leaving the `>` behind would name no
@@ -321,7 +322,8 @@ def _mask_substitutions(command: str):
             body, i = _backtick_body(command, i + 1)
             bodies.append(body)
             out.append(SUBST)
-        elif command[i:i + 2] in (">(", "<(") and not dq:
+        elif not dq and (command[i:i + 2] in (">(", "<(") or (
+                command[i:i + 2] == "=(" and command[i - 1:i] in _DELIM_END | {""})):
             body, i = _substitution_body(command, i + 2)
             bodies.append(body)
             out.append(SUBST)
@@ -1366,9 +1368,10 @@ def _cut_heredocs(text: str, bodies: dict, comments: list | None = None) -> str:
     mark, and the body kept in `bodies`. Bash reads a body from the lines after its operator, so a
     body line is input to the command that holds the operator, never a command of this line. The
     operator is read wherever the shell reads it, inside `$(...)` too, even when double quotes
-    surround the substitution; inside quotes it is text. With `comments`, each comment outside a
-    body is taken out too and kept there."""
+    surround the substitution; inside quotes it is text. `comments`, when given, gets the span of
+    each comment outside a body, and the comment is taken out too."""
     out, pending, stack = [], [], []
+    backtick = False
     i, n, quote, depth = 0, len(text), "", 0
     while i < n:
         c = text[i]
@@ -1405,11 +1408,13 @@ def _cut_heredocs(text: str, bodies: dict, comments: list | None = None) -> str:
             i += 3
             continue
         if comments is not None and c == "#" and (not out or out[-1][-1:] in _DELIM_END):
-            end = text.find("\n", i)
-            end = n if end < 0 else end
-            comments.append(text[i:end])
+            ends = [text.find(stop, i) for stop in ("\n`" if backtick else "\n")]
+            end = min((at for at in ends if at >= 0), default=n)
+            comments.append((i, end))
             i = end
             continue
+        if c == "`":
+            backtick = not backtick
         if c in "'\"":
             quote = c
         elif c == "(":
@@ -1475,11 +1480,16 @@ def _cut_heredocs(text: str, bodies: dict, comments: list | None = None) -> str:
 def readings(command: str) -> tuple[str, ...]:
     """The texts a guard judges for one command, each of which may refuse it. The splitter knows no
     comments, so a quote in one hides the lines after it: when a comment holds a character the
-    splitter acts on, the command without its comments and here-document bodies is judged too."""
-    comments: list[str] = []
-    bare = _cut_heredocs(command, {}, comments)
-    misleading = any(set(c) & set("'\"`\\$()<") for c in comments)
-    return (command, bare) if misleading else (command,)
+    splitter acts on, the command without its comments is judged too."""
+    spans: list[tuple[int, int]] = []
+    _cut_heredocs(command, {}, spans)
+    if not any(set(command[start:end]) & set("'\"`\\$()<") for start, end in spans):
+        return (command,)
+    kept, at = [], 0
+    for start, end in spans:
+        kept.append(command[at:start])
+        at = end
+    return command, "".join(kept) + command[at:]
 
 
 def _body_substitutions(body: str) -> list[str]:

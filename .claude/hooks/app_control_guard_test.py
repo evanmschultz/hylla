@@ -78,7 +78,8 @@ UDID = "0A1B2C3D-4E5F-4071-8293-A4B5C6D7E8F9"
 
 # (command, the rule its refusal must name)
 LAUNCH_DENIED = [
-    ("# don't wait\nopen -a Safari\necho 'x'", OPEN_RULE),
+    ("# don't wait\nopen -a Safari\n# it's open", OPEN_RULE),
+    ("# don't\nsh <<E\nopen -a Safari\nE\n# it's", OPEN_RULE),
     ("(cd x && open ')' -a Safari)", OPEN_RULE),
     ("open -a Safari", OPEN_RULE),
     ("open x.pdf", OPEN_RULE),
@@ -386,7 +387,8 @@ HELPER_RULE = "non-orch agents use read-only git"
 HELPER = "a1b2c3"
 # A helper's plain git writes: each is refused for a helper and passes for the main session.
 HELPER_DENIED = [
-    "# don't wait\ngit push\necho 'x'",
+    "# don't wait\ngit push\n# it's done",
+    "echo `# don't`; git push\n# it's",
     "(git -C ')' push)",
     "git checkout -- src/a.rs",
     "git switch main",
@@ -471,7 +473,7 @@ HELPER_DENIED = [
 ]
 # A helper's reads, which pass.
 HELPER_ALLOWED = [
-    "# don't git push\ngit status\necho 'x'",
+    "# don't git push\ngit status\n# it's read",
     "(echo ')' git push)",
     "git status",
     "git log --oneline -5",

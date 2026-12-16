@@ -171,6 +171,10 @@ DENIED = [
     # A quote inside a comment opens nothing: the shell runs the lines after it.
     f"# don't wait\nkill {DAEMON}\necho 'done'",
     f"ls # it's here\nkill {DAEMON} # that's it",
+    f"# don't\nbash <<E\nkill {DAEMON}\nE\n# it's",
+    f"# don't\ncat <<E\n$(kill {DAEMON})\nE\n# it's",
+    # zsh runs the body of `=(...)`, as bash runs the body of `<(...)`.
+    f"echo =(kill {DAEMON})",
     f"(: #'\n(kill {DAEMON})\n#'\n)",
     f"echo a; # \"x\nkill -9 {DAEMON}\necho \"b\"",
     f"echo \"$(ls # don't\nkill {DAEMON})\" 'x'",
@@ -261,6 +265,7 @@ ALLOWED = [
     "(cd /x && rg '(kill 4101)' .)",
     "# don't wait, it's slow: `rg`\nls -la",
     "echo 'a # b' && rg '#kill 4101' .",
+    "a=(kill 4101)",
     "cat > f <<'EOF'\n# don't\necho hi\nEOF\nls",
     "pkill node",
     "pkill -f 'cargo nextest'",
