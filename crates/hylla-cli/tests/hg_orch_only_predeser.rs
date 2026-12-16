@@ -733,7 +733,7 @@ fn write_cli_config(root: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 fn spawn_cli(data_dir: &std::path::Path, bound: bool) -> RpcChild {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
     command
         .env("HYLLA_DATA_DIR", data_dir)
         .env("RUST_LOG", CHILD_RUST_LOG)
