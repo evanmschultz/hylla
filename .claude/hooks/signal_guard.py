@@ -90,7 +90,7 @@ import subprocess
 import sys
 
 from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
-                         _redirection_span, _word_break, shell_script, split_segments,
+                         _redirection_span, paren_tokens, shell_script, split_segments,
                          split_tokens)
 # A here-document's body is input, not commands.
 from shell_words import HEREDOC_MARK, _body_substitutions, _cut_heredocs
@@ -457,7 +457,7 @@ def _handed_off(command: str, depth: int = 0) -> str | None:
         groups = [tokens]
         if _has_unquoted_paren(seg):
             groups, current = [], []
-            for t in _word_break(tokens):
+            for t in paren_tokens(seg.strip()) or []:
                 if t in ("(", ")"):
                     groups.append(current)
                     current = []
@@ -524,7 +524,7 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None,
         groups = [(tokens, False)]
         if _has_unquoted_paren(seg):
             groups, current = [], []
-            for t in _word_break(tokens):
+            for t in paren_tokens(seg.strip()) or []:
                 if t in ("(", ")"):
                     groups.append((current, t == ")"))
                     current = []
@@ -636,7 +636,7 @@ def _analyze(command: str, line: str, live: Live, depth: int):
         groups = [tokens]
         if _has_unquoted_paren(seg):
             groups, current = [], []
-            for t in _word_break(tokens):
+            for t in paren_tokens(seg.strip()) or []:
                 if t in ("(", ")"):
                     groups.append(current)
                     current = []

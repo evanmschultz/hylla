@@ -167,6 +167,8 @@ DENIED = [
     f"nohup bash -c 'kill {DAEMON}'",
     f"echo $(bash -c 'kill {DAEMON}')",
     f"(sh -c 'kill {DAEMON}')",
+    f"(sh -c '(kill {DAEMON})')",
+    f"(sh -c '(cd /x && kill {DAEMON})')",
     "bash -c 'launchctl list'",
     "sh -c \"osascript -e 'beep'\"",
     # A program word built at run time while a Hylla process runs, signalling word or not.
@@ -237,6 +239,9 @@ ALLOWED = [
     "kill -l",
     f"(kill {OTHER})",
     "echo '(kill 4101)'",
+    # A quoted paren opens no command, also inside a subshell.
+    "(cd /x && cargo mutants --list -F '(can_record| in gap_files$)')",
+    "(cd /x && rg '(kill 4101)' .)",
     "pkill node",
     "pkill -f 'cargo nextest'",
     "pkill -x sleep",

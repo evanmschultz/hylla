@@ -685,6 +685,34 @@ def _word_break(tokens):
     return out
 
 
+# Stand for a quoted `(` and `)` while the words are split.
+_QUOTED_PARENS = {"(": "\x03", ")": "\x04"}
+
+
+def paren_tokens(segment: str):
+    """shlex tokens of `segment` with its unquoted parens broken out as words; a quoted or
+    escaped paren stays inside its word. None when the segment does not tokenize."""
+    out, quote, i, n = [], "", 0, len(segment)
+    while i < n:
+        c = segment[i]
+        if c == "\\" and quote != "'":
+            pair = segment[i:i + 2]
+            out.append(pair[0] + _QUOTED_PARENS.get(pair[1:], pair[1:]))
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+            out.append(_QUOTED_PARENS.get(c, c))
+        else:
+            quote = c if c in "'\"" else ""
+            out.append(c)
+        i += 1
+    tokens = split_tokens("".join(out))
+    if tokens is None:
+        return None
+    return [t.replace("\x03", "(").replace("\x04", ")") for t in _word_break(tokens)]
+
+
 def _has_unquoted_paren(text: str) -> bool:
     """True when a `(` or `)` in `text` reaches the shell as a METACHARACTER.
 
@@ -1310,15 +1338,15 @@ def bound_expansion(command: str) -> str | None:
 
 
 def _segment_tokens(segment: str):
-    """shlex tokens for one segment, with every paren re-split when an unquoted
-    one is present, or None when the segment does not tokenize.
+    """shlex tokens for one segment, with each unquoted paren broken out, or None
+    when the segment does not tokenize.
 
     A paren is the ONE command-position opener `split_segments` cannot see, so
     it is re-split here.
     """
     tokens = split_tokens(segment)
     if tokens is not None and _has_unquoted_paren(segment):
-        tokens = _word_break(tokens)
+        tokens = paren_tokens(segment)
     return tokens
 
 
