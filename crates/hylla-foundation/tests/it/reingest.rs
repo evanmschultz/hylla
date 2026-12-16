@@ -9,7 +9,236 @@
 
 use crate::support;
 
+use hylla_model::{EdgeFamily, NodeId};
+use hylla_storage::RowWindowTimes;
+use hylla_storage_sqlite::SqliteStorage;
 use support::*;
+
+const CALLER_FILE: &str = "src/lib.rs";
+const CALLEE_FILE: &str = "src/shapes.rs";
+
+fn rust_fixture() -> Foundation {
+    require_server("rust");
+    Foundation::with_files(files_under(&format!("{}/rust", fixture_dir())))
+}
+
+async fn call_windows(
+    store: &SqliteStorage,
+    caller: &NodeId,
+    callee: &NodeId,
+) -> Vec<RowWindowTimes> {
+    store
+        .edge_windows(
+            &scope(),
+            caller,
+            callee,
+            EdgeFamily::DependsOn.as_str(),
+            Some("calls"),
+        )
+        .await
+        .expect("read call history")
+}
+
+/// A live edge must name the open node rows, not just their path identities.
+async fn assert_open_edge_endpoints(world: &Foundation) {
+    let store = world.storage().await;
+    for edge in world.edges().await {
+        let windows = store
+            .edge_windows(
+                &edge.scope,
+                &edge.from,
+                &edge.to,
+                edge.edge_family.as_str(),
+                edge.relation_kind.as_deref(),
+            )
+            .await
+            .expect("read incident edge windows");
+        let live = windows
+            .iter()
+            .find(|row| row.start.snapshot == edge.version.snapshot_start && row.end.is_none())
+            .expect("live edge has an open row");
+        let (from, to) = store
+            .edge_endpoint_rows(&live.uuid)
+            .await
+            .expect("read stored edge endpoints")
+            .expect("live edge row exists");
+        for (id, bound) in [(&edge.from, from), (&edge.to, to)] {
+            let nodes = store
+                .node_windows(&edge.scope, id)
+                .await
+                .expect("read endpoint windows");
+            assert!(
+                nodes.iter().any(|row| {
+                    row.end.is_none()
+                        && row.start.snapshot <= live.start.snapshot
+                        && bound.as_deref() == Some(row.uuid.as_str())
+                }),
+                "{} -[{}]-> {}: {id} is bound to {bound:?}, not an open row: {nodes:?}",
+                edge.from,
+                edge.label(),
+                edge.to,
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reingest_rebinds_the_call_to_the_successor_callee() {
+    let world = rust_fixture();
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let caller = unit(&nodes, CALLER_FILE, "total_area");
+    let callee = unit(&nodes, CALLEE_FILE, "area_sum");
+    let store = world.storage().await;
+    let before = call_windows(&store, &caller.core.id, &callee.core.id).await;
+    assert_eq!(before.len(), 1, "real LSP call from total_area to area_sum");
+    assert!(before[0].end.is_none());
+    assert_open_edge_endpoints(&world).await;
+
+    let mut files = world.git.files(BRANCH);
+    let body = files.get_mut(CALLEE_FILE).expect("fixture callee file");
+    let text = std::str::from_utf8(body).expect("fixture callee text");
+    let changed = text.replace("side * side", "side * side * 2.0");
+    assert_ne!(changed, text, "edit changes callee bytes");
+    *body = changed.into_bytes();
+    world.git.commit(BRANCH, None, files, "change callee body");
+    world.git.checkout(BRANCH);
+    world.ingest_ok().await;
+
+    let head = world.head().await;
+    let caller_rows = store
+        .node_windows(&scope(), &caller.core.id)
+        .await
+        .expect("read caller history");
+    assert_eq!(caller_rows.len(), 1, "unchanged caller keeps its row");
+    assert_eq!(caller_rows[0].start.snapshot, caller.version.snapshot_start);
+    assert!(caller_rows[0].end.is_none());
+    let callee_rows = store
+        .node_windows(&scope(), &callee.core.id)
+        .await
+        .expect("read callee history");
+    let [old_callee, new_callee] = callee_rows.as_slice() else {
+        panic!("changed callee must have two generations: {callee_rows:?}");
+    };
+    assert_eq!(old_callee.start.snapshot, callee.version.snapshot_start);
+    assert_eq!(old_callee.end.as_ref().map(|end| end.snapshot), Some(head));
+    assert_eq!(new_callee.start.snapshot, head);
+    assert!(new_callee.end.is_none());
+
+    let after = call_windows(&store, &caller.core.id, &callee.core.id).await;
+    let [old_call, new_call] = after.as_slice() else {
+        panic!("old and new call windows must both survive: {after:?}");
+    };
+    assert_eq!(old_call.uuid, before[0].uuid);
+    assert_eq!(old_call.start, before[0].start);
+    assert_eq!(old_call.end.as_ref().map(|end| end.snapshot), Some(head));
+    assert_ne!(new_call.uuid, old_call.uuid);
+    assert_eq!(new_call.start.snapshot, head);
+    assert!(new_call.end.is_none());
+    for (call, target) in [(old_call, old_callee), (new_call, new_callee)] {
+        assert_eq!(
+            store
+                .edge_endpoint_rows(&call.uuid)
+                .await
+                .expect("read stored call endpoints"),
+            Some((Some(caller_rows[0].uuid.clone()), Some(target.uuid.clone()))),
+            "each call binds to the callee row it opened on"
+        );
+    }
+    assert_open_edge_endpoints(&world).await;
+
+    world.git.commit(
+        BRANCH,
+        None,
+        world.git.files(BRANCH),
+        "same bytes at later commit",
+    );
+    world.git.checkout(BRANCH);
+    world.ingest_ok().await;
+    assert_eq!(
+        store
+            .node_windows(&scope(), &caller.core.id)
+            .await
+            .expect("read caller history after unchanged re-ingest"),
+        caller_rows,
+        "unchanged re-ingest keeps the caller row"
+    );
+    assert_eq!(
+        call_windows(&store, &caller.core.id, &callee.core.id).await,
+        after,
+        "unchanged re-ingest keeps the live call without another generation"
+    );
+    assert_open_edge_endpoints(&world).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reingest_closes_deleted_caller_edges_and_preserves_history() {
+    let world = rust_fixture();
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let caller = &unit(&nodes, CALLER_FILE, "total_area").core.id;
+    let callee = &unit(&nodes, CALLEE_FILE, "area_sum").core.id;
+    let store = world.storage().await;
+    let before = call_windows(&store, caller, callee).await;
+    assert_eq!(before.len(), 1, "real LSP call before deletion");
+    assert!(before[0].end.is_none());
+    assert_open_edge_endpoints(&world).await;
+    let original_endpoints = store
+        .edge_endpoint_rows(&before[0].uuid)
+        .await
+        .expect("read original call endpoints");
+
+    let mut files = world.git.files(BRANCH);
+    let body = files.get_mut(CALLER_FILE).expect("fixture caller file");
+    let text = std::str::from_utf8(body).expect("fixture caller text");
+    let declaration = "pub fn total_area(side: f64) -> f64 {\n    let square = Square { side };\n    describe(&square) + area_sum(&[side])\n}\n";
+    assert!(
+        text.contains(declaration),
+        "fixture has the caller to delete"
+    );
+    *body = text.replace(declaration, "").into_bytes();
+    world
+        .git
+        .commit(BRANCH, None, files, "delete sample caller");
+    world.git.checkout(BRANCH);
+    world.ingest_ok().await;
+
+    assert!(
+        !world
+            .nodes()
+            .await
+            .iter()
+            .any(|node| &node.core.id == caller),
+        "caller deleted"
+    );
+    assert!(
+        !world
+            .edges()
+            .await
+            .iter()
+            .any(|edge| &edge.from == caller || &edge.to == caller),
+        "deleted caller has no open incident edge"
+    );
+    let after = call_windows(&store, caller, callee).await;
+    let [closed_call] = after.as_slice() else {
+        panic!("deleted call must retain one historical window: {after:?}");
+    };
+    assert_eq!(closed_call.uuid, before[0].uuid);
+    assert_eq!(closed_call.start, before[0].start);
+    assert_eq!(
+        closed_call.end.as_ref().map(|end| end.snapshot),
+        Some(world.head().await)
+    );
+    assert_eq!(
+        store
+            .edge_endpoint_rows(&closed_call.uuid)
+            .await
+            .expect("read historical call endpoints"),
+        original_endpoints,
+        "deletion does not rewrite the historical endpoint bindings"
+    );
+    assert_open_edge_endpoints(&world).await;
+}
 
 /// The same repository, a commit later. Re-ingesting the IDENTICAL commit is
 /// separately refused — one git hash maps to one snapshot, write-once — so the
