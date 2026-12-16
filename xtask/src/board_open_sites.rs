@@ -70,8 +70,13 @@ const INVENTORY: &[(&str, usize, &str)] = &[
         2,
         "work.db and an in-memory board, board role",
     ),
-    // The corpus the CLI and its serve resolve.
-    ("crates/hylla-cli/src/cmd/common.rs", 1, "hylla.db, corpus"),
+    // The ordinary corpus connection and the read-only graph serve.
+    ("crates/hylla-cli/src/cmd/common.rs", 2, "hylla.db, corpus"),
+    (
+        "crates/hylla-runtime/src/graph_target.rs",
+        1,
+        "hylla.db, read-only corpus lookup for the launch branch",
+    ),
     // The desktop app's corpus file. Its `:memory:` sentinel opens no file.
     ("app/src-tauri/src/hylla.rs", 1, "hylla.db, corpus"),
     // The dev server's `--db` corpus.
