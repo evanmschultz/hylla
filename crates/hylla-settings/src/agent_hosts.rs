@@ -1367,8 +1367,7 @@ mod tests {
         assert_eq!(again.hosts_gone, 0, "{again}");
     }
 
-    /// A replaced path is not absent: takeover must refuse it. The lost pass still
-    /// leaves a lock-only row unproven, and marks a proven earlier-boot row lost.
+    /// The probe distinguishes a path on another device from a missing path, even if the inodes match.
     #[test]
     fn a_different_device_during_the_probe_is_not_a_missing_path() {
         let hosts = tempfile::tempdir().expect("tempdir");
@@ -1951,6 +1950,10 @@ mod tests {
     /// No other table changes. The read-only proof a saved start reads first,
     /// [`SettingsDb::agent_record_name_held_from_an_earlier_boot`], names the holder in exactly
     /// the cases the save takes over, and writes nothing.
+    /// Red: ignore `free` and the held-lock case takes over. Accept `Probe::Failed` and an
+    /// unreadable lock takes over. Ignore the inode and a replacement file takes over; compare
+    /// the old device as well and a remount is refused. Skip the boot proof and a current or
+    /// malformed boot can take over.
     #[tokio::test]
     async fn a_launch_takes_over_a_name_only_from_a_record_of_an_earlier_boot() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]

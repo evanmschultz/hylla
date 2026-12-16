@@ -2888,7 +2888,8 @@ async fn saved_start<W: SignalWatch>(
         let step = LaunchStep::Program;
         return Err(signalled(context.settings, &short_id, None, step, signal).await);
     }
-    let host = if record.agent.host.is_none() {
+    // Only Unix supplies a lock identity. Elsewhere the saved start stays unmarked.
+    let host = if cfg!(unix) && record.agent.host.is_none() {
         let host = AgentHost::claim(hosts.as_std_path()).map_err(|err| {
             stop(
                 LaunchStep::Host,

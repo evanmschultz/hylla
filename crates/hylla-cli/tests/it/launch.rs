@@ -627,6 +627,7 @@ async fn both_launch_forms_check_the_lock_after_a_remount() {
         ThisBoot,
         Held,
         OtherInode,
+        ReplacedFile,
     }
     for args in [
         &["launch", "builder", "--name=ana"][..],
@@ -638,6 +639,7 @@ async fn both_launch_forms_check_the_lock_after_a_remount() {
             Case::ThisBoot,
             Case::Held,
             Case::OtherInode,
+            Case::ReplacedFile,
         ] {
             let root = Root::new().await;
             root.recording_stand_in();
@@ -655,6 +657,12 @@ async fn both_launch_forms_check_the_lock_after_a_remount() {
             let old = root
                 .living_record_with_mark("ana", &root.start(), mark)
                 .await;
+            if case == Case::ReplacedFile {
+                let lock = hosts.join(format!("host-{}/lock", host.id()));
+                let replacement = lock.with_extension("replacement");
+                std::fs::write(&replacement, []).expect("create a distinct file");
+                std::fs::rename(replacement, lock).expect("replace the published lock");
+            }
             let _held = (case == Case::Held).then_some(host);
             if case == Case::Lost {
                 let pass = root
