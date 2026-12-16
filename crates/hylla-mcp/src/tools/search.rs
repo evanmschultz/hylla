@@ -319,7 +319,7 @@ impl HyllaServer {
 
     /// True when `bounded` reads the artifact's HEAD — the only pin the vector
     /// index can answer. Graph readers compare publication metadata. For other
-    /// readers, re-resolve `@LATEST` through the one authority path, so a
+    /// readers, use the gate's `@LATEST` or resolve it there if needed, so a
     /// pin that already names HEAD passes. A bound spawn whose ceiling sits below
     /// HEAD is refused HEAD by that path, which answers this question: not HEAD.
     pub(crate) async fn reads_head(
@@ -345,6 +345,9 @@ impl HyllaServer {
             self.ensure_same_publication(bounded).await?;
             return Ok(true);
         }
+        if let Some(snapshot) = bounded.latest {
+            return Ok(hylla_model::SnapshotPredicate::At(snapshot) == bounded.at);
+        }
         let head = self
             .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
             .await?;
@@ -352,31 +355,20 @@ impl HyllaServer {
     }
 }
 
-/// Reads the single node `id` AS OF `at` within `scope` — the snapshot-bounded
-/// replacement for [`hylla_storage::Storage::get_node`] (HEAD-only) every
-/// authority-gated read uses so the pin actually bounds the row returned (AC3).
-///
-/// Why a stream+filter, not an indexed point read: the storage trait exposes NO
-/// id filter on the snapshot-honoring `nodes` stream AND NO snapshot arg on
-/// `get_node`, so the only way to read the row whose window contains a PINNED
-/// snapshot (incl. a historical row a later edit closed) is to drain `nodes`
-/// under the `At` predicate + bound scope and match the id.
-///
-/// STORAGE owns the band rule; this helper carries no band test of its own and
-/// answers exactly what the node read yields for `at`. A committed `At`
-/// excludes the scaled in-flight overlay yet deliberately KEEPS legacy band-0
-/// raw committed content; a working `At` resolves that session's overlay; the
-/// inequality comparators are committed-only. A Rust-side `is_working` test
-/// cannot express that split — it is redundant where it agrees and drops the
-/// legacy raw rows storage keeps where it does not. `NodeNotFound` when nothing
-/// matches — a node that does not YET exist at the pin is correctly invisible
-/// (pin-N-cannot-see-N+1).
+/// Storage owns snapshot visibility. A range can select several versions,
+/// so keep stream order for ranges and adapters without point reads.
 pub(crate) async fn read_node_at(
     storage: &dyn hylla_storage::Storage,
     scope: &hylla_model::Scope,
     id: &hylla_model::NodeId,
     at: hylla_model::SnapshotPredicate,
 ) -> Result<hylla_model::Node, ToolError> {
+    if let hylla_model::SnapshotPredicate::At(snapshot) = at {
+        match storage.get_node_at(scope, id, snapshot).await {
+            Err(hylla_storage::StorageError::NodeIdentityReadUnsupported) => {}
+            result => return result.map_err(ToolError::from),
+        }
+    }
     let mut stream = storage.nodes(hylla_model::NodeQuery {
         scope: Some(scope.clone()),
         snapshot: Some(at),

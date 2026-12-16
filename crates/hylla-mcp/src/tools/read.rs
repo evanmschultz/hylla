@@ -321,6 +321,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hylla_node_full_reads_only_the_requested_payload() {
+        let artifact = artifact();
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+        storage.ensure_schema().await.unwrap();
+        let target = node(&artifact, "z.rs", "code.Function", "Last");
+        let id = target.core.id.to_string();
+        storage
+            .apply(ChangeSet {
+                scope: target.core.scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node(&artifact, "a.rs", "code.Function", "First"), target],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let before = storage.reader_payload_row_count();
+        let out = server
+            .run_node_full(params_at(&id, &artifact, "@LATEST"))
+            .await
+            .unwrap();
+        assert_eq!(out.id, id);
+        assert_eq!(storage.reader_payload_row_count() - before, 1);
+    }
+
+    #[tokio::test]
     async fn hylla_node_full_returns_the_node_by_exact_id() {
         let artifact = artifact();
         let target = node(&artifact, "target.rs", "code.Function", "DoThing");

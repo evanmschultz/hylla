@@ -222,6 +222,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn silent_import_interrupted_conflict_prints_a_runnable_abandon_line() {
+        use crate::cmd::{Cli, Commands, ingest::IngestAction};
+        use clap::Parser;
+        use hylla_storage::{IngestDigest, StorageError};
+
+        let artifact = hylla_model::ArtifactRef::new("github.com/me/foo", "dev").unwrap();
+        let candidate = 3_000_000;
+        let conflict = hylla_ingest::IngestError::<hylla_doc::DocLoadError>::InterruptedConflict {
+            remedy: hylla_storage::error::abandon_ingest_remedy(&artifact, candidate),
+            source: StorageError::IngestDigestConflict {
+                artifact,
+                candidate,
+                expected_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+                actual_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            },
+        };
+        let failure = Failure::from_error(&anyhow::Error::new(conflict).context("ingest /repo"));
+        let line = failure
+            .message
+            .lines()
+            .find(|line| line.starts_with("hylla "))
+            .unwrap_or_else(|| panic!("missing command line: {}", failure.message));
+        let cli = Cli::try_parse_from(line.split_whitespace())
+            .unwrap_or_else(|err| panic!("invalid command {line:?}: {err}"));
+        let Commands::Ingest {
+            action: IngestAction::Abandon(args),
+        } = cli.command
+        else {
+            panic!("expected ingest abandon: {line}");
+        };
+        assert_eq!(args.artifact_id, "github.com/me/foo");
+        assert_eq!(args.branch, "dev");
+        assert_eq!(args.candidate, candidate);
+    }
+
+    #[test]
     fn combined_request_trace_failure_keeps_cli_primary_classification() {
         let primary = || {
             hylla_ingest::IngestError::<hylla_doc::DocLoadError>::EditSessionOpen(
