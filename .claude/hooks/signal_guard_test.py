@@ -169,6 +169,17 @@ DENIED = [
     f"(sh -c 'kill {DAEMON}')",
     f"(sh -c '(kill {DAEMON})')",
     f"(sh -c '(cd /x && kill {DAEMON})')",
+    # A quoted paren, or a byte decoded from `$'...'`, ends no subshell.
+    f"(kill ')' {DAEMON})",
+    f"(kill '(' {DAEMON})",
+    f"(kill \\) {DAEMON})",
+    f"(kill $'\\x03' {DAEMON})",
+    f"(kill $'\\x04' {DAEMON})",
+    f"(kill -9 $'\\004' {DAEMON})",
+    f"(kill \x04 {DAEMON})",
+    f"(: case; /bin/k?ll ')' {DAEMON})",
+    f"(: case; /bin/k?ll $'\\x04' {DAEMON})",
+    f"(find . \\( -name x \\) -exec kill {DAEMON} \\;)",
     "bash -c 'launchctl list'",
     "sh -c \"osascript -e 'beep'\"",
     # A program word built at run time while a Hylla process runs, signalling word or not.

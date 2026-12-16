@@ -685,24 +685,27 @@ def _word_break(tokens):
     return out
 
 
-# Stand for a quoted `(` and `)` while the words are split.
-_QUOTED_PARENS = {"(": "\x03", ")": "\x04"}
+class Paren(str):
+    """A paren the shell reads as grammar, as a word of its own. A quoted one is a plain string."""
 
 
 def paren_tokens(segment: str):
-    """shlex tokens of `segment` with its unquoted parens broken out as words; a quoted or
-    escaped paren stays inside its word. None when the segment does not tokenize."""
+    """shlex tokens of `segment`, each unquoted paren broken out as a `Paren`; a quoted or escaped
+    paren stays the data it is. None when the segment does not tokenize."""
+    # Stand for the quoted parens while the words are split: characters the segment does not hold.
+    unused = (c for c in map(chr, range(0xE000, 0xF900)) if c not in segment)
+    stand_ins = {"(": next(unused), ")": next(unused)}
     out, quote, i, n = [], "", 0, len(segment)
     while i < n:
         c = segment[i]
         if c == "\\" and quote != "'":
             pair = segment[i:i + 2]
-            out.append(pair[0] + _QUOTED_PARENS.get(pair[1:], pair[1:]))
+            out.append(pair[0] + stand_ins.get(pair[1:], pair[1:]))
             i += 2
             continue
         if quote:
             quote = "" if c == quote else quote
-            out.append(_QUOTED_PARENS.get(c, c))
+            out.append(stand_ins.get(c, c))
         else:
             quote = c if c in "'\"" else ""
             out.append(c)
@@ -710,7 +713,9 @@ def paren_tokens(segment: str):
     tokens = split_tokens("".join(out))
     if tokens is None:
         return None
-    return [t.replace("\x03", "(").replace("\x04", ")") for t in _word_break(tokens)]
+    return [Paren(t) if t in CMD_POS_PUNCT
+            else t.replace(stand_ins["("], "(").replace(stand_ins[")"], ")")
+            for t in _word_break(tokens)]
 
 
 def _has_unquoted_paren(text: str) -> bool:
