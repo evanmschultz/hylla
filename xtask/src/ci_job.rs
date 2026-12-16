@@ -21,6 +21,8 @@ use crate::{
     stand_ins, test_apps_left, test_doubles_guard, tree_leaks,
 };
 
+#[cfg(test)]
+mod cache_setup_tests;
 mod reruns;
 
 /// Every lockfile we ship, scanned by `deps-security`. A lockfile missing here is never scanned,
@@ -6814,6 +6816,37 @@ const UNIT_DATA = [
         assert_eq!(units[19], "- 2.0s: unit-20 (doc)");
         assert!(timings.lines().any(|line| line
             == r#"DOC_TIMELINE=[["one v1","lib","doc",1.25,5.75],["one v1","bin","doc",2,3]]"#));
+    }
+
+    #[test]
+    fn archive_logs_only_slow_units_from_its_own_announced_report() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("cargo-timings");
+        std::fs::create_dir(&folder).unwrap();
+        let report = folder.join("cargo-timing-20261214T064648453Z-8b07035c11beda4f.html");
+        std::fs::write(&report, "<tr><td>Max concurrency:</td><td>8 (jobs=6)</td></tr>\n<tr><td>1.</td><td>unit-a</td><td>8.0s</td></tr>\nconst UNIT_DATA = [\n];").unwrap();
+        for (build, timed) in [
+            (
+                "printf 'Timing report saved to %s\\n' \"$1\"; exit 37",
+                true,
+            ),
+            ("exit 37", false),
+        ] {
+            let output = Command::new("bash")
+                .current_dir(root())
+                .args([".github/cargo-fingerprints.sh", "archive", "sh", "-c"])
+                .args([build, "sh"])
+                .arg(&report)
+                .env("CARGO_TARGET_DIR", temp.path())
+                .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(37));
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(stdout.contains("- 8.0s: unit-a"), timed, "{stdout}");
+            assert!(!stdout.contains("Peak concurrent units"));
+            assert!(!stdout.contains("DOC_TIMELINE="));
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use serde_json::Value as Json;
 use toml::Value as Toml;
 
 use crate::ConfigError;
+use crate::audit_retention::{AUDIT_ROW, AuditRetentionValue, resolve_audit_retention_days};
 use crate::board_channel::{BOARD_CHANNEL_ROW, resolve_board_channel_interval};
 use crate::cascade::Cascade;
 use crate::data_dir::{DB_PATH_KEY, GDD_WAL_DIR_KEY, PDFIUM_LIB_PATH_KEY, declared_non_blank_path};
@@ -436,6 +437,31 @@ sparse_row! {
     }
 }
 
+/// The audit retention as shipped. Locked equal to
+/// [`crate::AUDIT_RETENTION_DEFAULTS_TOML`] by test.
+pub const AUDIT_RETENTION_SHIPPED_JSON: &str = r#"{"retention_days":7}"#;
+
+sparse_row! {
+    /// The audit retention row. A whole number of days or the word `"forever"`; a zero or
+    /// negative number reaches [`resolve_audit_retention_days`] and is refused there by name.
+    AuditRow {
+        /// Days `audit.db` keeps a run, a workflow audit report and a model call, or
+        /// `"forever"`.
+        retention_days: AuditRetentionValue,
+    }
+}
+
+const AUDIT: Component = Component {
+    key: AUDIT_ROW,
+    fields: AuditRow::FIELDS,
+    shipped: Some(AUDIT_RETENTION_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<AuditRow>,
+    project: project_row::<AuditRow>,
+    validate: |cascade| resolve_audit_retention_days(cascade).map(drop),
+};
+
 const EXPLORER: Component = Component {
     key: EXPLORER_ROW,
     fields: ExplorerRow::FIELDS,
@@ -633,6 +659,7 @@ pub const COMPONENTS: &[Component] = &[
     DOC,
     STORAGE,
     EXPLORER,
+    AUDIT,
 ];
 
 /// The component stored under `key`, if one is registered.
@@ -872,7 +899,7 @@ mod tests {
             compared += 1;
         }
         assert_eq!(
-            compared, 11,
+            compared, 12,
             "a component gained or lost its shipped definition"
         );
     }
@@ -1128,6 +1155,51 @@ mod tests {
             crate::resolve_weights_config(&c).unwrap().ucb_c.value.get(),
             2.0
         );
+    }
+
+    #[test]
+    fn an_audit_row_sets_the_retention_window_and_a_zero_is_refused_by_name() {
+        let c = over_every_shipped(&[(AUDIT_ROW, json!({"retention_days": 30}))]);
+        let got = crate::resolve_audit_retention_days(&c).unwrap();
+        assert_eq!(
+            (got.value.to_string(), got.provenance),
+            ("30".to_owned(), Provenance::Settings(AUDIT_ROW.into()))
+        );
+        let err = component(AUDIT_ROW)
+            .unwrap()
+            .validate(&over_every_shipped(&[(
+                AUDIT_ROW,
+                json!({"retention_days": 0}),
+            )]))
+            .unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::InvalidCap { key, value: 0 } if key == "audit.retention_days"),
+            "{err:?}"
+        );
+        let err = component_layer([(AUDIT_ROW.to_owned(), json!({"retention": 7}))]).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::InvalidSettingsRow { key, .. } if key == AUDIT_ROW),
+            "{err:?}"
+        );
+    }
+
+    /// The row takes a whole number of days or the word "forever", and no other word.
+    #[test]
+    fn an_audit_row_of_forever_keeps_everything_and_another_word_is_refused_by_the_row() {
+        let c = over_every_shipped(&[(AUDIT_ROW, json!({"retention_days": "forever"}))]);
+        component(AUDIT_ROW).unwrap().validate(&c).unwrap();
+        assert_eq!(
+            crate::resolve_audit_retention_days(&c).unwrap().value,
+            crate::AuditRetentionDays::Forever
+        );
+        for bad in [json!("Forever"), json!("forever "), json!(""), json!(1.5)] {
+            let row = json!({ "retention_days": bad.clone() });
+            let err = component_layer([(AUDIT_ROW.to_owned(), row)]).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::InvalidSettingsRow { key, .. } if key == AUDIT_ROW),
+                "{bad}: {err:?}"
+            );
+        }
     }
 
     #[test]

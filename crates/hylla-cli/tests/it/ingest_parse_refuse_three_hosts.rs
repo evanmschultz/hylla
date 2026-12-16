@@ -9,7 +9,7 @@
 //! BACK afterwards to show nothing was written.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -74,7 +74,7 @@ async fn world(files: &[(&str, &str)]) -> World {
         &format!("{embed}/v1"),
     );
     // The CLI's own opening seeds the shipped declarations and artifact types.
-    let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let seeded = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args(["--json", "lsp", "list"])
         .output()
@@ -133,7 +133,7 @@ fn cli_with_options(
     for pattern in call.ignore {
         args.extend(["--ignore", pattern]);
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &w.data_dir)
         .args(&args)
         .output()
@@ -147,7 +147,7 @@ fn cli_with_options(
 
 /// `hylla_ingest` over `hylla serve`: the JSON-RPC response.
 fn mcp_raw(w: &World, arguments: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &w.data_dir)
         .arg("serve")
         .stdin(Stdio::piped())
@@ -1552,7 +1552,7 @@ async fn a_missing_type_or_prompt_set_is_refused_on_every_host() {
         if flag != "--prompt-profile" {
             args.extend(["--prompt-profile", "default"]);
         }
-        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &w.data_dir)
             .args(&args)
             .output()
