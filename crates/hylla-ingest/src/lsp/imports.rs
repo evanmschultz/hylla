@@ -1850,7 +1850,15 @@ mod tests {
     #[tokio::test]
     async fn value_links_follow_server_positions_not_spelling() {
         // The server answers at the use, not at the declaration itself.
+        // For the alias it points first at `run` in `use super::handler as run`.
         for (case, src, spelling, column, expected) in [
+            (
+                "import alias",
+                "fn handler() {}\nmod nested {\n    use super::handler as run;\n    fn invoke() { run(); }\n}\n",
+                "handler",
+                3,
+                &["invoke"][..],
+            ),
             (
                 "shared value",
                 "fn handler() {}\nfn router() { get(handler); }\nfn other() { get(handler); }\n",
@@ -1904,8 +1912,22 @@ mod tests {
                 asks.iter()
                     .map(|ask| {
                         let line = src.lines().nth(ask.line as usize).unwrap();
-                        let hit = (ask.line != 0 || ask.character != column)
-                            && line[ask.character as usize..].starts_with(spelling);
+                        let hit = if case == "import alias" {
+                            match (ask.line, ask.character) {
+                                (3, 18) => {
+                                    return Ok(vec![SymbolLocation {
+                                        start_char: 26,
+                                        end_char: 29,
+                                        ..at("/root/lib.rs", 2)
+                                    }]);
+                                }
+                                (2, 26) => true,
+                                _ => false,
+                            }
+                        } else {
+                            (ask.line != 0 || ask.character != column)
+                                && line[ask.character as usize..].starts_with(spelling)
+                        };
                         Ok(if hit {
                             vec![SymbolLocation {
                                 start_char: column,
