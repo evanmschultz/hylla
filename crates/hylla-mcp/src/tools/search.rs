@@ -905,6 +905,15 @@ impl HyllaServer {
                 }
             }
             hylla_search::SearchPlan::Keyword => {
+                // Storage offsets only have meaning in the ranking that produced them.
+                let prefix = format!("keyword:{}:", now.value());
+                let after = params.cursor.as_deref().map(|token| {
+                    token.strip_prefix(&prefix).map(hylla_model::Cursor::new).ok_or(
+                        ToolError::SearchInvalid {
+                            reason: "cursor does not match this snapshot; restart the search without a cursor",
+                        },
+                    )
+                }).transpose()?;
                 let query = hylla_model::SearchQuery {
                     query: params.query,
                     fields: params.fields.into_iter().map(Into::into).collect(),
@@ -913,7 +922,7 @@ impl HyllaServer {
                     kind: params.kind.map(Into::into),
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
-                    after: params.cursor.map(hylla_model::Cursor::new),
+                    after,
                     page_rows: None,
                 };
                 let page =
@@ -921,7 +930,8 @@ impl HyllaServer {
                 (
                     page.items.into_iter().map(Into::into).collect(),
                     page.truncated,
-                    page.next_cursor,
+                    page.next_cursor
+                        .map(|cursor| hylla_model::Cursor::new(format!("{prefix}{cursor}"))),
                     false,
                     None,
                 )
@@ -1197,7 +1207,7 @@ mod tests {
 
         let page2 = server
             .run_search(SearchParams {
-                cursor: Some(cursor),
+                cursor: Some(cursor.clone()),
                 ..params_at("mcpcursortargetterm", &artifact, "@LATEST")
             })
             .await
@@ -1211,6 +1221,32 @@ mod tests {
             page2.items.iter().all(|h| !page1_ids.contains(&h.id)),
             "page 2 must be byte-distinct from page 1, not a re-fetch of the same first page"
         );
+
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node_at(
+                    &artifact,
+                    "added.rs",
+                    "code.Function",
+                    "mcpcursortargetterm",
+                    Snapshot::committed(2).unwrap(),
+                )],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let error = server
+            .run_search(SearchParams {
+                cursor: Some(cursor),
+                ..params_at("mcpcursortargetterm", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a page from another snapshot must not resume this ranking");
+        assert!(error.to_string().contains("snapshot"), "{error}");
+        assert!(error.to_string().contains("restart"), "{error}");
     }
 
     /// The bake-off bug this unit fixes, exercised through the wire tool: a
