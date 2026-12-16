@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from shell_words import (_has_unquoted_heredoc, _mask_substitutions, _prerender,
                          _segment_tokens, bound_expansion, command_word_indices,
-                         split_segments)
+                         readings, split_segments)
 
 SUBST = "\x01SUBST\x01"
 
@@ -330,8 +330,30 @@ TOKENS = [
     ("f() { rg '(a)'", ["f", "(", ")", "{", "rg", "(a)"]),
 ]
 
+# --- readings: the command, and the same without its comments when one could mislead the first ---
+
+READINGS = [
+    ("# don't\nls", ["\nls"]),
+    ("# don't\nbash <<E\nps\nE\n# it's", ["\nbash <<E\nps\nE\n"]),
+    ("echo `: # don't`; ps", ["echo `: `; ps"]),
+    ("echo `# don't`; ps", ["echo ``; ps"]),
+    ("echo `ps`#'", []),
+    ("ls # it's\nps", ["ls \nps"]),
+    ("ls;#'\nps", ["ls;\nps"]),
+    ("echo $(ls # don't\nps)", ["echo $(ls \nps)"]),
+    # A comment that holds no character the splitter reads needs no second reading.
+    ("ls # plain\nps", []),
+    # Not a comment: inside a word, inside quotes, in a here-document's body.
+    ("echo a#'b'", []),
+    ("echo $#'b'", []),
+    ("echo '# a' \"# b\"", []),
+    ("cat <<'E'\n# don't\nE", []),
+]
+
 
 def main() -> int:
+    for command, want in READINGS:
+        check(f"readings({command!r})", list(readings(command)), [command, *want])
     for command, want in SEGMENTS:
         check(f"split_segments({command!r})", split_segments(command), want)
     for command, want in WORDS:
