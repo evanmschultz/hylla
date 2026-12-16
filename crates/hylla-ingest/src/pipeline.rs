@@ -402,6 +402,16 @@ where
     /// The atomic candidate transaction or its idempotent replay failed.
     #[error("apply ingest checkpoint candidate: {0}")]
     CheckpointApply(#[source] StorageError),
+    /// A changed answer after apply can prevent replay (card d8a7cf05-3dfa-4fda-b09e-9a7cc65ee87d).
+    #[error(
+        "{source}. To discard the unpublished changes, run this command, then ingest again:\n{remedy}"
+    )]
+    InterruptedConflict {
+        /// The digest mismatch that prevents replay.
+        source: StorageError,
+        /// Command for this candidate only.
+        remedy: String,
+    },
     /// Publishing the head and exact result receipt failed.
     #[error("finalize ingest checkpoint candidate: {0}")]
     CheckpointFinalize(#[source] StorageError),
@@ -2644,7 +2654,7 @@ where
             trace.check()?;
             let lsp_passes::Folded {
                 calls,
-                imports,
+                mut imports,
                 implements,
                 re_exports,
                 bodies,
@@ -2706,6 +2716,7 @@ where
             for ((path, reason), names) in gaps {
                 tracing::warn!(artifact = %artifact, file = %path, ?names, %reason, "import targets incomplete");
             }
+            imports.retain_known(&prior_nodes, &prior_edges, &cs.nodes, version);
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
@@ -2947,14 +2958,22 @@ where
 
         if let Some(checkpoint) = same_candidate_checkpoint {
             if checkpoint.request_digest != request {
-                return Err(IngestError::CheckpointApply(
-                    StorageError::IngestDigestConflict {
-                        artifact: artifact.clone(),
-                        candidate: version.value(),
-                        expected_digest: checkpoint.request_digest.clone(),
-                        actual_digest: request,
-                    },
-                ));
+                let source = StorageError::IngestDigestConflict {
+                    artifact: artifact.clone(),
+                    candidate: version.value(),
+                    expected_digest: checkpoint.request_digest.clone(),
+                    actual_digest: request,
+                };
+                if checkpoint.state == IngestCheckpointState::Applied {
+                    return Err(IngestError::InterruptedConflict {
+                        source,
+                        remedy: hylla_storage::error::abandon_ingest_remedy(
+                            &artifact,
+                            version.value(),
+                        ),
+                    });
+                }
+                return Err(IngestError::CheckpointApply(source));
             }
             Self::validate_checkpoint_payload(checkpoint)?;
             if checkpoint.state == IngestCheckpointState::Finalized {
@@ -9490,6 +9509,350 @@ mod tests {
         "use std::mem::take;\n\npub fn caller(v: &mut Vec<i32>) -> Vec<i32> {\n    take(v)\n}\n";
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_after_a_macro_lead_does_not_suppress_later_uses() {
+        let artifact = ArtifactRef::new("github.com/me/later-import", "main").unwrap();
+        let source = "use std::mem::{take, swap, replace};\npub fn caller() {\n    vec![take,\n        swap,\n        replace, take, replace, take, replace, take, replace];\n}\n";
+        let mut args = vec!["0".to_owned()];
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "        swap,",
+            &[100],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (_, outcome) = ingest_lib_with_server(
+            source,
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let gaps = outcome.unwrap().unresolved_imports;
+        assert_eq!(gaps.len(), 9, "{gaps:?}");
+        let missed: Vec<_> = gaps
+            .iter()
+            .filter(|gap| gap.reason.is_some())
+            .map(|gap| gap.name.as_str())
+            .collect();
+        assert_eq!(missed, ["swap"], "{gaps:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_macro_lead_leaves_only_its_siblings_unasked() {
+        let artifact = ArtifactRef::new("github.com/me/macro-imports", "main").unwrap();
+        let source = "use std::mem::{take, swap, replace, drop};\npub fn caller() {\n    drop(1);\n    vec![take, swap, replace];\n}\n";
+        let mut args = vec!["0".to_owned()];
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "vec![take",
+            &[100],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (_, outcome) = ingest_lib_with_server(
+            source,
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let gaps = outcome.unwrap().unresolved_imports;
+        assert_eq!(gaps.len(), 4, "{gaps:?}");
+        for (name, why) in [
+            ("drop", None),
+            (
+                "take",
+                Some("The language server did not answer before the deadline."),
+            ),
+            (
+                "swap",
+                Some("This macro's first lookup reached its deadline."),
+            ),
+            (
+                "replace",
+                Some("This macro's first lookup reached its deadline."),
+            ),
+        ] {
+            assert!(
+                gaps.iter()
+                    .any(|gap| gap.name == name && gap.reason.as_deref() == why),
+                "{name}: {gaps:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_session_stops_after_two_deadlines() {
+        let artifact = ArtifactRef::new("github.com/me/bounded-imports", "main").unwrap();
+        let source = format!(
+            "use std::mem::take;\npub fn caller(v: &mut Vec<i32>) {{\n{}}}\n",
+            "    take(v);\n".repeat(12)
+        );
+        let mut args = vec!["0".to_owned()];
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "take(v)",
+            &[100],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (_, outcome) = ingest_lib_with_server(
+            &source,
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let gaps = outcome
+            .expect("publish incomplete imports")
+            .unresolved_imports;
+        assert_eq!(gaps.len(), 12);
+        assert_eq!(
+            gaps[0].reason.as_deref(),
+            Some("The language server did not answer before the deadline.")
+        );
+        assert_eq!(
+            gaps[1].reason.as_deref(),
+            Some("The language server did not answer before the deadline.")
+        );
+        assert!(
+            gaps[4..].iter().all(|gap| gap.reason.as_deref()
+                == Some("This lookup was not sent after two deadlines.")),
+            "{gaps:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_silent_import_can_be_abandoned_before_ingesting_again() {
+        let dir = TempDir::new().unwrap();
+        let root = utf8_root(&dir);
+        std::fs::write(root.join("lib.rs"), "mod b;\nuse b::{anchor, target};\npub fn caller() -> i32 {\n    anchor()\n        + target()\n}\n").unwrap();
+        std::fs::write(
+            root.join("b.rs"),
+            "pub fn anchor() -> i32 { 1 }\npub fn target() -> i32 { 2 }\n",
+        )
+        .unwrap();
+        let artifact = ArtifactRef::new("github.com/me/interrupted", "main").unwrap();
+        let version = Snapshot::committed(1).unwrap();
+        let storage = embedding_store().await;
+        let (_ws, workspace) = workspace_base();
+        let (_blobs, blob_dir) = blob_store();
+        let pipeline = |silent| {
+            let mut args = vec!["0".to_owned()];
+            args.extend(resolves(&[]));
+            if silent {
+                args.extend(crate::testing::hold(
+                    "textDocument/definition",
+                    "+ target()",
+                    &[2],
+                ));
+            }
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.call_timeout = std::time::Duration::from_millis(300);
+            bounds.query_deadline = bounds.call_timeout;
+            let servers = scripted_server(&args, quiescent_signal)
+                .in_workspace_root(workspace.clone())
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO));
+            embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                .with_language_servers(servers)
+        };
+        let first = pipeline(true);
+        first.arm_test_stop_after_candidate_apply();
+        let stopped = first
+            .ingest(&root, artifact.clone(), version)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(stopped, IngestError::TestStopAfterCandidateApply),
+            "{stopped}"
+        );
+        let retry = pipeline(false);
+        let conflict = retry
+            .ingest(&root, artifact.clone(), version)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                conflict,
+                IngestError::InterruptedConflict {
+                    source: StorageError::IngestDigestConflict { .. },
+                    ..
+                }
+            ),
+            "{conflict}"
+        );
+        Storage::abandon_ingest_candidate(&storage, &artifact, version)
+            .await
+            .expect("abandon unpublished candidate");
+        let (nodes, edges) = open_graph(&storage, &artifact).await;
+        assert!(
+            nodes.is_empty() && edges.is_empty(),
+            "partial graph left behind"
+        );
+        let report = retry
+            .ingest(&root, artifact.clone(), version)
+            .await
+            .expect("fresh ingest after abandon");
+        assert!(report.unresolved_imports.is_empty());
+        let (nodes, edges) = open_graph(&storage, &artifact).await;
+        assert!(!nodes.is_empty() && !edges.is_empty());
+        assert!(conflict.to_string().contains("hylla ingest abandon --artifact-id github.com/me/interrupted --branch main --candidate 1000000"), "{conflict}");
+        let finalized = retry
+            .ingest_with_operation_identity(&root, artifact, version, b"different-operation")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                finalized,
+                IngestError::CheckpointApply(StorageError::IngestDigestConflict { .. })
+            ),
+            "{finalized}"
+        );
+        assert!(
+            !finalized.to_string().contains("hylla ingest abandon"),
+            "{finalized}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_keeps_only_an_unchanged_units_surviving_targets() {
+        for case in [
+            "unchanged",
+            "changed unit",
+            "deleted target",
+            "shifted unit",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let root = utf8_root(&dir);
+            let source = "mod b;\nuse b::{anchor, target};\npub fn caller() -> i32 {\n    anchor()\n        + target()\n}\n";
+            let anchor = "pub fn anchor() -> i32 { 1 }\n";
+            std::fs::write(root.join("lib.rs"), source).unwrap();
+            std::fs::write(
+                root.join("b.rs"),
+                format!("{anchor}pub fn target() -> i32 {{ 2 }}\n"),
+            )
+            .unwrap();
+            let artifact = ArtifactRef::new("github.com/me/retain-import", "main").unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let storage = embedding_store().await;
+            let (_ws, workspace) = workspace_base();
+            let (_blobs, blob_dir) = blob_store();
+            let unit = |file: &str, name: &str| {
+                hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment(file)
+                    .segment(name)
+                    .build()
+            };
+            let caller = unit("lib.rs", "caller");
+            let target = unit("b.rs", "target");
+            for snapshot in 1..=3 {
+                let mut args = vec!["0".to_owned()];
+                args.extend(resolves(&[]));
+                if snapshot == 3 {
+                    args.extend(crate::testing::refuse(
+                        "textDocument/definition",
+                        "+ target()",
+                        "no target",
+                    ));
+                }
+                if snapshot == 2 {
+                    match case {
+                        "changed unit" => std::fs::write(
+                            root.join("lib.rs"),
+                            source.replace("+ target()", "+ target() + 1"),
+                        )
+                        .unwrap(),
+                        "deleted target" => std::fs::write(root.join("b.rs"), anchor).unwrap(),
+                        "shifted unit" => std::fs::write(
+                            root.join("lib.rs"),
+                            format!("pub fn sibling() {{}}\n{source}"),
+                        )
+                        .unwrap(),
+                        _ => {}
+                    }
+                    args.extend(crate::testing::hold(
+                        "textDocument/definition",
+                        "+ target()",
+                        &[2],
+                    ));
+                }
+                let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+                bounds.call_timeout = std::time::Duration::from_millis(300);
+                bounds.query_deadline = bounds.call_timeout;
+                let pipeline = || {
+                    let servers = scripted_server(&args, quiescent_signal)
+                        .in_workspace_root(workspace.clone())
+                        .with_session_bounds(bounds.clone())
+                        .with_session_pool_policy(warm(std::time::Duration::ZERO));
+                    embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                        .with_language_servers(servers)
+                };
+                let version = Snapshot::committed(snapshot).unwrap();
+                if snapshot == 2 && case == "shifted unit" {
+                    let first = pipeline();
+                    first.arm_test_stop_after_candidate_apply();
+                    let stopped = first
+                        .ingest(&root, artifact.clone(), version)
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        matches!(stopped, IngestError::TestStopAfterCandidateApply),
+                        "{stopped}"
+                    );
+                }
+                let report = pipeline()
+                    .ingest(&root, artifact.clone(), version)
+                    .await
+                    .expect("ingest");
+                let mut rows = storage.edges(hylla_model::EdgeQuery {
+                    scope: Some(scope.clone()),
+                    from: Some(caller.clone()),
+                    ..Default::default()
+                });
+                let mut starts = Vec::new();
+                while let Some(edge) = rows.next().await {
+                    let edge = edge.unwrap();
+                    if edge.to == target && edge.relation_kind.as_deref() == Some("imports") {
+                        starts.push(edge.version.snapshot_start);
+                    }
+                }
+                drop(rows);
+                if snapshot == 2 && case == "shifted unit" {
+                    assert_eq!(starts.len(), 1, "an unrelated edit must not lose the link");
+                } else if snapshot == 1 || (snapshot == 2 && case == "unchanged") {
+                    assert_eq!(
+                        starts,
+                        [Snapshot::committed(1).unwrap()],
+                        "{case} snapshot {snapshot}"
+                    );
+                } else {
+                    assert!(starts.is_empty(), "{case} snapshot {snapshot}: {starts:?}");
+                }
+                if snapshot == 1 {
+                    summarize(&storage, &scope, &caller, "known target").await;
+                } else if snapshot == 2 {
+                    assert!(
+                        report
+                            .unresolved_imports
+                            .iter()
+                            .any(|g| g.name == "target" && g.reason.is_some())
+                    );
+                    if case == "unchanged" {
+                        let node = storage.get_node(&scope, &caller).await.unwrap();
+                        assert_eq!(node.enrichment.unwrap().summary, "known target");
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_import_is_named_in_the_published_receipt() {
         let artifact = ArtifactRef::new("github.com/me/silent-import", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
@@ -9517,6 +9880,39 @@ mod tests {
                 "path": "lib.rs", "line": 4, "name": "take", "language": "rust",
                 "reason": "The language server did not answer before the deadline."
             }])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_reports_equal_follow_up_reasons_once_per_use() {
+        let artifact = ArtifactRef::new("github.com/me/two-answers", "main").unwrap();
+        let source = "pub fn anchor() {}\npub struct Foo;\npub struct Other;\nmod named {\n    use super::Foo;\n    fn builds() {\n        let _made = Foo;\n    }\n}\n";
+        let mut args = vec![
+            "0".to_owned(),
+            "--extra-definitions".to_owned(),
+            r#"{"let _made":["Other"]}"#.to_owned(),
+        ];
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "pub struct",
+            &[100],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (_, outcome) = ingest_lib_with_server(
+            source,
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let gaps = outcome.unwrap().unresolved_imports;
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert_eq!(gaps[0].name, "Foo");
+        assert_eq!(
+            gaps[0].reason.as_deref(),
+            Some("The language server did not answer before the deadline.")
         );
     }
 

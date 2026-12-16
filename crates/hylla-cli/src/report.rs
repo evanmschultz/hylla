@@ -230,6 +230,22 @@ impl Report {
                         unplaced.join(", ")
                     ));
                 }
+                if !r.ingest.unresolved_imports.is_empty() {
+                    let imports: Vec<_> = r
+                        .ingest
+                        .unresolved_imports
+                        .iter()
+                        .map(|gap| {
+                            let why = gap.reason.as_deref().unwrap_or("no target found");
+                            format!("{}:{} `{}` ({why})", gap.path, gap.line, gap.name)
+                        })
+                        .collect();
+                    line.push_str(&format!(
+                        "; WARNING: {} incomplete import(s): {}",
+                        imports.len(),
+                        imports.join(", ")
+                    ));
+                }
                 // A re-export with no edge is summarised without what it exposes.
                 if !r.ingest.re_export_gaps.is_empty() {
                     let unlinked: Vec<String> = r
@@ -1662,6 +1678,35 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("x@main::src/lib.rs/windows_only"), "{line}");
+    }
+
+    #[test]
+    fn ingest_human_line_names_incomplete_imports_and_reasons() {
+        let gap = |path: &str, reason: Option<&str>| hylla_ingest::lsp::imports::UnresolvedImport {
+            path: path.into(),
+            line: 4,
+            name: "take".into(),
+            language: "rust".into(),
+            reason: reason.map(str::to_owned),
+        };
+        let line = ingest_report(IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                unresolved_imports: vec![
+                    gap("a.rs", Some("No answer before the deadline.")),
+                    gap("b.rs", None),
+                ],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+            artifact: stored_under(),
+        })
+        .human();
+        assert!(line.contains("WARNING: 2 incomplete import(s)"), "{line}");
+        assert!(
+            line.contains("a.rs:4 `take` (No answer before the deadline.)"),
+            "{line}"
+        );
+        assert!(line.contains("b.rs:4 `take` (no target found)"), "{line}");
     }
 
     /// A re-export left unlinked reaches the human line by file and line.

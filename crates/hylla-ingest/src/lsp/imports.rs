@@ -124,6 +124,87 @@ pub struct ImportEdges {
     pub external: BTreeMap<String, usize>,
     /// Unresolved uses and gaps in partial answers, in path and line order.
     pub unresolved: Vec<UnresolvedImport>,
+    gap_sources: HashSet<NodeId>,
+}
+
+impl ImportEdges {
+    /// Keep known targets beside new answers when a lookup did not finish.
+    pub(crate) fn retain_known(
+        &mut self,
+        prior: &HashMap<NodeId, Node>,
+        prior_edges: &[Edge],
+        nodes: &[Node],
+        version: Snapshot,
+    ) {
+        use crate::ask_again::{FilteredPass, prior_edges_of};
+
+        if self.gap_sources.is_empty() || prior_edges.is_empty() {
+            return;
+        }
+        let current: HashMap<_, _> = nodes.iter().map(|node| (&node.core.id, node)).collect();
+        // Both prior sets are visible at the request base. During replay the
+        // candidate may already have closed those versions at its own snapshot.
+        self.gap_sources.retain(|id| {
+            prior
+                .get(id)
+                .zip(current.get(id))
+                .is_some_and(|(old, now)| {
+                    old.core.kind == now.core.kind
+                        && old.core.content == now.core.content
+                        && old
+                            .core
+                            .locator
+                            .as_ref()
+                            .zip(now.core.locator.as_ref())
+                            .is_some_and(|(a, b)| {
+                                a.file_path == b.file_path && a.region_hash == b.region_hash
+                            })
+                })
+        });
+        if self.gap_sources.is_empty() {
+            return;
+        }
+        // Edges name units, not uses. A sibling use can keep a stale target
+        // until the next complete answer (card 6c7c5039-1167-4ec1-8a03-3dfcd9c24815).
+        for pass in [FilteredPass::Imports, FilteredPass::SameFileReferences] {
+            for edge in prior_edges_of(pass, prior_edges) {
+                if !self.gap_sources.contains(&edge.from) {
+                    continue;
+                }
+                let Some(target) = current.get(&edge.to) else {
+                    continue;
+                };
+                let from = edge.from.clone();
+                let to = edge.to.clone();
+                let scope = &edge.scope;
+                if pass == FilteredPass::SameFileReferences {
+                    self.edges
+                        .push(same_file_references_edge(from, to, scope, version));
+                    continue;
+                }
+                let source = current[&from];
+                self.edges.push(imports_edge(from, to, scope, version));
+                if let (Scope::Artifact(artifact), Some(left), Some(right)) =
+                    (scope, &source.core.locator, &target.core.locator)
+                {
+                    let file = |path: &Utf8Path| {
+                        crate::builder::code::file_node_id(artifact, path.as_str())
+                    };
+                    let from = file(&left.file_path);
+                    let to = file(&right.file_path);
+                    if from != to && current.contains_key(&from) && current.contains_key(&to) {
+                        self.edges.push(imports_edge(from, to, scope, version));
+                    }
+                }
+            }
+        }
+        self.edges.sort_unstable_by(|a, b| {
+            (&a.relation_kind, &a.from, &a.to).cmp(&(&b.relation_kind, &b.from, &b.to))
+        });
+        self.edges.dedup_by(|a, b| {
+            a.relation_kind == b.relation_kind && a.from == b.from && a.to == b.to
+        });
+    }
 }
 
 /// A use with no known declaration, or one missing answer for a use that
@@ -396,7 +477,7 @@ impl ImportsPlan {
 }
 
 /// One session's definitions and unresolved imports, including partial gaps.
-pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
+pub(crate) type Asked = (Vec<Definition>, Vec<(NodeId, UnresolvedImport)>);
 
 /// Turns the sessions' answers into the pass's edges. Asks nothing: the first
 /// failed session, in the order given, fails the pass.
@@ -415,7 +496,8 @@ pub(crate) fn fold(
     let mut pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut same_file: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unresolved: Vec<UnresolvedImport> = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut gap_sources = HashSet::new();
     for answer in answers {
         let (found, stayed) = answer.output.map_err(|e| {
             if let Some(missing) = e.missing_executable(
@@ -440,7 +522,12 @@ pub(crate) fn fold(
                 ImportEdgeError::NotReady,
             )
         })?;
-        unresolved.extend(stayed);
+        for (from, missing) in stayed {
+            if missing.reason.is_some() {
+                gap_sources.insert(from);
+            }
+            unresolved.push(missing);
+        }
         for definition in found {
             let Some((path, target)) = Utf8Path::new(&definition.path)
                 .strip_prefix(root)
@@ -501,6 +588,7 @@ pub(crate) fn fold(
             .collect(),
         external,
         unresolved,
+        gap_sources,
     })
 }
 
@@ -555,7 +643,7 @@ fn definitions(
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
-) -> Result<(Vec<Definition>, Vec<UnresolvedImport>), PassFailure> {
+) -> Result<Asked, PassFailure> {
     if plan.queries.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -580,12 +668,17 @@ fn definitions(
     let mut stayed = Vec::new();
     for (query, answers) in plan.queries.iter().zip(answers) {
         let absolute = root.join(&query.path);
-        let unresolved = |reason| UnresolvedImport {
-            path: query.path.clone(),
-            line: query.line + 1,
-            name: query.name.clone(),
-            language: scope.language().to_owned(),
-            reason,
+        let unresolved = |reason| {
+            (
+                query.from.clone(),
+                UnresolvedImport {
+                    path: query.path.clone(),
+                    line: query.line + 1,
+                    name: query.name.clone(),
+                    language: scope.language().to_owned(),
+                    reason,
+                },
+            )
         };
         let before = stayed.len();
         let mut resolved = false;
@@ -593,7 +686,10 @@ fn definitions(
             let at = match answer {
                 Reached::Location(at) => at,
                 Reached::Gap(reason) => {
-                    stayed.push(unresolved(Some(reason.to_owned())));
+                    let row = unresolved(Some(reason.to_owned()));
+                    if !stayed[before..].contains(&row) {
+                        stayed.push(row);
+                    }
                     continue;
                 }
             };
@@ -643,6 +739,67 @@ fn gap(error: &LspError) -> Option<&'static str> {
     .then_some(reason)
 }
 
+const UNSENT: &str = "This lookup was not sent after two deadlines.";
+
+type Reply = Result<Vec<SymbolLocation>, LspError>;
+
+/// Each server session gets at most two expired batches across both hops.
+/// Only the unfinished neighbours of the first timeout get another attempt.
+#[derive(Default)]
+struct Deadlines(u8);
+
+impl Deadlines {
+    fn ask(
+        &mut self,
+        asks: &[Ask<'_>],
+        send: &mut impl FnMut(&[Ask<'_>]) -> Vec<Reply>,
+    ) -> Vec<Reply> {
+        if asks.is_empty() || self.0 >= 2 {
+            return Vec::new();
+        }
+        let mut replies = send(asks);
+        if replies.len() != asks.len()
+            || !replies
+                .iter()
+                .any(|r| r.as_ref().is_err_and(|e| gap(e).is_some()))
+        {
+            return replies;
+        }
+        self.0 += 1;
+        if self.0 == 2 {
+            return replies;
+        }
+        let mut stopped = Vec::new();
+        for (i, reply) in replies.iter().enumerate() {
+            if let Err(error) = reply {
+                match gap(error) {
+                    Some(STOPPED) => stopped.push(i),
+                    Some(_) => {}
+                    None if matches!(error, LspError::Refused { .. }) => {}
+                    None => return replies,
+                }
+            }
+        }
+        if !stopped.is_empty() {
+            let retry: Vec<_> = stopped.iter().map(|&i| asks[i]).collect();
+            let answers = self.ask(&retry, send);
+            if answers.len() != retry.len() {
+                replies[stopped[0]] = Err(symbols::short_batch(
+                    PASS,
+                    retry[0].path,
+                    retry.len(),
+                    answers.len(),
+                ));
+            } else {
+                for (i, answer) in stopped.into_iter().zip(answers) {
+                    replies[i] = answer;
+                }
+            }
+        }
+        replies
+    }
+}
+
 /// Where one first answer leads.
 enum Hop {
     Final(Reached),
@@ -660,9 +817,8 @@ enum Hop {
 /// The server is asked again where IT pointed, one bounded hop, so the target
 /// is still the server's answer and never an inference of ours.
 ///
-/// At either hop a refusal means no target. A deadline leaves a gap for each
-/// unfinished lookup, never a retry. Other failures stop the pass before any
-/// further asks.
+/// A refusal means no target. Only stopped neighbours may be retried.
+/// A silent macro lead leaves its siblings unasked. Other errors stop the pass.
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
@@ -680,6 +836,8 @@ fn reached(
         })
         .collect();
     let groups: Vec<Option<usize>> = queries.iter().map(|query| query.group).collect();
+    let mut deadlines = Deadlines::default();
+    let mut silent_groups = HashSet::new();
     symbols::ask_grouped(
         PASS,
         &asks,
@@ -687,21 +845,58 @@ fn reached(
         in_flight,
         OnRefusal::Empty,
         progress,
-        |chunk| {
+        |chunk, indices| {
             let malformed = |asks: &[Ask<'_>], count| {
                 let error = symbols::short_batch(PASS, asks[0].path, asks.len(), count);
                 let mut failed = vec![Err(error)];
                 failed.resize_with(chunk.len(), || Ok(Vec::new()));
                 failed
             };
-            let first = send(chunk);
-            if first.len() != chunk.len() {
-                return malformed(chunk, first.len());
+            if deadlines.0 >= 2 {
+                return chunk
+                    .iter()
+                    .map(|_| Ok(vec![Reached::Gap(UNSENT)]))
+                    .collect();
             }
+            let group = |i: usize| indices.get(i).and_then(|&at| groups[at]);
+            let skipped = |i| group(i).is_some_and(|id| silent_groups.contains(&id));
+            let filtered: Vec<_> = if silent_groups.is_empty() {
+                Vec::new()
+            } else {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, ask)| (!skipped(i)).then_some(*ask))
+                    .collect()
+            };
+            let active = if silent_groups.is_empty() {
+                chunk
+            } else {
+                &filtered
+            };
+            let first = deadlines.ask(active, &mut send);
+            if first.len() != active.len() {
+                return malformed(active, first.len());
+            }
+            let mut first = first.into_iter();
             let mut again: Vec<Ask<'_>> = Vec::new();
             let mut hops = Vec::with_capacity(chunk.len());
             let mut fatal = false;
-            for (ask, answer) in chunk.iter().zip(first) {
+            let mut silent = None;
+            for (i, ask) in chunk.iter().enumerate() {
+                if skipped(i) {
+                    hops.push(Ok(vec![Hop::Final(Reached::Gap(
+                        "This macro's first lookup reached its deadline.",
+                    ))]));
+                    continue;
+                }
+                let answer = first.next().expect("one reply per active use");
+                if answer.as_ref().is_err_and(|e| gap(e) == Some(SILENT))
+                    && let Some(id) = group(i)
+                    && !groups[..indices[i]].contains(&Some(id))
+                {
+                    silent = Some(id);
+                }
                 let answer = match answer {
                     Ok(answer) => answer,
                     Err(e) => {
@@ -731,18 +926,16 @@ fn reached(
                     })
                     .collect()));
             }
+            silent_groups.extend(silent);
             if fatal {
                 return hops
                     .into_iter()
                     .map(|hops| hops.map(|_| Vec::new()))
                     .collect();
             }
-            let mut second = if again.is_empty() {
-                Vec::new()
-            } else {
-                send(&again)
-            };
-            if second.len() != again.len() {
+            let exhausted = deadlines.0 >= 2;
+            let mut second = deadlines.ask(&again, &mut send);
+            if !exhausted && second.len() != again.len() {
                 return malformed(&again, second.len());
             }
             hops.into_iter()
@@ -752,6 +945,11 @@ fn reached(
                         let (index, first) = match hop {
                             Hop::Final(answer) => {
                                 found.push(answer);
+                                continue;
+                            }
+                            Hop::Again(_, first) if exhausted => {
+                                found.push(Reached::Location(first));
+                                found.push(Reached::Gap(UNSENT));
                                 continue;
                             }
                             Hop::Again(index, first) => (index, first),
@@ -1299,8 +1497,17 @@ mod tests {
             let mut server = Holding::new(&queries, answer);
             let answers = reached_by(&queries, |batch| server.send(batch)).expect(name);
             assert_eq!(answers[0], expected, "{name}");
-            assert_eq!(answers[1], [Location(at("/root/src/a.rs", 1))], "{name}");
-            assert_bounded_and_led(&queries, &server);
+            if name == "timed out" {
+                assert!(
+                    answers[1..8]
+                        .iter()
+                        .all(|a| a == &[Gap("This macro's first lookup reached its deadline.")])
+                );
+                assert_eq!(answers[8], [Location(at("/root/src/a.rs", 8))]);
+            } else {
+                assert_eq!(answers[1], [Location(at("/root/src/a.rs", 1))], "{name}");
+                assert_bounded_and_led(&queries, &server);
+            }
         }
     }
 

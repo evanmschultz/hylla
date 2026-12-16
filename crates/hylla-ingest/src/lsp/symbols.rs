@@ -451,16 +451,25 @@ pub(crate) fn ask_grouped<T>(
     in_flight: std::num::NonZeroUsize,
     on_refusal: OnRefusal,
     progress: &mut QueryProgress<'_>,
-    mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<T>, LspError>>,
+    mut send: impl FnMut(&[Ask<'_>], &[usize]) -> Vec<Result<Vec<T>, LspError>>,
 ) -> Answers<T> {
     let len = chunk_len(asks.len(), in_flight);
     let Some(chunks) = grouped_chunks(asks.len(), groups, len, in_flight) else {
-        return ask_in_chunks(pass, asks, in_flight, on_refusal, progress, send);
+        return ask_in_chunks(pass, asks, in_flight, on_refusal, progress, |batch| {
+            send(batch, &[])
+        });
     };
     let mut answers: Vec<Option<Vec<T>>> = asks.iter().map(|_| None).collect();
     for chunk in chunks {
         let picked: Vec<Ask<'_>> = chunk.iter().map(|&at| asks[at]).collect();
-        let got = ask_in_batches(pass, &picked, picked.len(), on_refusal, progress, &mut send)?;
+        let got = ask_in_batches(
+            pass,
+            &picked,
+            picked.len(),
+            on_refusal,
+            progress,
+            &mut |batch| send(batch, &chunk),
+        )?;
         for (at, answer) in chunk.into_iter().zip(got) {
             answers[at] = Some(answer);
         }
