@@ -2228,6 +2228,7 @@ struct KeysetRead {
     params: Vec<Value>,
     keys: Vec<&'static str>,
     bulk: Option<BulkIdentities>,
+    pinned_file: Option<(Layout, Snapshot)>,
 }
 
 /// The identities a bulk read asked for. A statement binds one window of them,
@@ -2329,6 +2330,47 @@ impl KeysetRead {
             .map(|key| format!("{key} ASC"))
             .collect::<Vec<_>>()
             .join(", ");
+        if let Some((layout, pin)) = self.pinned_file {
+            // These disjoint seeks only narrow the candidates. Every arm keeps
+            // the window predicate, including its committed successor check.
+            let open = crate::window::open(layout, "");
+            let closed = crate::window::in_layout!(layout, |w| w::closed!());
+            let filter = where_clause(&clauses);
+            let columns = self.projection;
+            let bindings = params.len();
+            let mut sql = format!(
+                "SELECT {columns}, {keys} FROM nodes INDEXED BY idx_nodes_open_by_file \
+                 {filter} AND {open} UNION ALL \
+                 SELECT {columns}, {keys} FROM nodes INDEXED BY idx_nodes_closed \
+                 {filter} AND {closed} AND snapshot_end > ?"
+            );
+            params.extend_from_within(..);
+            params.push(Value::Integer(pin.value()));
+            if pin.is_committed() && pin.value() > Snapshot::SCALE {
+                // A working close below the pin can still be visible. Seek the
+                // next occupied band, not every integer up to a caller's pin.
+                // The first three bindings are the scope from node_predicates.
+                let scale = Snapshot::SCALE;
+                let next = format!(
+                    "SELECT snapshot_end / {scale} * {scale} FROM nodes INDEXED BY idx_nodes_closed \
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {closed} \
+                     AND snapshot_end > bands.base + {scale} AND snapshot_end < ? \
+                     ORDER BY snapshot_end LIMIT 1"
+                );
+                sql.push_str(&format!(
+                    " UNION ALL SELECT * FROM (WITH RECURSIVE bands(base) AS (\
+                     VALUES({scale}) UNION ALL SELECT ({next}) FROM bands WHERE base IS NOT NULL) \
+                     SELECT {columns}, {keys} FROM bands CROSS JOIN nodes INDEXED BY idx_nodes_closed \
+                     {filter} AND {closed} AND snapshot_end > bands.base \
+                     AND snapshot_end < bands.base + {scale})"
+                ));
+                params.push(Value::Integer(pin.value()));
+                params.extend_from_within(..bindings);
+            }
+            sql.push_str(&format!(" ORDER BY {order} LIMIT ?"));
+            params.push(Value::Integer(limit));
+            return Ok((sql, params));
+        }
         params.push(Value::Integer(limit));
         Ok((
             format!(
@@ -2657,6 +2699,10 @@ fn node_keyset_read(layout: Layout, q: &NodeQuery, projection: &'static str) -> 
         params,
         keys,
         bulk: None,
+        pinned_file: match (&q.scope, &q.file_path, q.snapshot) {
+            (Some(_), Some(_), Some(SnapshotPredicate::At(pin))) => Some((layout, pin)),
+            _ => None,
+        },
     }
 }
 
@@ -2689,6 +2735,7 @@ fn work_receipt_read(keys: Vec<&'static str>) -> KeysetRead {
         params: Vec::new(),
         keys,
         bulk: None,
+        pinned_file: None,
     }
 }
 
@@ -2832,6 +2879,7 @@ fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
         params,
         keys,
         bulk: None,
+        pinned_file: None,
     }
 }
 
@@ -9183,6 +9231,135 @@ mod tests {
             hits.iter()
                 .all(|n| n.core.locator.as_ref().unwrap().file_path.as_str() == "a.go")
         );
+    }
+
+    #[tokio::test]
+    async fn pinned_file_read_seeks_open_and_closed_rows() {
+        use hylla_test_support::fixtures::make_located_node;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let pin = Snapshot::committed(1).unwrap();
+        let old = make_located_node(&artifact, "changed", pin.value(), "1111111111111111");
+        let kept = make_located_node(&artifact, "kept", pin.value(), "2222222222222222");
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![old.clone(), kept]),
+        )
+        .await;
+        let mut changed = old;
+        changed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        changed.core.content = Some("replacement".into());
+        changed.core.locator.as_mut().unwrap().region_hash =
+            hylla_model::HashHex::parse("3333333333333333").unwrap();
+        apply(&storage, make_changeset(scope.clone(), vec![changed])).await;
+        let query = NodeQuery {
+            scope: Some(scope),
+            file_path: Some("src/lib.rs".into()),
+            snapshot: Some(SnapshotPredicate::At(pin)),
+            ..Default::default()
+        };
+        let contents: Vec<_> = storage
+            .nodes(query.clone())
+            .map(|row| row.unwrap().core.content.unwrap())
+            .collect()
+            .await;
+        assert_eq!(contents, ["changed", "kept"]);
+
+        let read = node_keyset_read(storage.layout(), &query, NODE_COLUMNS);
+        let (sql, params) = read.chunk_sql(None, 256).unwrap();
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(SqliteError::from)
+            })
+            .await
+            .unwrap();
+        for (index, seek) in [
+            ("idx_nodes_open_by_file", "file_path=?"),
+            ("idx_nodes_closed", "snapshot_end>?"),
+        ] {
+            assert!(
+                plan.iter().any(|s| s.contains(index) && s.contains(seek)),
+                "expected {index} seek: {plan:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_file_read_keeps_working_closes_without_scanning_committed_history() {
+        use hylla_test_support::fixtures::make_located_node;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let pin = Snapshot::committed(20).unwrap();
+        let mut rows = Vec::new();
+        for name in ["kept", "replaced"] {
+            let mut row = make_located_node(&artifact, name, c1.value(), "1111111111111111");
+            row.version.snapshot_end = Some(Snapshot::working(1, 1).unwrap());
+            rows.push(row);
+        }
+        storage
+            .seed_raw(make_changeset(scope.clone(), rows))
+            .await
+            .unwrap();
+        let mut replacement =
+            make_located_node(&artifact, "replaced", c2.value(), "2222222222222222");
+        replacement.core.content = Some("new".into());
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![replacement]))
+            .await
+            .unwrap();
+        let query = NodeQuery {
+            scope: Some(scope.clone()),
+            file_path: Some("src/lib.rs".into()),
+            snapshot: Some(SnapshotPredicate::At(pin)),
+            ..Default::default()
+        };
+        let mut costs = Vec::new();
+        for count in [0, 1000] {
+            if count > 0 {
+                let mut history = make_many_nodes(&artifact, count, c1.value());
+                for row in &mut history {
+                    row.version.snapshot_end = Some(c2);
+                }
+                storage
+                    .seed_raw(make_changeset(scope.clone(), history))
+                    .await
+                    .unwrap();
+            }
+            let contents: Vec<_> = storage
+                .nodes(query.clone())
+                .map(|row| row.unwrap().core.content.unwrap())
+                .collect()
+                .await;
+            assert_eq!(contents, ["kept", "new"]);
+            let (sql, params) = node_keyset_read(storage.layout(), &query, NODE_COLUMNS)
+                .chunk_sql(None, 256)
+                .unwrap();
+            let steps = storage
+                .conn
+                .with_read(move |conn| {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while rows.next()?.is_some() {}
+                    drop(rows);
+                    Ok(statement.get_status(rusqlite::StatementStatus::VmStep))
+                })
+                .await
+                .unwrap();
+            costs.push(steps);
+        }
+        assert!(costs[1] < costs[0] * 2, "VM steps: {costs:?}");
     }
 
     #[tokio::test]
