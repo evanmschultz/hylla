@@ -212,7 +212,7 @@ NAME_SEP = re.compile(
 )
 VALUE_END = re.compile(r"[\s\"'`;|&<>(){}\[\],]")
 # --api-key value, --token=value.
-FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
+FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|(?:\\\n|\s)+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
 
 # The run service's client names each run by a public label, `heavy run --key <label>`, which its
 # log prints. Only a label the client itself reads is one: after the `--`, quoted or not, stands the
@@ -224,7 +224,7 @@ RUN_LABEL = re.compile(
     r"(?<![\w./-])(?:/[\w.-]+){1,12}/heavy-bin/heavy" + _GAP + r"run" + _GAP
     + r"(?:" + _WORD + _GAP + r"){0,24}?(?P<flag>--key)(?:=|" + _GAP + r")"
     + r"(?P<quote>['\"]?)(?P<label>(?=[a-z0-9-]{1,24}(?![a-z0-9-]))[a-z][a-z-]*[0-9]*[a-z-]*)"
-    + r"(?P=quote)"
+    + r"(?P=quote)(?=[\s;&|)]|$)"
 )
 
 SECRET_WORDS = {
