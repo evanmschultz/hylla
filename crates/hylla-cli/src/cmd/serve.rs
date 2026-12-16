@@ -1707,6 +1707,52 @@ mod tests {
         assert!(matches!(mcp, McpError::AuthorityMissing { .. }));
     }
 
+    const GRAPH_FLAGS: [&str; 8] = [
+        "serve",
+        "--published-graph",
+        "--artifact-id",
+        "github.com/me/foo",
+        "--branch",
+        "main",
+        "--version-pin",
+        "snapshot:3000000",
+    ];
+
+    #[tokio::test]
+    async fn published_graph_refuses_unsupported_corpus_stamps_without_writing() {
+        use hylla_storage_sqlite::{SqliteError, schema::CORPUS_SCHEMA_VERSION};
+
+        let args = ServeParser::parse_from(GRAPH_FLAGS).args;
+        for stamp in [CORPUS_SCHEMA_VERSION - 1, CORPUS_SCHEMA_VERSION + 1, 0] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("graph.db");
+            let config = serve_root(
+                dir.path(),
+                path.to_str().unwrap(),
+                serde_json::json!({}),
+                true,
+            )
+            .await;
+            drop(common::open_storage(&config).await.expect("seed corpus"));
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", stamp)
+                .expect("stamp the corpus");
+            let before = std::fs::read(&path).unwrap();
+            let err = build_server(&config, &args)
+                .await
+                .expect_err("unsupported corpus stamp");
+            let refusal = err.downcast_ref::<SqliteError>();
+            let found = match (stamp < CORPUS_SCHEMA_VERSION, refusal) {
+                (true, Some(SqliteError::SchemaTooOld { found, .. }))
+                | (false, Some(SqliteError::SchemaTooNew { found, .. })) => *found,
+                _ => panic!("unexpected refusal for stamp {stamp}: {err:#}"),
+            };
+            assert_eq!(found, stamp);
+            assert!(std::fs::read(&path).unwrap() == before, "stamp {stamp}");
+        }
+    }
+
     #[tokio::test]
     async fn published_graph_requires_a_concrete_pin_and_no_other_identity() {
         let dir = tempfile::tempdir().unwrap();
@@ -1718,16 +1764,7 @@ mod tests {
             true,
         )
         .await;
-        let flags = [
-            "serve",
-            "--published-graph",
-            "--artifact-id",
-            "github.com/me/foo",
-            "--branch",
-            "main",
-            "--version-pin",
-            "snapshot:3000000",
-        ];
+        let flags = GRAPH_FLAGS;
         for extra in [
             "--session-id",
             "--shadow-id",

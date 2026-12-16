@@ -97,6 +97,9 @@ pub(crate) enum ToolError {
     /// A HEAD-only index cannot prove its hits belong to the pinned publication.
     #[error("the published graph changed during vector retrieval; the result is stale")]
     StalePublication,
+    /// Open vector rows can include an ingest the publisher has not released.
+    #[error("an ingest is being stored; search by keyword, or ask again later")]
+    PendingIngest,
     /// A `hylla_search` request whose `mode` and `k` do not form a search,
     /// named so the caller can fix it.
     #[error("hylla_search refused: {reason}")]
@@ -264,7 +267,8 @@ impl HyllaServer {
         }
     }
 
-    /// Discard a HEAD-only result if publication moved during the read.
+    /// Vector rows follow the open graph, which can advance before publication.
+    /// Both must match the call's snapshot before and after retrieval.
     pub(crate) async fn ensure_same_publication(
         &self,
         bounded: &crate::BoundedRead,
@@ -273,6 +277,11 @@ impl HyllaServer {
             let meta = self.storage().get_artifact(&bounded.artifact_ref).await?;
             if hylla_model::SnapshotPredicate::At(meta.latest_version) != bounded.at {
                 return Err(ToolError::StalePublication);
+            }
+            let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+            let head = self.storage().graph_head(Some(scope)).await?;
+            if head.max_snapshot != meta.latest_version.value() {
+                return Err(ToolError::PendingIngest);
             }
         }
         Ok(())
@@ -1915,6 +1924,142 @@ mod tests {
 
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()));
         (server, storage, blobs)
+    }
+
+    fn published_scope(artifact: &ArtifactRef) -> ScopeBinding {
+        ScopeBinding::unrestricted()
+            .with_authority(Some(AuthorityBinding {
+                artifact: artifact.clone(),
+                version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+                version_range: None,
+                identity: None,
+            }))
+            .for_published_graph()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn published_graph_search_never_reinforces_even_when_explicitly_requested() {
+        let artifact = artifact();
+        let (_, storage, _blobs) = ingested_server(&artifact).await;
+        let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage));
+        let answer = graph
+            .run_search(SearchParams {
+                reinforce: true,
+                ..params_at("greet", &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect("direct graph search");
+        assert!(answer.items.iter().any(|hit| hit.name == "greet"));
+        let ids: Vec<_> = answer
+            .items
+            .into_iter()
+            .map(|hit| parse_node_id(hit.id))
+            .collect();
+        assert!(graph.storage().activations(&ids).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn published_graph_refuses_pending_vectors_before_and_after_embedding_but_not_keywords() {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+
+        let artifact = artifact();
+        let (server, storage, blobs) = ingested_server(&artifact).await;
+        let published = server.content_embedding().unwrap();
+        let width = published.dimension();
+        // The model's second reply holds the search between its two HEAD checks.
+        let writer = std::sync::Mutex::new(Some((
+            tokio::runtime::Handle::current(),
+            storage.clone(),
+            artifact.clone(),
+        )));
+        let (base, calls) = spawn_embeddings_server(move |call| {
+            if call.call == 2 {
+                let (rt, db, art) = writer.lock().unwrap().take().unwrap();
+                let pending = node_at(
+                    &art,
+                    "pending.rs",
+                    "code.Function",
+                    "pendingprobe",
+                    Snapshot::committed(2).unwrap(),
+                );
+                rt.block_on(db.apply(ChangeSet {
+                    scope: Scope::Artifact(art),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![pending],
+                    edges: Vec::new(),
+                }))
+                .expect("apply without publishing");
+            }
+            EmbeddingsReply::Vectors(vec![crate::testing::expected_vector(); call.inputs.len()])
+        });
+        let timeout = std::time::Duration::from_secs(5);
+        let client = hylla_llm::OpenAiCompat::bounded(
+            &format!("{base}/v1"),
+            published.model(),
+            None,
+            timeout,
+            timeout,
+            hylla_llm::DeclaredWidth {
+                width,
+                request: false,
+            },
+        )
+        .unwrap();
+        let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+            client,
+            *published.guard(),
+            *published.token_counter(),
+            published.model(),
+            width,
+            hylla_llm::FallbackPolicy::Reject,
+        )
+        .unwrap();
+        let graph = HyllaServer::with_gdd_wal(
+            published_scope(&artifact),
+            Arc::new(storage.clone()),
+            blobs.path().join("wal"),
+            Ok(runtime),
+        );
+        let query = |mode| SearchParams {
+            mode: Some(SearchMode::Named(mode)),
+            k: Some(4),
+            ..params_at("greet", &artifact, "snapshot:1000000")
+        };
+        let control = graph
+            .run_search(query(SearchModeName::Vector))
+            .await
+            .unwrap();
+        assert!(control.limited.is_none() && !control.items.is_empty());
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        for (case, mode) in [
+            ("during embedding", SearchModeName::Vector),
+            ("before vector", SearchModeName::Vector),
+            ("before mixed", SearchModeName::Mixed),
+        ] {
+            let err = graph.run_search(query(mode)).await.unwrap_err();
+            assert!(
+                err.to_string().contains("an ingest is being stored"),
+                "{case}: {err}"
+            );
+            assert_eq!(calls.lock().unwrap().len(), 2, "{case}");
+        }
+        assert_eq!(
+            storage
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap()
+        );
+        for (term, visible) in [("greet", true), ("pendingprobe", false)] {
+            let answer = graph
+                .run_search(params_at(term, &artifact, "snapshot:1000000"))
+                .await
+                .expect("keyword search stays on the publication");
+            assert_eq!(answer.items.iter().any(|hit| hit.name == term), visible);
+        }
     }
 
     /// THE CASCADE'S ACCEPTANCE: ingest → persisted vectors → `run_search` in

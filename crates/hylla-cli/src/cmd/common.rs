@@ -823,7 +823,10 @@ pub async fn open_corpus_for_serve(
     if published_graph {
         // Only the ingest writer may prepare the graph or sweep embedding windows.
         let dirs = resolve_data_dirs(&cascade, None)?;
+        let contention = resolve_write_contention(&cascade)?;
         let storage = SqliteStorage::open_read_only(dirs.corpus_db.path).await?;
+        storage.configure_write_contention(contention).await?;
+        storage.check_graph_reader_schema().await?;
         storage.configure_vector_index(resolve_vector_index(&cascade)?)?;
         let width = match declared {
             Ok(dim) => match storage.stored_vector_width().await? {
@@ -1681,6 +1684,8 @@ mod tests {
             storage.write_contention(),
             Some(hylla_storage_sqlite::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
         );
+        let graph = open_corpus_for_serve(&config, true).await.unwrap();
+        assert_eq!(graph.storage.write_contention(), storage.write_contention());
     }
 
     /// An incoherent declaration refuses BEFORE the corpus file exists.

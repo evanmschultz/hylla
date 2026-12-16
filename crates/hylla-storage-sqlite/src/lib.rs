@@ -1760,6 +1760,22 @@ impl SqliteStorage {
         ))
     }
 
+    /// A graph reader cannot initialize an unstamped file or migrate a corpus.
+    ///
+    /// # Errors
+    /// Returns the typed schema refusal for an unsupported stamp, or the
+    /// underlying read error. Does not prepare tables or change the file.
+    pub async fn check_graph_reader_schema(&self) -> Result<(), SqliteError> {
+        if self.schema_version().await? == 0 {
+            return Err(SqliteError::SchemaTooOld {
+                kind: "corpus",
+                found: 0,
+                supported: schema::CORPUS_SCHEMA_VERSION,
+            });
+        }
+        Ok(())
+    }
+
     /// The role this store was opened in.
     #[must_use]
     pub fn role(&self) -> StoreRole {

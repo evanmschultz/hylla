@@ -288,7 +288,8 @@ async fn mint_for_checkout(
                 let dirs =
                     hylla_config::resolve_data_dirs(&cascade, None).map_err(|e| e.to_string())?;
                 let target =
-                    crate::graph_target::resolve(dirs.corpus_db.path.as_std_path(), path).await?;
+                    crate::graph_target::resolve(dirs.corpus_db.path.as_std_path(), path, &cascade)
+                        .await?;
                 let entry = crate::graph_connection::graph_entry(
                     run.as_ref(),
                     request.program,

@@ -1013,10 +1013,34 @@ mod tests {
         assert!(names(&latest).contains(&f.caller.core.name.to_string()));
     }
 
-    #[tokio::test]
-    async fn the_vector_guard_rejects_a_publication_that_advanced_since_resolution() {
-        let f = fixture().await;
-        let launch = Snapshot::committed(1).unwrap();
+    async fn advance_graph(storage: &SqliteStorage) {
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("store band 2 without publishing it");
+    }
+
+    async fn publish(storage: &SqliteStorage, latest_version: Snapshot) {
+        hylla_storage::Storage::upsert_artifact(
+            storage,
+            &artifact(),
+            &hylla_storage::ArtifactMeta {
+                display_name: "query fixture".into(),
+                latest_version,
+                split_label: None,
+                structural_only: false,
+            },
+        )
+        .await
+        .expect("publish");
+    }
+
+    fn published_binding(launch: Snapshot) -> ScopeBinding {
         let mut binding =
             ScopeBinding::unrestricted().with_authority(Some(crate::authority::AuthorityBinding {
                 artifact: artifact(),
@@ -1025,42 +1049,132 @@ mod tests {
                 identity: None,
             }));
         binding.published_graph = true;
-        let server = server(&f, binding);
-        let storage = &f.storage;
-        let publish = |latest_version| async move {
-            hylla_storage::Storage::upsert_artifact(
-                storage,
-                &artifact(),
-                &hylla_storage::ArtifactMeta {
-                    display_name: "query fixture".into(),
-                    latest_version,
-                    split_label: None,
-                    structural_only: false,
-                },
-            )
-            .await
-            .expect("publish");
+        binding
+    }
+
+    #[tokio::test]
+    async fn unpublished_graph_refuses_vectors_before_embedding_but_not_keywords() {
+        let f = fixture().await;
+        let launch = Snapshot::committed(1).unwrap();
+        publish(&f.storage, launch).await;
+        let (runtime, requests) =
+            crate::testing::loopback_runtime("query", crate::testing::dimension());
+        let server = HyllaServer::with_ephemeral_gdd_wal(
+            published_binding(launch),
+            Arc::new(f.storage.clone()),
+            Ok(runtime),
+        );
+        let request = || {
+            params(json!({
+                "version_pin": format!("snapshot:{}", launch.value()),
+                "keyword": {"text": "parse_tokens"},
+                "vector": {},
+            }))
         };
-        publish(launch).await;
-        let mut request = params(json!({"vector": {"text": "tokenize"}}));
-        request.version_pin = Some(format!("snapshot:{}", launch.value()));
-        let bounded = server
-            .resolve_authority(
-                request.artifact_id.clone(),
-                request.branch.clone(),
-                request.version_pin.as_deref(),
-                None,
-            )
+        let answer = server
+            .run_query(request())
             .await
-            .expect("resolve the launch publication");
-        let answer = server.run_query(request).await.expect("stable publication");
+            .expect("stable publication");
         assert!(answer.vector.is_some());
         assert_eq!(answer.read_at, launch.value());
-        publish(Snapshot::committed(2).unwrap()).await;
-        server
-            .ensure_same_publication(&bounded)
+        publish(&f.storage, Snapshot::committed(2).unwrap()).await;
+        let ahead = server
+            .run_query(request())
             .await
-            .expect_err("the earlier vector answer no longer matches the publication");
+            .expect_err("the publication is ahead of the vector index");
+        assert!(
+            ahead.to_string().contains("an ingest is being stored"),
+            "{ahead}"
+        );
+        publish(&f.storage, launch).await;
+        advance_graph(&f.storage).await;
+        let err = server
+            .run_query(request())
+            .await
+            .expect_err("the vector index is ahead of the publication");
+        assert!(
+            err.to_string().contains("an ingest is being stored"),
+            "{err}"
+        );
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let mut keyword = request();
+        keyword.vector = None;
+        let answer = server.run_query(keyword).await.expect("published keyword");
+        assert_eq!(answer.read_at, launch.value());
+        assert_eq!(names(&answer), vec!["parse_tokens"]);
+    }
+
+    #[tokio::test]
+    async fn a_vector_query_refuses_a_graph_that_advances_during_embedding() {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+
+        for publish_during_embed in [false, true] {
+            let f = fixture().await;
+            let launch = Snapshot::committed(1).unwrap();
+            publish(&f.storage, launch).await;
+            let handle = tokio::runtime::Handle::current();
+            let writer = f.storage.clone();
+            // The model must not hold the store or runtime after the request returns.
+            let write = std::sync::Mutex::new(Some((handle, writer)));
+            let (base, requests) = spawn_embeddings_server(move |_| {
+                let (handle, writer) = write.lock().unwrap().take().expect("one query embed");
+                handle.block_on(async {
+                    advance_graph(&writer).await;
+                    if publish_during_embed {
+                        publish(&writer, Snapshot::committed(2).unwrap()).await;
+                    }
+                });
+                EmbeddingsReply::Vectors(vec![crate::testing::expected_vector()])
+            });
+            let width = crate::testing::dimension();
+            let timeout = std::time::Duration::from_secs(5);
+            let embedder = hylla_llm::OpenAiCompat::bounded(
+                format!("{base}/v1"),
+                "query",
+                None,
+                timeout,
+                timeout,
+                hylla_llm::DeclaredWidth {
+                    width,
+                    request: false,
+                },
+            )
+            .expect("loopback client");
+            let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+                embedder,
+                hylla_llm::GuardConfig {
+                    max_input_tokens: 8_192,
+                    margin: 0,
+                    batch: crate::testing::one_request_limits(),
+                },
+                hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).unwrap(),
+                "query",
+                width,
+                hylla_llm::FallbackPolicy::Reject,
+            )
+            .expect("query runtime");
+            let server = HyllaServer::with_ephemeral_gdd_wal(
+                published_binding(launch),
+                Arc::new(f.storage.clone()),
+                Ok(runtime),
+            );
+            let err = server
+                .run_query(params(json!({
+                    "version_pin": format!("snapshot:{}", launch.value()),
+                    "vector": {"text": "tokenize"}
+                })))
+                .await
+                .expect_err("the graph advanced while embedding the query");
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            if publish_during_embed {
+                assert!(matches!(err, ToolError::StalePublication), "{err}");
+            } else {
+                assert!(
+                    err.to_string().contains("an ingest is being stored"),
+                    "{err}"
+                );
+            }
+        }
     }
 
     /// `reads_head` must ask for `@LATEST` explicitly: an absent pin resolves to

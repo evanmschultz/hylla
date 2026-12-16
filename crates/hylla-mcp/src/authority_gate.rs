@@ -757,13 +757,14 @@ mod tests {
         db.upsert_artifact(&artifact(), &meta).await.unwrap();
         let first = read(&graph).await.unwrap();
         assert_eq!(first.at, at(1));
-        assert!(
-            graph
-                .reads_head(id.into(), "main".into(), &first)
-                .await
-                .unwrap()
-        );
-        graph.ensure_same_publication(&first).await.unwrap();
+        assert!(matches!(
+            graph.reads_head(id.into(), "main".into(), &first).await,
+            Err(ToolError::PendingIngest)
+        ));
+        assert!(matches!(
+            graph.ensure_same_publication(&first).await,
+            Err(ToolError::PendingIngest)
+        ));
 
         meta.latest_version = Snapshot::committed(2).unwrap();
         db.upsert_artifact(&artifact(), &meta).await.unwrap();

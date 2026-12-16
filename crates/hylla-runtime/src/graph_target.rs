@@ -75,7 +75,12 @@ fn default_branch(path: &Utf8Path) -> Result<String, String> {
     }
 }
 
-pub(crate) async fn resolve(corpus: &Path, checkout: &Path) -> Result<GraphTarget, String> {
+pub(crate) async fn resolve(
+    corpus: &Path,
+    checkout: &Path,
+    cascade: &hylla_config::Cascade,
+) -> Result<GraphTarget, String> {
+    let policy = hylla_settings::declared_lock_policy(cascade).map_err(|e| e.to_string())?;
     let path = checkout.to_owned();
     let checkout = tokio::task::spawn_blocking(move || identify(&path))
         .await
@@ -83,6 +88,12 @@ pub(crate) async fn resolve(corpus: &Path, checkout: &Path) -> Result<GraphTarge
     let db = SqliteStorage::open_read_only(corpus)
         .await
         .map_err(|e| format!("cannot open the corpus for {}: {e}", checkout.repository))?;
+    db.configure_write_contention(policy.into())
+        .await
+        .map_err(|e| e.to_string())?;
+    db.check_graph_reader_schema()
+        .await
+        .map_err(|e| e.to_string())?;
     select(&db, checkout).await
 }
 
@@ -202,19 +213,23 @@ mod tests {
         db.ensure_schema().await.unwrap();
         let other = ArtifactRef::new("other", "topic").unwrap();
         publish(&db, &other, &branch_hash).await;
-        let missing = resolve(root, lane.root()).await.unwrap_err();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap(),
+        );
+        let missing = resolve(root, lane.root(), &cascade).await.unwrap_err();
         assert!(missing.contains("topic") && missing.contains("trunk"));
 
         let default = ArtifactRef::new(key.artifact_id.clone(), "trunk").unwrap();
         publish(&db, &default, &default_hash).await;
-        let fallback = resolve(root, lane.root()).await.unwrap();
+        let fallback = resolve(root, lane.root(), &cascade).await.unwrap();
         assert_eq!(fallback.branch, "trunk");
         assert!(fallback.message.contains("topic") && fallback.message.contains(&default_hash));
 
         publish(&db, &key, &branch_hash).await;
         let subdir = lane.root().join("src");
         std::fs::create_dir_all(&subdir).unwrap();
-        let own = resolve(root, &subdir).await.unwrap();
+        let own = resolve(root, &subdir, &cascade).await.unwrap();
         assert_eq!(own.artifact, key.artifact_id.as_str());
         assert_eq!(own.branch, "topic");
         assert_eq!(own.snapshot, Snapshot::committed(3).unwrap().value());
@@ -223,7 +238,10 @@ mod tests {
         {
             let alias = temp.path().join("alias");
             std::os::unix::fs::symlink(&subdir, &alias).unwrap();
-            assert_eq!(resolve(root, &alias).await.unwrap().message, own.message);
+            assert_eq!(
+                resolve(root, &alias, &cascade).await.unwrap().message,
+                own.message
+            );
         }
     }
 }
