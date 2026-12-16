@@ -210,10 +210,9 @@ async fn execute_mixed<E: hylla_search::QueryEmbedder + Sync + ?Sized>(
     let scope = Scope::Artifact(artifact);
     let now = Snapshot::new(
         storage
-            .graph_head(Some(scope.clone()))
+            .latest_open_snapshot(&scope)
             .await
-            .context("graph_head for the latest snapshot")?
-            .max_snapshot,
+            .context("latest snapshot for mixed search")?,
     );
     let answer = hylla_search::mixed_page(
         storage,
@@ -296,11 +295,17 @@ async fn execute(
     // the scope's head only when none was. A temporal read measured from live
     // HEAD would decay its own rows by distance from a snapshot the caller did
     // not ask about — the same resolution `FeApi::search`/`hylla_search` use.
-    let now = match args.snapshot {
-        Some(n) => Snapshot::new(n),
-        None => Snapshot::new(
+    let now = match (args.snapshot, scope) {
+        (Some(n), _) => Snapshot::new(n),
+        (None, Some(scope)) => Snapshot::new(
             storage
-                .graph_head(scope)
+                .latest_open_snapshot(&scope)
+                .await
+                .context("latest snapshot for the activation decay origin")?,
+        ),
+        (None, None) => Snapshot::new(
+            storage
+                .graph_head(None)
                 .await
                 .context("graph_head for the activation decay origin")?
                 .max_snapshot,

@@ -72,6 +72,8 @@ pub struct BoundedRead {
     /// the pin (AC3) then carried as metadata — the R read tools (B3) do NOT
     /// consume it to narrow their rows; a later diff/range tool (B4/B5) may.
     pub window: Option<SnapshotBounds>,
+    /// HEAD when the call or its ceiling already needed it. Never reused across calls.
+    pub(crate) latest: Option<Snapshot>,
 }
 
 /// Resolves loose call-authority args + the server [`AuthorityBinding`] into a
@@ -148,6 +150,7 @@ pub async fn resolve_bounded_read(
 
     // AC2: the pin → the concrete read point (and the range's own ceiling).
     let at_snap = resolve_pin(&call.version_pin, &call.artifact, storage).await?;
+    let mut latest = matches!(call.version_pin, VersionPin::Latest).then_some(at_snap);
 
     // AC3: range → snapshot bounds; a resolved upper past the pin is fail-loud,
     // NEVER clamped down to the pin.
@@ -170,7 +173,14 @@ pub async fn resolve_bounded_read(
     // AC4 ceiling half: the call pin must sit at/under the binding's resolved
     // ceiling — a bound spawn can never read past its pin.
     if let Some(b) = binding {
-        let ceiling = resolve_pin(&b.version_pin, &b.artifact, storage).await?;
+        let ceiling = if b.version_pin == call.version_pin {
+            at_snap
+        } else {
+            resolve_pin(&b.version_pin, &b.artifact, storage).await?
+        };
+        if matches!(b.version_pin, VersionPin::Latest) {
+            latest = Some(ceiling);
+        }
         if at_snap > ceiling {
             return Err(McpError::SnapshotBoundExceeded {
                 requested: at_snap.value(),
@@ -183,6 +193,7 @@ pub async fn resolve_bounded_read(
         artifact_ref: call.artifact,
         at: SnapshotPredicate::At(at_snap),
         window,
+        latest,
     })
 }
 
@@ -273,7 +284,7 @@ async fn resolve_pin(
 }
 
 /// The artifact's current committed HEAD snapshot (`@LATEST`), read once via
-/// [`Storage::graph_head`] so the resolved value is a snapshot-in-time (AC5). A
+/// [`Storage::latest_open_snapshot`] so the pin is a snapshot in time. A
 /// working-band head collapses to its committed BASE (`committed(band)`) — the
 /// pin is a committed ceiling, never a mid-session working seq.
 async fn head_committed(
@@ -281,10 +292,10 @@ async fn head_committed(
     storage: &dyn Storage,
 ) -> Result<Snapshot, McpError> {
     let head = storage
-        .graph_head(Some(Scope::Artifact(artifact.clone())))
+        .latest_open_snapshot(&Scope::Artifact(artifact.clone()))
         .await
         .map_err(map_storage_err)?;
-    let snap = Snapshot::new(head.max_snapshot);
+    let snap = Snapshot::new(head);
     if snap.is_working() {
         Snapshot::committed(snap.band()).map_err(|e| McpError::AuthorityMissing {
             detail: format!("@LATEST committed-base overflow: {e}"),

@@ -753,13 +753,17 @@ impl HyllaServer {
         let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate, limited) = match plan {
             hylla_search::SearchPlan::Meaning(k) | hylla_search::SearchPlan::Mixed(k) => {
-                // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
-                // `@LATEST` through the one authority path, so a pin that already
-                // names HEAD (every lagom-pinned spawn) still succeeds.
-                let head = self
-                    .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
-                    .await?;
-                if head.at != bounded.at {
+                // A fixed pin can name HEAD too. If neither pin needed HEAD,
+                // resolve it through the gate so the binding still applies.
+                let latest = match bounded.latest {
+                    Some(snapshot) => hylla_model::SnapshotPredicate::At(snapshot),
+                    None => {
+                        self.resolve_authority(artifact_id, branch, Some("@LATEST"), None)
+                            .await?
+                            .at
+                    }
+                };
+                if latest != bounded.at {
                     return Err(ToolError::VectorModeUnsupported {
                         refusal: VectorRefusal::VersionPin,
                     });

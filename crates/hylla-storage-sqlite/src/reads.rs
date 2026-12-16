@@ -479,6 +479,31 @@ impl SqliteStorage {
             .await
     }
 
+    /// One statement keeps both maxima on the same side of a publication.
+    pub(crate) async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, SqliteError> {
+        let (kind, artifact, branch) = scope_columns(scope);
+        let params = [kind.to_string(), artifact.to_string(), branch.to_string()];
+        let open = crate::window::open(self.layout(), "");
+        let sql = format!(
+            "SELECT max(
+                coalesce((SELECT snapshot_start FROM nodes INDEXED BY idx_nodes_opened
+                    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {open}
+                    ORDER BY snapshot_start DESC LIMIT 1), 0),
+                coalesce((SELECT snapshot_start FROM edges INDEXED BY idx_edges_opened
+                    WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND {open}
+                    ORDER BY snapshot_start DESC LIMIT 1), 0))"
+        );
+        self.conn
+            .with_read(move |conn| {
+                Ok(
+                    conn.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .await
+    }
+
     /// Backs [`hylla_storage::Storage::node_counts`]: one `GROUP BY kind` over
     /// the rows [`SqliteStorage::nodes`] selects for `q`, built from the same
     /// [`node_predicates`], so the counts and the rows cannot drift. It reads
@@ -11269,6 +11294,49 @@ mod tests {
         assert_eq!(head.node_count, 2);
         assert_eq!(head.edge_count, 1);
         assert_eq!(head.max_snapshot, 1);
+    }
+
+    #[tokio::test]
+    async fn latest_open_snapshot_follows_nodes_and_edges_only_in_scope() {
+        use hylla_storage::Storage;
+
+        let storage = store().await;
+        let art = artifact();
+        let scope = Scope::Artifact(art.clone());
+        let other = ArtifactRef::new("github.com/example/other", "main").unwrap();
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(other.clone()),
+                vec![make_node(&other, "a", 9)],
+            ),
+        )
+        .await;
+        assert_eq!(
+            Storage::latest_open_snapshot(&storage, &scope)
+                .await
+                .unwrap(),
+            0
+        );
+        for (stamp, nodes, edges) in [
+            (
+                1,
+                vec![make_node(&art, "a", 1), make_node(&art, "b", 1)],
+                vec![],
+            ),
+            (2, vec![], vec![edge_between(&art, "a", "b", 2)]),
+            (3, vec![make_node(&art, "c", 3)], vec![]),
+        ] {
+            let mut changes = make_changeset(scope.clone(), nodes);
+            changes.edges = edges;
+            apply(&storage, changes).await;
+            assert_eq!(
+                Storage::latest_open_snapshot(&storage, &scope)
+                    .await
+                    .unwrap(),
+                stamp
+            );
+        }
     }
 
     /// The F1 contract: an ingest BETWEEN two `graph_head` calls moves both the
