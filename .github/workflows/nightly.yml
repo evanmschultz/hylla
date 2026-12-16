@@ -572,25 +572,13 @@ jobs:
                   PROBES: aws-lc-sys libsqlite3-sys tokio
               run: |
                   set -uo pipefail
-                  # A crate's fingerprint entries, by its exact name, in every profile folder.
-                  entries() {
-                      local n=0 dir found
-                      for dir in target/*/.fingerprint; do
-                          [ -d "$dir" ] || continue
-                          # shellcheck disable=SC2010
-                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
-                          n=$((n + found))
-                      done
-                      echo "$n"
-                  }
+                  entries() { python3 -I .github/count-fingerprint-dirs.py "$@" || printf 'unknown\n'; }
                   {
                       echo "### Cache contents"
                       echo
                       # shellcheck disable=SC2086
                       echo "built with: --all-features $(printf -- '-p %s ' $PACKAGES)"
-                      for dir in target/*/.fingerprint; do
-                          [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries"
-                      done
+                      echo "$(entries) fingerprint directories"
                       echo
                       echo "| crate | fingerprint entries |"
                       echo "| --- | --- |"
