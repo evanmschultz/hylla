@@ -87,6 +87,8 @@ use crate::walker::{self, WalkError, WalkedFile};
 mod checkpoint_digest;
 mod checkpoint_receipt;
 
+pub use checkpoint_receipt::callers_may_be_incomplete;
+
 use checkpoint_digest::{EmbeddingRequest, RequestDigestInput, request_digest, write_digest};
 use checkpoint_receipt::{
     ReceiptSeed, assemble_report, decode_result, decode_seed, encode_result, encode_seed,
@@ -10367,6 +10369,181 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_call_keeps_only_a_target_still_exposed_by_its_facade() {
+        for (case, replacement, retain) in [
+            ("redirected", Some("pub use crate::b::run;\n"), false),
+            ("deleted", None, false),
+            ("unrelated", Some("pub use crate::b::Other;\n"), true),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let root = utf8_root(&dir);
+            let lib = "mod a;\nmod b;\nmod facade;\nmod other;\nuse facade::run;\npub fn caller() {\n    run();\n}\n";
+            let implementation = "pub fn run() {}\npub struct Other;\n";
+            for (path, source) in [
+                ("lib.rs", lib),
+                ("a.rs", implementation),
+                ("b.rs", implementation),
+                ("facade.rs", "pub use crate::a::run;\n"),
+                ("other.rs", "pub use crate::a::Other;\n"),
+            ] {
+                std::fs::write(root.join(path), source).unwrap();
+            }
+            let artifact = ArtifactRef::new("github.com/me/call-facade", "main").unwrap();
+            let caller = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("lib.rs")
+                .segment("caller")
+                .build();
+            let target = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("a.rs")
+                .segment("run")
+                .build();
+            let storage = embedding_store().await;
+            let (_ws, workspace) = workspace_base();
+            let (_blobs, blob_dir) = blob_store();
+            for snapshot in [1, 2] {
+                let mut args = vec!["0".to_owned()];
+                if snapshot == 2 {
+                    let file = if retain { "other.rs" } else { "facade.rs" };
+                    match replacement {
+                        Some(text) => std::fs::write(root.join(file), text).unwrap(),
+                        None => std::fs::remove_file(root.join(file)).unwrap(),
+                    }
+                    args.extend(crate::testing::hold(
+                        "textDocument/prepareCallHierarchy",
+                        "fn caller",
+                        &[100],
+                    ));
+                }
+                let run = match (snapshot, case) {
+                    (2, "redirected") => "b.rs#run",
+                    (2, "deleted") => {
+                        args.extend(crate::testing::refuse(
+                            "textDocument/definition",
+                            "run();",
+                            "no target",
+                        ));
+                        "a.rs#run"
+                    }
+                    _ => "a.rs#run",
+                };
+                args.extend(crate::testing::calls(&[("lib.rs#caller", run)]));
+                args.extend(resolves(&[
+                    ("use facade::run", run),
+                    ("run();", run),
+                    ("crate::a::run", "a.rs#run"),
+                    ("crate::b::run", "b.rs#run"),
+                    ("crate::a::Other", "a.rs#Other"),
+                    ("crate::b::Other", "b.rs#Other"),
+                ]));
+                let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+                bounds.call_timeout = std::time::Duration::from_millis(300);
+                bounds.query_deadline = bounds.call_timeout;
+                let servers = scripted_server(&args, quiescent_signal)
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO));
+                let report =
+                    embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                        .with_language_servers(servers)
+                        .ingest(
+                            &root,
+                            artifact.clone(),
+                            Snapshot::committed(snapshot).unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                if snapshot == 2 {
+                    assert!(
+                        report.call_hierarchy_gaps.iter().any(|gap| {
+                            gap.node_id == caller.to_string()
+                                && gap.path.as_deref() == Some("lib.rs")
+                                && gap.reason.as_deref()
+                                    == Some(
+                                        "The language server did not answer before the deadline.",
+                                    )
+                        }),
+                        "{case}: {:?}",
+                        report.call_hierarchy_gaps
+                    );
+                }
+                let mut rows = storage.edges(hylla_model::EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    from: Some(caller.clone()),
+                    ..Default::default()
+                });
+                let mut targets = Vec::new();
+                while let Some(edge) = rows.next().await {
+                    let edge = edge.unwrap();
+                    if edge.relation_kind.as_deref() == Some("calls") {
+                        targets.push(edge.to);
+                    }
+                }
+                if snapshot == 1 || retain {
+                    assert_eq!(targets, [target.clone()], "{case} snapshot {snapshot}");
+                } else {
+                    assert!(targets.is_empty(), "{case}: {targets:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_silent_calls_do_not_stop_the_import_pass() {
+        let artifact = ArtifactRef::new("github.com/me/import-after-calls", "main").unwrap();
+        let mut args = vec!["0".to_owned(), "callHierarchy/outgoingCalls".to_owned()];
+        args.extend(crate::testing::calls(&[("caller", "b.rs#run")]));
+        args.extend(resolves(&[("run();", "b.rs#run")]));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (storage, outcome) = ingest_files_with_server(
+            &[
+                (
+                    "lib.rs",
+                    "mod b;\nuse b::run;\npub fn caller() {\n    run();\n}\n",
+                ),
+                ("b.rs", "pub fn run() {}\n"),
+            ],
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let report = outcome.unwrap();
+        let caller = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("lib.rs")
+            .segment("caller")
+            .build();
+        let target = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("b.rs")
+            .segment("run")
+            .build();
+        let gaps = report.call_hierarchy_gaps;
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        for id in [&caller, &target] {
+            assert!(
+                gaps.iter().any(|gap| gap.node_id == id.to_string()
+                    && gap.reason.as_deref()
+                        == Some("The language server did not answer before the deadline.")),
+                "{gaps:?}"
+            );
+        }
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            from: Some(caller),
+            ..Default::default()
+        });
+        let mut imports = Vec::new();
+        while let Some(edge) = rows.next().await {
+            let edge = edge.unwrap();
+            if edge.relation_kind.as_deref() == Some("imports") {
+                imports.push(edge.to);
+            }
+        }
+        assert_eq!(imports, [target]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_call_keeps_an_unchanged_call_until_a_complete_answer() {
         let dir = TempDir::new().unwrap();
         let root = utf8_root(&dir);
@@ -10411,6 +10588,14 @@ mod tests {
             assert_eq!(
                 report.call_hierarchy_gaps.is_empty(),
                 !silent,
+                "snapshot {snapshot}"
+            );
+            let at = SnapshotPredicate::At(Snapshot::committed(snapshot).unwrap());
+            assert_eq!(
+                callers_may_be_incomplete(&storage, &artifact, at)
+                    .await
+                    .unwrap(),
+                silent,
                 "snapshot {snapshot}"
             );
             let edges = call_edges(&storage, &artifact).await;

@@ -161,6 +161,43 @@ pub(crate) fn finalized_base_seed(
     decode_seed(&base.receipt_seed).ok()
 }
 
+/// A missing outgoing answer anywhere can hide an incoming edge here. Only
+/// the receipt of the exact snapshot can rule that out. Do not materialize
+/// the full ingest report for a neighbourhood read.
+///
+/// # Errors
+/// Returns the storage error if the checkpoint cannot be read.
+pub async fn callers_may_be_incomplete(
+    storage: &dyn hylla_storage::Storage,
+    artifact: &hylla_model::ArtifactRef,
+    at: hylla_model::SnapshotPredicate,
+) -> Result<bool, hylla_storage::StorageError> {
+    #[derive(Deserialize)]
+    struct Coverage {
+        call_hierarchy_gaps: Vec<serde::de::IgnoredAny>,
+        unserved_languages: Vec<serde::de::IgnoredAny>,
+        servers_without_ready_signal: Vec<serde::de::IgnoredAny>,
+    }
+    let checkpoint = match storage.ingest_checkpoint(artifact).await {
+        Ok(Some(checkpoint)) => checkpoint,
+        Ok(None) | Err(hylla_storage::StorageError::IngestCheckpointUnsupported) => {
+            return Ok(true);
+        }
+        Err(error) => return Err(error),
+    };
+    if checkpoint.state != IngestCheckpointState::Finalized
+        || at != hylla_model::SnapshotPredicate::At(checkpoint.candidate_snapshot)
+    {
+        return Ok(true);
+    }
+    let Ok(coverage) = decode::<Coverage>(SEED_KIND, "seed", &checkpoint.receipt_seed) else {
+        return Ok(true);
+    };
+    Ok(!coverage.call_hierarchy_gaps.is_empty()
+        || !coverage.unserved_languages.is_empty()
+        || !coverage.servers_without_ready_signal.is_empty())
+}
+
 /// The embedding model a graph's vectors were made with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

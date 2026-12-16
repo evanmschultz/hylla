@@ -212,6 +212,10 @@ pub struct GraphNavOutput {
     /// The neighbourhood: nodes, edges, tunnels, and what was cut.
     #[serde(flatten)]
     pub subgraph: SubgraphDto,
+    /// True when ingest coverage cannot establish all incoming calls. An
+    /// empty result then does not prove there are no callers. See also truncation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callers_may_be_incomplete: Option<bool>,
     /// The snapshot the walk read.
     pub read_at: i64,
     /// The node limit the walk ran with, and where it came from.
@@ -312,6 +316,9 @@ impl HyllaServer {
             )
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let reads_callers = matches!(params.direction, NavDirection::In | NavDirection::Both)
+            && (params.edge_kinds.is_empty()
+                || params.edge_kinds.iter().any(|kind| kind == "calls"));
         let start = parse_node_id(params.start);
         let walk = hylla_search::analytics::neighbourhood(
             self.storage(),
@@ -331,8 +338,21 @@ impl HyllaServer {
             return Err(hylla_storage::StorageError::NodeNotFound { scope, id: start }.into());
         }
         let subgraph = project_subgraph(self.scope(), &walk)?;
+        let callers_may_be_incomplete = if reads_callers {
+            Some(
+                hylla_ingest::pipeline::callers_may_be_incomplete(
+                    self.storage(),
+                    &bounded.artifact_ref,
+                    bounded.at,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         Ok(GraphNavOutput {
             subgraph,
+            callers_may_be_incomplete,
             read_at: read_at(bounded.at),
             max_nodes: max_nodes_value,
         })
@@ -773,6 +793,21 @@ mod tests {
         let mut params = nav_params(hub.core.id.as_str(), &artifact, 1);
         params.direction = NavDirection::In;
         let incoming = server.run_graph_nav(params).await.expect("in");
+        // Without a matching receipt even an empty list is not proof of no callers.
+        for start in [&hub, &a] {
+            let mut query = nav_params(start.core.id.as_str(), &artifact, 1);
+            query.direction = NavDirection::In;
+            query.edge_kinds = vec!["calls".into()];
+            let answer = server.run_graph_nav(query).await.unwrap();
+            assert_eq!(
+                answer.subgraph.edges.len(),
+                usize::from(start.core.id == hub.core.id)
+            );
+            assert_eq!(
+                serde_json::to_value(answer).unwrap()["callers_may_be_incomplete"],
+                true
+            );
+        }
         let mut names: Vec<_> = incoming
             .subgraph
             .nodes
