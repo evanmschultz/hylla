@@ -492,6 +492,7 @@ impl HyllaServer {
                 let answer =
                     hylla_search::mixed_search(self.storage(), self, query, meaning, &blend, admit)
                         .await?;
+                self.ensure_same_publication(&bounded).await?;
                 (answer.result, answer.limited)
             }
             None => (
@@ -1005,6 +1006,159 @@ mod tests {
             .expect("no pin = latest");
         assert!(names(&latest).contains(&"parse_tokens_v2".to_string()));
         assert!(names(&latest).contains(&f.caller.core.name.to_string()));
+    }
+
+    async fn advance_graph(storage: &SqliteStorage) {
+        crate::testing::apply_pending_candidate(
+            storage,
+            &artifact(),
+            vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],
+            vec![],
+        )
+        .await;
+    }
+
+    async fn publish(storage: &SqliteStorage, latest_version: Snapshot) {
+        hylla_storage::Storage::upsert_artifact(
+            storage,
+            &artifact(),
+            &hylla_storage::ArtifactMeta {
+                display_name: "query fixture".into(),
+                latest_version,
+                split_label: None,
+                structural_only: false,
+            },
+        )
+        .await
+        .expect("publish");
+    }
+
+    fn published_binding(launch: Snapshot) -> ScopeBinding {
+        let mut binding =
+            ScopeBinding::unrestricted().with_authority(Some(crate::authority::AuthorityBinding {
+                artifact: artifact(),
+                version_pin: crate::authority::VersionPin::Snapshot(launch),
+                version_range: None,
+                identity: None,
+            }));
+        binding.published_graph = true;
+        binding
+    }
+
+    #[tokio::test]
+    async fn unpublished_graph_refuses_vectors_before_embedding_but_not_keywords() {
+        let f = fixture().await;
+        let launch = Snapshot::committed(1).unwrap();
+        publish(&f.storage, launch).await;
+        let (runtime, requests) =
+            crate::testing::loopback_runtime("query", crate::testing::dimension());
+        let server = HyllaServer::with_ephemeral_gdd_wal(
+            published_binding(launch),
+            Arc::new(f.storage.clone()),
+            Ok(runtime),
+        );
+        let request = || {
+            params(json!({
+                "version_pin": format!("snapshot:{}", launch.value()),
+                "keyword": {"text": "parse_tokens"},
+                "vector": {},
+            }))
+        };
+        let answer = server
+            .run_query(request())
+            .await
+            .expect("stable publication");
+        assert!(answer.vector.is_some());
+        assert_eq!(answer.read_at, launch.value());
+        advance_graph(&f.storage).await;
+        let err = server
+            .run_query(request())
+            .await
+            .expect_err("the vector index is ahead of the publication");
+        assert!(
+            err.to_string().contains("an ingest is being stored"),
+            "{err}"
+        );
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let mut keyword = request();
+        keyword.vector = None;
+        let answer = server.run_query(keyword).await.expect("published keyword");
+        assert_eq!(answer.read_at, launch.value());
+        assert_eq!(names(&answer), vec!["parse_tokens"]);
+    }
+
+    #[tokio::test]
+    async fn a_vector_query_refuses_a_graph_that_advances_during_embedding() {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+
+        for publish_during_embed in [false, true] {
+            let f = fixture().await;
+            let launch = Snapshot::committed(1).unwrap();
+            publish(&f.storage, launch).await;
+            let handle = tokio::runtime::Handle::current();
+            let writer = f.storage.clone();
+            // The model must not hold the store or runtime after the request returns.
+            let write = std::sync::Mutex::new(Some((handle, writer)));
+            let (base, requests) = spawn_embeddings_server(move |_| {
+                let (handle, writer) = write.lock().unwrap().take().expect("one query embed");
+                handle.block_on(async {
+                    if publish_during_embed {
+                        publish(&writer, Snapshot::committed(2).unwrap()).await;
+                    } else {
+                        advance_graph(&writer).await;
+                    }
+                });
+                EmbeddingsReply::Vectors(vec![crate::testing::expected_vector()])
+            });
+            let width = crate::testing::dimension();
+            let timeout = std::time::Duration::from_secs(5);
+            let embedder = hylla_llm::OpenAiCompat::bounded(
+                format!("{base}/v1"),
+                "query",
+                None,
+                timeout,
+                timeout,
+                hylla_llm::DeclaredWidth {
+                    width,
+                    request: false,
+                },
+            )
+            .expect("loopback client");
+            let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+                embedder,
+                hylla_llm::GuardConfig {
+                    max_input_tokens: 8_192,
+                    margin: 0,
+                    batch: crate::testing::one_request_limits(),
+                },
+                hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).unwrap(),
+                "query",
+                width,
+                hylla_llm::FallbackPolicy::Reject,
+            )
+            .expect("query runtime");
+            let server = HyllaServer::with_ephemeral_gdd_wal(
+                published_binding(launch),
+                Arc::new(f.storage.clone()),
+                Ok(runtime),
+            );
+            let err = server
+                .run_query(params(json!({
+                    "version_pin": format!("snapshot:{}", launch.value()),
+                    "vector": {"text": "tokenize"}
+                })))
+                .await
+                .expect_err("the graph advanced while embedding the query");
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            if publish_during_embed {
+                assert!(matches!(err, ToolError::StalePublication), "{err}");
+            } else {
+                assert!(
+                    err.to_string().contains("an ingest is being stored"),
+                    "{err}"
+                );
+            }
+        }
     }
 
     /// `reads_head` must ask for `@LATEST` explicitly: an absent pin resolves to

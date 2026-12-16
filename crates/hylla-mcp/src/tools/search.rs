@@ -94,6 +94,22 @@ pub(crate) enum ToolError {
     /// declared domain, or names no known key.
     #[error(transparent)]
     QuerySetting(#[from] crate::query_settings::QuerySettingError),
+    /// A HEAD-only index cannot prove its hits belong to the pinned publication.
+    #[error("the published graph changed during vector retrieval; the result is stale")]
+    StalePublication,
+    /// Open vector rows can include an ingest the publisher has not released.
+    #[error("an ingest is being stored; search by keyword, or ask again later")]
+    PendingIngest,
+    /// The vector index joins open rows, including unaccepted edits.
+    #[error(
+        "an edit of this graph is open; search by keyword, or ask again when it is accepted or dropped"
+    )]
+    OpenEdit,
+    /// No active ingest or edit accounts for the newer rows.
+    #[error(
+        "rows newer than the published graph are stored and nothing is publishing them; search by keyword; an orch or the developer must inspect the graph"
+    )]
+    UnpublishedRows,
     /// A `hylla_search` request whose `mode` and `k` do not form a search,
     /// named so the caller can fix it.
     #[error("hylla_search refused: {reason}")]
@@ -127,6 +143,13 @@ impl From<ToolError> for rmcp::ErrorData {
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Scope(inner) => inner.into(),
+            ToolError::Storage(
+                source @ hylla_storage::StorageError::IngestPayloadVersionUnsupported { .. },
+            ) => rmcp::ErrorData::invalid_params(source.to_string(), None),
+            ToolError::StalePublication => rmcp::ErrorData::internal_error(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "stale-publication" })),
+            ),
             ToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             ToolError::VectorModeUnsupported { refusal } => rmcp::ErrorData::invalid_params(
                 ToolError::VectorModeUnsupported { refusal }.to_string(),
@@ -135,6 +158,9 @@ impl From<ToolError> for rmcp::ErrorData {
                     "refused_param": refusal.param(),
                 })),
             ),
+            ToolError::PendingIngest | ToolError::OpenEdit | ToolError::UnpublishedRows => {
+                rmcp::ErrorData::invalid_params(err.to_string(), None)
+            }
             err @ ToolError::StructuralOnlyArtifact { .. } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "structural-only-artifact" })),
@@ -203,6 +229,17 @@ impl HyllaServer {
         version_range: Option<&str>,
     ) -> Result<crate::BoundedRead, ToolError> {
         let binding = self.scope().authority.as_ref();
+        if self.scope().published_graph {
+            return Ok(crate::authority_gate::resolve_published_graph(
+                &artifact_id,
+                &branch,
+                version_pin,
+                version_range,
+                binding,
+                self.storage(),
+            )
+            .await?);
+        }
         let pin =
             match version_pin {
                 None => binding.map_or(VersionPin::Latest, |b| b.version_pin.clone()),
@@ -246,8 +283,43 @@ impl HyllaServer {
         }
     }
 
+    /// Vector rows follow the open graph, which can advance before publication.
+    /// Both must match the call's snapshot before and after retrieval.
+    pub(crate) async fn ensure_same_publication(
+        &self,
+        bounded: &crate::BoundedRead,
+    ) -> Result<(), ToolError> {
+        if self.scope().published_graph {
+            // An ingest abandoned or an edit opened and dropped between checks can escape (card b50884b1-c771-46c5-8a6c-09dbecdd4fd7).
+            let artifact = &bounded.artifact_ref;
+            let scope = hylla_model::Scope::Artifact(artifact.clone());
+            let high = self.storage().high_water(&scope).await?;
+            let meta = self.storage().get_artifact(artifact).await?;
+            if hylla_model::SnapshotPredicate::At(meta.latest_version) != bounded.at {
+                return Err(ToolError::StalePublication);
+            }
+            // A deletion advances only an end; an unchanged publication advances neither.
+            if high.value() > meta.latest_version.value() {
+                if self.storage().ingest_is_applied(artifact).await? {
+                    return Err(ToolError::PendingIngest);
+                }
+                if self.storage().working_band_state(artifact).await?.is_some() {
+                    return Err(ToolError::OpenEdit);
+                }
+                if self.storage().get_artifact(artifact).await?.latest_version
+                    != meta.latest_version
+                {
+                    return Err(ToolError::StalePublication);
+                }
+                return Err(ToolError::UnpublishedRows);
+            }
+        }
+        Ok(())
+    }
+
     /// True when `bounded` reads the artifact's HEAD — the only pin the vector
-    /// index can answer. Re-resolves `@LATEST` through the one authority path, so a
+    /// index can answer. Graph readers compare publication metadata. For other
+    /// readers, re-resolve `@LATEST` through the one authority path, so a
     /// pin that already names HEAD passes. A bound spawn whose ceiling sits below
     /// HEAD is refused HEAD by that path, which answers this question: not HEAD.
     pub(crate) async fn reads_head(
@@ -256,14 +328,27 @@ impl HyllaServer {
         branch: String,
         bounded: &crate::BoundedRead,
     ) -> Result<bool, ToolError> {
-        match self
-            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
-            .await
-        {
-            Ok(head) => Ok(head.at == bounded.at),
+        match self.check_vector_head(artifact_id, branch, bounded).await {
             Err(ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })) => Ok(false),
-            Err(other) => Err(other),
+            result => result,
         }
+    }
+
+    /// Search preserves a bound spawn's precise ceiling refusal on the wire.
+    async fn check_vector_head(
+        &self,
+        artifact_id: String,
+        branch: String,
+        bounded: &crate::BoundedRead,
+    ) -> Result<bool, ToolError> {
+        if self.scope().published_graph {
+            self.ensure_same_publication(bounded).await?;
+            return Ok(true);
+        }
+        let head = self
+            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
+            .await?;
+        Ok(head.at == bounded.at)
     }
 }
 
@@ -752,13 +837,10 @@ impl HyllaServer {
         let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate, limited) = match plan {
             hylla_search::SearchPlan::Meaning(k) | hylla_search::SearchPlan::Mixed(k) => {
-                // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
-                // `@LATEST` through the one authority path, so a pin that already
-                // names HEAD (every lagom-pinned spawn) still succeeds.
-                let head = self
-                    .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
-                    .await?;
-                if head.at != bounded.at {
+                if !self
+                    .check_vector_head(artifact_id, branch, &bounded)
+                    .await?
+                {
                     return Err(ToolError::VectorModeUnsupported {
                         refusal: VectorRefusal::VersionPin,
                     });
@@ -844,6 +926,10 @@ impl HyllaServer {
             }
         };
 
+        if plan != hylla_search::SearchPlan::Keyword {
+            self.ensure_same_publication(&bounded).await?;
+        }
+
         // Scope-filter to the hits the caller may actually see, THEN reinforce
         // (OQ8): usage = what the agent was really served, so a scope-elided or
         // budget-elided hit is never counted — keeps the ranking self-reinforce
@@ -873,7 +959,7 @@ impl HyllaServer {
             .filter(|ranked| seen.insert(ranked.hit.id.clone()))
             .map(|ranked| ranked.hit.id.clone())
             .collect();
-        if params.reinforce && !served_ids.is_empty() {
+        if params.reinforce && !scope_binding.published_graph && !served_ids.is_empty() {
             // Reinforce the SERVED ids only — the sole activation-write surface
             // (plain `hylla_search::search`/`Storage::search` never records).
             self.storage().record_activation(&served_ids, now).await?;
@@ -915,6 +1001,8 @@ impl HyllaServer {
 
 #[cfg(test)]
 mod tests {
+    mod publication;
+
     use std::sync::Arc;
 
     use hylla_model::{
@@ -1868,6 +1956,141 @@ mod tests {
 
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()));
         (server, storage, blobs)
+    }
+
+    fn published_scope(artifact: &ArtifactRef) -> ScopeBinding {
+        ScopeBinding::unrestricted()
+            .with_authority(Some(AuthorityBinding {
+                artifact: artifact.clone(),
+                version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+                version_range: None,
+                identity: None,
+            }))
+            .for_published_graph()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn published_graph_search_never_reinforces_even_when_explicitly_requested() {
+        let artifact = artifact();
+        let (_, storage, _blobs) = ingested_server(&artifact).await;
+        let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage));
+        let answer = graph
+            .run_search(SearchParams {
+                reinforce: true,
+                ..params_at("greet", &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect("direct graph search");
+        assert!(answer.items.iter().any(|hit| hit.name == "greet"));
+        let ids: Vec<_> = answer
+            .items
+            .into_iter()
+            .map(|hit| parse_node_id(hit.id))
+            .collect();
+        assert!(graph.storage().activations(&ids).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn published_graph_refuses_pending_vectors_before_and_after_embedding_but_not_keywords() {
+        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+
+        let artifact = artifact();
+        let (server, storage, blobs) = ingested_server(&artifact).await;
+        let published = server.content_embedding().await.unwrap();
+        let width = published.dimension();
+        // The model's second reply holds the search between its two HEAD checks.
+        let writer = std::sync::Mutex::new(Some((
+            tokio::runtime::Handle::current(),
+            storage.clone(),
+            artifact.clone(),
+        )));
+        let (base, calls) = spawn_embeddings_server(move |call| {
+            if call.call == 2 {
+                let (rt, db, art) = writer.lock().unwrap().take().unwrap();
+                let pending = node_at(
+                    &art,
+                    "pending.rs",
+                    "code.Function",
+                    "pendingprobe",
+                    Snapshot::committed(2).unwrap(),
+                );
+                rt.block_on(crate::testing::apply_pending_candidate(
+                    &db,
+                    &art,
+                    vec![pending],
+                    vec![],
+                ));
+            }
+            EmbeddingsReply::Vectors(vec![crate::testing::expected_vector(); call.inputs.len()])
+        });
+        let timeout = std::time::Duration::from_secs(5);
+        let client = hylla_llm::OpenAiCompat::bounded(
+            format!("{base}/v1"),
+            published.model(),
+            None,
+            timeout,
+            timeout,
+            hylla_llm::DeclaredWidth {
+                width,
+                request: false,
+            },
+        )
+        .unwrap();
+        let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+            client,
+            *published.guard(),
+            *published.token_counter(),
+            published.model(),
+            width,
+            hylla_llm::FallbackPolicy::Reject,
+        )
+        .unwrap();
+        let graph = HyllaServer::with_gdd_wal(
+            published_scope(&artifact),
+            Arc::new(storage.clone()),
+            blobs.path().join("wal"),
+            Ok(runtime),
+        );
+        let query = |mode| SearchParams {
+            mode: Some(SearchMode::Named(mode)),
+            k: Some(4),
+            ..params_at("greet", &artifact, "snapshot:1000000")
+        };
+        let control = graph
+            .run_search(query(SearchModeName::Vector))
+            .await
+            .unwrap();
+        assert!(control.limited.is_none() && !control.items.is_empty());
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        for (case, mode) in [
+            ("during embedding", SearchModeName::Vector),
+            ("before vector", SearchModeName::Vector),
+            ("before mixed", SearchModeName::Mixed),
+        ] {
+            let err = graph.run_search(query(mode)).await.unwrap_err();
+            assert!(
+                err.to_string().contains("an ingest is being stored"),
+                "{case}: {err}"
+            );
+            assert_eq!(calls.lock().unwrap().len(), 2, "{case}");
+        }
+        assert_eq!(
+            storage
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap()
+        );
+        for (term, visible) in [("greet", true), ("pendingprobe", false)] {
+            let answer = graph
+                .run_search(params_at(term, &artifact, "snapshot:1000000"))
+                .await
+                .expect("keyword search stays on the publication");
+            assert_eq!(answer.items.iter().any(|hit| hit.name == term), visible);
+        }
     }
 
     /// THE CASCADE'S ACCEPTANCE: ingest → persisted vectors → `run_search` in
