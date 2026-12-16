@@ -70,9 +70,7 @@ pub struct NodeFullOutput {
     /// Byte-range locator, if the node is byte-addressable (`None` for
     /// non-byte-addressable content like PDF/EPUB pages).
     pub locator: Option<LocatorDto>,
-    /// Raw extracted text (Layer2 page text for `doc.Page` nodes); `None`
-    /// for `code.*`/`doc.Section` nodes, whose text is reconstructible from
-    /// the source file at `locator`'s range instead.
+    /// Stored text or a function's source assembled from its pinned file pieces.
     pub content: Option<String>,
     /// The snapshot this row became current at.
     pub snapshot_start: i64,
@@ -133,15 +131,18 @@ impl HyllaServer {
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
 
-        let node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
-
-        // Non-byte-addressable nodes carry no locator and thus no language
-        // either (see `NodeCore`'s own doc) — the visibility check mirrors
-        // `search`'s, just with `language: None` since `NodeCore` has no
-        // language field at all.
-        if !visible(self.scope(), node.core.kind.as_str(), None) {
+        let mut node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
+        let language = hylla_ingest::router::node_language(&node.core);
+        if !visible(self.scope(), node.core.kind.as_str(), language) {
             return Err(ToolError::NodeNotVisible { id: params.id });
         }
+        hylla_search::analytics::function_text::fill_function_text(
+            self.storage(),
+            bounded.at,
+            &mut node,
+            |kind| visible(self.scope(), kind, language),
+        )
+        .await?;
 
         Ok(NodeFullOutput {
             read_at: super::link::read_at(bounded.at),

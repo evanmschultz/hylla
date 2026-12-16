@@ -2,6 +2,63 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+#[tokio::test]
+async fn function_text_comes_from_the_nested_pieces_at_publication() {
+    let artifact = artifact();
+    let repo = tempfile::tempdir().unwrap();
+    let source = repo.path().join("lib.rs");
+    let expected = "pub fn lighthouse() -> usize {\n    fn inner() -> usize { 42 }\n    inner()\n}";
+    std::fs::write(&source, format!("{expected}\n")).unwrap();
+    std::fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n",
+    )
+    .unwrap();
+    let storage = SqliteStorage::open_in_memory().await.unwrap();
+    storage.ensure_schema().await.unwrap();
+    storage.ensure_search_schema().await.unwrap();
+    let blobs = tempfile::tempdir().unwrap();
+    hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+        storage.clone(),
+        None,
+        hylla_blob_fs::FsBlobStore::new(
+            camino::Utf8PathBuf::from_path_buf(blobs.path().to_owned()).unwrap(),
+        ),
+    )
+    .with_structural_only()
+    .with_language_servers(crate::testing::serverless_languages())
+    .with_embedding_units(crate::testing::shipped_embedding_units())
+    .ingest(
+        camino::Utf8Path::from_path(repo.path()).unwrap(),
+        artifact.clone(),
+        Snapshot::committed(1).unwrap(),
+    )
+    .await
+    .unwrap();
+    std::fs::write(&source, "pub fn lighthouse() {}\n").unwrap();
+    let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage));
+    let result = graph
+        .run_search(params_at("lighthouse", &artifact, "snapshot:1000000"))
+        .await
+        .unwrap();
+    let function = result
+        .items
+        .iter()
+        .find(|hit| hit.name == "lighthouse")
+        .unwrap_or_else(|| panic!("missing outer function: {result:?}"));
+    let output = graph
+        .run_node_full(
+            serde_json::from_value(serde_json::json!({
+                "id": function.id, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
+                "version_pin": "snapshot:1000000"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.content.as_deref(), Some(expected));
+}
+
 #[test]
 fn published_graph_vector_refusals_keep_the_remedy_on_the_wire() {
     for (reason, expected) in [
