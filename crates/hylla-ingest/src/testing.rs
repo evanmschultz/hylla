@@ -500,20 +500,16 @@ pub fn scripted_server_program() -> String {
         std::env::consts::EXE_SUFFIX
     );
     let test = std::env::current_exe().expect("this test program's own path");
-    let program = test
-        .parent()
-        .and_then(std::path::Path::parent)
-        .map(|dir| dir.join(&name))
-        .filter(|program| program.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "the scripted language server {name} is not built beside {}: a run of this \
-                 crate's lib tests alone (`--lib`) does not build it; build it with \
-                 `cargo build --locked -p hylla-ingest --features test-doubles --bin \
-                 hylla-ingest-scripted-server`, or run the tests without `--lib`",
-                test.display()
-            )
-        });
+    let program = hylla_test_support::test_profile_dir(&test).join(&name);
+    assert!(
+        program.is_file(),
+        "the scripted language server {} is missing for {}: a run of this \
+         crate's lib tests alone (`--lib`) does not build it; build it with \
+         `cargo build --locked -p hylla-ingest --features test-doubles --bin \
+         hylla-ingest-scripted-server`, or run the tests without `--lib`",
+        program.display(),
+        test.display()
+    );
     program
         .into_os_string()
         .into_string()

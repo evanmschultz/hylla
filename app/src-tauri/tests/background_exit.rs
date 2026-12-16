@@ -182,8 +182,7 @@ fn launch_probe() {
 fn one_test_launches_as_one_app_from_any_build_dir() {
     let bin = Path::new(env!("CARGO_BIN_EXE_hylla-app"));
     let suite = std::env::current_exe().expect("this suite's binary");
-    let deps = suite.parent().expect("a suite sits in <profile>/deps");
-    let profile = deps.parent().expect("deps sits in a profile dir");
+    let profile = hylla_test_support::test_profile_dir(&suite);
     // A second build dir laid out as cargo lays one out, on the same volume.
     let other = tempfile::Builder::new()
         .prefix("other-build-dir")

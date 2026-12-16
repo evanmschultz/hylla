@@ -1892,10 +1892,7 @@ fn one_test_is_one_app_in_every_build_dir() {
         "the id is no longer the suite and test alone"
     );
     let exe = std::env::current_exe().expect("this test's binary");
-    let build = exe
-        .ancestors()
-        .nth(2)
-        .expect("a test binary sits in <target>/<profile>/deps");
+    let build = hylla_test_support::test_profile_dir(&exe);
     assert!(
         !one.dir.starts_with(build),
         "the wrapper folder {} is inside this build dir {}",

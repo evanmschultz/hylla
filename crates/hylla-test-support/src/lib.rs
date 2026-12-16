@@ -92,8 +92,7 @@ pub fn build_scripted_node_agent(reference_bin: &std::path::Path) -> std::path::
 /// `initialize` params it is sent.
 ///
 /// # Panics
-/// As [`build_scripted_enrichment_agent`], or when this test binary does not sit in
-/// `<profile>/deps`.
+/// As [`build_scripted_enrichment_agent`] or [`test_profile_dir`].
 #[must_use]
 pub fn build_recording_lsp_server() -> std::path::PathBuf {
     build_in(&own_profile_dir(), RECORDING_LSP_SERVER)
@@ -126,14 +125,36 @@ pub const STAND_INS: [&str; 4] = [
     REFUSING_BOARD_MCP,
 ];
 
-/// The profile directory of the running test binary, which cargo puts in `<profile>/deps`; for
-/// a crate whose tests have no `CARGO_BIN_EXE_*` to name it by.
+/// Find the Cargo profile of a test without a `CARGO_BIN_EXE_*` reference.
+/// A relocated nextest archive retains the path but not Cargo's lock files.
+///
+/// # Panics
+/// If the executable is outside both known Cargo layouts.
+#[must_use]
+pub fn test_profile_dir(exe: &std::path::Path) -> &std::path::Path {
+    for profile in exe.ancestors().filter(|dir| dir.file_name().is_some()) {
+        let relative = exe.strip_prefix(profile).expect("ancestor of the test");
+        match relative.iter().collect::<Vec<_>>().as_slice() {
+            [deps, _] if *deps == "deps" => return profile,
+            [build, _, hash, out, _]
+                if *build == "build"
+                    && *out == "out"
+                    && hash.len() == 16
+                    && hash.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) =>
+            {
+                return profile;
+            }
+            _ => {}
+        }
+    }
+    panic!(
+        "cannot locate the Cargo profile of test executable {}",
+        exe.display()
+    );
+}
+
 fn own_profile_dir() -> std::path::PathBuf {
-    let me = std::env::current_exe().expect("this test binary");
-    me.parent()
-        .and_then(std::path::Path::parent)
-        .unwrap_or_else(|| panic!("{me:?} does not sit in <profile>/deps"))
-        .to_path_buf()
+    test_profile_dir(&std::env::current_exe().expect("this test binary")).to_owned()
 }
 
 fn build_bin(reference_bin: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -438,6 +459,29 @@ mod tests {
         Get, KEEP_UNSERVED, ask_and_serve, build_once, cargo_build_args, fnv1a64, how_to_get,
         is_served_copy, is_temp_copy, serve_lock_path, served_name,
     };
+
+    #[test]
+    fn a_relocated_test_keeps_its_profile_in_either_layout() {
+        for (exe, profile) in [
+            ("archive/target/debug/deps/test-abc", "archive/target/debug"),
+            (
+                "target/triple/debugging/build/pkg/0123456789abcdef/out/test",
+                "target/triple/debugging",
+            ),
+        ] {
+            assert_eq!(
+                super::test_profile_dir(Path::new(exe)),
+                Path::new(profile),
+                "{exe}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "target/debug/build/pkg/not-a-hash/out/test")]
+    fn an_unknown_layout_names_the_test_instead_of_guessing() {
+        let _ = super::test_profile_dir(Path::new("target/debug/build/pkg/not-a-hash/out/test"));
+    }
 
     #[test]
     fn the_cargo_arguments_follow_the_profile_folder() {
