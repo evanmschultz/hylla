@@ -68,6 +68,8 @@ pub struct NodeFullOutput {
     pub piece_count: usize,
     /// Physical node ids in source order. An unsplit node lists only itself.
     pub piece_ids: Vec<String>,
+    /// Why the stored function source could not be returned safely.
+    pub content_unavailable: Option<String>,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -145,7 +147,7 @@ impl HyllaServer {
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
-        let position = hylla_search::analytics::function_text::SourcePosition::resolve(
+        let mut position = hylla_search::analytics::function_text::SourcePosition::resolve(
             id.as_str(),
             &self.source_cursors,
             hylla_model::Snapshot::new(super::link::read_at(bounded.at)),
@@ -169,19 +171,27 @@ impl HyllaServer {
         if !visible(self.scope(), node.core.kind.as_str(), language) {
             return Err(ToolError::NodeNotVisible { id: params.id });
         }
-        let pieces = hylla_search::analytics::function_text::fill_function_text(
+        let source = hylla_search::analytics::function_text::fill_function_text(
             self.storage(),
             bounded.at,
             &mut node,
             |kind| visible(self.scope(), kind, language),
+            hylla_gdd::text_units::hash_region,
         )
         .await?;
+        let pieces = source.pieces;
+        position.bind(&node.core.id, &pieces)?;
 
         if node.core.id != id && pieces.is_empty() {
             return Err(hylla_storage::StorageError::NodeNotFound { scope, id }.into());
         }
-        let (total_bytes, remaining_bytes, next_cursor) = position.page(&mut node.core.content)?;
+        let (total_bytes, remaining_bytes, next_cursor) = if source.unavailable.is_some() {
+            (0, 0, None)
+        } else {
+            position.page(&mut node.core.content)?
+        };
         Ok(NodeFullOutput {
+            content_unavailable: source.unavailable,
             total_bytes,
             remaining_bytes,
             truncated: next_cursor.is_some(),
@@ -247,6 +257,7 @@ mod tests {
             read_at: 4,
             piece_count: 1,
             piece_ids: vec!["n".to_owned()],
+            content_unavailable: None,
             total_bytes: 0,
             remaining_bytes: 0,
             truncated: false,

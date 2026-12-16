@@ -11,6 +11,76 @@ async fn function_text_comes_from_the_nested_pieces_at_publication() {
 }
 
 #[tokio::test]
+async fn split_file_source_preserves_detail_when_text_is_unavailable() {
+    use hylla_gdd::text_units::hash_region;
+    use hylla_model::{HashHex, node::SOURCE_FILE_KIND};
+
+    let artifact = artifact();
+    let row = |id: &str, kind: &str, start: u64, text: &str, stored: bool| {
+        let mut node = make_located_node(&artifact, id, 1_000_000, REGION_HEX);
+        node.core.kind = kind.into();
+        node.core.content = stored.then(|| text.to_owned());
+        let span = node.core.locator.as_mut().unwrap();
+        span.file_path = "example.rb".into();
+        span.start_byte = start;
+        span.end_byte = start + text.len() as u64;
+        span.region_hash = HashHex::parse(hash_region(text.as_bytes(), 0, text.len())).unwrap();
+        node
+    };
+    let target = row("f", "code.method", 0, "def f; end", false);
+    for (case, reason) in [
+        ("split", None),
+        ("edit", Some("hash")),
+        ("hidden", Some("scope")),
+        ("lossy", Some("byte")),
+        ("hole", Some("gap")),
+    ] {
+        let mut scope = ScopeBinding::unrestricted();
+        let mut leaf = row("body", "code.body", 5, "; end", true);
+        match case {
+            "edit" => leaf.core.content = Some("; OLD".into()),
+            "hidden" => {
+                scope.kinds_deny.insert("code.body".into());
+            }
+            "lossy" => leaf.core.content = Some("� end".into()),
+            "hole" => leaf.core.locator.as_mut().unwrap().start_byte = 6,
+            _ => {}
+        }
+        let graph = server_with(
+            vec![
+                row("file_0", SOURCE_FILE_KIND, 0, "def f", false),
+                row("file_1", SOURCE_FILE_KIND, 5, "; end", false),
+                target.clone(),
+                row("header", "code.header", 0, "def f", true),
+                leaf,
+            ],
+            scope,
+        )
+        .await;
+        let output = graph
+            .run_node_full(detail(target.core.id.as_str()))
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(&output).unwrap();
+        assert_eq!(output.kind, "code.method");
+        assert_eq!(output.locator.unwrap().end_byte, 10);
+        if let Some(reason) = reason {
+            assert!(output.content.is_none(), "{case}: {wire}");
+            assert!(
+                wire["content_unavailable"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason),
+                "{case}: {wire}"
+            );
+        } else {
+            assert_eq!(output.content.as_deref(), Some("def f; end"));
+            assert!(wire["content_unavailable"].is_null());
+        }
+    }
+}
+
+#[tokio::test]
 async fn split_function_text_is_whole_by_plain_or_piece_id() {
     let expected = format!(
         "pub fn lighthouse() {{\n{} }}",
@@ -44,7 +114,8 @@ async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
     let first_line = "pub fn lighthouse() {\n";
     let expected = format!("{first_line}    // {}\n}}", "é".repeat(18000));
     let (graph, id) = published_function(&expected).await;
-    let first = serde_json::to_value(graph.run_node_full(detail(&id)).await.unwrap()).unwrap();
+    let plain = id.rsplit_once('_').unwrap().0;
+    let first = serde_json::to_value(graph.run_node_full(detail(plain)).await.unwrap()).unwrap();
     assert_eq!(first["truncated"], true);
     assert_eq!(first["content"], first_line);
     assert_eq!(first["total_bytes"], expected.len());
@@ -71,14 +142,27 @@ async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
     let token = first["next_cursor"].as_str().unwrap();
     altered["next_cursor"] = token.replacen("1000000:", "2000000:", 1).into();
     assert_ne!(altered, first);
-    assert!(graph.run_node_full(resume(&id, &altered)).await.is_err());
+    let error: rmcp::ErrorData = graph
+        .run_node_full(resume(plain, &altered))
+        .await
+        .unwrap_err()
+        .into();
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert_eq!(error.data.unwrap()["hylla_error"], "invalid-query");
+    let returned = first["id"].as_str().unwrap();
+    assert_ne!(plain, returned);
     let second =
-        serde_json::to_value(graph.run_node_full(resume(&id, &first)).await.unwrap()).unwrap();
+        serde_json::to_value(graph.run_node_full(resume(returned, &first)).await.unwrap()).unwrap();
     assert_eq!(second["read_at"], 1_000_000);
     let middle = second["content"].as_str().unwrap();
     assert_eq!(middle.len(), 32767);
-    let last =
-        serde_json::to_value(graph.run_node_full(resume(&id, &second)).await.unwrap()).unwrap();
+    let last = serde_json::to_value(
+        graph
+            .run_node_full(resume(&format!("{plain}_1"), &second))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(last["read_at"], 1_000_000);
     assert_eq!(last["remaining_bytes"], 0);
     assert_eq!(last["truncated"], false);

@@ -184,7 +184,8 @@ impl From<ToolError> for rmcp::ErrorData {
                 )
             }
             ToolError::Search(
-                inner @ (hylla_search::SearchError::EmptyQuery
+                inner @ (hylla_search::SearchError::InvalidSourceCursor
+                | hylla_search::SearchError::EmptyQuery
                 | hylla_search::SearchError::NoWeightedLeg
                 | hylla_search::SearchError::GraphSeedsNeedTextLeg
                 | hylla_search::SearchError::UnsupportedKeywordInput { .. }),

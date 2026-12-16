@@ -4,7 +4,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 
 use futures::TryStreamExt;
-use hylla_model::{Node, NodeQuery, SnapshotPredicate, node::SOURCE_FILE_KIND};
+use hylla_model::{Node, NodeId, NodeQuery, SnapshotPredicate, node::SOURCE_FILE_KIND};
 use hylla_storage::Storage;
 
 use crate::SearchError;
@@ -29,7 +29,7 @@ impl<'a> SourcePosition<'a> {
         id: &'a str,
         issuer: &'a RandomState,
         ceiling: hylla_model::Snapshot,
-        cursor: Option<&str>,
+        cursor: Option<&'a str>,
     ) -> Result<Self, SearchError> {
         let Some(cursor) = cursor else {
             return Ok(Self {
@@ -39,11 +39,7 @@ impl<'a> SourcePosition<'a> {
                 offset: 0,
             });
         };
-        let invalid = || {
-            SearchError::IncompleteSource(
-                "invalid cursor for this node or snapshot; restart without the cursor".into(),
-            )
-        };
+        let invalid = || SearchError::InvalidSourceCursor;
         let (check, position) = cursor.split_once(':').ok_or_else(invalid)?;
         if check != format!("{:016x}", issuer.hash_one(position)) {
             return Err(invalid());
@@ -59,7 +55,11 @@ impl<'a> SourcePosition<'a> {
             .next()
             .and_then(|s| s.parse().ok())
             .ok_or_else(invalid)?;
-        if parts.next() != Some(id)
+        let issued = parts.next().ok_or_else(invalid)?;
+        let possible_alias = piece_id(issued).is_some_and(|(base, ordinal)| {
+            ordinal == 0 && (id == base || piece_id(id).is_some_and(|(stem, _)| stem == base))
+        });
+        if (issued != id && !possible_alias)
             || offset == 0
             || snapshot.value() <= 0
             || !snapshot.is_committed()
@@ -68,11 +68,24 @@ impl<'a> SourcePosition<'a> {
             return Err(invalid());
         }
         Ok(Self {
-            id,
+            id: issued,
             issuer,
             snapshot,
             offset,
         })
+    }
+
+    /// Only a verified split run makes two different request ids equivalent.
+    ///
+    /// # Errors
+    /// Rejects a similarly named node that does not belong to the run.
+    pub fn bind(&mut self, node: &'a NodeId, pieces: &'a [NodeId]) -> Result<(), SearchError> {
+        let canonical = pieces.first().unwrap_or(node).as_str();
+        if self.offset != 0 && self.id != canonical {
+            return Err(SearchError::InvalidSourceCursor);
+        }
+        self.id = canonical;
+        Ok(())
     }
 
     /// The read predicate to use for the node and all of its pieces.
@@ -93,7 +106,7 @@ impl<'a> SourcePosition<'a> {
         let rest = text
             .get(self.offset..)
             .filter(|s| self.offset == 0 || !s.is_empty())
-            .ok_or_else(|| SearchError::IncompleteSource("cursor outside node text".into()))?;
+            .ok_or(SearchError::InvalidSourceCursor)?;
         let cut = if rest.len() > PAGE_BYTES {
             let boundary = rest.floor_char_boundary(PAGE_BYTES);
             rest[..boundary].rfind('\n').map_or(boundary, |i| i + 1)
@@ -143,28 +156,45 @@ fn siblings<'a>(node: &Node, rows: &'a [Node]) -> Vec<&'a Node> {
     run.into_iter().map(|(_, row, _)| row).collect()
 }
 
+/// Source metadata survives even if the stored bytes cannot be verified.
+#[derive(Default)]
+pub struct FunctionSource {
+    /// Physical ids of a verified split declaration in source order.
+    pub pieces: Vec<NodeId>,
+    /// Why a declaration with a source span has no safe text to return.
+    pub unavailable: Option<String>,
+}
+
 /// Fills a function container from the content-bearing pieces of its pinned file.
 /// Returns the physical ids when the declaration spans several stored nodes.
 /// A child can cross a parent cut, so the file, not a single edge, bounds the read.
 ///
 /// # Errors
-/// Refuses inconsistent coverage or hidden source instead of returning partial text.
+/// Propagates storage failures. Unsafe source leaves the node intact without text.
 pub async fn fill_function_text(
     storage: &dyn Storage,
     at: SnapshotPredicate,
     node: &mut Node,
     visible: impl Fn(&str) -> bool,
-) -> Result<Vec<hylla_model::NodeId>, SearchError> {
+    hash: impl Fn(&[u8], usize, usize) -> String,
+) -> Result<FunctionSource, SearchError> {
     let kind = node.core.kind.to_ascii_lowercase();
-    if (node.core.content.is_some() && piece_id(node.core.id.as_str()).is_none())
-        || !kind.starts_with("code.")
-        || !(kind.contains("function") || kind.contains("method"))
-    {
-        return Ok(Vec::new());
+    if !kind.starts_with("code.") || !(kind.contains("function") || kind.contains("method")) {
+        return Ok(FunctionSource::default());
     }
     let Some(target) = &node.core.locator else {
-        return Ok(Vec::new());
+        return Ok(FunctionSource::default());
     };
+    if let Some(text) = &node.core.content
+        && piece_id(node.core.id.as_str()).is_none()
+    {
+        let mut source = FunctionSource::default();
+        if target.region_hash.as_str() != hash(text.as_bytes(), 0, text.len()) {
+            source.unavailable = Some("stored text does not match its region hash".into());
+            node.core.content = None;
+        }
+        return Ok(source);
+    }
     let rows: Vec<Node> = storage
         .nodes(NodeQuery {
             scope: Some(node.core.scope.clone()),
@@ -175,9 +205,6 @@ pub async fn fill_function_text(
         .try_collect()
         .await?;
     let run = siblings(node, &rows);
-    if run.is_empty() && node.core.content.is_some() {
-        return Ok(Vec::new());
-    }
     let target = node.core.locator.as_mut().expect("located function");
     if let (Some(first), Some(last)) = (run.first(), run.last()) {
         let start = first.core.locator.as_ref().expect("located first piece");
@@ -189,10 +216,31 @@ pub async fn fill_function_text(
         target.end_line = end.end_line;
         target.end_col = end.end_col;
     }
+    let mut source = FunctionSource {
+        pieces: run.iter().map(|row| row.core.id.clone()).collect(),
+        unavailable: None,
+    };
+    node.core.content = match assemble(&rows, target, visible, hash) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            source.unavailable = Some(error.to_string());
+            None
+        }
+    };
+    Ok(source)
+}
+
+fn assemble(
+    rows: &[Node],
+    target: &hylla_model::Locator,
+    visible: impl Fn(&str) -> bool,
+    hash: impl Fn(&[u8], usize, usize) -> String,
+) -> Result<String, SearchError> {
     let file = rows
         .iter()
-        .find(|row| row.core.kind == SOURCE_FILE_KIND)
-        .and_then(|row| row.core.locator.as_ref())
+        .filter(|row| row.core.kind == SOURCE_FILE_KIND)
+        .filter_map(|row| row.core.locator.as_ref())
+        .max_by_key(|span| span.end_byte)
         .ok_or_else(|| SearchError::IncompleteSource("missing file span".into()))?;
     let mut pieces: Vec<_> = rows
         .iter()
@@ -225,6 +273,11 @@ pub async fn fill_function_text(
                 "source outside the visible scope".into(),
             ));
         }
+        if span.region_hash.as_str() != hash(bytes.as_bytes(), 0, bytes.len()) {
+            return Err(SearchError::IncompleteSource(format!(
+                "region hash mismatch at byte {start}"
+            )));
+        }
         text.push_str(bytes);
     }
     if text.len() as u64 != file.end_byte {
@@ -239,12 +292,9 @@ pub async fn fill_function_text(
             .map_err(|_| SearchError::IncompleteSource("invalid byte offset".into()))
     };
     let range = offset(target.start_byte)?..offset(target.end_byte)?;
-    node.core.content = Some(
-        text.get(range)
-            .ok_or_else(|| SearchError::IncompleteSource("invalid function span".into()))?
-            .to_owned(),
-    );
-    Ok(run.iter().map(|row| row.core.id.clone()).collect())
+    text.get(range)
+        .map(str::to_owned)
+        .ok_or_else(|| SearchError::IncompleteSource("invalid function span".into()))
 }
 
 #[cfg(test)]
@@ -338,16 +388,22 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let result =
-                fill_function_text(&storage, SnapshotPredicate::At(pin), &mut target, |_| {
-                    !hidden
-                })
-                .await;
+            let result = fill_function_text(
+                &storage,
+                SnapshotPredicate::At(pin),
+                &mut target,
+                |_| !hidden,
+                |_, _, _| "1111111111111111".to_owned(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.pieces, ids);
             if case == "whole" {
-                assert_eq!(result.unwrap(), ids);
+                assert!(result.unavailable.is_none());
                 assert_eq!(target.core.content.as_deref(), Some("abcd"));
             } else {
-                let message = result.unwrap_err().to_string();
+                assert!(target.core.content.is_none());
+                let message = result.unavailable.unwrap();
                 assert!(
                     message.contains(if hidden { "visible" } else { "gap or overlap" }),
                     "{case}: {message}"
