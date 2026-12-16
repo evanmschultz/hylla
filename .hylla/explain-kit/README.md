@@ -30,8 +30,9 @@ node .hylla/explain-kit/build.mjs /Users/evanschultz/Developer/hylla/hylla/main/
 
 The build checks the page's shape (ids, edges, blocks) and names each wrong field. It bundles the
 engine with the bundler the app already has (vite's `rolldown`, found through
-`app/node_modules/vite`); it installs nothing and writes only `<slug>/index.html`. The page
-fetches nothing (its Content-Security-Policy forbids it) and reports nothing.
+`app/node_modules/vite`); it installs nothing and writes only `<slug>/index.html`. A few
+pages in that folder (the `option-N-…` ones) are tracked by git, so building into one overwrites
+its tracked `index.html`. The page fetches nothing (its Content-Security-Policy forbids it) and reports nothing.
 
 Type-check the engine after a change to it:
 
@@ -88,7 +89,7 @@ In any text, a pair of backticks marks code. Text is never read as HTML.
 
 ## meta.json
 
-The index shows `title`, `date` (`YYYY-MM-DD`) and `summary`: one plain sentence of about 120 characters or less that says what the page explains. Keep card names and keys out of the summary. Dated pages come first, newest first; folder names break ties. `card` and `card_title` identify the source in the JSON index, not on the home page. `slug` names the page folder. Set `form` to `"model"` only for one of the five model pages; omit it or use `null` otherwise.
+The index shows `title`, `date` (`YYYY-MM-DD`) and `summary`: one plain sentence of about 120 characters or less that says what the page explains. Keep card names and keys out of the summary. Dated pages come first, newest first; folder names break ties. `card` and `card_title` identify the source in the JSON index, not on the home page. `slug` names the page folder. `form` is optional. The only value the server keeps is `"model"`, for one of the five model pages; it shows in the JSON index only, and the home page lists and orders the page as it does any other. Leaving it out, `null` or any other value means an ordinary page, and the page is still listed.
 
 ## The checklist a page passes (card a9360c76)
 
