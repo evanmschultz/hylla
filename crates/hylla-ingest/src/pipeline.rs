@@ -2693,25 +2693,18 @@ where
                     "go-to-definition: imported names defined outside the ingested tree carry no edge"
                 );
             }
-            // Warn, per file: each is an import whose target is unknown, most
-            // often a package the server cannot find.
-            if !imports.unresolved.is_empty() {
-                let mut per_file: BTreeMap<&Utf8Path, Vec<&str>> = BTreeMap::new();
-                for unresolved in &imports.unresolved {
-                    per_file
-                        .entry(&unresolved.path)
-                        .or_default()
-                        .push(&unresolved.name);
-                }
-                for (path, names) in per_file {
-                    tracing::warn!(
-                        artifact = %artifact,
-                        file = %path,
-                        names = ?names,
-                        "imports the language server could not follow out of this file: their \
-                         targets are unknown and carry no edge (a package it cannot find?)"
-                    );
-                }
+            let mut gaps: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for import in &imports.unresolved {
+                let reason = import
+                    .reason
+                    .as_deref()
+                    .unwrap_or("The language server could not resolve this import.");
+                gaps.entry((&import.path, reason))
+                    .or_default()
+                    .push(&import.name);
+            }
+            for ((path, reason), names) in gaps {
+                tracing::warn!(artifact = %artifact, file = %path, ?names, %reason, "import targets incomplete");
             }
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
@@ -9496,6 +9489,111 @@ mod tests {
     const PACKAGE_ONLY_LIB: &str =
         "use std::mem::take;\n\npub fn caller(v: &mut Vec<i32>) -> Vec<i32> {\n    take(v)\n}\n";
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_is_named_in_the_published_receipt() {
+        let artifact = ArtifactRef::new("github.com/me/silent-import", "main").unwrap();
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = std::time::Duration::from_millis(300);
+        let mut args = vec!["0".to_owned()];
+        // Only the use is silent. The declaration and readiness probes still answer.
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "take(v)",
+            &[2],
+        ));
+        let (storage, outcome) = ingest_lib_with_server(
+            PACKAGE_ONLY_LIB,
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("one unanswered import must not discard the graph");
+        assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
+        assert_eq!(
+            serde_json::to_value(report.unresolved_imports).unwrap(),
+            serde_json::json!([{
+                "path": "lib.rs", "line": 4, "name": "take", "language": "rust",
+                "reason": "The language server did not answer before the deadline."
+            }])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_import_follow_up_keeps_the_known_target_and_is_asked_next_ingest() {
+        let dir = TempDir::new().unwrap();
+        let root = utf8_root(&dir);
+        std::fs::write(
+            root.join("lib.rs"),
+            "pub fn anchor() {}\npub struct Foo;\nmod named {\n    use super::Foo;\n    fn builds() {\n        let _made = Foo;\n    }\n}\n",
+        )
+        .unwrap();
+        let artifact = ArtifactRef::new("github.com/me/silent-follow-up", "main").unwrap();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (_ws, workspace) = workspace_base();
+        let (_blobs, blob_dir) = blob_store();
+        for snapshot in [1, 2] {
+            let mut args = vec!["0".to_owned()];
+            args.extend(resolves(&[]));
+            if snapshot == 1 {
+                args.extend(crate::testing::hold(
+                    "textDocument/definition",
+                    "pub struct Foo",
+                    &[2],
+                ));
+            }
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.call_timeout = std::time::Duration::from_millis(300);
+            bounds.query_deadline = std::time::Duration::from_millis(300);
+            let servers = scripted_server(&args, quiescent_signal)
+                .in_workspace_root(workspace.clone())
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO));
+            let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+                storage.clone(),
+                None,
+                FsBlobStore::new(utf8_root(&blob_dir)),
+            )
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(servers)
+            .with_structural_only()
+            .ingest(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(snapshot).unwrap(),
+            )
+            .await
+            .expect("ingest the unchanged file");
+            if snapshot == 1 {
+                let [gap] = report.unresolved_imports.as_slice() else {
+                    panic!("expected one gap: {:?}", report.unresolved_imports);
+                };
+                assert_eq!(
+                    (gap.path.as_str(), gap.line, gap.name.as_str()),
+                    ("lib.rs", 6, "Foo")
+                );
+                assert!(gap.reason.is_some());
+            } else {
+                assert!(report.unresolved_imports.is_empty());
+            }
+            let mut rows = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            });
+            let mut references = Vec::new();
+            while let Some(edge) = rows.next().await {
+                let edge = edge.unwrap();
+                if edge.algo_provenance.as_str()
+                    == crate::lsp::imports::LSP_SAME_FILE_REFERENCES_PROVENANCE
+                {
+                    references.push(edge);
+                }
+            }
+            assert_eq!(references.len(), 1, "snapshot {snapshot}: {references:?}");
+        }
+    }
+
     /// A server that answers, but places every imported name from a package
     /// inside the file using it, cannot find those packages. The ingest is
     /// never refused for it: it publishes WITHOUT waiting out the
@@ -9527,6 +9625,7 @@ mod tests {
                 line: 4,
                 name: "take".into(),
                 language: "rust".into(),
+                reason: None,
             }]
         );
         assert!(

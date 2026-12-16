@@ -122,15 +122,12 @@ pub struct ImportEdges {
     /// ingested tree, with how many uses reached each: an uningested
     /// dependency the graph deliberately holds no node for.
     pub external: BTreeMap<String, usize>,
-    /// Every use the server placed nowhere outside its own file, in path and
-    /// line order.
+    /// Unresolved uses and gaps in partial answers, in path and line order.
     pub unresolved: Vec<UnresolvedImport>,
 }
 
-/// One use of an imported name its server could not follow out of the file
-/// using it: no answer, or every answer back inside that file. The usual cause
-/// is a package the server cannot find; the import carries no edge and its
-/// target is unknown, so it is named rather than read as importing nothing.
+/// A use with no known declaration, or one missing answer for a use that
+/// may also have known targets. Each known target still contributes its edges.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct UnresolvedImport {
     /// Root-relative file holding the use.
@@ -141,6 +138,9 @@ pub struct UnresolvedImport {
     pub name: String,
     /// Parser language name.
     pub language: String,
+    /// Why an answer is missing, distinct from a completed lookup with no target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -395,8 +395,7 @@ impl ImportsPlan {
     }
 }
 
-/// What one session answered: the definitions found, and the uses that found
-/// none outside their own file.
+/// One session's definitions and unresolved imports, including partial gaps.
 pub(crate) type Asked = (Vec<Definition>, Vec<UnresolvedImport>);
 
 /// Turns the sessions' answers into the pass's edges. Asks nothing: the first
@@ -548,8 +547,7 @@ fn same_file_target(
 }
 
 /// Runs on the blocking pool: gate, then every definition query of one
-/// language, up to `in_flight` at once. Returns the definitions found and the
-/// uses that found none outside their own file.
+/// language, up to `in_flight` at once. A gap never erases a known definition.
 fn definitions(
     client: &mut Client,
     root: &Utf8Path,
@@ -582,9 +580,23 @@ fn definitions(
     let mut stayed = Vec::new();
     for (query, answers) in plan.queries.iter().zip(answers) {
         let absolute = root.join(&query.path);
-        // Reached a declaration: in another file, or one of this file's own.
+        let unresolved = |reason| UnresolvedImport {
+            path: query.path.clone(),
+            line: query.line + 1,
+            name: query.name.clone(),
+            language: scope.language().to_owned(),
+            reason,
+        };
+        let before = stayed.len();
         let mut resolved = false;
-        for at in answers {
+        for answer in answers {
+            let at = match answer {
+                Reached::Location(at) => at,
+                Reached::Gap(reason) => {
+                    stayed.push(unresolved(Some(reason.to_owned())));
+                    continue;
+                }
+            };
             resolved = resolved
                 || !crate::lsp::ready::same_file(&at.path, &absolute)
                 || query
@@ -603,25 +615,40 @@ fn definitions(
                 character: at.start_char,
             });
         }
-        if !resolved {
-            stayed.push(UnresolvedImport {
-                path: query.path.clone(),
-                line: query.line + 1,
-                name: query.name.clone(),
-                language: scope.language().to_owned(),
-            });
+        if !resolved && stayed.len() == before {
+            stayed.push(unresolved(None));
         }
     }
     Ok((found, stayed))
 }
 
+const SILENT: &str = "The language server did not answer before the deadline.";
+const STOPPED: &str = "This lookup stopped because another lookup reached its deadline.";
+
+#[derive(Debug, PartialEq)]
+enum Reached {
+    Location(SymbolLocation),
+    Gap(&'static str),
+}
+
+fn gap(error: &LspError) -> Option<&'static str> {
+    let (cause, reason) = match error {
+        LspError::BatchStopped { cause, .. } => (cause.as_ref(), STOPPED),
+        other => (other, SILENT),
+    };
+    matches!(
+        cause,
+        LspError::QueryDeadline { .. } | LspError::Timeout { .. }
+    )
+    .then_some(reason)
+}
+
 /// Where one first answer leads.
 enum Hop {
-    /// Another file: the answer stands.
-    Elsewhere(SymbolLocation),
+    Final(Reached),
     /// The asking file: the answer at this index of the chunk's second asks
     /// takes its place.
-    Again(usize),
+    Again(usize, SymbolLocation),
 }
 
 /// Every query's definitions, a chunk at a time through `send`: first at each
@@ -633,24 +660,16 @@ enum Hop {
 /// The server is asked again where IT pointed, one bounded hop, so the target
 /// is still the server's answer and never an inference of ours.
 ///
-/// A ready server's refusal, at either hop, is read as no answer: its own word
-/// that it cannot follow the name out of the file (gopls refuses a package it
-/// cannot find), so the use is reported unresolved. Silence, a closed
-/// connection and a server that never became ready still fail the pass, at the
-/// first query in the order sent whose ask failed, and no query of a later
-/// chunk is asked.
-///
-/// A chunk whose first asks hold such a failure sends no second asks: the
-/// chunk fails either way, so a server that went silent costs one
-/// `query_deadline`, not two. When bage stopped the batch, the pass fails
-/// with the deadline of the ask that ran out ([`symbols::ran_out`]).
+/// At either hop a refusal means no target. A deadline leaves a gap for each
+/// unfinished lookup, never a retry. Other failures stop the pass before any
+/// further asks.
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
     in_flight: NonZeroUsize,
     progress: &mut symbols::QueryProgress<'_>,
     mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
-) -> symbols::Answers<SymbolLocation> {
+) -> symbols::Answers<Reached> {
     let asks: Vec<Ask<'_>> = queries
         .iter()
         .map(|query| Ask {
@@ -669,21 +688,29 @@ fn reached(
         OnRefusal::Empty,
         progress,
         |chunk| {
+            let malformed = |asks: &[Ask<'_>], count| {
+                let error = symbols::short_batch(PASS, asks[0].path, asks.len(), count);
+                let mut failed = vec![Err(error)];
+                failed.resize_with(chunk.len(), || Ok(Vec::new()));
+                failed
+            };
+            let first = send(chunk);
+            if first.len() != chunk.len() {
+                return malformed(chunk, first.len());
+            }
             let mut again: Vec<Ask<'_>> = Vec::new();
-            let mut hops: Vec<Result<Vec<Hop>, LspError>> = Vec::with_capacity(chunk.len());
-            // No second ask is needed for a query after the chunk's first failure:
-            // that failure is the one the chunk reports.
-            let mut stopped = false;
-            for (ask, answer) in chunk.iter().zip(send(chunk)) {
-                if stopped {
-                    hops.push(Ok(Vec::new()));
-                    continue;
-                }
+            let mut hops = Vec::with_capacity(chunk.len());
+            let mut fatal = false;
+            for (ask, answer) in chunk.iter().zip(first) {
                 let answer = match answer {
                     Ok(answer) => answer,
                     Err(e) => {
-                        stopped = !matches!(e, LspError::Refused { .. });
-                        hops.push(Err(e));
+                        if let Some(reason) = gap(&e) {
+                            hops.push(Ok(vec![Hop::Final(Reached::Gap(reason))]));
+                        } else {
+                            fatal |= !matches!(e, LspError::Refused { .. });
+                            hops.push(Err(e));
+                        }
                         continue;
                     }
                 };
@@ -697,41 +724,40 @@ fn reached(
                                 character: at.start_char,
                                 ..*ask
                             });
-                            Hop::Again(again.len() - 1)
+                            Hop::Again(again.len() - 1, at)
                         } else {
-                            Hop::Elsewhere(at)
+                            Hop::Final(Reached::Location(at))
                         }
                     })
                     .collect()));
             }
-            // A failure that is no refusal fails the chunk whatever the second
-            // asks would answer, and on a silent server each batch costs a
-            // whole deadline: send none.
-            if stopped {
+            if fatal {
                 return hops
                     .into_iter()
                     .map(|hops| hops.map(|_| Vec::new()))
                     .collect();
             }
-            let mut second: Vec<Option<Result<Vec<SymbolLocation>, LspError>>> = if again.is_empty()
-            {
+            let mut second = if again.is_empty() {
                 Vec::new()
             } else {
-                send(&again).into_iter().map(Some).collect()
+                send(&again)
             };
+            if second.len() != again.len() {
+                return malformed(&again, second.len());
+            }
             hops.into_iter()
                 .map(|hops| {
                     let mut found = Vec::new();
                     for hop in hops? {
-                        let index = match hop {
-                            Hop::Elsewhere(at) => {
-                                found.push(at);
+                        let (index, first) = match hop {
+                            Hop::Final(answer) => {
+                                found.push(answer);
                                 continue;
                             }
-                            Hop::Again(index) => index,
+                            Hop::Again(index, first) => (index, first),
                         };
-                        match second[index].take().expect("one answer per second ask") {
-                            Ok(answers) => found.extend(answers),
+                        match std::mem::replace(&mut second[index], Ok(Vec::new())) {
+                            Ok(answers) => found.extend(answers.into_iter().map(Reached::Location)),
                             Err(LspError::Refused { message, .. }) => {
                                 let ask = &again[index];
                                 tracing::debug!(
@@ -743,7 +769,15 @@ fn reached(
                                     "a ready server refused a query; the use is reported unresolved"
                                 );
                             }
-                            Err(e) => return Err(e),
+                            Err(e) => match gap(&e) {
+                                Some(reason) => {
+                                    // The first answer may already name a declaration.
+                                    // same_file_target rejects import statements.
+                                    found.push(Reached::Location(first));
+                                    found.push(Reached::Gap(reason));
+                                }
+                                None => return Err(e),
+                            },
                         }
                     }
                     Ok(found)
@@ -807,6 +841,7 @@ fn same_file_references_edge(from: NodeId, to: NodeId, scope: &Scope, version: S
 
 #[cfg(test)]
 mod tests {
+    use super::Reached::{Gap, Location};
     use super::*;
 
     fn unit(segment: &str, start: u64, end: u64, depth: u32) -> Unit {
@@ -856,7 +891,7 @@ mod tests {
     fn reached_by(
         queries: &[Query],
         send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
-    ) -> symbols::Answers<SymbolLocation> {
+    ) -> symbols::Answers<Reached> {
         let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
         reached(Utf8Path::new("/root"), queries, FOUR, &mut progress, send)
     }
@@ -891,12 +926,15 @@ mod tests {
         assert_eq!(answers.len(), 10);
         assert_eq!(
             answers[1],
-            [at("/root/src/a.rs", 40), at("/root/src/b.rs", 1)],
+            [
+                Location(at("/root/src/a.rs", 40)),
+                Location(at("/root/src/b.rs", 1))
+            ],
             "the second answer stands where the first was, in order"
         );
         assert!(answers[2].is_empty());
         for n in [0, 3, 4, 9] {
-            assert_eq!(answers[n], [at("/root/src/a.rs", n as u32)]);
+            assert_eq!(answers[n], [Location(at("/root/src/a.rs", n as u32))]);
         }
         assert_eq!(
             sent,
@@ -905,11 +943,7 @@ mod tests {
         );
     }
 
-    /// Use 1's first answer is inside its own file, so its second ask follows
-    /// the chunk's first asks, unless use 2's ask already failed the chunk: a
-    /// refusal is none, so the second ask still goes out, but after a failure
-    /// that fails the chunk anyway it does not, and a silent server costs one
-    /// deadline, not two. Nothing failing changes no answer.
+    /// Only a fatal error at use 2 prevents the second hop for use 1.
     #[test]
     fn no_second_ask_follows_a_failure_that_fails_the_chunk() {
         type Answer = Result<Vec<SymbolLocation>, LspError>;
@@ -917,7 +951,7 @@ mod tests {
             name: &'static str,
             use_two: fn() -> Answer,
             sent: &'static [u32],
-            failure: Option<&'static str>,
+            expected: Option<Vec<Reached>>,
         }
         const EVERY_CHUNK: &[u32] = &[0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9];
         let cases = [
@@ -925,7 +959,7 @@ mod tests {
                 name: "nothing failed",
                 use_two: || Ok(vec![at("/root/src/a.rs", 2)]),
                 sent: EVERY_CHUNK,
-                failure: None,
+                expected: Some(vec![Location(at("/root/src/a.rs", 2))]),
             },
             Case {
                 name: "a refusal is none",
@@ -937,10 +971,10 @@ mod tests {
                     })
                 },
                 sent: EVERY_CHUNK,
-                failure: None,
+                expected: Some(Vec::new()),
             },
             Case {
-                name: "a deadline fails the chunk",
+                name: "a deadline leaves one gap",
                 use_two: || {
                     Err(LspError::QueryDeadline {
                         method: "textDocument/definition".to_owned(),
@@ -949,8 +983,8 @@ mod tests {
                         last: "no response after 600s".to_owned(),
                     })
                 },
-                sent: &[0, 1, 2, 3],
-                failure: Some("QueryDeadline"),
+                sent: EVERY_CHUNK,
+                expected: Some(vec![Gap(SILENT)]),
             },
             Case {
                 name: "a closed server fails the chunk",
@@ -960,7 +994,7 @@ mod tests {
                     })
                 },
                 sent: &[0, 1, 2, 3],
-                failure: Some("Closed"),
+                expected: None,
             },
         ];
         let queries = queries();
@@ -981,16 +1015,14 @@ mod tests {
                     .collect()
             });
             assert_eq!(sent, case.sent, "{}: asks sent", case.name);
-            match (answers, case.failure) {
-                (Ok(answers), None) => {
-                    assert_eq!(answers[1], [at("/root/src/a.rs", 40)], "{}", case.name);
-                    assert_eq!(answers[3], [at("/root/src/a.rs", 3)], "{}", case.name);
+            match (answers, case.expected) {
+                (Ok(answers), Some(expected)) => {
+                    let name = case.name;
+                    assert_eq!(answers[1], [Location(at("/root/src/a.rs", 40))], "{name}");
+                    assert_eq!(answers[2], expected, "{name}");
+                    assert_eq!(answers[3], [Location(at("/root/src/a.rs", 3))], "{name}");
                 }
-                (Err(failure), Some(variant)) => assert!(
-                    format!("{failure:?}").starts_with(&format!("Server({variant}")),
-                    "{}: {failure:?}",
-                    case.name
-                ),
+                (Err(PassFailure::Server(LspError::Closed { .. })), None) => {}
                 (answers, want) => panic!("{}: {answers:?}, want {want:?}", case.name),
             }
         }
@@ -1192,8 +1224,7 @@ mod tests {
     /// While the first ask inside a macro call is held, every other slot of
     /// its batch is asked and answered beside it, and no second ask of the
     /// call is outstanding. Once it is answered, the rest of the call goes
-    /// out. No batch is longer than a chunk, so a silent server fails the pass
-    /// as soon as it does without calls, and progress is still reported.
+    /// out. No batch is longer than a chunk.
     #[test]
     fn a_held_first_ask_in_a_macro_call_holds_one_slot_of_a_chunk() {
         let queries = one_call_then_twenty();
@@ -1240,10 +1271,7 @@ mod tests {
         assert_eq!(runs[0], runs[1]);
     }
 
-    /// A refused first ask inside a call is no answer, as any refusal is: its
-    /// use is reported unresolved and the rest of the call is still asked. A
-    /// first ask that times out fails the pass, as any timed-out ask does, and
-    /// the rest of the call is never asked.
+    /// Both outcomes let the rest of the call proceed, but only silence names a gap.
     #[test]
     fn a_refused_or_timed_out_first_ask_in_a_call_ends_as_any_ask_does() {
         let refused: fn(u32) -> Result<Vec<SymbolLocation>, LspError> = |line| match line {
@@ -1264,24 +1292,16 @@ mod tests {
         };
         let queries = one_call_then_twenty();
 
-        let mut server = Holding::new(&queries, refused);
-        let answers = reached_by(&queries, |batch| server.send(batch)).expect("a refusal is none");
-        assert!(answers[0].is_empty());
-        assert_eq!(answers[1], [at("/root/src/a.rs", 1)]);
-        assert_eq!(server.sent.len(), 28, "{:?}", server.batches);
-
-        let mut server = Holding::new(&queries, timed_out);
-        let failure = reached_by(&queries, |batch| server.send(batch))
-            .expect_err("a timed-out ask fails the pass");
-        assert!(
-            matches!(failure, PassFailure::Server(LspError::Timeout { .. })),
-            "{failure:?}"
-        );
-        assert!(
-            (1..8).all(|line| !server.sent.contains(&line)),
-            "{:?}",
-            server.batches
-        );
+        for (name, answer, expected) in [
+            ("refused", refused, vec![]),
+            ("timed out", timed_out, vec![Gap(SILENT)]),
+        ] {
+            let mut server = Holding::new(&queries, answer);
+            let answers = reached_by(&queries, |batch| server.send(batch)).expect(name);
+            assert_eq!(answers[0], expected, "{name}");
+            assert_eq!(answers[1], [Location(at("/root/src/a.rs", 1))], "{name}");
+            assert_bounded_and_led(&queries, &server);
+        }
     }
 
     /// With no call holding two uses, the pass sends the chunks it sent

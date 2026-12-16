@@ -508,6 +508,7 @@ mod tests {
             line: 1,
             name: "useState".into(),
             language: "tsx".into(),
+            reason: Some("The language server did not answer before the deadline.".into()),
         };
         let unchanged = UnchangedReport {
             files: 3,

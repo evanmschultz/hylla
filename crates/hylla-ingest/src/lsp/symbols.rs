@@ -440,8 +440,8 @@ pub(crate) fn ask_in_chunks<T>(
 /// and fills the rest with asks that wait on no expansion; the rest of a
 /// group goes out in a later chunk, to a server that has expanded its call.
 /// A slow first ask holds one slot and its chunk's end, and no chunk is longer
-/// than [`chunk_len`], so a silent server fails the pass as soon as it does
-/// with no groups, and progress is reported as often. Answers come back in the
+/// than [`chunk_len`], so grouping does not extend the batch deadline or
+/// delay progress reports. Answers come back in the
 /// order of `asks`; a failure stops the pass at the first failed ask in the
 /// order sent. With no group of two asks or more, this is [`ask_in_chunks`].
 pub(crate) fn ask_grouped<T>(
