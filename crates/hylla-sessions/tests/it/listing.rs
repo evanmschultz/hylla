@@ -15,6 +15,7 @@ use hylla_sessions::{
     Client, ClientError, Created, Event, Listed, Open, Owner, dismiss, identify, list, list_closed,
     rename, reset_modes, set_owner, watch,
 };
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, READ, hang_bounds, left};
 
@@ -27,26 +28,39 @@ const NAME_MAX: u64 = 120;
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
     fn start(socket: &Path) -> Self {
-        let child = Command::new(BIN)
+        let program = Program::new(Path::new(BIN));
+        let child = Command::new(program.path())
             .args(["serve", "--socket"])
             .arg(socket)
             .args(hang_bounds())
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handover_exe(&self) -> String {
+        self._program
+            .path()
+            .to_str()
+            .expect("UTF-8 daemon path")
+            .to_owned()
     }
 }
 
@@ -85,6 +99,7 @@ fn shell(session: &str, cwd: &Path) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 
@@ -370,7 +385,7 @@ fn a_handover_keeps_which_terminals_were_closed() {
     let new = hylla_sessions::handover(
         &daemon.socket,
         &hylla_sessions::Handover {
-            exe: BIN.into(),
+            exe: daemon.handover_exe(),
             timeout_ms: 10_000,
             client_write_timeout_ms: None,
             open_timeout_ms: None,
@@ -663,7 +678,7 @@ fn a_handover_keeps_the_name_and_the_start() {
     let new = hylla_sessions::handover(
         &daemon.socket,
         &hylla_sessions::Handover {
-            exe: BIN.into(),
+            exe: daemon.handover_exe(),
             timeout_ms: 10_000,
             client_write_timeout_ms: None,
             open_timeout_ms: None,
@@ -861,7 +876,7 @@ fn a_handover_keeps_the_space() {
     let new = hylla_sessions::handover(
         &daemon.socket,
         &hylla_sessions::Handover {
-            exe: BIN.into(),
+            exe: daemon.handover_exe(),
             timeout_ms: 10_000,
             client_write_timeout_ms: None,
             open_timeout_ms: None,

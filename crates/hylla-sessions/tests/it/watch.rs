@@ -16,6 +16,7 @@ use hylla_sessions::proto::{self, Hello, ProtoError, Tag};
 use hylla_sessions::{
     Client, ClientError, Created, Event, Listed, Open, PROTOCOL, Watch, list, watch,
 };
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,6 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
@@ -33,7 +35,8 @@ impl Daemon {
     /// With `fault` as its declared test fault, and `write_ms` as the bound
     /// on a write to a client that does not read.
     fn spawn(socket: &Path, fault: Option<&str>, write_ms: &str) -> Self {
-        let mut command = Command::new(BIN);
+        let program = Program::new(Path::new(BIN));
+        let mut command = Command::new(program.path());
         command
             .args(["serve", "--socket"])
             .arg(socket)
@@ -50,15 +53,17 @@ impl Daemon {
             command.env("HYLLA_SESSIONS_TEST_IMPORT_FAULT", fault);
         }
         let child = command.spawn().expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 }
 
@@ -91,6 +96,7 @@ fn shell(session: &str, cwd: &Path) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

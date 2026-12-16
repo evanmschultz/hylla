@@ -86,6 +86,7 @@ import { ArchivedLane } from "./ArchivedLane";
 import { BoardColumns } from "./BoardColumns";
 import { BoardFinder } from "./BoardFinder";
 import { BoardLayoutChoice } from "./BoardLayoutChoice";
+import { BoardTransferStatus } from "./BoardTransferStatus";
 import {
   columnLabel,
   isBoardCard,
@@ -374,11 +375,13 @@ export default function KanbanPage({
     offBoard,
     misses,
     refresh,
+    retry,
     hold,
     readThread,
     stale,
     savedAt,
     keepProblem,
+    retryStopped,
   } = useKanbanBoard(client);
   const loading = board === null && boardError === null;
   // The flow layout reads the whole board's graph once the board is read, and
@@ -1343,8 +1346,11 @@ export default function KanbanPage({
         {/* With a card shown it is said inside the card's own scrolling part
           instead: above the card it takes the room the thread and the reply
           box need, and on a small phone pushes the box off the screen. */}
+        <BoardTransferStatus />
         {!cardShown && (
           <LoadError
+            stopped={retryStopped}
+            onRetry={retryStopped ? () => void retry() : undefined}
             testId="kanban-error"
             title={BOARD_DOWN}
             error={boardDown}
@@ -1647,6 +1653,7 @@ export default function KanbanPage({
           boardError={boardError}
           savedStatus={savedStatus}
           loadFailed={boardDown}
+          retryBoard={retryStopped ? () => void retry() : undefined}
           feedFailed={feedDown}
           writesOff={writesOff}
         />

@@ -5,8 +5,12 @@ import { applyChanges } from "@/lib/boardSync";
 import { TEST_BOARD_SYNC, wholeChanges } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard } from "@/lib/hylla";
+import { desktopSocket } from "@/lib/remote/desktopSocket.test-support";
+import { SHIPPED_MAX_FRAME } from "@/lib/remote/frameBound.test-support";
 import { setLinkRemoved, setLinkStatus } from "@/lib/remote/linkStatus";
-import { RemoteNotConnected } from "@/mobile/ipc/routes";
+import { createRpcClient } from "@/lib/remote/rpcClient";
+import { installRpcLink } from "@/mobile/ipc/link";
+import { RemoteNotConnected, route } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -214,6 +218,88 @@ describe("KanbanPage before the phone's first link", () => {
   });
 });
 
+describe("KanbanPage when a device board reply fails", () => {
+  const boardRead = "hylla_kanban_board_since";
+
+  afterEach(() => vi.useRealTimers());
+
+  function renderLinkedBoard() {
+    const wire = desktopSocket();
+    const d = desktop({
+      [boardRead]: (args) =>
+        route(
+          () => Promise.reject(new Error("unexpected local board read")),
+          boardRead,
+          args,
+        ),
+    });
+    const rpc = createRpcClient(wire.socket, { maxFrame: SHIPPED_MAX_FRAME });
+    installRpcLink(rpc);
+    const page = render(<KanbanPage client={d.client} />);
+    return {
+      wire,
+      close: () => {
+        page.unmount();
+        rpc.close();
+      },
+    };
+  }
+
+  it("shows the board timeout in the alert when the first reply never comes", async () => {
+    vi.useFakeTimers();
+    const { wire, close } = renderLinkedBoard();
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(wire.sent.map((call) => call.cmd)).toEqual([boardRead]);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      const alert = screen.getByTestId("kanban-error");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toContain("The board took too long to answer.");
+    } finally {
+      close();
+    }
+  });
+
+  it("shows the failed part and update guidance in the alert when the desktop refuses cancellation", async () => {
+    const { wire, close } = renderLinkedBoard();
+    try {
+      await waitFor(() => expect(wire.sent[0]?.cmd).toBe(boardRead));
+      await act(async () => {
+        wire.deliver({
+          kind: "OK_SPLIT",
+          id: wire.sent[0].id,
+          split: {
+            token: 5,
+            kind: "json",
+            total_bytes: 4,
+            part_bytes: 2,
+            sha256: "0".repeat(64),
+          },
+        });
+        expect(wire.sent[1]).toMatchObject({
+          cmd: "rpc_part",
+          args: { token: 5, offset: 0 },
+        });
+        wire.refuse("The board part is no longer available.");
+      });
+      expect(wire.sent[2]).toMatchObject({
+        cmd: "rpc_parts_cancel",
+        args: { token: 5 },
+      });
+      await act(async () =>
+        wire.refuse("rpc_parts_cancel is not declared in this desktop"),
+      );
+      const alert = screen.getByTestId("kanban-error");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toContain(
+        "The board part is no longer available. Update the desktop app so this device can release unfinished board replies.",
+      );
+    } finally {
+      close();
+    }
+  });
+});
+
 const BOARD_DOWN = "the board's store is locked";
 const FEED_DOWN = "the event log is locked";
 
@@ -252,9 +338,13 @@ const BOARD: KanbanBoard = {
 };
 
 /** A desktop whose board and workflow feed read until `down` is called. */
-function goingDown() {
+function goingDown(pollMs = POLL_INTERVAL_MS) {
   let up = true;
   const d = desktop({
+    hylla_board_sync_settings: () => ({
+      ...TEST_BOARD_SYNC,
+      mark_poll_ms: pollMs,
+    }),
     hylla_kanban_board: () => {
       if (up) return BOARD;
       throw BOARD_DOWN;
@@ -270,6 +360,9 @@ function goingDown() {
   });
   return {
     client: d.client,
+    up: () => {
+      up = true;
+    },
     down: () => {
       up = false;
     },
@@ -291,6 +384,34 @@ async function openCard() {
  * open they are said inside the card's scrolling part instead.
  */
 describe("KanbanPage with a card open when the board cannot be read", () => {
+  it("offers manual retry only in the open card after automatic retries stop", async () => {
+    const { setRemoteInvoker } = await import("@/mobile/ipc/routes");
+    const d = goingDown(30);
+    setRemoteInvoker(async () => {
+      throw new Error("unused");
+    });
+    try {
+      render(<KanbanPage client={d.client} />);
+      const body = await openCard();
+      d.down();
+      const retry = await within(body).findByRole(
+        "button",
+        { name: "Try again" },
+        { timeout: POLL_INTERVAL_MS * 15 },
+      );
+      expect(
+        within(body).getByTestId("kanban-card-load-error").textContent,
+      ).toContain("Automatic retries stopped");
+      expect(screen.queryByTestId("kanban-error")).toBeNull();
+      d.up();
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(within(body).queryByTestId("kanban-card-load-error")).toBeNull(),
+      );
+    } finally {
+      setRemoteInvoker(null);
+    }
+  });
   it("says why inside the card's scrolling part, and nothing above the card", async () => {
     const d = goingDown();
     render(<KanbanPage client={d.client} />);

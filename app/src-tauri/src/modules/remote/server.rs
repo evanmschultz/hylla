@@ -252,7 +252,10 @@ impl RemoteServer {
 
     /// Every address listened on now.
     pub fn bound(&self) -> Vec<SocketAddr> {
-        self.held().iter().map(|(addr, _)| *addr).collect()
+        self.held()
+            .iter()
+            .filter_map(|(addr, task)| (!task.is_finished()).then_some(*addr))
+            .collect()
     }
 
     /// The further addresses listened on now, beside the bind.
@@ -2040,6 +2043,7 @@ mod tests {
                 ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+                ("HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ]

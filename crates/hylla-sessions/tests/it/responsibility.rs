@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 
 use hylla_sessions::launch::{DaemonChild, DaemonCommand, responsible_for};
 use hylla_sessions::{Client, ClientError, Event, Handover, Open, identify, list};
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a daemon may take to serve. A test binary is a new file, and
-/// macOS checks a new file on its first start.
+/// How long a daemon may take to serve, after the fixture warms its executable.
 const STARTING: Duration = Duration::from_secs(60);
 /// How long a daemon may take to exit once its lifetime channel closes.
 const EXITING: Duration = Duration::from_secs(10);
@@ -49,6 +49,12 @@ static SPAWNING: Mutex<()> = Mutex::new(());
 
 fn spawning() -> MutexGuard<'static, ()> {
     SPAWNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The fixture's warm-up also spawns, so it holds the same lock.
+fn staged_program() -> Program {
+    let _spawn_guard = spawning();
+    Program::new(Path::new(BIN))
 }
 
 /// How a daemon of this test was started.
@@ -92,16 +98,17 @@ struct Daemon {
     log: std::path::PathBuf,
     /// The daemons hand-overs started from it, ended by pid if they hang.
     successors: Vec<u32>,
+    program: Program,
 }
 
 impl Daemon {
     /// `serve` in `dir` through the one daemon start.
-    fn launch(dir: &Path) -> Self {
+    fn launch(dir: &Path, program: Program) -> Self {
         let log = dir.join("daemon.log");
         let log_file = std::fs::File::create(&log).expect("the log");
         let spawn_guard = spawning();
         let (ours, theirs) = lifetime_pair();
-        let child = DaemonCommand::new(BIN)
+        let child = DaemonCommand::new(program.path())
             .args(["serve", "--socket"])
             .arg(dir.join("s.sock"))
             .args(BOUNDS)
@@ -111,14 +118,15 @@ impl Daemon {
             .spawn()
             .expect("spawn hylla-sessions");
         drop(spawn_guard);
-        Self::serving(Started::Launched(child), ours, log, dir)
+        Self::serving(Started::Launched(child), ours, log, dir, program)
     }
 
     /// `serve` in `dir` through `Command`, with `blocked`, when given,
     /// blocked in the signal mask it starts with.
     fn plain(dir: &Path, blocked: Option<libc::c_int>) -> Self {
+        let program = staged_program();
         let log = dir.join("daemon.log");
-        let mut cmd = Command::new(BIN);
+        let mut cmd = Command::new(program.path());
         cmd.args(["serve", "--socket"])
             .arg(dir.join("s.sock"))
             .args(BOUNDS)
@@ -156,11 +164,17 @@ impl Daemon {
         let child = cmd.spawn().expect("spawn hylla-sessions");
         drop(theirs);
         drop(spawn_guard);
-        Self::serving(Started::Plain(child), ours, log, dir)
+        Self::serving(Started::Plain(child), ours, log, dir, program)
     }
 
     /// Waits until the daemon holds its lifetime channel and serves.
-    fn serving(child: Started, lifetime: UnixStream, log: std::path::PathBuf, dir: &Path) -> Self {
+    fn serving(
+        child: Started,
+        lifetime: UnixStream,
+        log: std::path::PathBuf,
+        dir: &Path,
+        program: Program,
+    ) -> Self {
         let pid = match &child {
             Started::Launched(c) => c.id(),
             Started::Plain(c) => c.id(),
@@ -171,6 +185,7 @@ impl Daemon {
             lifetime,
             log,
             successors: Vec::new(),
+            program,
         };
         let _ = daemon.lifetime.set_read_timeout(Some(STARTING));
         let mut ready = [0u8; 1];
@@ -222,7 +237,7 @@ impl Drop for Daemon {
         }
         if !drained {
             for &successor in &self.successors {
-                kill_if_running(successor, BIN);
+                kill_if_running(successor, self.program.path());
             }
         }
     }
@@ -269,8 +284,8 @@ fn close_on_exec(fd: &impl AsRawFd) {
 
 /// Ends `pid` only while it still runs `program`, compared as the whole
 /// path `ps` prints, so a pid reused by another process is never signalled.
-/// The installed daemon has the same file name as `BIN` but another path.
-fn kill_if_running(pid: u32, program: &str) {
+/// The installed daemon has the same file name as the staged daemon but another path.
+fn kill_if_running(pid: u32, program: &Path) {
     let Ok(out) = Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
@@ -278,7 +293,7 @@ fn kill_if_running(pid: u32, program: &str) {
         return;
     };
     let comm = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    let runs = Path::new(&comm) == Path::new(program);
+    let runs = Path::new(&comm) == program;
     if pid > 1 && runs {
         // SAFETY: kill(2) on a process this test started, checked by name.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
@@ -290,7 +305,7 @@ struct Kid(u32, &'static str);
 
 impl Drop for Kid {
     fn drop(&mut self) {
-        kill_if_running(self.0, self.1);
+        kill_if_running(self.0, Path::new(self.1));
     }
 }
 
@@ -314,6 +329,7 @@ fn shell(session: &str) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 
@@ -357,9 +373,9 @@ fn a_shell_and_a_program(socket: &Path, session: &str) -> (Client, u32, Kid) {
 }
 
 /// The daemon a hand-over to this same program starts, once it serves.
-fn hand_over(socket: &Path) -> u32 {
+fn hand_over(socket: &Path, daemon: &Daemon) -> u32 {
     let request = Handover {
-        exe: BIN.into(),
+        exe: daemon.program.path().display().to_string(),
         timeout_ms: 10_000,
         client_write_timeout_ms: None,
         open_timeout_ms: None,
@@ -383,7 +399,7 @@ fn a_launched_daemon_and_its_successor_each_answer_for_themselves() {
         a_shell_and_a_program(&control_dir.path().join("s.sock"), "control");
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
-    let mut daemon = Daemon::launch(dir.path());
+    let mut daemon = Daemon::launch(dir.path(), staged_program());
     let disclaimed = match &daemon.child {
         Started::Launched(c) => c.not_disclaimed().map(str::to_owned),
         Started::Plain(_) => unreachable!("launched"),
@@ -411,7 +427,7 @@ fn a_launched_daemon_and_its_successor_each_answer_for_themselves() {
     );
     drop(client);
 
-    let new = hand_over(&socket);
+    let new = hand_over(&socket, &daemon);
     daemon.successor_took_the_channel(new);
     assert_ne!(new, daemon.pid);
     assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, new);
@@ -448,6 +464,7 @@ fn the_launch_leaves_no_signal_blocked() {
     let control_dir = socket_dir();
     let control = Daemon::plain(control_dir.path(), Some(libc::SIGUSR2));
     let dir = socket_dir();
+    let program = staged_program();
     // SAFETY: each call writes or reads one live local signal set and changes
     // only this thread's mask.
     let mut set: libc::sigset_t = 0;
@@ -457,7 +474,7 @@ fn the_launch_leaves_no_signal_blocked() {
         libc::sigaddset(&mut set, libc::SIGUSR2);
         assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut before), 0);
     }
-    let daemon = std::panic::catch_unwind(|| Daemon::launch(dir.path()));
+    let daemon = std::panic::catch_unwind(|| Daemon::launch(dir.path(), program));
     // SAFETY: as above, putting this thread's mask back.
     unsafe {
         assert_eq!(

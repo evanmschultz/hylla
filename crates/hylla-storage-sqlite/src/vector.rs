@@ -316,8 +316,8 @@ impl SqliteStorage {
     ///   present but its `embedding` width is unparseable.
     /// - [`SqliteError::Backend`] if an underlying query/`execute_batch` fails.
     /// - [`SqliteError::NotBuiltForLean`] on a Lean board file, and
-    ///   [`SqliteError::SchemaTooNew`] for a stamp this build does not know,
-    ///   each before anything is written.
+    ///   [`SqliteError::SchemaTooNew`] or [`SqliteError::SchemaTooOld`] for a
+    ///   file this build cannot read, each before anything is written.
     pub async fn ensure_vector_schema(&self) -> Result<(), SqliteError> {
         let this = self.clone();
         self.conn
@@ -325,7 +325,7 @@ impl SqliteStorage {
                 // The set-up and the sweep are shaped for Legacy and Compact
                 // tables, so a Lean file, or a stamp this build does not
                 // know, is refused before either runs.
-                let format = crate::schema::read_board_format(conn, this.role)?;
+                let format = crate::schema::read_open_format(conn, this.role)?;
                 crate::schema::refuse_lean(format, "the vector index")?;
                 let layout = crate::schema::layout_of(format);
                 this.vector_schema_door(conn, layout, &crate::schema::UpgradeGuard)?;
@@ -354,8 +354,7 @@ impl SqliteStorage {
     /// Whether [`Self::ensure_vector_schema_ungated`] would write nothing on
     /// this file: the looks it makes before each write, in its order. A width
     /// it refuses is refused here the same way, so an open that skips the
-    /// steps still fails where the steps would. The snapshot column names it
-    /// renames first are the schema probe's earlier look.
+    /// steps still fails where the steps would.
     ///
     /// # Errors
     /// [`SqliteError::VectorDimMismatch`] for a table of another width than
@@ -418,9 +417,8 @@ impl SqliteStorage {
         )
     }
 
-    /// Whether the vector door owes the file a step: the snapshot column
-    /// names its body renames first, then the vector index. It only reads,
-    /// inside one deferred transaction, so it takes no write lock.
+    /// Whether the vector door owes the file a step: the vector index. It only
+    /// reads, inside one deferred transaction, so it takes no write lock.
     ///
     /// # Errors
     /// As [`Self::vector_schema_current`].
@@ -430,9 +428,6 @@ impl SqliteStorage {
         layout: Layout,
     ) -> Result<Probe<&'static str>, SqliteError> {
         crate::schema::probe_in_one_read(conn, |read| {
-            if !crate::schema::snapshot_column_renames(read)?.is_empty() {
-                return Ok(Some("snapshot column names"));
-            }
             Ok((!self.vector_schema_current(read, layout)?).then_some("vector index"))
         })
     }
@@ -443,9 +438,6 @@ impl SqliteStorage {
         conn: &mut Connection,
         layout: Layout,
     ) -> Result<(), SqliteError> {
-        // The shape checks below read the snapshot columns by their current
-        // names, and this body also runs without `ensure_schema`.
-        crate::schema::ensure_snapshot_column_names(conn)?;
         // PRE-CHECK: reject a pre-existing wrong-width (or unparseable) table
         // BEFORE a rebuild below could copy its rows into a table of the
         // configured width.
@@ -459,9 +451,8 @@ impl SqliteStorage {
             }
             (Some(dim), _) => dim,
             // An unconfigured handle still brings a table it finds to the
-            // current shape, at the table's own width: the schema version this
-            // open stamps says every version row carries a uuid, and the
-            // table's own CHECK is the one record of its width.
+            // current shape, at the table's own width: the table's own CHECK
+            // is the one record of its width.
             (None, Some(existing)) => u32::try_from(existing)
                 .ok()
                 .and_then(NonZeroU32::new)
@@ -2204,6 +2195,24 @@ impl VectorIndex for SqliteStorage {
         }
     }
 
+    async fn vectorless_node_count(
+        &self,
+        scope: Option<&Scope>,
+    ) -> Result<Option<u64>, StorageError> {
+        let sql = vectorless_count_sql(scope.is_some(), self.layout());
+        let scope = scope.cloned();
+        self.conn
+            .with_read(move |conn| {
+                let count: Option<i64> = match scope.as_ref() {
+                    Some(scope) => conn.query_row(sql, scope_columns(scope), |row| row.get(0))?,
+                    None => conn.query_row(sql, [], |row| row.get(0))?,
+                };
+                count.map(crate::reads::row_count).transpose()
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     /// One primary-key lookup per id; see [`VECTOR_OPEN_AT_SQL`].
     ///
     /// # Errors
@@ -2272,6 +2281,31 @@ impl VectorIndex for SqliteStorage {
         self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
             .await
             .map_err(StorageError::from)
+    }
+}
+
+/// CASE skips the node count as soon as the existence probe finds an open vector.
+fn vectorless_count_sql(scoped: bool, layout: Layout) -> &'static str {
+    macro_rules! count_if_vectorless {
+        ($filter:literal) => {
+            per_layout!(|w| concat!(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM node_embeddings WHERE ",
+                $filter,
+                w::open!(),
+                ") THEN NULL ELSE (SELECT count(*) FROM nodes WHERE ",
+                $filter,
+                w::open!(),
+                ") END"
+            ))
+        };
+    }
+    const SCOPED: PerLayout =
+        count_if_vectorless!("scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND ");
+    const ALL: PerLayout = count_if_vectorless!("");
+    if scoped {
+        SCOPED.get(layout)
+    } else {
+        ALL.get(layout)
     }
 }
 
@@ -3427,48 +3461,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_open_time_sweep_repairs_only_after_the_schema_stamp() {
-        let artifact =
-            ArtifactRef::new("github.com/hylla-io/sweep-stamp-order", "main").expect("artifact");
-        let scope = Scope::Artifact(artifact.clone());
-        let storage = store().await;
-        let orphan = located_eligible_node(&artifact, "orphan", s1(), "src/orphan.rs");
-        apply_nodes(&storage, scope.clone(), vec![orphan.clone()]).await;
-        storage
-            .apply_embedding_outcomes(&scope, vec![embedded_write(&orphan, 0)])
-            .await
-            .expect("seed vector");
-        let close = Snapshot::committed(2).expect("close");
-        in_write_tx(&storage, Staged::Keep, {
-            let (scope, id) = (scope.clone(), orphan.core.id.clone());
-            move |tx| close_node_raw(tx, &scope, &id, close.value())
-        })
-        .await;
-        storage
-            .conn
-            .execute_batch(
-                "PRAGMA user_version = 0;
-             CREATE TRIGGER observe_sweep_stamp BEFORE UPDATE OF snapshot_end ON node_embeddings
-             WHEN (SELECT user_version FROM pragma_user_version) = 0
-             BEGIN SELECT RAISE(ABORT, 'embedding repair preceded schema stamp'); END;",
-            )
-            .await
-            .expect("observe the schema stamp at the repair write");
-
-        storage.ensure_schema().await.expect("schema upgrade");
-        assert!(storage.schema_version().await.expect("stamp") > 0);
-        assert_eq!(
-            storage.embedding_sweep_warning(),
-            None,
-            "repair must not run against an unstamped schema"
-        );
-        assert_eq!(
-            embedding_windows(&storage, &scope, &orphan.core.id).await,
-            vec![(s1().value(), Some(close.value()))]
-        );
-    }
-
-    #[tokio::test]
     async fn promotion_checks_vectors_of_promoted_opens_and_deleted_residue() {
         for residue in [false, true] {
             let artifact = ArtifactRef::new("github.com/hylla-io/promote-changed-ids", "main")
@@ -3714,6 +3706,61 @@ mod tests {
             "scores must be strictly monotone-decreasing with distance: {:?}",
             hits.iter().map(|h| h.score).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn vectorless_node_count_tracks_scoped_and_unscoped_reads() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let other = ArtifactRef::new("fixture", "pending").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let pending = Scope::Artifact(other.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("item").build();
+        let other_id = NodeIdBuilder::new(&other).segment("item").build();
+        seed_node(&storage, &scope, &id).await;
+        seed_node(&storage, &pending, &other_id).await;
+        assert_eq!(storage.vectorless_node_count(None).await.unwrap(), Some(2));
+        storage
+            .upsert_node_embedding(&scope, &id, s1(), &[1.0; TEST_DIM])
+            .await
+            .unwrap();
+        for (filter, expected) in [
+            (None, None),
+            (Some(&scope), None),
+            (Some(&pending), Some(1)),
+        ] {
+            assert_eq!(
+                storage.vectorless_node_count(filter).await.unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vectorless_count_uses_scoped_indexes() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sql = vectorless_count_sql(true, storage.layout());
+        let plan_scope = scope.clone();
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let details = stmt
+                    .query_map(scope_columns(&plan_scope), |r| r.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(details)
+            })
+            .await
+            .unwrap();
+        for index in ["sqlite_autoindex_node_embeddings_2", "idx_nodes_review_due"] {
+            assert!(
+                plan.iter().any(|step| step.contains(index)
+                    && step.contains("scope_kind=? AND artifact_id=? AND branch=?")),
+                "missing scoped lookup on {index}: {plan:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4247,6 +4294,7 @@ mod tests {
             .execute_batch(&vector_schema_sql(NonZeroU32::new(8).unwrap()))
             .await
             .expect("seed a width-8 node_embeddings table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         // Now configure a DIFFERENT width and ensure — must reject.
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
@@ -4432,6 +4480,7 @@ mod tests {
             )
             .await
             .expect("seed a lowercase width-8 node_embeddings table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .expect("configure");
@@ -4597,6 +4646,7 @@ mod tests {
             )
             .await
             .expect("seed a drifted aux-column-first table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4628,6 +4678,7 @@ mod tests {
             )
             .await
             .expect("seed a present-but-unparseable table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -4725,7 +4776,7 @@ mod tests {
         b.configure_embedding_dim(NonZeroU32::new(16).unwrap())
             .expect("configure b @ 16");
 
-        a.ensure_vector_schema().await.expect("a wins, creates @ 8");
+        a.ensure_schema().await.expect("a initializes the file @ 8");
         let err = b.ensure_vector_schema().await.unwrap_err();
         assert!(
             matches!(
@@ -4957,6 +5008,7 @@ mod tests {
             ))
             .await
             .expect("seed pre-wg6 table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/vector-migrate", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("legacy").build();
@@ -5029,6 +5081,7 @@ mod tests {
             ))
             .await
             .expect("seed a drifted no-PK table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         // Two rows for the SAME identity — the impossible-backfill collision.
         for blob in [AXIS_0_BLOB, AXIS_1_BLOB] {
             storage
@@ -5113,6 +5166,7 @@ mod tests {
             ))
             .await
             .expect("seed a partial WG6 table (no snapshot_end)");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -5143,6 +5197,7 @@ mod tests {
             ))
             .await
             .expect("seed snapshot_start-outside-PK table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(8).unwrap())
             .expect("configure");
@@ -8833,6 +8888,7 @@ mod tests {
             ))
             .await
             .expect("seed a pre-facet table");
+        crate::schema::stamp_seeded_shape_current(&storage).await;
         storage
             .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
             .expect("configure");
@@ -8908,7 +8964,9 @@ mod tests {
     }
 
     /// The faceted table exactly as it stood before embedding rows carried a
-    /// uuid, with two windows of one node and a rowid gap.
+    /// uuid, with two windows of one node and a rowid gap, in a file stamped
+    /// current whose `snapshots` table dates both windows' snapshots, as every
+    /// file at the current stamp does.
     async fn seed_pre_uuid_faceted_table(storage: &SqliteStorage) {
         storage
             .conn
@@ -8933,10 +8991,29 @@ mod tests {
                       1000000, 2000000),
                      (5, 'artifact', 'github.com/hylla-io/pre-uuid', 'main',
                       'github.com/hylla-io/pre-uuid@main/a', 'content', {AXIS_1_BLOB},
-                      2000000, NULL);"
+                      2000000, NULL);
+                 CREATE TABLE snapshots (
+                     scope_kind TEXT NOT NULL,
+                     artifact_id TEXT NOT NULL,
+                     branch TEXT NOT NULL,
+                     snapshot INTEGER NOT NULL,
+                     created_at TEXT NOT NULL CHECK (length(created_at) = 24),
+                     backfilled INTEGER NOT NULL DEFAULT 0 CHECK (backfilled IN (0, 1)),
+                     uuid TEXT NOT NULL UNIQUE {uuid_default},
+                     PRIMARY KEY (scope_kind, artifact_id, branch, snapshot)
+                 );
+                 INSERT INTO snapshots
+                     (scope_kind, artifact_id, branch, snapshot, created_at, backfilled)
+                 VALUES
+                     ('artifact', 'github.com/hylla-io/pre-uuid', 'main', 1000000,
+                      '2026-10-09T23:12:39.503Z', 1),
+                     ('artifact', 'github.com/hylla-io/pre-uuid', 'main', 2000000,
+                      '2026-10-09T23:12:39.503Z', 1);",
+                uuid_default = hylla_sqlite::uuid_v4_default!(),
             ))
             .await
             .expect("seed a pre-uuid faceted table");
+        crate::schema::stamp_seeded_shape_current(storage).await;
     }
 
     /// A table from before embedding rows carried a uuid gains one per row,

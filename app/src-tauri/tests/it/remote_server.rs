@@ -163,6 +163,7 @@ async fn lan_server_admits_only_a_sealed_handshake_from_an_allowed_origin_and_is
             ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
             ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
             ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+            ("HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS", "60000"),
             ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
             ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
             ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),

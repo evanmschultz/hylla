@@ -23,8 +23,8 @@
 //! the quote again, leaves each backslash inside the quotes: `fish` then reads a word that ends
 //! in a backslash as running on into the next word, and that word's text runs as a command.
 //!
-//! No two quotes that open or close a run stand side by side. A run is never empty, so no empty
-//! pair of quotes is written. A run takes every byte up to the next quote or backslash, so a
+//! An empty argument is one empty pair of quotes, separate from the other words. Within a
+//! nonempty word, a run takes every byte up to the next quote or backslash, so a
 //! closing quote is always followed by a backslash, a space or the line's end, never by an
 //! opening quote. The one place two quote bytes touch is an escaped quote followed by the opening
 //! quote of a run, as in `\''a'`: the first of them stands outside quotes, where `RC_QUOTES`
@@ -96,7 +96,11 @@ fn plain(bytes: &[u8]) -> bool {
 
 /// Writes `word` to `line` by the quoting rule: each quote and each backslash after a
 /// backslash, outside quotes, and each run of other bytes inside one pair of quotes.
-fn quote(line: &mut Vec<u8>, word: &[u8]) {
+pub(crate) fn quote(line: &mut Vec<u8>, word: &[u8]) {
+    if word.is_empty() {
+        line.extend_from_slice(b"''");
+        return;
+    }
     let mut start = 0;
     for (at, &byte) in word.iter().enumerate() {
         if matches!(byte, b'\'' | b'\\') {

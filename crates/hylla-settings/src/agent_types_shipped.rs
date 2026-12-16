@@ -14,7 +14,7 @@ use super::{
     AgentTypeDeclaration, AgentTypeFreshOrKept, AgentTypeRow, COLUMNS, TABLE, WhenCutOff,
     check_model, check_name, check_naming_rule, declared_params, holder_of, row_to_agent_type,
 };
-use crate::db::{Query, Transaction, Value};
+use crate::db::{Query, Transaction, TransactionBehavior, Value};
 use crate::lagom_assets::lagom_asset_declared_on;
 use crate::migrate::{begin_migration_tx, commit_migration_tx};
 use crate::seed::{
@@ -154,6 +154,13 @@ fn check_shipped_profile(
     )))
 }
 
+pub(crate) fn shipped_type_profile(id: &str) -> Result<Option<String>, SettingsError> {
+    Ok(shipped_agent_types()?
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(|t| t.declaration.profile))
+}
+
 /// The declared fields the conffile hash covers: everything but the id and the timestamps.
 /// An empty `model` is left out, so a body that names no model hashes the same with or
 /// without the key, and an unedited row that names none still moves to a newer shipped body.
@@ -233,6 +240,48 @@ fn name_held_by_another(tx: &Transaction, t: &ShippedAgentType) -> Result<bool, 
 }
 
 impl SettingsDb {
+    /// Reads the fields for a type and whether they come from its shipped declaration.
+    /// A shipped type is visible before its first seed, but not after a rename or deletion.
+    ///
+    /// # Errors
+    /// An unreadable declaration or a type not found by name.
+    pub async fn agent_type_settings_fields(
+        &self,
+        name: &str,
+    ) -> Result<(serde_json::Map<String, Json>, bool), SettingsError> {
+        let name = name.to_owned();
+        let (declaration, shipped) = self
+            .conn()
+            .with_read(move |conn| {
+                let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred).seal()?;
+                if let Some(row) = super::agent_type_on(&tx, super::AgentTypeKey::Name(&name))? {
+                    return Ok((row.declaration, false));
+                }
+                let missing = || SettingsError::AgentTypeNotFound { id: name.clone() };
+                // Reads do not apply upgrades: a shipped name or body can differ from what
+                // launch uses after preparation (card b5c559cf-ea61-4b51-8feb-ccd433de87fc).
+                let candidate = shipped_agent_types()?
+                    .into_iter()
+                    .find(|t| t.declaration.name == name)
+                    .ok_or_else(missing)?;
+                if crate::seed::seed_record(&tx, AGENT_TYPE_SEED_SET, &candidate.id)?.is_some()
+                    || stored_by_id(&tx, &candidate.id)?.is_some()
+                {
+                    return Err(missing());
+                }
+                Ok((candidate.declaration, true))
+            })
+            .await?;
+        let mut fields = declared_json(&declaration)
+            .as_object()
+            .cloned()
+            .expect("declared fields are an object");
+        fields.remove("profile");
+        fields.insert("start_profile".to_owned(), Json::from(declaration.profile));
+        fields.insert("model".to_owned(), Json::from(declaration.model));
+        Ok((fields, shipped))
+    }
+
     /// Seeds the shipped agent types under the dpkg conffile rule, in ONE transaction, taken
     /// only when a row or record is still to write.
     ///

@@ -2,7 +2,7 @@
   {
     "name": "claude-code",
     "declaration": {
-      "before_text": "CLAUDE_CONFIG_DIR=$HOME/.claude-hylla CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000",
+      "before_text": "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=733000",
       "components": [
         {
           "component": "claude-program",

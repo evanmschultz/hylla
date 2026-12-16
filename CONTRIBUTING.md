@@ -124,7 +124,7 @@ you push.
   its install command, and a closing `DOCTOR_RESULT:` line. It exits non-zero only when a
   REQUIRED item is missing: rustc from rustup (a Homebrew `rustc` first on PATH breaks the coverage
   step), the `rust-toolchain.toml` components, cargo-nextest, Node and pnpm as `app/package.json`
-  declares them, TypeScript 7, the pinned `python3` (3.14.10), rust-analyzer, gopls and
+  declares them, TypeScript 7, the pinned `python3` (3.14.11), rust-analyzer, gopls and
   basedpyright.
   OPTIONAL items are cargo-llvm-cov (weekly coverage), and Docker plus act (only Linux-only
   changes need them).

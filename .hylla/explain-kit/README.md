@@ -41,25 +41,15 @@ Type-check the engine after a change to it:
 
 ## Serve the pages
 
+From the main checkout, the developer runs one of these commands:
+
 ```sh
-cargo xtask explain-serve          # this Mac only: http://127.0.0.1:8765/
-cargo xtask explain-serve --lan    # the network too: http://Evans-MacBook.local:8765/ (his iPad)
+bun tools/explain/serve.ts                    # this Mac only
+bun tools/explain/serve.ts --lan --tailscale  # other devices too
 ```
 
-`--port <n>` changes the port; `--root <folder>` serves another folder. Without `--root` it serves
-the main checkout's `.hylla/explain/site`, also when started in a lane. Pages need no restart:
-each request reads the file again (`Cache-Control: no-store`). `/` lists every page folder from
-its `meta.json`, newest first, and `/index.json` gives the same list as JSON. A folder with no
-`meta.json` is listed by its name and flagged "no meta". The first site's own index stays at
-`/index.html`.
-
-The server answers GET and HEAD only, never lists a folder, and serves no path outside its root
-(a `..`, a NUL, a backslash, an empty or absolute part, or a symlink out is refused). It answers
-only a `Host` header that names this machine: `127.0.0.1`, `localhost`, `[::1]`, this Mac's own
-`.local` name (`scutil --get LocalHostName`), and with `--lan` also the very IP address the client
-connected to; each with no port or with the server's own port. Any other name, another device's
-`.local` name too, is refused (403), which stops DNS rebinding. A client must send its whole
-request head within 10 s. Nothing restarts it after a reboot.
+Open one of the addresses the server prints. `/` lists the pages, newest first. New and edited
+pages need no restart. See `tools/explain/README.md` for the flags.
 
 ## page.json
 
@@ -98,8 +88,7 @@ In any text, a pair of backticks marks code. Text is never read as HTML.
 
 ## meta.json
 
-`{ "title", "card", "card_title", "date", "slug" }`: the index shows the title, the date and the
-card. `date` is `YYYY-MM-DD`; the index sorts by it, newest first.
+The index shows `title`, `date` (`YYYY-MM-DD`) and `summary`: one plain sentence of about 120 characters or less that says what the page explains. Keep card names and keys out of the summary. Dated pages come first, newest first; folder names break ties. `card` and `card_title` identify the source in the JSON index, not on the home page. `slug` names the page folder. Set `form` to `"model"` only for one of the five model pages; omit it or use `null` otherwise.
 
 ## The checklist a page passes (card a9360c76)
 

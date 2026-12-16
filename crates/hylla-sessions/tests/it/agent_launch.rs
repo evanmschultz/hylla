@@ -21,6 +21,7 @@ use hylla_sessions::{
     AgentLaunchAnswer, AgentLaunchAsk, AgentLaunchError, ClientError, Config, Daemon,
     NOT_HOSTED_CODE, PROTOCOL, agent_launch, list,
 };
+use hylla_test_support::daemon_fixture::Program;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,12 +110,14 @@ fn serving(socket: &Path, handler: LaunchHandler) {
 struct Binary {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Binary {
     /// With `fault` as its declared test fault.
     fn spawn(socket: &Path, fault: Option<&str>) -> Self {
-        let mut command = Command::new(BIN);
+        let program = Program::new(Path::new(BIN));
+        let mut command = Command::new(program.path());
         command
             .args(["serve", "--socket"])
             .arg(socket)
@@ -135,6 +138,7 @@ impl Binary {
         let binary = Self {
             child,
             socket: socket.to_owned(),
+            _program: program,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
@@ -166,6 +170,73 @@ fn raw_ask(socket: &Path, body: &[u8]) -> AgentLaunchAnswer {
             proto::parse(Tag::AgentLaunched, &answer).expect("an answer that reads")
         }
         other => panic!("not a launch answer: {other:?}"),
+    }
+}
+
+#[test]
+fn terminal_start_reports_an_old_daemons_unknown_tag_as_too_old() {
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let listener = UnixListener::bind(&socket).expect("private peer");
+    let peer = thread::spawn(move || {
+        let mut stream = accept_within(&listener);
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        for tag in [Tag::Hello, Tag::TerminalStart] {
+            assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, tag);
+        }
+        let message = "the session daemon cannot read a frame on this connection: unknown frame tag 53; any session keeps running".to_owned();
+        proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
+    });
+    let ask = proto::TerminalStartAsk {
+        name: "example".into(),
+        folder: "/".into(),
+        command: proto::TerminalStartCommand::Shell(":".into()),
+        space: None,
+        asker: None,
+    };
+    let answer = hylla_sessions::terminal_start(&socket, &ask, TIMEOUT);
+    peer.join().unwrap();
+    assert!(
+        matches!(answer, Err(AgentLaunchError::TooOld(_))),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn terminal_start_recognizes_its_own_ask_and_refuses_unknown_fields() {
+    use std::io::Write;
+
+    let dir = socket_dir();
+    let socket = dir.path().join("s.sock");
+    let _daemon = Binary::spawn(&socket, None);
+    let plain = serde_json::json!({"name":"check", "command":"pwd", "folder":"/"});
+    let mut scoped = plain.clone();
+    scoped["space"] = "work".into();
+    scoped["asker"] = "builder".into();
+    let mut unknown = plain.clone();
+    unknown["prompt"] = "not an agent launch".into();
+
+    for (case, ask, expected) in [
+        ("plain", plain, NOT_HOSTED_CODE),
+        ("scoped", scoped, NOT_HOSTED_CODE),
+        ("unknown field", unknown, "ask-unreadable"),
+    ] {
+        let mut stream = UnixStream::connect(&socket).expect("connect");
+        stream.set_read_timeout(Some(TIMEOUT)).expect("timeout");
+        proto::write_json(&mut stream, Tag::Hello, &Hello { protocol: PROTOCOL }).expect("hello");
+        // Send the public wire bytes, independent of the client's choice of tag.
+        let body = serde_json::to_vec(&ask).unwrap();
+        let mut frame = vec![53];
+        frame.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(&body);
+        stream.write_all(&frame).expect("terminal start ask");
+        let (tag, answer) = proto::read_frame(&mut stream)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{case}: no terminal start answer"));
+        assert_eq!(tag as u8, 54, "{case}: not a terminal start answer");
+        let answer: serde_json::Value = proto::parse(tag, &answer).unwrap();
+        assert_eq!(answer["outcome"], "refused", "{case}");
+        assert_eq!(answer["code"], expected, "{case}");
     }
 }
 

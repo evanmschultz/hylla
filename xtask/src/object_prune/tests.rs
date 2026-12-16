@@ -94,13 +94,61 @@ fn an_old_unit_goes_and_a_new_unit_of_the_same_crate_stays() {
 }
 
 #[test]
-fn a_unit_old_in_deps_but_with_a_fingerprint_read_recently_is_kept() {
+fn dry_trim_keeps_old_built_output_stale_for_prune() {
     let t = tempfile::tempdir().unwrap();
     let now = SystemTime::now();
     unit(t.path(), A, now, 100 * HOUR);
-    let fp = t.path().join(format!(".fingerprint/foo-{A}/lib-foo"));
+    let dir = t.path().join(format!(".fingerprint/foo-{A}"));
+    for (name, text) in [("lib-foo.json", r#"{"deps":[]}"#), ("lib-foo", A)] {
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        let old = now - 100 * HOUR;
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_accessed(old).set_modified(old))
+            .unwrap();
+    }
+    let stale = || report(&plan(t.path(), 24 * HOUR, SystemTime::now())).stale_groups;
+    assert_eq!(stale(), 1);
+    let times = || {
+        ["lib-foo.json", "lib-foo"].map(|name| {
+            let m = fs::metadata(dir.join(name)).unwrap();
+            (m.accessed().unwrap(), m.modified().unwrap())
+        })
+    };
+    let before = times();
+    let _trim = crate::build_trim::plan_output(t.path(), 3, None);
+    assert_eq!(times(), before, "trim changed fingerprint file times");
+    assert_eq!(stale(), 1, "a dry trim is not use of the built output");
+    assert!(t.path().join(format!("deps/libfoo-{A}.rlib")).exists());
+}
+
+#[test]
+fn standalone_prune_keeps_a_recently_read_fingerprint() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    unit(t.path(), A, now, 100 * HOUR);
+    let record = t.path().join(format!(".fingerprint/foo-{A}/lib-foo"));
+    fs::File::open(record)
+        .unwrap()
+        .set_times(FileTimes::new().set_accessed(now - HOUR))
+        .unwrap();
+    let p = plan(t.path(), 24 * HOUR, now);
+    assert_eq!(p.stale().count(), 0);
+    assert_eq!(delete(&p), Pruned::default());
+    assert!(t.path().join(format!("deps/libfoo-{A}.rlib")).exists());
+}
+
+#[test]
+fn a_unit_with_a_recently_read_library_is_kept() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    unit(t.path(), A, now, 100 * HOUR);
+    let library = t.path().join(format!("deps/libfoo-{A}.rlib"));
     let old = now - 100 * HOUR;
-    let f = fs::File::options().write(true).open(&fp).unwrap();
+    let f = fs::File::options().write(true).open(&library).unwrap();
     let read = FileTimes::new().set_accessed(now - HOUR).set_modified(old);
     f.set_times(read).unwrap();
     let p = plan(t.path(), 24 * HOUR, now);

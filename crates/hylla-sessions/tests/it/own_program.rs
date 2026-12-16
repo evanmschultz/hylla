@@ -10,6 +10,7 @@
 
 #![cfg(target_os = "macos")]
 
+use std::ffi::OsStr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 use hylla_sessions::launch::responsible_for;
 use hylla_sessions::serve::{APP_ARG, PROGRAM};
 use hylla_sessions::{Client, ClientError, Handover, Open, identify, list};
+use hylla_test_support::daemon_fixture::{directory, stage};
 
 use crate::common::{HANG, hang_bounds, left};
 
@@ -34,23 +36,14 @@ struct Install {
 
 impl Install {
     fn new(with_program: bool) -> Self {
-        // Short: a unix socket path inside it is capped near 104 bytes.
-        let dir = tempfile::Builder::new()
-            .prefix("ho")
-            .tempdir()
-            .expect("tempdir");
-        let app = dir.path().join("Hylla");
-        let program = dir.path().join(PROGRAM);
-        // A clone on APFS: a file of its own, as a bundle's executables are.
-        std::fs::copy(BIN, &app).expect("the app's executable");
-        // Each copy is a new file macOS checks on its first start. That start is paid here, so
-        // the listen and move bounds below time the daemon, not the OS. `--help` prints and
-        // exits, starting nothing.
-        admit(&app, &["--help"]);
-        if with_program {
-            std::fs::copy(BIN, &program).expect("the daemon's own program");
-            admit(&program, &["--help"]);
-        }
+        let dir = directory();
+        let source = Path::new(BIN);
+        let app = stage(source, dir.path(), OsStr::new("Hylla"));
+        let program = if with_program {
+            stage(source, dir.path(), OsStr::new(PROGRAM))
+        } else {
+            dir.path().join(PROGRAM)
+        };
         let install = Self { dir, app, program };
         assert!(
             !install.socket().exists(),
@@ -91,71 +84,6 @@ impl Drop for Install {
             }
         }
     }
-}
-
-// A copy of hylla-test-support's `admit`; it folds into one shared helper when the crate map is ruled. Card tests-program-start-helper-for-the-sessions-and-config-crates-2026-11-15.
-
-/// How long macOS may take to admit a program file it has never started. This bounds the OS,
-/// never the code under test: past it the machine is at fault, and the failure says so. It is
-/// not a limit on our code and must never be used to cover a wait on it.
-const ADMISSION_BOUND: Duration = Duration::from_secs(120);
-
-/// Starts `program` with `args` once and waits for it to exit 0, so macOS has admitted this file
-/// before a test starts it under the test's own limit. Call it after each write or copy of the
-/// file: a new file, even at an old path, is checked again. Pass arguments that make the program
-/// exit at once and leave nothing behind.
-///
-/// The start runs on a thread of its own, since the OS may hold the start itself, so the whole
-/// warm-up is bounded by [`ADMISSION_BOUND`].
-fn admit(program: &Path, args: &[&str]) {
-    let shown = std::iter::once(program.display().to_string())
-        .chain(args.iter().map(|a| (*a).to_owned()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let late = || {
-        format!(
-            "macOS did not start a new program file within {}s: `{shown}`. This bounds the OS's \
-             check of a new file, not the code under test",
-            ADMISSION_BOUND.as_secs()
-        )
-    };
-    let deadline = Instant::now() + ADMISSION_BOUND;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let (started, spawned) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        // WHY: the receiver is gone only once the test has already failed on the bound.
-        let _ = started.send(command.spawn());
-    });
-    // A start still held past the bound is left to its thread: the test fails here either way,
-    // and the program exits at once on these arguments once the OS lets it run.
-    let mut child = spawned
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .unwrap_or_else(|_| panic!("{}", late()))
-        .unwrap_or_else(|e| panic!("admit: cannot start `{shown}`: {e}"));
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .unwrap_or_else(|e| panic!("cannot poll `{shown}`: {e}"))
-        {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill(); // WHY: the panic below is the verdict; a kill error adds nothing.
-            let _ = child.wait();
-            panic!("{}", late());
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    let stderr = child
-        .wait_with_output()
-        .map(|out| String::from_utf8_lossy(&out.stderr).into_owned())
-        .unwrap_or_default();
-    assert!(status.success(), "`{shown}` exited {status}: {stderr}");
 }
 
 /// `path` made real when it can be, else as given.
@@ -249,6 +177,7 @@ fn shell(session: &str) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

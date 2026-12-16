@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::{Client, ClientError, Event, Listed, Open, dismiss, list};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{REAPED_AFTER_EXIT, reaped_within};
 
@@ -25,6 +26,7 @@ const CLOSE_GRACE: Duration = Duration::from_secs(2);
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
@@ -35,7 +37,8 @@ impl Daemon {
     /// `env` is added to the daemon's own environment, as the launch that
     /// started it would have had.
     fn start_with(socket: &Path, env: &[(&str, &str)]) -> Self {
-        let child = Command::new(BIN)
+        let program = Program::new(Path::new(BIN));
+        let child = Command::new(program.path())
             .envs(env.iter().copied())
             .args(["serve", "--socket"])
             .arg(socket)
@@ -50,15 +53,17 @@ impl Daemon {
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         while UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "never listened on {socket:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 }
 
@@ -90,6 +95,7 @@ fn shell(session: &str) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

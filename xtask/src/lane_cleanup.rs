@@ -1,4 +1,4 @@
-//! Only the two destructive lane policies are accepted. The same paths passed to the
+//! Only the declared lane cleanup policies are accepted. The same paths passed to the
 //! guard are the paths consumed by the policy; no second command-line parser chooses them.
 
 use std::path::{Path, PathBuf};
@@ -82,16 +82,87 @@ fn consume(
     Ok(file)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Policy<'a> {
+    Trim,
+    Empty,
+    /// May run on unlanded or dirty lanes: only day-old unused build output, never source.
+    Prune(&'a Path),
+}
+
+/// The build tool checks the fresh mount's identity. Only its exact reported path qualifies.
+fn fresh_volume(
+    root: &Path,
+    run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<bool> {
+    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "fresh-root failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let name = std::str::from_utf8(&out.stdout)?
+        .strip_suffix('\n')
+        .ok_or_else(|| anyhow::anyhow!("missing fresh-root path"))?;
+    anyhow::ensure!(
+        Path::new(name).is_absolute() && !name.contains('\n'),
+        "invalid fresh-root path"
+    );
+    Ok(root.as_os_str() == Path::new(name).as_os_str())
+}
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
+    scoped_run(main, args, std::env::var_os("LANE_BUILD_VOLUME"), |cmd| {
+        cmd.stdin(std::process::Stdio::null()).output()
+    })
+}
+
+fn scoped_run(
+    main: &Path,
+    args: &[String],
+    volume: Option<std::ffi::OsString>,
+    verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<i32> {
+    exit_verdict(run_checked(main, args, volume, verify))
+}
+
+pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
+    match result {
+        Err(e) if e.is::<Refused>() => {
+            eprintln!("lane-cleanup: {e}");
+            Ok(build_empty::EXIT_REFUSED)
+        }
+        other => other,
+    }
+}
+
+fn run_checked(
+    main: &Path,
+    args: &[String],
+    volume: Option<std::ffi::OsString>,
+    verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> Result<i32> {
     let [lane, base, command, rest @ ..] = args else {
         bail!("missing cleanup scope");
     };
-    let (folders, empty) = match (command.as_str(), rest) {
-        ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], false),
+    let (folders, policy) = match (command.as_str(), rest) {
+        ("object-prune", [target]) if target == base => (rest, Policy::Prune(Path::new(lane))),
+        ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], Policy::Trim),
         ("build-empty", [paths @ .., delete, skip])
             if !paths.is_empty() && delete == "--delete" && skip == "--skip-busy" =>
         {
-            (paths, true)
+            (paths, Policy::Empty)
         }
         _ => bail!("unknown scoped cleanup arguments"),
     };
@@ -99,18 +170,21 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
     use std::io::Read as _;
     let base = Path::new(base);
     let root = base.parent().ok_or_else(|| anyhow::anyhow!("no volume"))?;
-    let approved = match std::env::var_os("LANE_BUILD_VOLUME") {
+    let fresh = volume.is_none() && !build_empty::ROOTS.iter().any(|p| Path::new(p) == root);
+    let approved = match volume {
         Some(value) => Path::new(&value).is_absolute() && std::fs::canonicalize(value)? == root,
-        None => build_empty::ROOTS.iter().any(|p| Path::new(p) == root),
+        None if fresh => fresh_volume(root, &verify)?,
+        None => true,
     };
-    anyhow::ensure!(approved, "not an approved volume");
+    anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
-        let verdict = verifier(main, lane, base, command, &targets)
-            .stdin(std::process::Stdio::null())
-            .output()?;
+        let verdict = verify(&mut verifier(main, lane, base, command, &targets))?;
+        if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
+            return Err(Refused(String::from_utf8_lossy(&verdict.stderr).trim().into()).into());
+        }
         anyhow::ensure!(
             verdict.status.success(),
-            "cleanup scope refused: {}",
+            "cleanup scope check failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
         Ok(PathBuf::from(
@@ -146,9 +220,12 @@ pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
                 .as_secs())
         },
     )?;
-    guarded_policy(main, root, &targets, empty, || {
+    guarded_policy(main, root, &targets, policy, || {
         use std::os::unix::fs::MetadataExt as _;
         let current = std::fs::symlink_metadata(checked_lock()?)?;
+        if fresh && !matches!(policy, Policy::Prune(_)) {
+            check_fresh_targets(root, base, Path::new(lane), &targets)?;
+        }
         let held = held_lane.metadata()?;
         anyhow::ensure!(
             (current.dev(), current.ino()) == (held.dev(), held.ino()),
@@ -162,25 +239,437 @@ pub(super) fn guarded_policy(
     main: &Path,
     root: &Path,
     targets: &[PathBuf],
-    empty: bool,
+    policy: Policy,
     verify: impl FnOnce() -> Result<()>,
 ) -> Result<i32> {
     let _volume = hold_volume(root)?;
     verify()?;
-    if empty {
-        return build_empty::scoped(root, targets);
-    }
-    match Lsof.check(&targets[0]) {
-        Open::Clear => build_trim::scoped(main, &targets[0])?,
-        Open::Some(who) => bail!("a process has a file open in it: {who}"),
-        Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+    match policy {
+        Policy::Empty => return build_empty::scoped(root, targets),
+        Policy::Trim => match Lsof.check(&targets[0]) {
+            Open::Clear => build_trim::scoped(main, &targets[0])?,
+            Open::Some(who) => bail!("a process has a file open in it: {who}"),
+            Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+        },
+        Policy::Prune(lane) => {
+            let base = &targets[0];
+            match check_prune_base(root, base, lane)? {
+                Some(reason) => println!("object files: skipped: {reason}"),
+                None => prune_verified_base(base)?,
+            }
+        }
     }
     Ok(0)
+}
+
+/// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
+fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf]) -> Result<()> {
+    anyhow::ensure!(
+        matches!(targets, [target] if target.as_os_str() == base.as_os_str()),
+        Refused("fresh-volume cleanup requires the marked base target".into())
+    );
+    if let Some(reason) = check_prune_base(root, base, lane)? {
+        return Err(Refused(reason.into()).into());
+    }
+    Ok(())
+}
+
+/// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
+fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'static str>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Owner {
+        worktree: PathBuf,
+    }
+    let name = lane
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Refused("no lane name".into()))?;
+    anyhow::ensure!(
+        lane.is_absolute()
+            && name.starts_with("wt-")
+            && base.as_os_str()
+                == root
+                    .join(format!("hylla-build-{}", name.to_ascii_lowercase()))
+                    .as_os_str(),
+        Refused("not the lane's base build folder".into())
+    );
+    let metadata = |path: &Path| match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(anyhow::Error::new(Refused(
+            format!("missing {}", path.display()),
+        ))),
+        result => result.map_err(anyhow::Error::from),
+    };
+    anyhow::ensure!(
+        !lane
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+            && lane.components().collect::<PathBuf>().as_os_str() == lane.as_os_str(),
+        Refused("lane path is not canonical".into())
+    );
+    match std::fs::symlink_metadata(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some("no registered build folder on disk"));
+        }
+        result => anyhow::ensure!(result?.is_dir(), Refused("not a base directory".into())),
+    }
+    let real = std::fs::canonicalize(base)?;
+    anyhow::ensure!(
+        real.as_os_str() == base.as_os_str() && real.parent() != Some(Path::new("/Volumes")),
+        Refused("not a canonical base build folder".into())
+    );
+    let owner_path = base.join(build_empty::OWNER_MARKER);
+    anyhow::ensure!(
+        metadata(&owner_path)?.is_file(),
+        Refused("not an owner marker file".into())
+    );
+    let marker = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(base.join(build_empty::OWNER_MARKER))?;
+    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
+    let owner: Owner = serde_json::from_reader(marker)?;
+    anyhow::ensure!(
+        owner.worktree.as_os_str() == lane.as_os_str(),
+        Refused("build folder belongs to another lane".into())
+    );
+    match std::fs::symlink_metadata(base.join(build_trim::BUILD_FOLDER_MARK)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("no Cargo build marker")),
+        result => {
+            anyhow::ensure!(
+                result?.is_file(),
+                Refused("not a marked cargo build folder".into())
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// A write anywhere in the profile protects it. Directory timestamps and the three
+/// top-level locks are not build output; taking a missing lock creates its file.
+fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+    let mut newest = None;
+    let mut dirs = vec![profile.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if dir == profile
+                && crate::object_prune::LOCK_FILES
+                    .iter()
+                    .any(|name| entry.file_name() == std::ffi::OsStr::new(name))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                dirs.push(path);
+            } else if meta.is_file() {
+                newest = newest.max(Some(meta.modified()?));
+            }
+        }
+    }
+    Ok(newest)
+}
+
+/// Cross builds use host artifacts but take locks and write output in `<target>/debug`.
+/// Discover their real profile folders without following a top-level symlink.
+fn debug_profiles(base: &Path) -> Result<Vec<PathBuf>> {
+    let mut profiles = vec![base.join("debug")];
+    for entry in std::fs::read_dir(base)? {
+        let entry = entry?;
+        if entry.file_name() == "debug" || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let candidate = entry.path().join("debug");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(m) if m.is_dir() => profiles.push(candidate),
+            Ok(_) => bail!("{} is not a real debug directory", candidate.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    profiles.sort();
+    Ok(profiles)
+}
+
+/// Removes stale units from `debug/{.fingerprint,build,deps}` only after 24 hours without
+/// a write to build output in any host or cross debug profile. Even the lane's
+/// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
+/// An incomplete scan or removal must not be reported as success.
+fn prune_verified_base(base: &Path) -> Result<()> {
+    prune_with_open_check(base, |folder, locked| {
+        if locked {
+            Lsof.other_processes(folder)
+        } else {
+            Lsof.check(folder)
+        }
+    })
+}
+
+fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open) -> Result<()> {
+    use crate::object_prune::{delete, hold_cargo_locks, plan_with_fingerprint_reads, prune_lines};
+    use std::time::{Duration, SystemTime};
+
+    let profile = base.join("debug");
+    match std::fs::symlink_metadata(&profile) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("object files: skipped: no debug profile");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+        Ok(meta) => anyhow::ensure!(meta.is_dir(), "debug profile is not a directory"),
+    }
+    let mut clear = |locked| -> Result<bool> {
+        match check(base, locked) {
+            Open::Clear => Ok(true),
+            Open::Some(who) => {
+                println!("object files: skipped: files open ({who})");
+                Ok(false)
+            }
+            Open::Unknown(why) => bail!("lsof could not tell: {why}"),
+        }
+    };
+    if !clear(false)? {
+        return Ok(());
+    }
+    let profiles = debug_profiles(base)?;
+    let mut held = Vec::new();
+    for dir in &profiles {
+        match hold_cargo_locks(dir, true) {
+            Ok(locks) => held.extend(locks),
+            Err(e) if e.is::<crate::object_prune::LockHeld>() => {
+                println!("object files: skipped: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let now = SystemTime::now();
+    let limit = Duration::from_secs(24 * 3600);
+    let plan = plan_with_fingerprint_reads(&profile, limit, now, false);
+    for skipped in &plan.skipped {
+        println!("object files: skipped symlink {}", skipped.display());
+    }
+    for missing in &plan.missing {
+        println!("object files: no {missing} folder");
+    }
+    if let Some(error) = plan.errors.first() {
+        bail!("incomplete prune scan; nothing removed: {error}");
+    }
+    let mut newest = None;
+    for dir in &profiles {
+        newest = newest.max(newest_profile_write(dir)?);
+    }
+    if let Some(newest) = newest {
+        let age = now.duration_since(newest).unwrap_or_default();
+        if age < limit {
+            println!(
+                "object files: skipped: in use: newest write {} seconds ago",
+                age.as_secs()
+            );
+            return Ok(());
+        }
+    }
+    // A runner may open an artifact during planning without holding a Cargo lock.
+    // This narrows that window; it cannot exclude an opener after the check.
+    if debug_profiles(base)? != profiles {
+        println!("object files: skipped: debug profiles changed during planning");
+        return Ok(());
+    }
+    if !clear(true)? {
+        return Ok(());
+    }
+    let removed = delete(&plan);
+    if let Some(error) = removed.errors.first() {
+        bail!(
+            "prune incomplete: {} units removed, {} failed: {error}",
+            removed.removed,
+            removed.failed.len()
+        );
+    }
+    for line in prune_lines(&removed) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_opened_after_planning_protects_the_stale_unit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deps = tmp.path().join("debug/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let lib = deps.join("libexample-0123456789abcdef.rlib");
+        let file = std::fs::File::create(&lib).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 3600);
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(old)
+                .set_accessed(old),
+        )
+        .unwrap();
+        drop(file);
+        prune_with_open_check(tmp.path(), |base, _| {
+            if base.join("debug/.cargo-lock").exists() {
+                Open::Some("test runner".into())
+            } else {
+                Open::Clear
+            }
+        })
+        .unwrap();
+        assert!(lib.exists(), "late-open library was deleted");
+    }
+
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
+    #[test]
+    fn scoped_prune_refuses_an_unmarked_base_even_without_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-unmarked");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let result = guarded_policy(
+            &root,
+            &root,
+            &[base],
+            Policy::Prune(Path::new("/wt-unmarked")),
+            || Ok(()),
+        );
+        assert!(
+            result.is_err(),
+            "an unmarked folder must be refused: {result:?}"
+        );
+    }
+
+    #[test]
+    fn theseus_prune_reaches_scope_check_and_preserves_its_verdict() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let base = "/Volumes/Theseus/hylla-build-wt-example";
+        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        for status in [77, 1] {
+            let called = std::cell::Cell::new(false);
+            let result = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+                if cmd.get_program() == "hylla-build" {
+                    return Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(0),
+                        stdout: b"/Volumes/Theseus\n".to_vec(),
+                        stderr: vec![],
+                    });
+                }
+                called.set(true);
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(status << 8),
+                    stdout: vec![],
+                    stderr: b"scope check".to_vec(),
+                })
+            });
+            assert!(called.get());
+            if status == 77 {
+                assert_eq!(result.unwrap(), 77);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn all_scoped_policies_consider_the_verified_fresh_volume() {
+        use std::os::unix::process::ExitStatusExt as _;
+        for root in ["/Volumes/Theseus", "/Volumes/other"] {
+            let base = format!("{root}/hylla-build-wt-test");
+            for tail in [
+                vec!["build-trim", &base, "--delete"],
+                vec!["build-empty", &base, "--delete", "--skip-busy"],
+                vec!["object-prune", &base],
+            ] {
+                let args = ["/wt-test", &base]
+                    .into_iter()
+                    .chain(tail)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let verdict = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+                    if cmd.get_program() == "hylla-build" {
+                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
+                        Ok(std::process::Output {
+                            status: std::process::ExitStatus::from_raw(0),
+                            stdout: b"/Volumes/Theseus\n".to_vec(),
+                            stderr: vec![],
+                        })
+                    } else {
+                        Err(std::io::Error::other("reached installed verifier"))
+                    }
+                });
+                if root == "/Volumes/Theseus" {
+                    assert_eq!(
+                        verdict.unwrap_err().to_string(),
+                        "reached installed verifier"
+                    );
+                } else {
+                    assert_eq!(verdict.unwrap(), 77);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_volume_requires_the_lane_owner_before_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let check = || {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&base),
+            )
+        };
+        assert_eq!(exit_verdict(check().map(|_| 0)).unwrap(), 77);
+        assert!(base.join(build_trim::BUILD_FOLDER_MARK).is_file());
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        check().unwrap();
+    }
+
+    #[test]
+    fn scoped_requests_accept_legacy_forms_and_only_a_fixed_base_prune() {
+        // A root with no parent stops every accepted form before verification or removal.
+        for (tail, accepted) in [
+            (&["build-trim", "/", "--delete"][..], true),
+            (&["build-trim", "/", "--wrong"], false),
+            (&["build-empty", "/", "--delete", "--skip-busy"], true),
+            (&["object-prune", "/"], true),
+            (&["object-prune", "/other"], false),
+            (&["object-prune", "/", "--max-age-hours", "1"], false),
+            (&["object-prune", "/", "/other"], false),
+        ] {
+            let args: Vec<_> = ["lane", "/"]
+                .iter()
+                .chain(tail)
+                .map(|s| s.to_string())
+                .collect();
+            let error = run(Path::new("/"), &args).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                if accepted {
+                    "no volume"
+                } else {
+                    "unknown scoped cleanup arguments"
+                },
+                "{tail:?}"
+            );
+        }
+    }
 
     #[test]
     fn cleanup_request_accepts_only_the_exact_scope_once() {
@@ -213,9 +702,51 @@ mod tests {
         assert!(consume(&lock, "fresh", main, &args, || Ok(11)).is_err());
     }
 
+    // One process per test: a sibling thread's child can inherit the locked descriptor.
+    #[test]
+    fn a_cleanup_request_is_busy_only_while_a_child_holds_its_lock() {
+        use std::process::{Command, Stdio};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path();
+        let lock = main.join("lane.lock");
+        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let record = serde_json::to_string(&("fresh", 10, main, &args)).unwrap();
+        for inherit in [false, true] {
+            std::fs::write(&lock, format!("free\n{record}")).unwrap();
+            let held = std::fs::File::open(&lock).unwrap();
+            held.try_lock().unwrap();
+            let stdout = if inherit {
+                Stdio::from(held.try_clone().unwrap())
+            } else {
+                Stdio::null()
+            };
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "read -r line || :"])
+                .stdin(Stdio::piped())
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            drop(held);
+            let result = consume(&lock, "fresh", main, &args, || Ok(11));
+            // wait closes the child's stdin before reaping it.
+            let status = child.wait().unwrap();
+            assert!(status.success());
+            if inherit {
+                assert!(matches!(
+                    result.unwrap_err().downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ));
+                consume(&lock, "fresh", main, &args, || Ok(11)).unwrap();
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
     #[test]
     fn worker_names_the_operation_and_exact_targets_to_the_verifier() {
-        for operation in ["build-trim", "build-empty"] {
+        for operation in ["build-trim", "build-empty", "object-prune"] {
             let cmd = verifier(
                 Path::new("main"),
                 "lane",

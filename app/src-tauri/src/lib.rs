@@ -356,6 +356,7 @@ struct Slot {
     /// Why the declared address could not be listened on when something
     /// needed it; cleared once it is, or once nothing needs it.
     bind_fault: Option<String>,
+    address_loss: Option<AddressLoss>,
 }
 
 impl Slot {
@@ -374,6 +375,7 @@ impl Slot {
             listen: None,
             candidates: Vec::new(),
             bind_fault: None,
+            address_loss: None,
         }
     }
 
@@ -671,6 +673,15 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         self.server.lock().await.applied.as_ref() != Some(&read)
     }
 
+    fn address_loss(&self, slot: &mut Slot, loss: Option<AddressLoss>) {
+        if slot.address_loss != loss {
+            slot.address_loss = loss;
+            if let Err(e) = self.app.emit("hylla://phone-address-changed", ()) {
+                log::warn!("phone link: could not announce address change: {e}");
+            }
+        }
+    }
+
     /// Reads the row and applies it when it differs from what is served. An
     /// absent row is the link off; an unreadable one takes the link down.
     async fn load(&self) -> Result<(), HostError> {
@@ -705,6 +716,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             slot.listen = None;
             slot.candidates = Vec::new();
             slot.bind_fault = None;
+            self.address_loss(&mut slot, None);
             slot.applied_count = slot.applied_count.wrapping_add(1);
             if slot.settings_poll.is_none() {
                 slot.settings_poll = shipped_settings_poll();
@@ -749,6 +761,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         slot.listen = None;
         slot.candidates = Vec::new();
         slot.bind_fault = None;
+        self.address_loss(&mut slot, None);
         slot.applied_count = slot.applied_count.wrapping_add(1);
         slot.cascade = hylla_config::Cascade::new();
         let Some(link) = link else {
@@ -768,6 +781,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .await;
         if let Err(e) = &outcome {
             if !e.is_state() {
+                self.address_loss(&mut slot, None);
                 slot.server = None;
                 slot.refused = Some(e.to_string());
             }
@@ -784,7 +798,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         let mut cascade = phone_link::cascade(link, data_root).map_err(HostError::Declaration)?;
         let listen = link.listen.as_deref().and_then(|l| l.trim().parse().ok());
         if let (true, Some(listen)) = (link.enabled, listen) {
-            let candidates = self.candidates(listen).await;
+            let (candidates, _) = self.candidates(listen).await;
             phone_link::with_also_bind(&mut cascade, &further(listen, &candidates));
             slot.listen = Some(listen);
             slot.candidates = candidates;
@@ -807,21 +821,27 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     /// the network it is. Best effort: a lookup that fails offers `listen`
     /// alone on no network, and says so in the log. Loopback and public
     /// addresses skip the lookup.
-    async fn candidates(&self, listen: std::net::SocketAddr) -> Vec<Candidate> {
+    /// The flag is true only when a usable interface inventory confirms the stored address is absent.
+    async fn candidates(&self, listen: std::net::SocketAddr) -> (Vec<Candidate>, bool) {
         match &self.networks {
             Networks::System => {}
             // The list is what this machine holds: a `listen` gone from it is not held.
             #[cfg(test)]
             Networks::Fixed(fixed) => {
-                return fixed
+                let fixed = fixed
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .map(|(addr, route)| (*addr, Some(*route)))
-                    .collect();
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let missing = !fixed.is_empty() && !fixed.iter().any(|(addr, _)| *addr == listen);
+                return (
+                    fixed
+                        .iter()
+                        .map(|(addr, route)| (*addr, Some(*route)))
+                        .collect(),
+                    missing,
+                );
             }
         }
-        let alone = vec![(listen, None)];
+        let alone = (vec![(listen, None)], false);
         let std::net::IpAddr::V4(ip) = listen.ip() else {
             return alone;
         };
@@ -835,10 +855,17 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 return alone;
             }
         };
-        match tauri::async_runtime::spawn_blocking(move || phone_link::address_choices(&order))
-            .await
+        match tauri::async_runtime::spawn_blocking(move || {
+            phone_link::address_choices(&order).map(|choices| {
+                let missing = !choices.is_empty()
+                    && !choices.iter().any(|choice| choice.ip == ip)
+                    && phone_link::interface_holds(ip) == Some(false);
+                (phone_link::candidates(listen, &choices), missing)
+            })
+        })
+        .await
         {
-            Ok(Ok(choices)) => phone_link::candidates(listen, &choices),
+            Ok(Ok(result)) => result,
             Ok(Err(e)) => {
                 log::warn!("remote terminal: {listen} alone, on no network: {e}");
                 alone
@@ -885,13 +912,16 @@ impl<R: tauri::Runtime> RemoteHost<R> {
     /// it, or it is on no network a device may use, needed or not.
     async fn relisten_locked(&self, slot: &mut Slot) -> Result<(), HostError> {
         let (Some(declared), Some(listen)) = (&self.settings, slot.listen) else {
+            self.address_loss(slot, None);
             return Ok(());
         };
         if slot.server.is_none() {
+            self.address_loss(slot, None);
             return Ok(());
         }
-        let fresh = self.candidates(listen).await;
+        let (fresh, missing) = self.candidates(listen).await;
         if fresh != slot.candidates {
+            self.address_loss(slot, None);
             log::info!("remote terminal: this computer's networks changed; serving the new set");
             let Some(Applied::Row(Some(link))) = &slot.applied else {
                 return Ok(());
@@ -950,6 +980,16 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 .candidates
                 .iter()
                 .any(|(addr, route)| *addr == listen && route.is_some());
+        let loss = missing.then(|| {
+            let bound = server.bound();
+            AddressLoss {
+                address: listen,
+                tailscale: slot.candidates.iter().any(|(addr, route)| {
+                    *route == Some(hylla_settings::Route::Tailscale) && bound.contains(addr)
+                }),
+            }
+        });
+        self.address_loss(slot, loss);
         slot.bind_fault = None;
         let fault = match fault {
             Some(failed) => HostError::Remote(Box::new(failed)),
@@ -1157,10 +1197,12 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             .resolve_optional::<String>(remote::BIND_KEY)
             .map_err(|e| HostError::Config(Box::new(e)))?;
         if bind.is_none() {
+            self.address_loss(slot, None);
             slot.server = None;
             return Ok(None);
         }
         if slot.server.is_none() {
+            self.address_loss(slot, None);
             self.start_locked(slot).await?;
         }
         let Some(server) = slot.server.as_ref() else {
@@ -1350,6 +1392,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
                 }
             };
             if outcome.is_err() {
+                self.address_loss(&mut slot, None);
                 slot.server = None;
             }
             self.record(&outcome);
@@ -1719,6 +1762,12 @@ fn remote_pair_answered_in(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+struct AddressLoss {
+    address: std::net::SocketAddr,
+    tailscale: bool,
+}
+
 /// The phone link as settings.db holds it, and the choices the panel offers.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1736,6 +1785,7 @@ struct PhoneLinkSettingsView {
     /// A listener came up for this row and is gone: it stopped, rather than
     /// never started.
     stopped: bool,
+    address_loss: Option<AddressLoss>,
     /// Why a link that is on is not listening, in words for the switch's line.
     problem: Option<String>,
     /// What the shipped row holds, for a panel with no row to start from.
@@ -1804,9 +1854,22 @@ impl<R: tauri::Runtime> RemoteHost<R> {
             }
             Err(e) => return Err(SaveRefused::one(e)),
         };
-        let (listening, listened, bind_fault) = {
+        let (listening, listened, bind_fault, address_loss) = {
             let slot = self.server.lock().await;
-            (slot.listening(), slot.listened, slot.bind_fault.clone())
+            (
+                slot.listening(),
+                slot.listened,
+                slot.bind_fault.clone(),
+                slot.address_loss.as_ref().map(|loss| AddressLoss {
+                    address: loss.address,
+                    tailscale: slot.server.as_ref().is_some_and(|server| {
+                        server.bound().iter().any(|addr| {
+                            slot.candidates
+                                .contains(&(*addr, Some(hylla_settings::Route::Tailscale)))
+                        })
+                    }),
+                }),
+            )
         };
         let asked = settings.as_ref().is_some_and(|s| s.enabled);
         let stopped = asked && listened && !listening && bind_fault.is_none();
@@ -1822,6 +1885,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         Ok(PhoneLinkSettingsView {
             settings,
             missing_shipped,
+            address_loss,
             unreadable,
             listening,
             stopped,
@@ -3061,6 +3125,7 @@ mod remote_host_tests {
                 ("HYLLA_REMOTE_TERMINAL__MAX_FRAME_BYTES", "4194304"),
                 ("HYLLA_REMOTE_TERMINAL__REPLY_PART_BYTES", "262144"),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_BYTES", "67108864"),
+                ("HYLLA_REMOTE_TERMINAL__BOARD_START_WAIT_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__HELD_REPLY_IDLE_MS", "60000"),
                 ("HYLLA_REMOTE_TERMINAL__CONCURRENT_CALLS", "8"),
                 ("HYLLA_REMOTE_TERMINAL__PENDING_HANDSHAKES", "8"),
@@ -3305,14 +3370,10 @@ mod remote_host_tests {
         let first_link = link(first_view);
         let after_link = link(after_view);
 
-        assert_eq!(
-            (
-                first_scan.as_bytes(),
-                after_scan.as_bytes(),
-                after_scan != first_scan,
-            ),
-            (first_link.as_bytes(), after_link.as_bytes(), true),
-        );
+        assert!(first_link.starts_with("http://"));
+        assert!(first_scan == first_link);
+        assert!(after_scan == after_link);
+        assert!(after_scan != first_scan);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4653,6 +4714,13 @@ mod phone_link_host_tests {
             .expect("networks")
             .retain(|(_, route)| *route != Lan);
         r.host.reconcile().await.expect("the drop is seen");
+        let notice = r
+            .host
+            .settings_view()
+            .await
+            .expect("read settings")
+            .address_loss;
+        assert!(notice.is_some_and(|loss| loss.address == r.lan && loss.tailscale));
         let dropped = (
             closed_within(&mut on_lan, CLOSE_BOUND).await,
             bound(&r, (false, true)).await,
@@ -4661,6 +4729,13 @@ mod phone_link_host_tests {
 
         r.networks.lock().expect("networks").insert(0, (r.lan, Lan));
         r.host.reconcile().await.expect("the return is seen");
+        assert!(r
+            .host
+            .settings_view()
+            .await
+            .expect("read settings")
+            .address_loss
+            .is_none());
         let back = (
             bound(&r, (true, true)).await,
             resume_at(r.lan, &desktop, &key).await.map(drop),
@@ -5955,6 +6030,10 @@ mod phone_link_host_tests {
             .await
             .map_err(|r| r.errors)
             .expect("read");
+        assert!(
+            form.address_loss.is_none(),
+            "an unsupported public address is not a confirmed network change"
+        );
         let code_unshown = host.view().await.map(|v| format!("{v:?}"));
         let shown = host.set_offering(PANEL, true).await;
         let code_shown = host.view().await.map(|v| format!("{v:?}"));

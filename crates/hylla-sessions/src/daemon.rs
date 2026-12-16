@@ -23,14 +23,14 @@ use serde::{Deserialize, Serialize};
 use crate::exits::{Board, ExitProbe, Probe, ProbeState};
 use crate::ingest::{self, INGEST_UNREADABLE_CODE, INGEST_UNREADABLE_WORDS, IngestSlot};
 use crate::proto::{
-    self, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere, AttachOnly, Attached, Dismiss, Exited,
-    Handover, Hello, INGEST_BEAT, INGEST_FRAME_BOUND, Identity, IngestAsk, InputStalled, Listed,
-    Mismatch, NOT_HOSTED_CODE, NoSession, Open, Own, Owner, PROTOCOL, ProtoError, Refused, Rename,
-    ResetModes, Resize, Tag,
+    self, AgentEndedAnswer, AgentEndedAsk, AgentLaunchAnswer, AgentLaunchAsk, AlreadyThere,
+    AttachOnly, Attached, Dismiss, Exited, Handover, Hello, INGEST_BEAT, INGEST_FRAME_BOUND,
+    Identity, IngestAsk, InputStalled, Listed, Mismatch, NOT_HOSTED_CODE, NoSession, Open, Own,
+    Owner, PROTOCOL, ProtoError, Refused, Rename, ResetModes, Resize, Tag,
 };
 use crate::pty::{self, InputError, Wake, Woke};
 use crate::ring::Ring;
-use crate::serve::{ExitSlot, LaunchSlot};
+use crate::serve::{EndedSlot, ExitSlot, LaunchSlot, TerminalStartSlot};
 use crate::socket_state::{self, SocketState};
 
 /// One line to stderr, never `eprintln!`: that panics when stderr cannot be
@@ -387,12 +387,16 @@ pub(crate) struct Core {
     /// The handler a launch ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) launches: LaunchSlot,
+    terminal_starts: TerminalStartSlot,
     /// The handler an ingest ask goes to, once this daemon's host sets it. Each daemon makes its
     /// own, so no two daemons share one.
     pub(crate) ingests: IngestSlot,
     /// The handler each session's seen end is told to, once this daemon's host sets it. Each
     /// daemon makes its own, so no two daemons share one.
     pub(crate) exits: ExitSlot,
+    /// The handler an ended ask goes to, once this daemon's host sets it. Each daemon makes its
+    /// own, so no two daemons share one.
+    pub(crate) endeds: EndedSlot,
 }
 
 /// What a client asking for something a handover would miss is told.
@@ -423,8 +427,10 @@ impl Core {
             kept: Mutex::default(),
             watchers: Mutex::default(),
             launches: LaunchSlot::default(),
+            terminal_starts: TerminalStartSlot::default(),
             ingests: IngestSlot::default(),
             exits: ExitSlot::default(),
+            endeds: EndedSlot::default(),
         }
     }
 
@@ -727,6 +733,10 @@ impl Daemon {
         self.core.launches.clone()
     }
 
+    pub(crate) fn terminal_start_slot(&self) -> TerminalStartSlot {
+        self.core.terminal_starts.clone()
+    }
+
     /// This daemon's own slot for the ingest handler, shared with its core.
     pub(crate) fn ingest_slot(&self) -> IngestSlot {
         self.core.ingests.clone()
@@ -735,6 +745,11 @@ impl Daemon {
     /// This daemon's own slot for the exit handler, shared with its core.
     pub(crate) fn exit_slot(&self) -> ExitSlot {
         self.core.exits.clone()
+    }
+
+    /// This daemon's own slot for the ended handler, shared with its core.
+    pub(crate) fn ended_slot(&self) -> EndedSlot {
+        self.core.endeds.clone()
     }
 
     /// Stops the accept loop from another thread, so a test's
@@ -1000,6 +1015,8 @@ pub(crate) struct About {
     /// The space it was opened in; `None` for an ordinary terminal.
     #[serde(default)]
     pub(crate) space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested_space: Option<String>,
     /// The project it is nested in; `None` for this computer's one project.
     #[serde(default)]
     pub(crate) project: Option<String>,
@@ -1036,11 +1053,19 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// A space ID is kept as supplied and must fit on one list or log line.
+pub fn check_space(space: &str) -> Result<(), String> {
+    if space.is_empty() || space.chars().any(char::is_control) {
+        return Err("a terminal's space must not be empty or hold a control character".into());
+    }
+    Ok(())
+}
+
 /// A name a person can read in one line: something visible, nothing a
 /// terminal would act on, nothing invisible that changes what it shows, and
 /// no longer than the declared limit, so every list that shows it stays quick
 /// and readable.
-fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
+pub fn check_name(name: &str, max_chars: u64) -> Result<(), String> {
     let max = usize::try_from(max_chars).unwrap_or(usize::MAX);
     if name.chars().nth(max).is_some() {
         return Err(format!(
@@ -1309,6 +1334,8 @@ enum Request {
     Own(Own),
     Watch,
     AgentLaunch(AgentLaunchAsk),
+    /// An unreadable ask retains no parser error: it could quote the command.
+    TerminalStart(Option<proto::TerminalStartAsk>),
     /// A launch ask whose body did not read. Kept apart from a parse error, so the parser's
     /// words, which can quote the prompt, reach no log line and no answer. `edit` is set when
     /// the body asks for a change to the start line, which no launch ask carries.
@@ -1319,6 +1346,7 @@ enum Request {
     /// An ingest ask whose body did not read, or is larger than its bound. The parser's words
     /// reach no answer: they could quote the ask.
     UnreadableIngest,
+    AgentEnded(AgentEndedAsk),
 }
 
 impl Sink {
@@ -1681,6 +1709,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
                 Request::AgentLaunch,
             )))
         }
+        Some((Tag::TerminalStart, body)) => Ok(Some(Request::TerminalStart(
+            proto::parse(Tag::TerminalStart, &body).ok(),
+        ))),
         Some((Tag::IngestAsk, body)) if body.len() > INGEST_FRAME_BOUND => {
             Ok(Some(Request::UnreadableIngest))
         }
@@ -1688,6 +1719,9 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             proto::parse::<IngestAsk>(Tag::IngestAsk, &body)
                 .map_or(Request::UnreadableIngest, Request::Ingest),
         )),
+        Some((Tag::AgentEnded, body)) => proto::parse::<AgentEndedAsk>(Tag::AgentEnded, &body)
+            .map(Request::AgentEnded)
+            .map(Some),
         Some((got, _)) => Err(ProtoError::Unexpected {
             expected: Tag::Open,
             got,
@@ -1746,6 +1780,22 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
             };
             return proto::write_json(&mut stream, Tag::AgentLaunched, &answer);
         }
+        Request::TerminalStart(ask) => {
+            let answer = match ask {
+                Some(ask) => match panic::catch_unwind(AssertUnwindSafe(|| core.terminal_starts.answer(ask))) {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        log!("hylla-sessions: client {id}: the terminal start host panicked; its ask gets no answer");
+                        return Ok(());
+                    }
+                },
+                None => proto::TerminalStartAnswer::Refused {
+                    code: ASK_UNREADABLE_CODE.to_owned(),
+                    words: "the session daemon cannot read this terminal start ask; nothing was started".to_owned(),
+                },
+            };
+            return proto::write_json(&mut stream, Tag::TerminalStarted, &answer);
+        }
         Request::UnreadableIngest => {
             return ingest::write_answer(
                 &mut stream,
@@ -1754,6 +1804,13 @@ fn serve_connection(id: u64, mut stream: UnixStream, core: &Arc<Core>) -> Result
         }
         Request::Ingest(ask) => {
             return ingest::answer_ingest(id, stream, &core.ingests, ask, INGEST_BEAT);
+        }
+        Request::AgentEnded(ask) => {
+            // With no answer, the asker cannot know whether the core took the ask.
+            let Some(answer) = answer_ended(id, &core.endeds, ask) else {
+                return Ok(());
+            };
+            return proto::write_json(&mut stream, Tag::AgentEndAnswer, &answer);
         }
         Request::ListClosed => {
             let closed: Vec<String> = lock(&core.closed).iter().cloned().collect();
@@ -2754,6 +2811,25 @@ fn answer_launch(id: u64, launches: &LaunchSlot, ask: AgentLaunchAsk) -> Option<
     }
 }
 
+/// Answers an ended ask on the asking connection's own thread, with no lock of this daemon held.
+/// With no handler set, the answer says no core is hosted. A handler that panics gets no answer:
+/// the connection closes, and the panic costs only this ask.
+fn answer_ended(id: u64, endeds: &EndedSlot, ask: AgentEndedAsk) -> Option<AgentEndedAnswer> {
+    let Some(handler) = endeds.get() else {
+        return Some(AgentEndedAnswer::Refused {
+            code: NOT_HOSTED_CODE.to_owned(),
+            words: "this terminal service hosts no core".to_owned(),
+        });
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| handler(ask))) {
+        Ok(answer) => Some(answer),
+        Err(_) => {
+            log!("hylla-sessions: client {id}: the ended handler panicked; its ask gets no answer");
+            None
+        }
+    }
+}
+
 /// Whether the peer is still there and sent something this daemon cannot
 /// read. A socket that failed or closed partway through a frame has nobody
 /// left to tell. Exhaustive, so a new error decides which side it is on.
@@ -2824,6 +2900,7 @@ fn entry(name: &str, session: &Session) -> Option<Listed> {
         exited: session.exit_listed.get().copied(),
         name: about.name,
         space: about.space,
+        requested_space: about.requested_space,
         project: about.project,
         tab: about.tab,
         at: about.at,
@@ -3168,12 +3245,8 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         };
         check_name(name, max_chars)?;
     }
-    // A space is an id another program made: it is kept as given and never shaped. It goes into
-    // listing and log lines, which are one line each, so it cannot be empty or break a line.
-    if let Some(space) = &open.space
-        && (space.is_empty() || space.chars().any(char::is_control))
-    {
-        return Err("a terminal's space must not be empty or hold a control character".into());
+    if let Some(space) = &open.space {
+        check_space(space)?;
     }
     // An ordinary session is listed at once, so it takes its place now, under the registry lock
     // held from here to its insert. One made for a space takes it once it is ready.
@@ -3198,6 +3271,7 @@ fn open_session(core: &Arc<Core>, open: &Open) -> Result<(Arc<Session>, bool), S
         argv: open.argv.clone(),
         started_ms: Some(now_ms()),
         space: open.space.clone(),
+        requested_space: open.requested_space.clone(),
         pending: open.space.is_some(),
         ..About::default()
     };
@@ -3608,6 +3682,7 @@ mod tests {
             space: None,
             name: None,
             name_max_chars: None,
+            requested_space: None,
         }
     }
 

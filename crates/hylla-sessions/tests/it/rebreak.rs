@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use hylla_sessions::proto::REPLAY_CHUNK;
 use hylla_sessions::{Client, ClientError, Event, Open};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, READ, hang_bounds, left};
 
@@ -23,6 +24,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_hylla-sessions");
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 /// How the daemon's stderr is wired for one test.
@@ -37,7 +39,8 @@ enum Stderr {
 
 impl Daemon {
     fn start(socket: &Path, stderr: Stderr, max_files: Option<libc::rlim_t>) -> Self {
-        let mut cmd = Command::new(BIN);
+        let program = Program::new(Path::new(BIN));
+        let mut cmd = Command::new(program.path());
         // The client write bound is what the stuck-client checks are about;
         // the other two are at the hang guard.
         cmd.args(["serve", "--socket"])
@@ -66,11 +69,16 @@ impl Daemon {
         if let Stderr::ReaderGone = stderr {
             cmd.stderr(Stdio::piped());
         }
-        let mut child = cmd.spawn().expect("spawn hylla-sessions");
+        let child = cmd.spawn().expect("spawn hylla-sessions");
+        let mut daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         if let Stderr::ReaderGone = stderr {
             // Wait for the line printed after bind, so the close lands on a
             // serving daemon and not on its own startup message.
-            let mut reader = BufReader::new(child.stderr.take().expect("stderr pipe"));
+            let mut reader = BufReader::new(daemon.child.stderr.take().expect("stderr pipe"));
             let mut line = String::new();
             reader.read_line(&mut line).expect("read the serving line");
             assert!(line.contains("serving"), "daemon said {line:?}");
@@ -84,10 +92,7 @@ impl Daemon {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 
     fn running(&mut self) -> bool {
@@ -123,6 +128,7 @@ fn shell(session: &str, ring_bytes: usize) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 
@@ -264,6 +270,7 @@ fn a_daemon_whose_stderr_reader_is_gone_survives_a_failed_accept() {
 fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
     let dir = socket_dir();
     let socket = dir.path().join("s.sock");
+    let program = Program::new(Path::new(BIN));
     let mut fds = [0; 2];
     // SAFETY: pipe(2) writes two descriptors into a live local.
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
@@ -275,7 +282,7 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
         )
     };
     drop(read_end);
-    let child = Command::new(BIN)
+    let child = Command::new(program.path())
         .args(["serve", "--socket"])
         .arg(&socket)
         .args(hang_bounds())
@@ -286,6 +293,7 @@ fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
     let mut daemon = Daemon {
         child,
         socket: socket.clone(),
+        _program: program,
     };
     let deadline = Instant::now() + HANG;
     let served = loop {

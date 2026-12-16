@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{Client, ClientError, Event, Open};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, READ, hang_bounds};
 
@@ -24,14 +25,18 @@ const CHILD_READY: &str = "HYLLA_SESSIONS_TEST_CHILD_READY";
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
     fn start(socket: &Path) -> Self {
-        Self::start_with(socket, Command::new(BIN))
+        Self::start_with(socket, |_| {})
     }
 
-    fn start_with(socket: &Path, mut cmd: Command) -> Self {
+    fn start_with(socket: &Path, configure: impl FnOnce(&mut Command)) -> Self {
+        let program = Program::new(Path::new(BIN));
+        let mut cmd = Command::new(program.path());
+        configure(&mut cmd);
         cmd.args(["serve", "--socket"])
             .arg(socket)
             .args(hang_bounds());
@@ -39,6 +44,11 @@ impl Daemon {
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
@@ -47,10 +57,7 @@ impl Daemon {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 
     fn running(&mut self) -> bool {
@@ -86,6 +93,7 @@ fn shell(session: &str) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 
@@ -470,21 +478,21 @@ fn a_session_stays_attachable_after_more_output_than_one_frame_holds() {
 #[test]
 fn running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells() {
     let dir = socket_dir();
-    let mut cmd = Command::new(BIN);
-    // SAFETY: setrlimit is async-signal-safe and touches only the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            let lim = libc::rlimit {
-                rlim_cur: 32,
-                rlim_max: 32,
-            };
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut daemon = Daemon::start_with(&dir.path().join("s.sock"), cmd);
+    let mut daemon = Daemon::start_with(&dir.path().join("s.sock"), |cmd| {
+        // SAFETY: setrlimit is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                let lim = libc::rlimit {
+                    rlim_cur: 32,
+                    rlim_max: 32,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    });
     let mut keep = Client::open(&daemon.socket, &shell("keep"), READ).expect("open");
     let pid = keep.attached().pid;
 

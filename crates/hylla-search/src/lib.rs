@@ -23,6 +23,8 @@
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
+//! - [`meaning`] — search by meaning and the mixed search; a meaning search
+//!   that cannot run answers with keyword hits marked [`Limited`].
 //! - [`query`] — ONE composable query mixing keyword, vector and graph
 //!   neighbourhood legs under declared weights.
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
@@ -35,6 +37,7 @@ pub mod activation;
 pub mod analytics;
 pub mod imports;
 pub mod keyword;
+pub mod meaning;
 pub mod query;
 pub mod rank;
 pub mod vector;
@@ -42,6 +45,12 @@ pub mod vector;
 pub use activation::decayed;
 pub use imports::imports_find;
 pub use keyword::{search, search_weighted};
+pub use meaning::{
+    EmbedFailure, Limited, LimitedKind, LimitedReason, MatchReason, MatchVia, MeaningAnswer,
+    MeaningHalf, MixedAnswer, MixedPage, MixedRequest, ModeRequest, ModelCall, ModelRoute,
+    PlanError, QueryEmbedder, RankedHit, SearchModeName, SearchPlan, meaning_search, mixed_page,
+    mixed_search,
+};
 pub use query::{
     FusedHit, FusionWeights, GraphLeg, GraphSeeds, HybridQuery, HybridResult, KeywordLeg,
     LegReport, LegScores, VectorLeg, hybrid,
@@ -115,14 +124,6 @@ pub enum SearchError {
     UnsupportedKeywordInput {
         /// The refused input.
         input: &'static str,
-    },
-
-    /// A concept sense node holds no grounded summary. Mint refuses a blank one at the candidate
-    /// gate and again in storage, so this is bad data, never a state a group may show.
-    #[error("concept `{concept_id}` has no grounded summary")]
-    ConceptWithoutSummary {
-        /// The concept sense node whose summary is blank or absent.
-        concept_id: hylla_model::NodeId,
     },
 
     /// The host's record of where an artifact's checkout is on this machine

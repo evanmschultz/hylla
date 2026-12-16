@@ -197,14 +197,27 @@ REFUSED_PNPM = ("Refused: pnpm at a checkout's root writes a stray pnpm-lock.yam
 UNJUDGED_FIX = "Write the command plainly, or report the fault on your card."
 
 
-def refusal(command: str, cwd: str) -> str | None:
+# Mirrors the shipped board limit. This guard on agent tool calls is a convenience,
+# not an authority boundary or daemon authentication.
+TERMINAL_ROLE = "orch"
+TERMINAL_TOOLS = {("launch",): "hylla_agent_launch",
+                  ("terminal", "close"): "hylla_terminal_close",
+                  ("terminal", "start"): "hylla_terminal_start"}
+
+
+def refusal(command: str, cwd: str, *, helper: bool = False) -> str | None:
     """Why the launch rules refuse `command` run in `cwd`, as the whole deny reason, or None."""
     bound = bound_expansion(command)
     texts = [t for t in (command, bound) if t]
-    if not (any(TRIGGER.search(_plain(t)) for t in texts) or ".app/" in cwd.casefold()):
+    role = os.environ.get("HYLLA_AGENT_TYPE")
+    restriction = ("a helper" if helper else "HYLLA_AGENT_TYPE is absent or empty" if not role
+                   else f"agent type {role!r}" if role != TERMINAL_ROLE else None)
+    if not (any(TRIGGER.search(plain) or (restriction and ("hylla" in plain or "cargo" in plain) and
+                ("launch" in plain or "terminal" in plain)) for plain in map(_plain, texts))
+            or ".app/" in cwd.casefold()):
         return None
     for text in texts:
-        why = _judge(text, cwd, 0, {}, cwd)
+        why = _judge(text, cwd, 0, {}, cwd, restriction)
         if why:
             return why
     return None
@@ -222,13 +235,13 @@ def _program(word: str) -> str:
     return os.path.basename(word[1:] if word.startswith("=") and len(word) > 1 else word).casefold()
 
 
-def _judge(text: str, cwd: str, depth: int, heredocs: dict, here: str) -> str | None:
+def _judge(text: str, cwd: str, depth: int, heredocs: dict, here: str, restriction: str | None) -> str | None:
     """`here` is where the shell stands, moved by each `cd`; "" when it cannot be read."""
     if depth > MAX_DEPTH:
         return REFUSED_DEEP.format(depth=MAX_DEPTH)
     masked, bodies = _mask_substitutions(_prerender(_cut_heredocs(text, heredocs)))
     for body in bodies:
-        why = _judge(body, cwd, depth + 1, heredocs, here)
+        why = _judge(body, cwd, depth + 1, heredocs, here, restriction)
         if why:
             return why
     cursor = 0
@@ -240,7 +253,7 @@ def _judge(text: str, cwd: str, depth: int, heredocs: dict, here: str) -> str | 
         if tokens is None:
             return REFUSED_UNSPLIT
         for n, group in enumerate(_groups(tokens)):
-            why = _judge_words(group, cwd, depth, heredocs, here, piped and n == 0)
+            why = _judge_words(group, cwd, depth, heredocs, here, restriction, piped and n == 0)
             if why:
                 return why
             here = _moved(group, here)
@@ -281,7 +294,22 @@ def _past_options(words: list[str], i: int, values, whole: bool) -> int:
     return i
 
 
-def _command(words: list[str]):
+def _rustup_operand(words: list[str], i: int, *, global_options: bool = False) -> int:
+    """Redirections belong to the shell, not to rustup's options or operands."""
+    options = True
+    while i < len(words):
+        span = _redirection_span(words, i)
+        if span is not None:
+            i = span
+        elif options and words[i].startswith(('-', '+') if global_options else '-'):
+            options = words[i] != '--'
+            i += 1
+        else:
+            break
+    return i
+
+
+def _command(words: list[str], *, terminal: bool = False):
     """(index of the command word, whether `xargs` feeds it more words), past assignments,
     redirections, keywords and launchers; (None, False) when no program runs."""
     i, fed = 0, False
@@ -299,23 +327,132 @@ def _command(words: list[str]):
             i = span
             continue
         name = _program(w)
+        if name == 'rustup':
+            run = _rustup_operand(words, i + 1, global_options=True)
+            if words[run:run + 1] == ['run']:
+                if not terminal:
+                    toolchain = _rustup_operand(words, run + 1)
+                    i = _rustup_operand(words, toolchain + 1)
+                    continue
+                # A conservative guard rule, not a claim of observed rustup dispatch.
+                target = next((j for j in range(run + 1, len(words))
+                               if _program(words[j]) in ('cargo', 'hylla')), None)
+                if target is not None:
+                    return target, fed
+                if run == i + 1 and run + 2 < len(words):
+                    i = run + 2
+                    continue
         values = LAUNCHERS.get(name)
         if values is None:
             return i, fed
+        operand = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
         if name == "command" and any(
-                a.startswith("-") and not a.startswith("--") and ("v" in a or "V" in a)
-                for a in words[i + 1:i + 3]):
+                not a.startswith("--") and ("v" in a or "V" in a)
+                for a in words[i + 1:operand]):
             # `command -v` only describes the words after it.
             return None, False
         fed |= name == "xargs"
-        i = _past_options(words, i + 1, values, name in WHOLE_WORD_OPTIONS)
+        i = operand
         if name == "timeout" and i < len(words):
             i += 1
     return None, False
 
 
+_CARGO_VALUES = {'--config', '--color', '-Z', '-C', '--features', '-F', '--profile',
+                 '--jobs', '-j', '--target', '--target-dir', '--message-format',
+                 '--timings-format', '--example', '--manifest-path', '--package', '-p', '--bin'}
+
+
+def _cargo_run(words: list[str]):
+    """Split run options from program arguments; never read program options as Cargo's.
+
+    Cargo Book: https://doc.rust-lang.org/cargo/commands/cargo-run.html (SYNOPSIS).
+    Treat the first positional argument after run as program input even without `--`.
+    """
+    opts = {}
+    run = False
+    i = int(bool(words) and words[0].startswith('+'))
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == '--':
+            return (opts, words[i:]) if run else None
+        if not word.startswith('-'):
+            if run:
+                return opts, words[i - 1:]
+            if word not in ('run', 'r'):
+                return None
+            run = True
+            continue
+        key, eq, value = word.partition('=')
+        if not word.startswith('--'):
+            for j, ch in enumerate(word[1:], 1):
+                if '-' + ch in _CARGO_VALUES:
+                    key = '-' + ch
+                    value = word[j + 1:].removeprefix('=')
+                    eq = word[j + 1:]
+                    break
+        if key in _CARGO_VALUES:
+            if not eq:
+                if i == len(words):
+                    return None
+                value = words[i]
+                i += 1
+            opts['--package' if key == '-p' else key] = value
+    return None
+
+
+def _terminal_args(name: str, args: list[str], here: str) -> list[str]:
+    if name == "hylla":
+        return args
+    parsed = _cargo_run(args) if name == 'cargo' else None
+    if parsed is None:
+        return []
+    opts, program_args = parsed
+    if '--example' in opts:
+        return []
+    if opts.get('--package', 'hylla-cli') != 'hylla-cli' or opts.get('--bin', 'hylla') != 'hylla':
+        return []
+    action = tuple(arg for arg in program_args if arg != '--json')
+    if not any(action[:len(path)] == path for path in TERMINAL_TOOLS):
+        return []
+    here = _landed(opts.get('-C', '.'), here)
+    manifest = _landed(opts['--manifest-path'], here) if '--manifest-path' in opts else None
+    if manifest == '' or (manifest is None and not here):
+        raise ValueError('cannot determine the Cargo workspace directory')
+    if manifest is not None and os.path.basename(manifest) != 'Cargo.toml':
+        return []
+    # A same-named package in another workspace is not this CLI.
+    directory = os.path.realpath(os.path.dirname(manifest) if manifest else here)
+    while not os.path.exists(os.path.join(directory, "Cargo.toml")):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            return []
+        directory = parent
+    root = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
+    cli = os.path.join(root, 'crates/hylla-cli')
+    if directory == cli:
+        return program_args
+    if '--package' not in opts and '--bin' not in opts:
+        return []
+    import tomllib
+    import pathlib
+    member = pathlib.Path(directory)
+    workspace = pathlib.Path(root)
+    if member == workspace:
+        return program_args
+    if not member.is_relative_to(workspace):
+        return []
+    with (workspace / 'Cargo.toml').open('rb') as file:
+        layout = tomllib.load(file)['workspace']
+    for field, result in [('exclude', []), ('members', program_args)]:
+        if any(member == entry for pattern in layout.get(field, []) for entry in workspace.glob(pattern)):
+            return result
+    return []
+
+
 def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: str,
-                 piped: bool = False) -> str | None:
+                 restriction: str | None, piped: bool = False) -> str | None:
     """Why one command's words break a rule, the text it hands to a shell included, or None.
     `piped` says the command reads a pipe on its standard input."""
     k, fed = _command(words)
@@ -326,7 +463,7 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: s
     if piped and _reads_stdin(name, args):
         return REFUSED_PIPED.format(name=name)
     for text in _handed_text(words, name, args, heredocs):
-        why = _judge(text, cwd, depth + 1, heredocs, here)
+        why = _judge(text, cwd, depth + 1, heredocs, here, restriction)
         if why:
             return why
     if name in ("find", "gfind", "bfs"):
@@ -334,9 +471,16 @@ def _judge_words(words: list[str], cwd: str, depth: int, heredocs: dict, here: s
             if a in EXEC_ARGS:
                 sub = args[j + 1:]
                 end = next((m for m, x in enumerate(sub) if x in (";", "+")), len(sub))
-                why = _judge_words(sub[:end], cwd, depth + 1, heredocs, here)
+                why = _judge_words(sub[:end], cwd, depth + 1, heredocs, here, restriction)
                 if why:
                     return why
+    if restriction:
+        target, _ = _command(words, terminal=True)
+        commands = [arg for arg in _terminal_args(_program(words[target]), words[target + 1:], here)
+                    if arg != '--json'] if target is not None else []
+        for path, tool in TERMINAL_TOOLS.items():
+            if tuple(commands[:len(path)]) == path:
+                return f"Refused ({restriction}). Use the board tool {tool} instead."
     if name == "open":
         return _open_refusal(args, fed)
     bundle = _bundle(word, cwd)
@@ -753,7 +897,7 @@ def main() -> int:
             command = (event.get("tool_input") or {}).get("command", "")
             if not isinstance(command, str):
                 raise ValueError("the shell command is not text")
-            why = refusal(command, event.get("cwd") or os.getcwd())
+            why = refusal(command, event.get("cwd") or os.getcwd(), helper="agent_id" in event)
     except Exception as e:  # noqa: BLE001 - a call this guard cannot judge is refused
         why = (f"Refused: the launch rules could not judge this call ({type(e).__name__}: {e}). "
                + UNJUDGED_FIX)

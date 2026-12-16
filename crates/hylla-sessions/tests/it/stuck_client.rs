@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_sessions::{Client, ClientError, Event, Open};
+use hylla_test_support::daemon_fixture::Program;
 
 use crate::common::{HANG, READ};
 
@@ -73,13 +74,15 @@ const FLOOD: &str = "use Time::HiRes qw(time sleep); $| = 1; my $pad = 'x' x 400
 struct Daemon {
     child: Child,
     socket: PathBuf,
+    _program: Program,
 }
 
 impl Daemon {
     fn start(socket: &Path) -> Self {
         let hang = HANG.as_millis().to_string();
         let bound = product_client_write_ms().to_string();
-        let child = Command::new(BIN)
+        let program = Program::new(Path::new(BIN));
+        let child = Command::new(program.path())
             .args(["serve", "--socket"])
             .arg(socket)
             .args([
@@ -93,6 +96,11 @@ impl Daemon {
             .stdin(Stdio::null())
             .spawn()
             .expect("spawn hylla-sessions");
+        let daemon = Self {
+            child,
+            socket: socket.to_owned(),
+            _program: program,
+        };
         let deadline = Instant::now() + HANG;
         while UnixStream::connect(socket).is_err() {
             assert!(
@@ -101,10 +109,7 @@ impl Daemon {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        Self {
-            child,
-            socket: socket.to_owned(),
-        }
+        daemon
     }
 }
 
@@ -153,6 +158,7 @@ fn open(session: &str, argv: &[&str]) -> Open {
         space: None,
         name: None,
         name_max_chars: None,
+        requested_space: None,
     }
 }
 

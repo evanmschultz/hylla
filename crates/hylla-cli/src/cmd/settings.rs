@@ -62,7 +62,8 @@ pub enum SettingsAction {
     /// with them. `start_profiles/<name>` makes a start profile or replaces it
     /// whole, after its line is checked. Each says "made", "no change" when the row equals
     /// the stored one, or "replaced" with each field that changed: its stored value, then
-    /// its new value, or that the stored row did not read.
+    /// its new value, or that the stored row did not read. `agent_types/<type>`
+    /// accepts only `{"start_profile":"<profile>"}` and keeps the other type fields.
     /// In `board.queue`, `holds_by` is one board name or a list of name
     /// patterns (`["orch", "orch{n}"]`); a build from before lists cannot
     /// read a stored list, and a reset replaces the whole row, so to keep the
@@ -73,8 +74,8 @@ pub enum SettingsAction {
         /// `board.queue`, `lsp.session_bounds`,
         /// `lsp.session_pool`, `phone_link`, `concepts.analogy_policy`,
         /// `models.<algo>`, `providers.<id>`, `lagom.policy.<name>`,
-        /// `deny_set.<name>`, `start_components/<name>` or
-        /// `start_profiles/<name>`.
+        /// `deny_set.<name>`, `start_components/<name>`, `start_profiles/<name>`
+        /// or `agent_types/<type>`.
         key: String,
         /// A JSON object. In a merge, `null` removes a field.
         #[arg(required_unless_present = "file")]
@@ -92,7 +93,8 @@ pub enum SettingsAction {
     /// Shows each field's resolved value and where it came from;
     /// `concepts.analogy_policy` shows its whole row, as --expected takes it,
     /// `start_components/<name>` its stored words and `start_profiles/<name>`
-    /// its stored before text and places, each as `set` takes them.
+    /// its stored before text and places, each as `set` takes them. For agent
+    /// types, `get` and `set` take the type name, not its ID.
     Get {
         /// The row key.
         key: String,
@@ -108,6 +110,9 @@ pub enum SettingsAction {
     },
     /// Deletes a row, or one field of it. A lagom policy or deny set returns to
     /// its shipped definition, and so does a `<set>/<key>` row `review` lists.
+    /// `agent_types/<type name>` restores only the shipped start profile. A type
+    /// you created has no shipped profile to restore. `agent_types/<shipped ID>`
+    /// restores the whole shipped type, not just its profile.
     Reset {
         /// The row key.
         key: String,
@@ -681,8 +686,8 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
          {BOARD_FRESH_OR_KEPT_KEY}, {BOARD_SETTLED_KEY}, {BOARD_QUEUE_KEY}, \
          {LSP_SESSION_BOUNDS_KEY}, {LSP_SESSION_POOL_KEY}, {PHONE_LINK_KEY}, \
          {CONCEPT_ANALOGY_POLICY_KEY}, models.<algo>, providers.<id>, \
-         lagom.policy.<name>, deny_set.<name>, start_components/<name> or \
-         start_profiles/<name>",
+         lagom.policy.<name>, deny_set.<name>, start_components/<name>, \
+         start_profiles/<name> or agent_types/<type>",
         settings_key_shown(key),
         components.join(", ")
     )
@@ -855,6 +860,12 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                 ),
             };
             let expected = analogy_expected(&key, expected, "written")?;
+            if let Some(name) = key.strip_prefix("agent_types/") {
+                let db = common::open_settings_db(env).await?;
+                hylla_runtime::settings_ready(&db).await?;
+                let stored = db.agent_type_settings_set(name, &value).await?;
+                return Ok(SettingsReport::Set { key, stored });
+            }
             if let Some(row) = SessionRow::of(&key) {
                 let patch: Json = serde_json::from_str(&value)
                     .map_err(|e| invalid(&key, format!("the value is not JSON: {e}")))
@@ -983,6 +994,24 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
             Ok(SettingsReport::Set { key, stored })
         }
         SettingsAction::Get { key } => {
+            if let Some(name) = key.strip_prefix("agent_types/") {
+                let db = common::settings_for_read(env).await?;
+                let (fields, shipped) = db.agent_type_settings_fields(name).await?;
+                let source = if shipped {
+                    "shipped".to_owned()
+                } else {
+                    format!("settings:{key}")
+                };
+                let fields = fields
+                    .into_iter()
+                    .map(|(field, value)| FieldEntry {
+                        key: format!("{key}.{field}"),
+                        value: Some(value),
+                        source: Some(source.clone()),
+                    })
+                    .collect();
+                return Ok(SettingsReport::Get(RowEntry { key, fields }));
+            }
             if let Some(row) = SessionRow::of(&key) {
                 return Ok(SettingsReport::Get(row.get(env).await?));
             }
@@ -1139,6 +1168,14 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
                 }
                 let db = common::open_settings_db(env).await?;
+                if let Some(name) = key.strip_prefix("agent_types/") {
+                    hylla_runtime::settings_ready(&db).await?;
+                    db.agent_type_settings_reset(name).await.with_context(|| {
+                        format!("refused to reset `{key}`; nothing was written")
+                    })?;
+                    tracing::info!(row = %key, "reset to the shipped default");
+                    return Ok(SettingsReport::ResetToShipped { id: key });
+                }
                 hylla_workflow::reset_to_shipped(&db, &key)
                     .await
                     .map_err(|e| match e {

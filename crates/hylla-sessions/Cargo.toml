@@ -24,10 +24,11 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 # openpty, setsid and TIOCSCTTY: the PTY calls std does not expose. Same pin
 # hylla-harness already takes, so the lock gains nothing.
-libc = "=0.2.186"
+libc = "=0.2.191"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 
 [dev-dependencies]
+hylla-test-support = { path = "../hylla-test-support" }
 tempfile = { workspace = true }
 
 [lints]
