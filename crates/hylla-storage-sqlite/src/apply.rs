@@ -532,6 +532,7 @@ impl SqliteStorage {
         gate_concept_anchors(
             &tx,
             layout,
+            role,
             &write.anchors,
             &write.retirements,
             None,
@@ -3976,6 +3977,7 @@ fn cas_gate(
             gate_concept_anchors(
                 tx,
                 layout,
+                role,
                 anchors,
                 retirements,
                 mint.as_deref(),
@@ -4537,25 +4539,50 @@ fn validate_retire_batch(
     Ok(())
 }
 
-/// The live alias edges into a concept, as [`live_alias_inventory`] reads them.
+macro_rules! live_alias_inventory_tail {
+    () => {
+        "
+             ORDER BY from_id"
+    };
+}
+
+/// The Work inventory statement and the base for the Corpus statement.
 pub(crate) const LIVE_ALIAS_INVENTORY_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'alias-of' AND ",
     w::open!(),
-    "
-             ORDER BY from_id"
+    live_alias_inventory_tail!()
 ));
+
+fn live_alias_inventory_sql(layout: Layout, role: StoreRole) -> &'static str {
+    fn corpus_sql(layout: Layout) -> String {
+        corpus_head_edge_sql(
+            layout,
+            LIVE_ALIAS_INVENTORY_SQL,
+            live_alias_inventory_tail!(),
+        )
+    }
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| corpus_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_sql(Layout::MaxOpen)),
+    ];
+    match role {
+        StoreRole::Work => LIVE_ALIAS_INVENTORY_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
 
 /// Exact source-id inventory of live corpus `depends_on/alias-of` edges
 /// targeting `concept_id`.
 fn live_alias_inventory(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     concept_id: &NodeId,
 ) -> Result<BTreeSet<NodeId>, SqliteError> {
-    let mut stmt = tx.prepare_cached(LIVE_ALIAS_INVENTORY_SQL.get(layout))?;
+    let mut stmt = tx.prepare_cached(live_alias_inventory_sql(layout, role))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     let mut aliases = BTreeSet::new();
     while let Some(row) = rows.next()? {
@@ -4566,7 +4593,7 @@ fn live_alias_inventory(
 }
 
 #[derive(Debug)]
-struct LiveAliasProjection {
+struct StoredOpenAliasProjection {
     to: NodeId,
     snapshot_start: Snapshot,
 }
@@ -4574,14 +4601,16 @@ struct LiveAliasProjection {
 /// The in-transaction anchor half of the concept substrate's gate: every
 /// anchored corpus concept is live, `concept.Concept`, at its expected
 /// `snapshot_start`, with a set-equal live alias inventory, and every alias
-/// transition in the batch matches live projection state.
+/// transition in the batch accounts for its stored-open projections.
 ///
 /// Split from the retirement predicate because the two run at DIFFERENT points
 /// for a multi-scope refine: anchors before any write, zero-member after the
 /// membership closes that make it true.
+#[allow(clippy::too_many_arguments)]
 fn gate_concept_anchors(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     mint: Option<&hylla_storage::traits::ConceptMint>,
@@ -4636,7 +4665,7 @@ fn gate_concept_anchors(
                 ),
             });
         }
-        let actual_aliases = live_alias_inventory(tx, layout, id)?;
+        let actual_aliases = live_alias_inventory(tx, layout, role, id)?;
         if actual_aliases != anchor.expected_aliases {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
@@ -4745,7 +4774,7 @@ fn validate_alias_transitions(
             .iter()
             .filter(|edge| edge.from == *source && edge.version.is_closed())
             .collect::<Vec<_>>();
-        let live = live_alias_projections(tx, layout, source)?;
+        let stored_open = stored_open_alias_projections(tx, layout, source)?;
 
         if retirements.contains(source) {
             let anchor = anchors
@@ -4763,7 +4792,7 @@ fn validate_alias_transitions(
             if !closed_batch.is_empty() {
                 return Err(malformed(source.clone(), NO_OLD_PROJECTION.to_string()));
             }
-            if !live.is_empty() {
+            if !stored_open.is_empty() {
                 return Err(drifted(source.clone(), NO_OLD_PROJECTION.to_string()));
             }
             if open_batch.len() != 1
@@ -4796,8 +4825,8 @@ fn validate_alias_transitions(
                     .to_string(),
             ));
         }
-        let every_live_closed_once = closed_batch.len() == live.len()
-            && live.iter().all(|projection| {
+        let every_stored_open_closed_once = closed_batch.len() == stored_open.len()
+            && stored_open.iter().all(|projection| {
                 closed_batch
                     .iter()
                     .filter(|edge| {
@@ -4808,15 +4837,15 @@ fn validate_alias_transitions(
                     == 1
             })
             && closed_batch.iter().all(|edge| {
-                live.iter().any(|projection| {
+                stored_open.iter().any(|projection| {
                     edge.to == projection.to
                         && edge.version.snapshot_start == projection.snapshot_start
                 })
             });
-        if !every_live_closed_once {
+        if !every_stored_open_closed_once {
             return Err(drifted(
                 source.clone(),
-                "alias retarget/close must close every old live alias-of projection exactly once"
+                "alias retarget/close must close every stored-open alias-of projection exactly once"
                     .to_string(),
             ));
         }
@@ -4854,9 +4883,8 @@ fn validate_alias_transitions(
     Ok(())
 }
 
-/// The live alias edges out of an alias, as [`live_alias_projections`] reads
-/// them.
-pub(crate) const LIVE_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!(
+/// Transition cleanup must close stored-open projections even when a bound endpoint hides them.
+pub(crate) const STORED_OPEN_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT to_id, snapshot_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
@@ -4866,17 +4894,17 @@ pub(crate) const LIVE_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!
              ORDER BY to_id, snapshot_start"
 ));
 
-fn live_alias_projections(
+fn stored_open_alias_projections(
     tx: &Connection,
     layout: Layout,
     alias_id: &NodeId,
-) -> Result<Vec<LiveAliasProjection>, SqliteError> {
-    let mut stmt = tx.prepare_cached(LIVE_ALIAS_PROJECTIONS_SQL.get(layout))?;
+) -> Result<Vec<StoredOpenAliasProjection>, SqliteError> {
+    let mut stmt = tx.prepare_cached(STORED_OPEN_ALIAS_PROJECTIONS_SQL.get(layout))?;
     let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
-        projections.push(LiveAliasProjection {
+        projections.push(StoredOpenAliasProjection {
             to: crate::reads::parse_node_id(&raw)?,
             snapshot_start: Snapshot::new(row.get(1)?),
         });
@@ -9024,6 +9052,187 @@ mod tests {
             .await
             .expect("seed canonical concepts and alias");
         (a, b, alias, old_edge)
+    }
+
+    #[tokio::test]
+    async fn concept_alias_inventory_matches_corpus_head_after_source_closes() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let start = Snapshot::committed(1).unwrap();
+        let alias_end = Snapshot::committed(2).unwrap();
+        let concept_end = Snapshot::committed(3).unwrap();
+        let (concept, _, mut alias, _) =
+            seed_alias_transition(&storage, "inventory-a", "inventory-b", "inventory-x", start)
+                .await;
+        let id = concept.core.id.clone();
+        let alias_id = alias.core.id.clone();
+        let query = EdgeQuery {
+            scope: Some(Scope::Corpus),
+            to: Some(id.clone()),
+            kinds: vec!["alias-of".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let live = head().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].from, alias_id);
+
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        let mut retired = concept;
+        retired.version = retired.version.close(concept_end).unwrap();
+        let retire_with_empty_inventory = || {
+            storage.apply_cas(
+                corpus(retired.clone()),
+                concept_race_expectation(&id, start, true),
+            )
+        };
+        let err = retire_with_empty_inventory()
+            .await
+            .expect_err("an empty inventory omits the visible alias");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    id: ref drifted_id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if drifted_id == &id && detail.starts_with("live alias inventory drifted:")
+            ),
+            "expected inventory drift, got {err:?}"
+        );
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, &id).await.unwrap().version,
+            SnapshotWindow::open(start)
+        );
+
+        alias.version = alias.version.close(alias_end).unwrap();
+        storage
+            .apply(corpus(alias))
+            .await
+            .expect("close the alias source without restating its projection");
+        assert!(head().await.unwrap().is_empty());
+        let history = storage
+            .edges(EdgeQuery {
+                snapshot: Some(SnapshotPredicate::AtOrBefore(alias_end)),
+                ..query.clone()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].from, alias_id);
+        assert!(history[0].version.is_open(), "only the alias source closed");
+
+        retire_with_empty_inventory()
+            .await
+            .expect("CAS must accept the empty alias inventory visible at HEAD");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn concept_alias_close_requires_hidden_stored_open_projection() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let [s1, s2, s3, s4, s5] = [1, 2, 3, 4, 5].map(|n| Snapshot::committed(n).unwrap());
+        let (a, b, original, mut hidden) =
+            seed_alias_transition(&storage, "cleanup-a", "cleanup-b", "cleanup-x", s1).await;
+        let corpus = |node, edges| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges,
+            evict_file_paths: vec![],
+        };
+        let id = &original.core.id;
+        let query = EdgeQuery {
+            scope: Some(Scope::Corpus),
+            from: Some(id.clone()),
+            kinds: vec!["alias-of".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let history = || {
+            storage
+                .edges(EdgeQuery {
+                    snapshot: Some(SnapshotPredicate::AtOrBefore(s4)),
+                    ..query.clone()
+                })
+                .try_collect::<Vec<_>>()
+        };
+
+        let mut closed = original.clone();
+        closed.version = closed.version.close(s2).unwrap();
+        storage.apply(corpus(closed, vec![])).await.unwrap();
+        let mut current = transition_alias("cleanup-x", &b.core.id, SnapshotWindow::open(s3));
+        let mut visible = transition_alias_edge(id.clone(), b.core.id.clone(), current.version);
+        storage
+            .apply(corpus(current.clone(), vec![visible.clone()]))
+            .await
+            .unwrap();
+        let live = head().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].to, b.core.id);
+        let stored = history().await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|edge| edge.version.is_open()));
+
+        let expect = || {
+            transition_expectation(
+                &b.core.id,
+                vec![
+                    (a.core.id.clone(), s1, BTreeSet::new()),
+                    (b.core.id.clone(), s1, BTreeSet::from([id.clone()])),
+                ],
+                BTreeSet::new(),
+            )
+        };
+        current.version = current.version.close(s4).unwrap();
+        visible.version = visible.version.close(s4).unwrap();
+        hidden.version = hidden.version.close(s4).unwrap();
+        let err = storage
+            .apply_cas(corpus(current.clone(), vec![visible.clone()]), expect())
+            .await
+            .expect_err("the close omitted the hidden projection");
+        assert!(
+            matches!(err, SqliteError::CasDrift {
+                id: ref source, cause: CasDriftCause::AnchorDrift, ref detail,
+            } if source == id && detail.contains("close every stored-open alias-of projection")),
+            "{err:?}"
+        );
+        storage
+            .apply_cas(corpus(current, vec![visible, hidden]), expect())
+            .await
+            .expect("close both stored projections");
+
+        storage
+            .apply(corpus(
+                transition_alias("cleanup-x", &a.core.id, SnapshotWindow::open(s5)),
+                vec![],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, id).await.unwrap().version,
+            SnapshotWindow::open(s5)
+        );
+        assert!(head().await.unwrap().is_empty());
+        let stored = history().await.unwrap();
+        assert_eq!(stored.len(), 2);
+        for (target, start) in [(&a.core.id, s1), (&b.core.id, s3)] {
+            assert!(stored.iter().any(|edge| &edge.to == target
+                && edge.version == SnapshotWindow::open(start).close(s4).unwrap()));
+        }
     }
 
     type AliasNodeHistory = Vec<(String, Option<String>, i64, Option<i64>)>;
