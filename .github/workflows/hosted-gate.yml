@@ -247,7 +247,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             - name: Restore the build cache
               id: cache
@@ -258,10 +258,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times
@@ -425,7 +425,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rustfmt
 
             # Three cargo workspaces; each check runs even when another failed, as in `first_steps`.
@@ -470,10 +470,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times
@@ -519,7 +519,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rustfmt, clippy
 
             - name: Install cargo-deny
@@ -538,10 +538,10 @@ jobs:
                       ~/.cargo/git/db/
                       target/
                       ~/.cargo/bin/cargo-shear
-                  key: rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-lint-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # Not install-action: it has no manifest for this version, so cargo install --locked, as xtask's
             # own hint says. A restored cache already holds the program but not cargo's install record,
@@ -692,7 +692,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             # Keep the path list compatible with lint's fallback; cache versions include paths.
             - name: Restore the docs build cache
@@ -705,12 +705,12 @@ jobs:
                       ~/.cargo/git/db/
                       target/
                       ~/.cargo/bin/cargo-shear
-                  key: rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.99.0-
-                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.99.0-{2}-', runner.os, runner.arch, hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml')) || '' }}
-                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.99.0-', runner.os, runner.arch) || '' }}
+                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-docs-${{ runner.os }}-${{ runner.arch }}-1.100.1-
+                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.100.1-{2}-', runner.os, runner.arch, hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml')) || '' }}
+                      ${{ github.event_name == 'pull_request' && format('rust-v1-lint-{0}-{1}-1.100.1-', runner.os, runner.arch) || '' }}
 
             # See "Source times" in the header.
             - name: Source times
@@ -807,7 +807,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             - name: Install cargo-nextest
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
@@ -824,10 +824,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times
@@ -1013,7 +1013,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             - name: Install cargo-nextest
@@ -1197,7 +1197,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             - name: Restore the build cache
               id: cache
@@ -1208,10 +1208,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-xtask-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times
@@ -1353,7 +1353,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             - name: Install cargo-nextest
@@ -1471,10 +1471,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times
@@ -1533,7 +1533,7 @@ jobs:
                   before=""
                   for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
                   start=$SECONDS
-                  # cargo 1.99 logs under cargo::compiler::fingerprint; older ones under cargo::core.
+                  # Include both Cargo log targets so a module rename does not hide rebuilds.
                   # Debug level adds one "fingerprint at" line per unit, which counts the units.
                   # shellcheck disable=SC2046,SC2086
                   CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::fingerprint=debug \
@@ -1672,7 +1672,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rustfmt, clippy
 
             - name: Install cargo-nextest
@@ -1769,10 +1769,10 @@ jobs:
                       target/
                       app/src-tauri/target/
                       mobile/src-tauri/target/
-                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in the header.
             - name: Source times

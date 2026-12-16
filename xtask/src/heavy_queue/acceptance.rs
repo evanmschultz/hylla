@@ -85,7 +85,7 @@
 //! removal that fails makes it `unresolved`, and keeps the records, which orch reads before it
 //! releases the reservation and removes the folder. An unresolved run keeps everything.
 //!
-//! The pinned rustc is the exact installed 1.99.0 toolchain's own `bin/rustc`, never a rustup
+//! The pinned rustc is the exact installed 1.100.1 toolchain's own `bin/rustc`, never a rustup
 //! proxy. Under `heavy accept` the reviewed digests are orch's pins, required, and the run never
 //! computes them; its cargo is `bin/cargo` beside that rustc in the toolchain's layout, so it
 //! starts no process before its intent record. Under the test target they are the ones given
@@ -750,7 +750,7 @@ fn preflight(volume: &Path) -> Result<(), String> {
 fn pinned_rustc(name: &str, rustc: Option<OsString>) -> Result<PathBuf, String> {
     let rustc = PathBuf::from(rustc.ok_or_else(|| {
         format!(
-            "{name} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
+            "{name} is not set: name the exact installed 1.100.1 toolchain's bin/rustc \
              (no rustup proxy); the run requires it and never starts without it"
         )
     })?);
@@ -1680,7 +1680,7 @@ fn run_checked(run: LiveRun, made: &Cell<bool>) -> Result<Outcome, String> {
 /// orch's pins for `heavy accept`, read from [`PINS_FILE`] beside the installed binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pins {
-    /// The pinned 1.99.0 toolchain's own `bin/rustc`, an absolute path.
+    /// The pinned 1.100.1 toolchain's own `bin/rustc`, an absolute path.
     pub fixture_rustc: PathBuf,
     /// The reviewed SHA-256 of that rustc.
     pub fixture_rustc_sha256: String,

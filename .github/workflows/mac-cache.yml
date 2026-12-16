@@ -100,7 +100,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             - name: Install cargo-nextest
@@ -119,10 +119,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
