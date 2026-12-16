@@ -90,6 +90,9 @@ wal_dir = "@ROOT@/gdd-wal"
 commit_name = "Hylla Fixture"
 commit_email = "fixture@hylla.invalid"
 
+[audit]
+retention_days = 10
+
 [explorer]
 protected_paths = ["~/Pictures", "~/Library", "~/Kept Away"]
 protected_bundle_suffixes = [".photoslibrary"]
