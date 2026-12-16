@@ -94,6 +94,33 @@ fn an_old_unit_goes_and_a_new_unit_of_the_same_crate_stays() {
 }
 
 #[test]
+fn mixed_layout_prunes_the_old_child_not_its_package() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    unit(t.path(), "0000000000000001", now, HOUR);
+    let pkg = t.path().join("build/foo-0000000000000002");
+    for (hash, age) in [(A, 48 * HOUR), (B, HOUR)] {
+        file(
+            &pkg.join(hash).join("fingerprint/lib-foo.json"),
+            2,
+            now,
+            age,
+        );
+        file(&pkg.join(hash).join("out/libfoo.rlib"), 8, now, age);
+    }
+    let unknown = pkg.join("unrecognized/keep");
+    file(&unknown, 3, now, 48 * HOUR);
+    let p = plan(t.path(), 24 * HOUR, now);
+    let done = delete(&p);
+    assert_eq!(done.removed, 1, "{p:?}");
+    assert!(!pkg.join(A).exists());
+    assert!(pkg.join(B).join("out/libfoo.rlib").is_file());
+    assert!(unknown.is_file());
+    assert!(t.path().join("deps/libfoo-0000000000000001.rlib").is_file());
+    assert_eq!(p.no_hash, 1);
+}
+
+#[test]
 fn dry_trim_keeps_old_built_output_stale_for_prune() {
     let t = tempfile::tempdir().unwrap();
     let now = SystemTime::now();

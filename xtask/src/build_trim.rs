@@ -103,6 +103,23 @@ fn shape(unit: &Unit) -> (Option<PathBuf>, Option<String>) {
             .and_then(OsStr::to_str)
             .unwrap_or_default();
         let is_dir = is_real_dir(entry);
+        let nested = entry
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            == Some(OsStr::new("build"))
+            && object_prune::unit_hash(file);
+        if nested {
+            let fp = entry.join("fingerprint");
+            if is_dir && is_real_dir(&fp) && fingerprint.is_none() {
+                fingerprint = Some(fp);
+            } else {
+                unknown.get_or_insert_with(|| {
+                    format!("{} has an ambiguous fingerprint", entry.display())
+                });
+            }
+            continue;
+        }
         match folder {
             ".fingerprint" if is_dir && fingerprint.is_none() => fingerprint = Some(entry.clone()),
             "build" if is_dir => {}
@@ -192,7 +209,21 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
         .file_name()
         .and_then(OsStr::to_str)
         .unwrap_or_default();
-    let Some((package, _)) = unit_of(name) else {
+    let package = if name == "fingerprint" {
+        fingerprint
+            .parent()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(object_prune::unit_hash)
+            })
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+    } else {
+        unit_of(name).map(|(package, _)| package)
+    };
+    let Some(package) = package else {
         return Err(format!("{shown} has no unit hash"));
     };
     let list = fs::read_dir(fingerprint).map_err(|e| format!("could not read {shown}: {e}"))?;

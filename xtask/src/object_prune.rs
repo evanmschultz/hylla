@@ -94,8 +94,9 @@ pub struct Plan {
 
 impl Plan {
     pub(super) fn unrecognized_output_warning(&self) -> Option<&'static str> {
-        (self.units.is_empty() && self.no_hash > 0)
-            .then_some("warning: build output present but no units recognized; unknown entries kept")
+        (self.units.is_empty() && self.no_hash > 0).then_some(
+            "warning: build output present but no units recognized; unknown entries kept",
+        )
     }
 
     /// The units a delete removes.
@@ -137,11 +138,14 @@ pub struct Pruned {
 pub fn unit_of(name: &str) -> Option<(&str, &str)> {
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     let (krate, hash) = stem.rsplit_once('-')?;
-    let hex = hash.len() == 16
+    (unit_hash(hash) && !krate.is_empty()).then_some((krate, hash))
+}
+
+pub(super) fn unit_hash(hash: &str) -> bool {
+    hash.len() == 16
         && hash
             .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    (hex && !krate.is_empty()).then_some((krate, hash))
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Scans `profile`'s `.fingerprint/`, `build/` and `deps/` and groups their entries by unit
@@ -198,6 +202,9 @@ pub(super) fn plan_with_fingerprint_reads(
         };
         for child in children {
             let progress = checkpoint().and_then(|()| match child {
+                Ok(c) if folder == "build" && is_real_dir(&c.path()) => {
+                    add_build_entry(&mut units, &mut out, c.path(), &checkpoint)
+                }
                 Ok(c) => add_entry(
                     &mut units,
                     &mut out,
@@ -221,6 +228,59 @@ pub(super) fn plan_with_fingerprint_reads(
     }
     out.units = units.into_values().collect();
     Ok(out)
+}
+
+/// A hash-shaped child can be a unit even when its package name ends in a legacy hash.
+/// Never hand the package directory to deletion in that case.
+fn add_build_entry(
+    units: &mut BTreeMap<String, Unit>,
+    out: &mut Plan,
+    path: PathBuf,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let package = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let mut nested = false;
+    let mut unknown = 0;
+    let children = match fs::read_dir(&path) {
+        Ok(it) => it,
+        Err(e) => {
+            out.errors.push(failed("read", &path, e));
+            return Ok(());
+        }
+    };
+    for child in children {
+        checkpoint()?;
+        let child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                out.errors.push(failed("read", &path, e));
+                return Ok(());
+            }
+        };
+        let basename = child.file_name();
+        let Some(hash) = basename.to_str().filter(|s| unit_hash(s)) else {
+            unknown += 1;
+            continue;
+        };
+        nested = true;
+        let dir = child.path();
+        if !package.is_empty()
+            && is_real_dir(&dir)
+            && is_real_dir(&dir.join("fingerprint"))
+            && is_real_dir(&dir.join("out"))
+        {
+            let meta = fs::symlink_metadata(&dir)?;
+            record_entry(units, out, &dir, &meta, (package, hash), false, checkpoint)?;
+        } else {
+            unknown += 1;
+        }
+    }
+    if nested {
+        out.no_hash += unknown;
+        Ok(())
+    } else {
+        add_entry(units, out, path, false, checkpoint)
+    }
 }
 
 /// Adds one folder entry to the unit its name's hash names. A symlink is skipped; a name with no
@@ -247,6 +307,26 @@ fn add_entry(
         out.no_hash += 1;
         return Ok(());
     };
+    record_entry(
+        units,
+        out,
+        &path,
+        &meta,
+        (name, hash),
+        fingerprint,
+        checkpoint,
+    )
+}
+
+fn record_entry(
+    units: &mut BTreeMap<String, Unit>,
+    out: &mut Plan,
+    path: &Path,
+    meta: &fs::Metadata,
+    (name, hash): (&str, &str),
+    fingerprint: bool,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let unit = units.entry(hash.to_owned()).or_insert_with(|| Unit {
         hash: hash.to_owned(),
         name: name.to_owned(),
@@ -256,7 +336,7 @@ fn add_entry(
         written: SystemTime::UNIX_EPOCH,
         unreadable: false,
     });
-    match scan_entry(&path, &meta, checkpoint) {
+    match scan_entry(path, meta, checkpoint) {
         Ok(scan) => {
             unit.bytes += scan.bytes;
             // A dry trim reads fingerprints without using the built output.
@@ -272,10 +352,10 @@ fn add_entry(
         Err(e) => {
             let io = e.downcast::<std::io::Error>()?;
             unit.unreadable = true;
-            out.errors.push(failed("read", &path, io));
+            out.errors.push(failed("read", path, io));
         }
     }
-    unit.entries.push(path);
+    unit.entries.push(path.to_owned());
     Ok(())
 }
 

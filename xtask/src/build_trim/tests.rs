@@ -921,6 +921,38 @@ fn every_unit_that_stored_a_hash_a_kept_unit_was_built_on_stays() {
 }
 
 #[test]
+fn trim_ranks_nested_units_with_legacy_siblings_and_keeps_unreadable_records() {
+    let t = build_folder();
+    let profile = t.path().join("debug");
+    let now = SystemTime::now();
+    let fresh = Spec::lib("foo", 3).write(&profile, now, HOUR);
+    let nested = |n| {
+        let spec = Spec::lib("foo", n);
+        spec.write(&profile, now, 48 * HOUR);
+        let dir = profile.join("build/foo").join(&spec.hash);
+        fs::create_dir_all(dir.join("out")).unwrap();
+        fs::rename(spec.fingerprint(&profile), dir.join("fingerprint")).unwrap();
+        for name in &spec.outputs {
+            fs::rename(profile.join("deps").join(name), dir.join("out").join(name)).unwrap();
+        }
+        dir
+    };
+    let old = nested(1);
+    let unreadable = nested(2);
+    fs::write(unreadable.join("fingerprint/lib-foo.json"), b"not json").unwrap();
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(!old.exists(), "{lines:?}");
+    assert!(all_exist(&fresh));
+    assert!(unreadable.join("fingerprint/lib-foo.json").is_file());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("kept 1 units of unknown shape")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn trim_skips_a_new_layout_profile_with_a_shared_cargo_lock() {
     for profile in ["debug", "aarch64-apple-ios/debug"] {
         for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
