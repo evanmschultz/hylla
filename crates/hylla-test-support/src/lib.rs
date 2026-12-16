@@ -478,9 +478,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "target/debug/build/pkg/not-a-hash/out/test")]
     fn an_unknown_layout_names_the_test_instead_of_guessing() {
-        let _ = super::test_profile_dir(Path::new("target/debug/build/pkg/not-a-hash/out/test"));
+        for hash in ["not-a-hash", "abcd", "0123456789abcdeg"] {
+            let exe = format!("target/debug/build/pkg/{hash}/out/test");
+            let error = std::panic::catch_unwind(|| super::test_profile_dir(Path::new(&exe)))
+                .expect_err(&exe);
+            let message = error.downcast_ref::<String>().expect("path diagnostic");
+            assert!(message.contains(&exe), "{exe}: {message}");
+        }
     }
 
     #[test]
