@@ -54,6 +54,9 @@ const WAIT: Duration = Duration::from_secs(5);
 /// How long the open of the tab and the typing of its line may take.
 const OPEN_WITHIN: Duration = Duration::from_secs(10);
 
+/// After typing, wait briefly for visibility. A broken watch allows one fresh listing.
+const READY_WITHIN: Duration = Duration::from_secs(2);
+
 /// How long the read of the settings database may take.
 const SETTINGS_WAIT: Duration = Duration::from_secs(5);
 
@@ -107,6 +110,19 @@ const LONGEST: Duration = SETTINGS_WAIT
 
 // A client waits up to its bound for the answer, so the bounded waits must add up to less.
 const _: () = assert!(LONGEST.as_millis() < AGENT_LAUNCH_BOUND.as_millis());
+
+// Terminal start: two settings waits (10s), id lock (2s), initial list and watch (5s each),
+// open and type (10s), readiness (2s), then at most one fallback list (2s): 36s of budgets,
+// below the client's 60s wait. Socket timeouts bound idle I/O, not total elapsed time.
+const TERMINAL_START_WAITS: Duration = SETTINGS_WAIT
+    .saturating_add(SETTINGS_WAIT)
+    .saturating_add(ID_LOCK)
+    .saturating_add(WAIT)
+    .saturating_add(WAIT)
+    .saturating_add(OPEN_WITHIN)
+    .saturating_add(READY_WITHIN)
+    .saturating_add(READY_WITHIN);
+const _: () = assert!(TERMINAL_START_WAITS.as_millis() < AGENT_LAUNCH_BOUND.as_millis());
 
 /// The words of the refusal while no core host runs.
 const NOT_HOSTED_WORDS: &str =
@@ -456,12 +472,33 @@ impl Asks {
             name: Some(ask.name),
             name_max_chars: Some(bounds.name_max_chars.get()),
         };
+        // Subscribe before creation: the daemon may announce the new tab before typing returns.
+        let watch = hylla_sessions::watch(&self.socket, WAIT)
+            .map_err(|e| command_refused("watch-unavailable", e.to_string()))?;
+        let session = open.session.clone();
         let outcome = open_and_type(&self.socket, open, &line, OPEN_WITHIN);
         Ok(match outcome {
-            Outcome::Typed => TerminalStartAnswer::Opened {
-                terminal,
-                other_same_name,
-            },
+            Outcome::Typed => {
+                let deadline = std::time::Instant::now() + READY_WITHIN;
+                let visible = match watch.wait_for_session(&session, deadline) {
+                    Ok(()) => true,
+                    Err(hylla_sessions::ClientError::NoReply { .. }) => false,
+                    Err(_) => hylla_sessions::list(&self.socket, READY_WITHIN)
+                        .is_ok_and(|tabs| tabs.iter().any(|tab| tab.session == session)),
+                };
+                if visible {
+                    TerminalStartAnswer::Opened {
+                        terminal,
+                        other_same_name,
+                    }
+                } else {
+                    TerminalStartAnswer::Unknown {
+                        terminal,
+                        other_same_name,
+                        words: "the command was typed, but the daemon did not confirm that the terminal is listed".into(),
+                    }
+                }
+            }
             Outcome::Unknown(_) => TerminalStartAnswer::Unknown {
                 terminal,
                 other_same_name,
@@ -1033,6 +1070,133 @@ mod tests {
         drop(host);
         let answer = asks.answer(ask());
         assert_eq!(code_of(&answer), NOT_HOSTED_CODE, "{answer:?}");
+    }
+
+    #[test]
+    fn a_lost_watch_confirms_only_the_typed_session_from_one_listing() {
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        use hylla_sessions::proto::{self, Listed, Tag, TerminalStartCommand};
+        use hylla_sessions::serve::TerminalStartHost;
+
+        for own_session_listed in [false, true] {
+            let dir = tempfile::Builder::new()
+                .prefix("hc")
+                .tempdir()
+                .expect("root");
+            let socket = dir.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
+            let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+            let mut asks = asks(&host, &socket);
+            let home = dir.path().to_str().expect("utf8").to_owned();
+            asks.account = Arc::new(move || {
+                Ok(Account {
+                    home: home.clone().into(),
+                    user: "tester".into(),
+                    shell: "/bin/sh".into(),
+                })
+            });
+            let path = DataDirs::of_terminal_sessions_socket(&socket)
+                .expect("data root")
+                .settings_db
+                .path;
+            let (sent, heard) = mpsc::sync_channel(1);
+            host.runtimes().runner().expect("running host")(Box::pin(async move {
+                let db = SettingsDb::open(&path).await.expect("settings");
+                db.seed_default_terminal_sessions().await.expect("bounds");
+                sent.send(()).expect("seeded");
+            }));
+            heard.recv_timeout(BOUND).expect("seed settings");
+
+            let listener = UnixListener::bind(&socket).expect("listen");
+            let peer = std::thread::spawn(move || {
+                let other = Listed {
+                    name: Some("same".into()),
+                    session: terminals::session_name(99),
+                    ..Listed::default()
+                };
+                let mut own = None;
+                loop {
+                    let (mut stream, _) = listener.accept().expect("accept");
+                    stream.set_read_timeout(Some(BOUND)).expect("bound reads");
+                    let Some((hello, _)) = proto::read_frame(&mut stream).expect("hello") else {
+                        break;
+                    };
+                    assert_eq!(hello, Tag::Hello);
+                    let (tag, body) = proto::read_frame(&mut stream)
+                        .expect("request")
+                        .expect("frame");
+                    match tag {
+                        Tag::List => {
+                            let mut rows = vec![other.clone()];
+                            if own_session_listed && let Some(session) = &own {
+                                rows.push(Listed {
+                                    session: String::clone(session),
+                                    ..Listed::default()
+                                });
+                            }
+                            proto::write_json(&mut stream, Tag::Listing, &rows).expect("listing");
+                        }
+                        Tag::Watch => {
+                            proto::write_frame(&mut stream, Tag::Watching, &[]).expect("watch");
+                            // Closing this connection loses the announcement, not the command.
+                        }
+                        Tag::Create => {
+                            let open: Open = proto::parse(tag, &body).expect("open");
+                            own = Some(open.session);
+                            let attached = hylla_sessions::Attached {
+                                pid: 1,
+                                created: true,
+                                truncated: false,
+                                replay_bytes: 1,
+                                cols: COLS,
+                                rows: ROWS,
+                                offset: 1,
+                                resumed: false,
+                                sizes: Vec::new(),
+                                input_timeout_ms: None,
+                                space: open.space,
+                            };
+                            proto::write_json(&mut stream, Tag::Attached, &attached)
+                                .expect("attach");
+                            proto::write_frame(&mut stream, Tag::Replay, b"$").expect("prompt");
+                            assert_eq!(
+                                proto::read_frame(&mut stream).expect("input"),
+                                Some((Tag::Input, b"true\r".to_vec()))
+                            );
+                            proto::write_frame(&mut stream, Tag::Output, b"true\r\n")
+                                .expect("echo");
+                        }
+                        _ => panic!("unexpected request {tag:?}"),
+                    }
+                }
+                own.expect("created session")
+            });
+            let answer = asks.terminal_start(TerminalStartAsk {
+                command: TerminalStartCommand::Shell("true".into()),
+                name: "same".into(),
+                folder: dir.path().to_str().expect("utf8").into(),
+                space: None,
+                asker: None,
+            });
+            let end = UnixStream::connect(&socket).expect("end peer");
+            end.shutdown(std::net::Shutdown::Write).expect("send EOF");
+            let session = peer.join().expect("peer");
+            let (opened, terminal, others) = match answer {
+                TerminalStartAnswer::Opened {
+                    terminal,
+                    other_same_name,
+                } => (true, terminal, other_same_name),
+                TerminalStartAnswer::Unknown {
+                    terminal,
+                    other_same_name,
+                    ..
+                } => (false, terminal, other_same_name),
+                other => panic!("unexpected answer {other:?}"),
+            };
+            assert_eq!(opened, own_session_listed);
+            assert_eq!(terminals::session_name(terminal), session);
+            assert_eq!(others, [99]);
+        }
     }
 
     /// It fails when a launch could open a tab with no space: the daemon lists and announces such
