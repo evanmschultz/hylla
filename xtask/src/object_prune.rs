@@ -553,10 +553,7 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
                     if matches!(
                         err.kind(),
                         std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 result => result?,
             }
         }

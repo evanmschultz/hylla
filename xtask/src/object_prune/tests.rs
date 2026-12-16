@@ -104,7 +104,7 @@ fn an_unreadable_build_directory_protects_the_entire_legacy_unit() {
     }
     let build = t.path().join(format!("build/foo-{A}"));
     let original = fs::metadata(&build).unwrap().permissions();
-    fs::set_permissions(&build, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&build, fs::Permissions::from_mode(0o000)).unwrap();
     let p = plan(t.path(), 24 * HOUR, now);
     fs::set_permissions(&build, original).unwrap();
     assert!(
