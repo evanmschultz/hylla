@@ -376,6 +376,66 @@ impl SqliteStorage {
             .await
     }
 
+    pub(crate) async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, SqliteError> {
+        if band == 0 {
+            return Ok(false); // Raw band-zero stamps are not GDD edits.
+        }
+        let lower = Snapshot::committed(band)?.value();
+        let upper = lower.saturating_add(Snapshot::SCALE); // i64::MAX is the reserved open end.
+        let layout = self.layout();
+        let scope = scope.clone();
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut params = vec![
+                    Value::Text(kind.into()),
+                    Value::Text(artifact.into()),
+                    Value::Text(branch.into()),
+                    Value::Integer(lower),
+                    Value::Integer(upper),
+                ];
+                let mut sql = format!(
+                    "SELECT EXISTS(SELECT 1 FROM edges w WHERE w.scope_kind = ? AND w.artifact_id = ?
+                       AND w.branch = ? AND w.snapshot_start > ? AND w.snapshot_start < ? AND {}",
+                    crate::window::open(layout, "w.")
+                );
+                if let Some(at) = baseline {
+                    // Compare the raw logical link, not its window or the endpoint UUIDs
+                    // that change when an incident link follows a replacement node row.
+                    let id = crate::window::EDGE_IDENTITY;
+                    let mut same = id
+                        .identity_cols
+                        .iter()
+                        .map(|col| format!("edges.{col} = w.{col}"))
+                        .collect::<Vec<_>>();
+                    for col in [
+                        "algo_provenance", "confidence", "confidence_tier", "veracity",
+                        "span_ordinal", "span_start", "span_end",
+                    ] {
+                        same.push(format!("edges.{col} IS w.{col}"));
+                    }
+                    push_snapshot_predicate(
+                        layout,
+                        &mut same,
+                        &mut params,
+                        Some(SnapshotPredicate::at(at)),
+                        id,
+                    );
+                    sql.push_str(" AND NOT EXISTS(SELECT 1 FROM edges WHERE ");
+                    sql.push_str(&same.join(" AND "));
+                    sql.push(')');
+                }
+                sql.push(')');
+                Ok(conn.query_row(&sql, rusqlite::params_from_iter(params), |row| row.get(0))?)
+            })
+            .await
+    }
+
     /// Backs [`hylla_storage::Storage::working_band_state`]: the cheap aggregate
     /// read the MCP first-write gate consults to tell a crashed session's STRANDED
     /// working band from a fresh one (crash-recovery SESSION half). `None` when no

@@ -49,7 +49,7 @@
 //! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
 //! (a `move` is one Open for the destination + one Close per source row).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use hylla_model::{
     ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeError, NodeId, Scope,
@@ -65,7 +65,7 @@ use hylla_storage::{
 };
 use rusqlite::Connection;
 
-use crate::apply::is_gdd_working_band;
+use crate::apply::{IncidentWriter, LayoutScope, copy_incident_edges, is_gdd_working_band};
 use crate::edge_rows;
 use crate::node_rows;
 use crate::window::{Layout, PerLayout, per_layout};
@@ -341,6 +341,8 @@ struct AdvancePlan {
     first_edit: bool,
     /// The open row's current `snapshot_start` — the UPDATE/close CAS guard.
     open_start: i64,
+    /// Start of the exact node row whose still-open edges follow this successor.
+    incident_predecessor: Option<i64>,
     /// The open row's enrichment blob, carried forward on a first edit
     /// (structural edit never mints or drops enrichment) and marked
     /// `review_due` when the edit changed the node's own bytes. An in-place
@@ -543,6 +545,7 @@ fn validate_and_plan(
         new_snapshot,
         first_edit,
         open_start,
+        incident_predecessor: (first_edit && !op.is_close()).then_some(open_start),
         carried_enrichment,
         marks_review_due,
         carried_veracity,
@@ -712,6 +715,13 @@ fn validate_and_plan_open(
         first_edit: false,
         // No prior open row to guard on; the write leg is a plain INSERT.
         open_start: 0,
+        // The gate proved all windows closed and the new start strictly forward.
+        // Only a close in this working session can bridge a gap to the latest row.
+        incident_predecessor: max_start.filter(|_| {
+            max_end
+                .map(Snapshot::new)
+                .is_some_and(|end| is_gdd_working_band(end) && end.band() == session_band)
+        }),
         // An open edits no prior row, so it marks nothing.
         marks_review_due: false,
         // The fresh node's OWN enrichment (projected via the shared json_extract
@@ -1554,12 +1564,22 @@ impl SqliteStorage {
                 }
 
                 // Whole set validated → write every op, then commit atomically.
+                let mut successors = BTreeMap::new();
                 let mut reports = Vec::with_capacity(ops.len());
                 for (op, plan) in ops.iter().zip(&plans) {
                     let closed = op.is_close();
                     let report = match plan {
                         OpPlan::Node(node_plan) => {
                             let windows_closed = execute_plan(&tx, layout, op, node_plan)?;
+                            if role == crate::StoreRole::Corpus
+                                && let Some(prior) = node_plan.incident_predecessor
+                                && let WorkingSetOpIdentity::Node(id) = op.identity()
+                            {
+                                successors
+                                    .entry(scope_columns(op.scope()))
+                                    .or_insert_with(Vec::new)
+                                    .push((id.as_str(), node_plan.new_snapshot.value(), prior));
+                            }
                             WorkingAdvanceReport {
                                 new_snapshot: node_plan.new_snapshot,
                                 // A close never inserts a row, so it is never a
@@ -1585,6 +1605,17 @@ impl SqliteStorage {
                     reports.push(report);
                 }
 
+                // Carry after explicit edge writes: a closed edge stays closed, and
+                // two replaced endpoints produce one edge generation per snapshot.
+                for ((scope_kind, artifact_id, branch), nodes) in successors {
+                    let scope = LayoutScope {
+                        layout,
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                    };
+                    copy_incident_edges(&tx, &scope, IncidentWriter::Working(&nodes))?;
+                }
                 for artifact in &artifacts {
                     bump_mutation_epoch(&tx, artifact)?;
                 }

@@ -63,6 +63,18 @@ fn endpoint_row(column: &str) -> String {
     )
 }
 
+/// Check the very row the edge insert would bind, not just the current row for its id.
+pub(crate) fn live_membership_source_sql() -> &'static str {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "WITH e(scope_kind, artifact_id, branch, from_id, snapshot_start) AS (VALUES (?1,?2,?3,?4,?5))
+             SELECT EXISTS (SELECT 1 FROM e JOIN nodes live ON live.uuid = {} WHERE live.snapshot_end IS NULL)",
+            endpoint_row("from_id")
+        )
+    });
+    &SQL
+}
+
 fn corpus_edge_insert(values: &str) -> String {
     format!(
         "WITH incoming({COLUMNS}) AS (VALUES {values})
@@ -118,20 +130,28 @@ pub(crate) const CREATE_COPY_PLAN: &str = "CREATE TEMP TABLE IF NOT EXISTS incid
     edge INTEGER NOT NULL, start INTEGER NOT NULL, from_row TEXT, to_row TEXT,
     PRIMARY KEY(edge, start)) WITHOUT ROWID";
 
-pub(crate) const PLAN_COPIES: &str = "WITH replacements AS MATERIALIZED (
+macro_rules! plan_copies {
+    ($prior:literal) => {
+        concat!("WITH replacements AS MATERIALIZED (
     SELECT old.uuid AS prior, new.uuid AS successor, new.snapshot_start AS start
     FROM json_each(?1) input CROSS JOIN nodes new CROSS JOIN nodes old
     WHERE new.scope_kind=?2 AND new.artifact_id=?3 AND new.branch=?4
       AND new.node_id=json_extract(input.value,'$[0]') AND new.snapshot_start=json_extract(input.value,'$[1]')
       AND old.scope_kind=new.scope_kind AND old.artifact_id=new.artifact_id AND old.branch=new.branch
-      AND old.node_id=new.node_id AND old.snapshot_end=new.snapshot_start
+      AND old.node_id=new.node_id AND ", $prior, "
 ), incident AS (
     SELECT e.rowid AS edge, r.start, r.successor AS f, NULL AS t FROM replacements r CROSS JOIN edges e
     WHERE e.from_row=r.prior AND e.snapshot_end IS NULL
     UNION ALL
     SELECT e.rowid, r.start, NULL, r.successor FROM replacements r CROSS JOIN edges e
     WHERE e.to_row=r.prior AND e.snapshot_end IS NULL
-) INSERT INTO incident_copy_plan SELECT edge, start, max(f), max(t) FROM incident GROUP BY edge, start";
+) INSERT INTO incident_copy_plan SELECT edge, start, max(f), max(t) FROM incident GROUP BY edge, start")
+    };
+}
+
+pub(crate) const PLAN_COPIES: &str = plan_copies!("old.snapshot_end=new.snapshot_start");
+pub(crate) const PLAN_WORKING_COPIES: &str =
+    plan_copies!("old.snapshot_start=json_extract(input.value,'$[2]')");
 
 /// An edge starting at or after the replacement has no history on the old
 /// endpoint. Bind it in place without changing its start.

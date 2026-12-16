@@ -3030,6 +3030,22 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 
+    /// Does `scope` have an open edge stored in this GDD working band, even if
+    /// an endpoint is no longer visible? With a baseline, count only links whose
+    /// identity or payload differs from the stored edge at that snapshot. A new
+    /// row binding for the same logical link is not a file-revert delta.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::WorkingAdvanceUnsupported`] without working-band support.
+    async fn has_open_working_edge(
+        &self,
+        _scope: &Scope,
+        _band: i64,
+        _baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
     /// Reads `r`'s LIVE GDD working-band state ([`WorkingBandState`]) — the cheap
     /// SELECT the MCP first-write gate consults to distinguish a crashed session's
     /// STRANDED band from a genuinely fresh one (the crash-recovery SESSION half,

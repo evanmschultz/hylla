@@ -234,7 +234,8 @@ impl SqliteStorage {
     ///
     /// `ConceptMutation` anchors exact live corpus concepts on
     /// `snapshot_start` + set-equal live alias inventory. Artifact batches are
-    /// edge-only `expresses` writes whose targets are an anchor subset. Corpus
+    /// edge-only `expresses` writes whose targets are an anchor subset. On a
+    /// corpus store, each open membership must bind its live artifact source. Corpus
     /// retirement also proves global zero live `expresses` membership inside
     /// this transaction. Membership writes and prune calls that use this intent
     /// cannot both succeed from one stale zero-member read; wiring plain submit
@@ -1023,6 +1024,36 @@ impl SqliteStorage {
             &cs_attempt.nodes,
             &cs_attempt.edges,
         )?;
+
+        if role == StoreRole::Corpus
+            && artifact.is_some()
+            && matches!(&expect.intent, CasIntent::ConceptMutation { .. })
+        {
+            let mut source = tx.prepare_cached(edge_rows::live_membership_source_sql())?;
+            for edge in cs_attempt
+                .edges
+                .iter()
+                .filter(|edge| edge.version.is_open())
+            {
+                let live: bool = source.query_row(
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        edge.from.as_str(),
+                        edge.version.snapshot_start.value(),
+                    ),
+                    |row| row.get(0),
+                )?;
+                if !live {
+                    return Err(SqliteError::CasDrift {
+                        id: edge.from.clone(),
+                        cause: CasDriftCause::StaleSnapshot,
+                        detail: "membership snapshot does not bind the live artifact source".into(),
+                    });
+                }
+            }
+        }
 
         // After the anchors, so a lost race on the rows themselves reports as
         // the drift it is; before the batch, so the mark is what every other
@@ -2528,45 +2559,56 @@ fn write_batch_with(
     }
 
     if !successors.is_empty() {
-        outcome.copied_edges = copy_incident_edges(tx, scope, &successors)?;
+        outcome.copied_edges = copy_incident_edges(tx, scope, IncidentWriter::Apply(&successors))?;
         outcome.windows_closed += outcome.copied_edges;
     }
     Ok(outcome)
 }
 
+pub(crate) enum IncidentWriter<'a> {
+    /// Node ID and successor start. Ingest carries across adjacent windows only.
+    Apply(&'a [(&'a str, i64)]),
+    /// Node ID, successor start and exact predecessor start from the working plan.
+    Working(&'a [(&'a str, i64, i64)]),
+}
+
 /// Only still-open edges are carried: a fresh close or restatement in this
 /// batch has already retired its previous generation.
-fn copy_incident_edges(
+pub(crate) fn copy_incident_edges(
     tx: &Connection,
     scope: &LayoutScope<'_>,
-    successors: &[(&str, i64)],
+    writer: IncidentWriter<'_>,
 ) -> Result<u64, SqliteError> {
-    let params = (
-        serde_json::to_string(successors)?,
-        scope.scope_kind,
-        scope.artifact_id,
-        scope.branch,
-    );
+    let (plan, input) = match writer {
+        IncidentWriter::Apply(nodes) => (edge_rows::PLAN_COPIES, serde_json::to_string(nodes)?),
+        IncidentWriter::Working(nodes) => (
+            edge_rows::PLAN_WORKING_COPIES,
+            serde_json::to_string(nodes)?,
+        ),
+    };
     tx.execute_batch(edge_rows::CREATE_COPY_PLAN)?;
-    tx.prepare_cached(edge_rows::PLAN_COPIES)?.execute(params)?;
-    let mut check = tx.prepare_cached(
-        "SELECT e.from_id, e.snapshot_start FROM incident_copy_plan p
-         CROSS JOIN edges e WHERE e.rowid=p.edge AND e.snapshot_start >= ?1
-         AND e.snapshot_start % ?1 <> 0 LIMIT 1",
-    )?;
-    if let Some((id, prior)) = check
-        .query_row([Snapshot::SCALE], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        })
-        .optional()?
-    {
-        reject_working_clobber(
-            &id,
-            prior,
-            WindowBound::Start,
-            "carry incident edge",
-            ClobberRemedy::Ingest,
+    tx.prepare_cached(plan)?
+        .execute((input, scope.scope_kind, scope.artifact_id, scope.branch))?;
+    if matches!(writer, IncidentWriter::Apply(_)) {
+        let mut check = tx.prepare_cached(
+            "SELECT e.from_id, e.snapshot_start FROM incident_copy_plan p
+             CROSS JOIN edges e WHERE e.rowid=p.edge AND e.snapshot_start >= ?1
+             AND e.snapshot_start % ?1 <> 0 LIMIT 1",
         )?;
+        if let Some((id, prior)) = check
+            .query_row([Snapshot::SCALE], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?
+        {
+            reject_working_clobber(
+                &id,
+                prior,
+                WindowBound::Start,
+                "carry incident edge",
+                ClobberRemedy::Ingest,
+            )?;
+        }
     }
     tx.execute(edge_rows::REBIND_AT_START, ())?;
     tx.execute(edge_rows::REMOVE_REBOUND, ())?;
@@ -6424,6 +6466,105 @@ mod tests {
             end, None,
             "a mint closing no node must not sweep unrelated corpus history"
         );
+    }
+
+    #[tokio::test]
+    async fn concept_mint_cas_rejects_a_stale_membership_source_without_writes() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, NodeQuery, SnapshotPredicate};
+        use hylla_storage::traits::{ConceptMint, ConceptMutationAnchor};
+
+        let storage = store().await;
+        let membership_snapshot = Snapshot::committed(1).expect("membership snapshot");
+        let replacement_snapshot = Snapshot::committed(2).expect("replacement snapshot");
+        let concept_snapshot = Snapshot::committed(3).expect("corpus mint snapshot");
+        let source = node_at(membership_snapshot.value());
+        let source_id = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        storage
+            .apply(changeset_with(vec![source]))
+            .await
+            .expect("seed membership source");
+
+        let concept = transition_concept("stale-membership-mint", concept_snapshot);
+        let concept_id = concept.core.id.clone();
+        let membership = Edge {
+            from: source_id.clone(),
+            to: concept_id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope: scope.clone(),
+            algo_provenance: "fixture".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(membership_snapshot),
+            span: None,
+        };
+        let mut replacement = node_at(replacement_snapshot.value());
+        replacement.core.content = Some("changed source".into());
+        storage
+            .apply(changeset_with(vec![replacement]))
+            .await
+            .expect("replace source before the mint lands");
+
+        let err = storage
+            .apply_cas(
+                ChangeSet {
+                    edges: vec![membership],
+                    ..changeset_with(vec![])
+                },
+                CasExpectation {
+                    node_id: concept_id.clone(),
+                    expected_snapshot_start: concept_snapshot,
+                    intent: CasIntent::ConceptMutation {
+                        anchors: BTreeMap::from([(
+                            concept_id.clone(),
+                            ConceptMutationAnchor {
+                                expected_snapshot_start: concept_snapshot,
+                                expected_aliases: BTreeSet::new(),
+                            },
+                        )]),
+                        retirements: BTreeSet::new(),
+                        mint: Some(Box::new(ConceptMint {
+                            node: concept,
+                            expected: InitializeContentExpected::Missing,
+                        })),
+                    },
+                },
+            )
+            .await
+            .expect_err("mint must reject a membership bound to the replaced source row");
+        assert!(
+            matches!(&err, SqliteError::CasDrift { id, cause: CasDriftCause::StaleSnapshot, .. }
+                if id == &source_id),
+            "expected stale snapshot for the source, got {err:?}"
+        );
+
+        let concepts: Vec<_> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Corpus),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(concept_snapshot)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("read corpus history");
+        assert!(concepts.is_empty(), "rejected mint stored a corpus concept");
+
+        // Point reads could hide a stored edge bound to the replaced row.
+        let memberships: Vec<_> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                from: Some(source_id),
+                to: Some(concept_id),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(membership_snapshot)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("read membership history");
+        assert!(memberships.is_empty(), "rejected mint stored a membership");
     }
 
     /// The refine route's corpus batch closes a concept's node window (a

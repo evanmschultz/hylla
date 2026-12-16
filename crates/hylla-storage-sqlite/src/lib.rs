@@ -2259,6 +2259,17 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::has_open_working_edge(self, scope, band, baseline)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn working_band_state(
         &self,
         r: &ArtifactRef,

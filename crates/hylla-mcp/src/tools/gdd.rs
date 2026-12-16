@@ -5199,8 +5199,8 @@ impl HyllaServer {
     /// row as a path, so this is consulted ONLY when that set is empty — to tell
     /// a promotable mode-2-only session (add_node / add_edge / remove_edge /
     /// update_metadata) apart from a TRULY empty one ([`GddToolError::NothingToCommit`]).
-    /// Both streams are cursor-drained but short-circuit on the FIRST match (the
-    /// promote re-stamps the whole band regardless of the count). A locator-BEARING
+    /// The edge probe uses the stored row, even when HEAD hides a closed endpoint.
+    /// A locator-BEARING
     /// working node cannot reach here: it would have produced a `SessionPath`, so
     /// `session_working_paths` would not have been empty.
     async fn session_has_working_graph_rows(
@@ -5220,17 +5220,10 @@ impl HyllaServer {
             }
         }
         drop(nodes);
-        let mut edges = self.storage().edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(row) = edges.next().await {
-            let start = row?.version.snapshot_start;
-            if start.band() == band && start.is_working() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self
+            .storage()
+            .has_open_working_edge(scope, band, None)
+            .await?)
     }
 
     /// TRUE iff the session's OPEN working-band graph rows carry a GENUINE delta
@@ -5245,8 +5238,8 @@ impl HyllaServer {
     /// the committed content (a true [`GddToolError::NoOpSession`], no delta to
     /// promote, re-recording the reused hash would be non-injective).
     ///
-    /// Delta signals (any ONE short-circuits): a locator-LESS working node or ANY
-    /// working-band edge (an add/remove mint with no committed counterpart), OR a
+    /// Delta signals (any ONE short-circuits): a locator-LESS working node, an
+    /// open working edge without an identical committed logical link, OR a
     /// located working node whose `content_fingerprint` differs from its committed
     /// counterpart at `committed_head` (a content/metadata change with unmoved
     /// bytes). A located node whose fingerprint MATCHES committed is a reverted
@@ -5295,18 +5288,10 @@ impl HyllaServer {
             }
         }
         drop(nodes);
-        // Working-band EDGES: any add/remove is a graph delta with no file leg.
-        let mut edges = self.storage().edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            ..Default::default()
-        });
-        while let Some(row) = edges.next().await {
-            let start = row?.version.snapshot_start;
-            if start.band() == band && start.is_working() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self
+            .storage()
+            .has_open_working_edge(scope, band, committed_head)
+            .await?)
     }
 
     /// Collects the session's touched FILE paths (repo-relative) — the exact set
@@ -10819,6 +10804,145 @@ mod tests {
             out2.ordinal, 3,
             "second graph-only session advances head to committed(3)"
         );
+    }
+
+    /// A link can remain stored after one of its recorded endpoint rows closes.
+    /// Both endpoints start committed, so no open working node supplies a delta.
+    async fn add_link_then_close_target(server: &HyllaServer, dir: &tempfile::TempDir) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("source").build();
+        let to = NodeIdBuilder::new(&artifact).segment("target").build();
+        seed_committed_node(server, &scope, &from, "code.Function").await;
+        seed_committed_node(server, &scope, &to, "code.Function").await;
+        server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .unwrap();
+        let q = EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(from),
+            to: Some(to.clone()),
+            ..Default::default()
+        };
+        let link = server
+            .storage()
+            .edges(q.clone())
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(link.version.snapshot_start.is_working());
+        let stored_rows = || server.storage().working_band_state(&artifact);
+        let before = stored_rows().await.unwrap().unwrap().row_count;
+        let node = server.storage().get_node(&scope, &to).await.unwrap();
+        server
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+                scope,
+                id: to,
+                expected_snapshot: node.version.snapshot_start,
+                expected_region_hash: node.core.content_fingerprint(),
+            })])
+            .await
+            .unwrap();
+        assert!(server.storage().edges(q).next().await.is_none());
+        assert_eq!(
+            stored_rows().await.unwrap().unwrap().row_count,
+            before + 1,
+            "the target close adds one working row without erasing the link"
+        );
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_commit_stored_link_with_closed_target_without_files() {
+        let (server, dir) = mode2_server().await;
+        let server = server.with_commit_identity(commit_identity());
+        add_link_then_close_target(&server, &dir).await;
+        let out = server
+            .run_gdd_commit(commit_params(&artifact(), &repo(&dir)))
+            .await
+            .expect("the stored link is session work even though HEAD omits it");
+        assert_eq!(out.commit, None);
+        assert_eq!(out.ordinal, 2);
+        assert_eq!(out.rows_promoted, 1, "only the stored link was open");
+    }
+
+    #[tokio::test]
+    async fn tools_gdd_commit_stored_link_with_closed_target_after_file_revert() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let peer = NodeIdBuilder::new(&artifact)
+            .segment("unchanged-peer")
+            .build();
+        seed_committed_node(&server, &scope, &peer, "code.Function").await;
+        server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: id.to_string(),
+                to: peer.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .unwrap();
+        let params_for_commit = || commit_params(&artifact, &repo(&dir));
+        let baseline = server.run_gdd_commit(params_for_commit()).await.unwrap();
+        for text in ["func a() { return 1 }", "func a() { return }"] {
+            server
+                .run_graph_edit(params(
+                    &artifact,
+                    GraphEditLeg::EditRegion {
+                        node_id: id.to_string(),
+                        new_text: text.into(),
+                    },
+                ))
+                .await
+                .unwrap();
+        }
+        let carried = server
+            .storage()
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                from: Some(id),
+                to: Some(peer),
+                ..Default::default()
+            })
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            carried.version.snapshot_start.is_working(),
+            "the revert has a copied working link"
+        );
+        assert!(matches!(
+            server.run_gdd_commit(params_for_commit()).await,
+            Err(GddToolError::NoOpSession { .. })
+        ));
+        add_link_then_close_target(&server, &dir).await;
+        let out = server
+            .run_gdd_commit(params_for_commit())
+            .await
+            .expect("the reverted file no longer makes this session a no-op");
+        assert_eq!(out.commit, None);
+        assert_eq!(out.ordinal, baseline.ordinal + 1);
     }
 
     /// D5c: a NODE-ONLY session (add_node — a locator-less graph mint) promotes
