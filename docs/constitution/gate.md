@@ -44,7 +44,7 @@ cargo xtask feature-checks # hylla-fe-api checked with each declared feature alo
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs" and skill `heavy-runs`, never here.
+Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs", never here.
 
 ## Remaining hooks and local tooling
 
@@ -595,7 +595,7 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
-the builder rule "run check-mine before a ready call" says: it runs what this map says the change reaches and sends
+AGENTS.md "Heavy runs: which route" says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
 the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
 merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
@@ -605,7 +605,7 @@ merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46
 request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as AGENTS.md "Git and worktrees" says.
 
 **Only after `gate` passes, orch lands the pull request**, with `lane land --hosted`
-(skill `orch-landing`), or by hand with git and `gh` for a change `lane land` does not
+(AGENTS.md, "Git and worktrees"), or by hand with git and `gh` for a change `lane land` does not
 take:
 - Check the `gate` result on the exact head SHA first. A red, pending or missing check means no
   merge. If branch protection still requires a deleted check, stop and report the blocker; never
