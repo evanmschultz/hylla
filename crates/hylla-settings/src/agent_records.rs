@@ -234,6 +234,36 @@ impl SettingsDb {
             .await
     }
 
+    /// Binds a saved starting record to the host that will run it. Never replaces a claim.
+    ///
+    /// # Errors
+    /// Returns an error when the record is absent, no longer starting or already claimed,
+    /// when the host cannot supply a lock identity, or when the store write fails.
+    pub async fn agent_record_bind_host(
+        &self,
+        short_id: &ShortId,
+        host: &crate::AgentHost,
+    ) -> Result<(), SettingsError> {
+        let mark = host.mark().ok_or(SettingsError::InvalidAgentRecord {
+            field: "host",
+            reason: "no lock identity",
+        })?;
+        let sql = "UPDATE agent_records SET host = ?2, host_lock = ?3, host_boot = ?4 \
+                   WHERE short_id = ?1 AND state = ?5 AND holds_name = 1 \
+                   AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL RETURNING short_id";
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(mark.id),
+            Value::Text(mark.lock.to_string()),
+            mark.boot.map_or(Value::Null, Value::Text),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql.to_owned(), params, "bound to a host", |_| {
+            Ok(())
+        })
+        .await
+    }
+
     /// Marks a starting agent living.
     ///
     /// # Errors

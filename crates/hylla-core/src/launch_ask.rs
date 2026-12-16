@@ -267,6 +267,8 @@ impl Asks {
             admission,
             hylla_made_start_folder: false,
             working_folder: None,
+            // Until the saved launch claims its host, a restart leaves no boot proof for
+            // a typed takeover (card 643e9577-8174-484a-824a-b1caee1e26e0).
             host: None,
             preview: PreviewParts {
                 dirs,
