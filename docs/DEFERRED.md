@@ -71,7 +71,7 @@ open_q[7]{id,q,owning_lane,needed_for}:
   OQ3,"CLOSED: the retraction value map is the fixed map in crates/hylla-ingest/src/retraction/apply.rs veracity_for (values in RM28). Conflicting notices resolve deterministically (select_winner: latest date, then source priority). Declarable constants and grading beyond the fixed map = RM28","weights","closed"
   OQ5,"RESOLVED: 3 categories / 14 modes verified from arXiv 2503.13657v3 HTML; exact strings = W8 classifier enum","workflow-engine","closed"
   OQ6,"RESOLVED: tillsyn RESTART docs mined — MCP naming/event taxonomy/step_key/cache-key/kanban-fold carried over; daemon/PTY/mobile/Store dropped","workflow-engine","closed"
-  OQ7,"audit.db retention default window (audit.retention config key)","workflow-engine","RESOLVED (dev 2026-07-13): default = 30d, settable, 'forever' allowed"
+  OQ7,"audit.db retention default window (audit.retention_days config key)","workflow-engine","RESOLVED by the developer's answer on card b2f83ee5-c0c5-4476-b361-e7369da22b04 (Q (orch1): six decisions that the fixes to the model wait for): the setting audit.retention_days, shipped 7 days, settable in settings.db, a whole number of days or 'forever'; one number for runs and stored model calls; the core prunes at start and once a day"
   OQ8,"RESOLVED: the spawn rule binds the SPAWNER — consumer-driven path spawns nothing (no rundir); ANY Hylla-initiated spawn routes through hylla-harness RunDir + lagom pinning; no third path, enrich/concept never spawn directly","workflow-engine+enrich+concept","closed — W5 AC5 + W9 lock it"
 ```
 

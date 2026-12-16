@@ -44,7 +44,15 @@ pub struct GateProbe {
 /// # Panics
 /// On any failed assertion, or when the gate cannot be launched or answered.
 pub fn assert_serves_the_gate(binary: &Path) -> GateProbe {
-    let probe = probe_gate(binary);
+    assert_command_serves_the_gate(Command::new(binary))
+}
+
+/// As [`assert_serves_the_gate`], using a command with the caller's fixture environment.
+///
+/// # Panics
+/// On any failed assertion, or when the gate cannot be launched or answered.
+pub fn assert_command_serves_the_gate(command: Command) -> GateProbe {
+    let probe = probe_gate_command(command);
 
     let tools = probe.listing["result"]["tools"]
         .as_array()
@@ -92,6 +100,10 @@ pub fn assert_serves_the_gate(binary: &Path) -> GateProbe {
 /// When the gate cannot be launched, dies, or does not answer within the ceiling.
 #[must_use]
 pub fn probe_gate(binary: &Path) -> GateProbe {
+    probe_gate_command(Command::new(binary))
+}
+
+fn probe_gate_command(mut command: Command) -> GateProbe {
     let dir = tempfile::tempdir().expect("tempdir");
     let calls_log = dir.path().join("upstream-calls.log");
     let upstream = write_stub_upstream(dir.path(), &calls_log);
@@ -107,7 +119,7 @@ pub fn probe_gate(binary: &Path) -> GateProbe {
     let empty = dir.path().join("empty-path");
     std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
 
-    let mut child = Command::new(binary)
+    let mut child = command
         .args([
             "lagom-gate",
             "refire",
@@ -126,7 +138,7 @@ pub fn probe_gate(binary: &Path) -> GateProbe {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("launch {binary:?} as the gate: {e}"));
+        .unwrap_or_else(|e| panic!("launch {:?} as the gate: {e}", command.get_program()));
     let mut session = Session {
         stdin: child.stdin.take().expect("piped stdin"),
         responses: drain(child.stdout.take().expect("piped stdout")),

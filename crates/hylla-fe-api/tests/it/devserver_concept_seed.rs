@@ -10,7 +10,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
@@ -125,7 +125,7 @@ async fn write_corpus(db: &Utf8PathBuf) {
 fn start_devserver(db: &Utf8PathBuf, decl: &Utf8PathBuf) -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
-    let child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let child = crate::devserver_command()
         .arg("--db")
         .arg(db.as_str())
         .arg("--seed-concepts")
