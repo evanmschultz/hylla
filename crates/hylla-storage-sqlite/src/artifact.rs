@@ -1036,14 +1036,14 @@ mod tests {
         }
     }
 
-    /// An artifact applied again after its delete reads as current from the
-    /// new snapshot on, and its closed history stays readable.
+    /// With no published head, ingest proposes band one again. The closed
+    /// history still occupies it, so the candidate cannot be published.
     #[tokio::test]
-    async fn an_artifact_applied_again_after_its_delete_reads_current() {
+    async fn reingest_after_delete_refuses_the_first_band_and_keeps_history() {
         let storage = store().await;
         let r = artifact();
         let opened = Snapshot::committed(1).unwrap();
-        let again = Snapshot::committed(2).unwrap();
+        let again = Snapshot::committed(1).unwrap();
         seed_content(&storage, &r, opened, false).await;
         storage
             .upsert_artifact(&r, &meta("foo", opened.value()))
@@ -1051,15 +1051,35 @@ mod tests {
             .unwrap();
         storage.delete_artifact(&r).await.expect("delete");
 
-        storage
-            .apply(make_changeset(
-                Scope::Artifact(r.clone()),
-                vec![make_node(&r, "thing", again.value())],
-            ))
+        let error = storage
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                artifact: r.clone(),
+                expected_base: None,
+                expected_mutation_epoch: storage.artifact_mutation_epoch(&r).await.unwrap(),
+                candidate: again,
+                publication_mapping: None,
+                request_digest: hylla_storage::IngestDigest::new("a".repeat(64)).unwrap(),
+                write_digest: hylla_storage::IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: make_changeset(
+                    Scope::Artifact(r.clone()),
+                    vec![make_node(&r, "thing", again.value())],
+                ),
+                embeddings: vec![],
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
             .await
-            .expect("apply after the delete");
+            .expect_err("band one still holds the deleted artifact's history");
 
-        assert_eq!(read_at(&storage, &r, again).await, (1, 0), "current");
+        let closed = Snapshot::committed(2).unwrap();
+        assert!(matches!(error, SqliteError::IngestUnpublishedStateDrift {
+            artifact, expected_head: None, actual_max
+        } if artifact == r && actual_max == closed.value()));
+        assert_eq!(
+            read_at(&storage, &r, closed).await,
+            (0, 0),
+            "no new content"
+        );
         assert_eq!(read_at(&storage, &r, opened).await, (2, 1), "history");
     }
 
