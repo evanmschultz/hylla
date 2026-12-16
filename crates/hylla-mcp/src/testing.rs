@@ -365,6 +365,8 @@ pub(crate) struct Faulty {
     pub(crate) at_high_water: OneShot,
     /// A rival's call, run once as `high_water` next returns, above the caller's new pin.
     pub(crate) after_high_water: OneShot,
+    /// Finalization can race the diagnosis of an unpublished vector index.
+    pub(crate) before_ingest_state: OneShot,
     /// A rival's call, run once as a card facts or column order read next returns.
     pub(crate) after_card_facts: OneShot,
     /// A rival's call, run once before the next receipt table stamp reaches the adapter: on a
@@ -420,6 +422,7 @@ impl Faulty {
             addressed_gate: None,
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
+            before_ingest_state: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             before_receipt_stamp: std::sync::Mutex::new(None),
             refuse_receipt_writes: std::sync::atomic::AtomicBool::new(false),
@@ -577,6 +580,7 @@ impl Storage for Faulty {
     }
 
     async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        run_one_shot(&self.before_ingest_state).await;
         self.inner.ingest_is_applied(r).await
     }
 

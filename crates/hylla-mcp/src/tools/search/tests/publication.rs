@@ -2,6 +2,63 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+async fn refusal_for_newer_rows(publish: bool) -> ToolError {
+    let artifact = artifact();
+    let (_, storage, _blobs) = ingested_server(&artifact).await;
+    let second = Snapshot::committed(2).unwrap();
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            nodes: vec![node_at(
+                &artifact,
+                "later.rs",
+                "code.Function",
+                "later",
+                second,
+            )],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+    let store = crate::testing::Faulty::over(Arc::new(storage.clone()));
+    if publish {
+        let target = artifact.clone();
+        *store.before_ingest_state.lock().unwrap() = Some(Box::pin(async move {
+            storage
+                .advance_artifact_latest_version(&target, second)
+                .await
+                .unwrap();
+        }));
+    }
+    let graph = HyllaServer::new(published_scope(&artifact), Arc::new(store));
+    graph
+        .run_search(SearchParams {
+            mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
+            ..params_at("greet", &artifact, "snapshot:1000000")
+        })
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn publication_during_diagnosis_returns_the_stale_tag() {
+    let error: rmcp::ErrorData = refusal_for_newer_rows(true).await.into();
+    assert_eq!(error.data.unwrap()["hylla_error"], "stale-publication");
+}
+
+#[tokio::test]
+async fn unpublished_rows_without_a_writer_need_inspection() {
+    let error = refusal_for_newer_rows(false).await.to_string();
+    assert!(
+        error.contains("rows newer than the published graph")
+            && error.contains("search by keyword")
+            && error.contains("orch or the developer"),
+        "{error}"
+    );
+    assert!(!error.contains("ask again"));
+}
+
 #[tokio::test]
 async fn published_vectors_bound_guard_work_over_closed_history() {
     let artifact = artifact();

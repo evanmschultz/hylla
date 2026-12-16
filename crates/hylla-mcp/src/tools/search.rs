@@ -105,6 +105,11 @@ pub(crate) enum ToolError {
         "an edit of this graph is open; search by keyword, or ask again when it is accepted or dropped"
     )]
     OpenEdit,
+    /// No active ingest or edit accounts for the newer rows.
+    #[error(
+        "rows newer than the published graph are stored and nothing is publishing them; search by keyword; an orch or the developer must inspect the graph"
+    )]
+    UnpublishedRows,
     /// A `hylla_search` request whose `mode` and `k` do not form a search,
     /// named so the caller can fix it.
     #[error("hylla_search refused: {reason}")]
@@ -292,11 +297,18 @@ impl HyllaServer {
             }
             // A deletion advances only an end; an unchanged publication advances neither.
             if high.value() > meta.latest_version.value() {
-                return Err(if self.storage().ingest_is_applied(artifact).await? {
-                    ToolError::PendingIngest
-                } else {
-                    ToolError::OpenEdit
-                });
+                if self.storage().ingest_is_applied(artifact).await? {
+                    return Err(ToolError::PendingIngest);
+                }
+                if self.storage().working_band_state(artifact).await?.is_some() {
+                    return Err(ToolError::OpenEdit);
+                }
+                if self.storage().get_artifact(artifact).await?.latest_version
+                    != meta.latest_version
+                {
+                    return Err(ToolError::StalePublication);
+                }
+                return Err(ToolError::UnpublishedRows);
             }
         }
         Ok(())
