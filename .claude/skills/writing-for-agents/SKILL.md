@@ -12,8 +12,8 @@ constitution and your role's limits still apply.
 This applies to any text an agent loads: a rule or skill, `AGENTS.md`, `CLAUDE.md`,
 or a card a rule points to. Each one should make the agent take the same
 process every run. Edit a rule in `.hylla/constitutions.json`, then run
-`cargo xtask constitution install`; never edit a file the install writes. Edit a skill in its own
-file under `.claude/skills`.
+`cargo xtask constitution install`, which writes the shared rules and the role files from it;
+never edit a file the install writes. A skill is edited in its own SKILL.md.
 
 **writing-for-agents: follow our prose rules.**
 Short sentences, one idea each, common words, active voice. Write present reasons, not history.
