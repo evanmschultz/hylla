@@ -1106,7 +1106,7 @@ fn hydrate_checkpoint(
 /// abandon is the remedy this error sends the operator to, and a gate inside
 /// hydration would refuse the remedy itself. Abandon never decodes
 /// `result_receipt`, so an unreadable encoding does not obstruct it.
-fn require_readable_payload_version(
+pub(super) fn require_readable_payload_version(
     artifact: &ArtifactRef,
     candidate_raw: i64,
     payload_version: u32,
@@ -3649,6 +3649,44 @@ mod tests {
             INGEST_RECEIPT_PAYLOAD_VERSION
         );
         assert_eq!(applied.checkpoint.candidate_snapshot, c2);
+    }
+
+    #[tokio::test]
+    async fn vector_guard_reads_checkpoint_state_without_decoding_the_receipt() {
+        for (state, receipt, pending) in
+            [("finalized", Some(vec![9]), false), ("applied", None, true)]
+        {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            assert!(
+                !Storage::ingest_is_applied(&storage, &artifact())
+                    .await
+                    .unwrap()
+            );
+            insert_row(
+                &storage,
+                state,
+                i64::from(INGEST_RECEIPT_PAYLOAD_VERSION) + 1,
+                vec![1],
+                receipt,
+            )
+            .await;
+            let probe = Storage::ingest_is_applied(&storage, &artifact()).await;
+            if pending {
+                let error = probe.unwrap_err();
+                assert!(matches!(
+                    error,
+                    StorageError::IngestPayloadVersionUnsupported { .. }
+                ));
+                assert!(error.to_string().contains("hylla ingest abandon"));
+            } else {
+                assert!(!probe.unwrap());
+            }
+            assert!(matches!(
+                Storage::ingest_checkpoint(&storage, &artifact()).await,
+                Err(StorageError::IngestPayloadVersionUnsupported { .. })
+            ));
+        }
     }
 
     /// The in-flight half of the same upgrade: no silent resume, no silent drop.
