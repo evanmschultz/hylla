@@ -214,6 +214,19 @@ VALUE_END = re.compile(r"[\s\"'`;|&<>(){}\[\],]")
 # --api-key value, --token=value.
 FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
 
+# The run service's client names each run by a public label, `heavy run --key <label>`, which its
+# log prints. Only a label the client itself reads is one: after the `--`, quoted or not, stands the
+# command being run. A word the shell could still rewrite into `--` ends the search, as does a
+# comment. Letters with at most one group of digits: a generated key mixes them throughout.
+_GAP = r"(?:\\\n)*[ \t](?:[ \t]|\\\n)*"
+_WORD = r"(?!(?:['\"]*-){2}['\"]*(?:[\s\\]|$))(?:[^\s;&|<>'\"`$()\\{}*?\[\]#~]|'[^'\n]*'|\"[^\"\n`$\\]*\")+"
+RUN_LABEL = re.compile(
+    r"(?<![\w./-])(?:/[\w.-]+){1,12}/heavy-bin/heavy" + _GAP + r"run" + _GAP
+    + r"(?:" + _WORD + _GAP + r"){0,24}?(?P<flag>--key)(?:=|" + _GAP + r")"
+    + r"(?P<quote>['\"]?)(?P<label>(?=[a-z0-9-]{1,24}(?![a-z0-9-]))[a-z][a-z-]*[0-9]*[a-z-]*)"
+    + r"(?P=quote)"
+)
+
 SECRET_WORDS = {
     "key", "apikey", "token", "secret", "password", "passwd", "pass", "credential",
     "credentials", "auth", "bearer", "pat",
@@ -301,6 +314,14 @@ def secret_name(name: str) -> bool:
     return False
 
 
+def run_labels(command: str) -> set[tuple[int, str]]:
+    """(position, label) of each run label, at `--key` and at `key`: the two ways it is found below."""
+    found = set()
+    for m in RUN_LABEL.finditer(command):
+        found |= {(m.start("flag"), m.group("label")), (m.start("flag") + 2, m.group("label"))}
+    return found
+
+
 def redact(label: str, text: str) -> str:
     return f"{label}…({len(text)} chars)"
 
@@ -365,8 +386,11 @@ def literal_secrets(command: str) -> list[Finding]:
         body = m.group("body")
         if looks_random(body, 8) and not is_fixture(body, body):
             found.append(Finding("basic-auth-password", f"{redact('user:', body)} at character {m.start()}", fix))
+    labels = run_labels(command)
     values = [(m.group("name"), m.group("body"), m.start(), False) for m in FLAG.finditer(command)]
     for name, body, at, marked in values + list(assigned_values(command)):
+        if (at, body) in labels:
+            continue
         if marked or not secret_name(name) or not looks_random(body) or is_fixture(body, body):
             continue
         found.append(Finding("secret-assignment", f"{name}={redact('', body)} at character {at}", fix))
