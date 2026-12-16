@@ -608,11 +608,19 @@ pub fn output_lines(
     out
 }
 
+/// Cargo may hold its lock before it creates the output directories. Include even a dangling
+/// link here so lock acquisition can refuse it rather than skipping the profile.
+pub(super) fn has_cargo_lock_path(dir: &Path) -> bool {
+    object_prune::LOCK_FILES
+        .iter()
+        .any(|lock| dir.join(lock).symlink_metadata().is_ok())
+}
+
 /// Each profile folder in `target`: a real folder, never a symlink, one level down that holds a
 /// real `incremental`, `deps` or `.fingerprint` folder (`debug`, `release`, a custom
 /// profile's), or two levels down under a folder that is none, holding both `deps` and
-/// `.fingerprint` (`aarch64-apple-ios/debug`, a cross build's). At either depth, a real `build`
-/// directory beside a Cargo lock path also identifies a profile. A folder that holds its own
+/// `.fingerprint` (`aarch64-apple-ios/debug`, a cross build's). At either depth, a Cargo lock path alone
+/// also identifies a profile. A folder that holds its own
 /// [`BUILD_FOLDER_MARK`] is another build folder, and nothing in it is a profile folder of this
 /// one. Sorted.
 pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
@@ -626,18 +634,12 @@ pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
             .collect()
     };
     let has = |dir: &Path, sub: &str| is_real_dir(&dir.join(sub));
-    let has_locked_build_dir = |dir: &Path| {
-        has(dir, "build")
-            && object_prune::LOCK_FILES
-                .iter()
-                .any(|lock| dir.join(lock).symlink_metadata().is_ok())
-    };
     let mut out = Vec::new();
     for top in real_dirs(target) {
         if ["incremental", "deps", ".fingerprint"]
             .iter()
             .any(|s| has(&top, s))
-            || has_locked_build_dir(&top)
+            || has_cargo_lock_path(&top)
         {
             out.push(top);
             continue;
@@ -645,7 +647,7 @@ pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
         out.extend(
             real_dirs(&top)
                 .into_iter()
-                .filter(|p| (has(p, "deps") && has(p, ".fingerprint")) || has_locked_build_dir(p)),
+                .filter(|p| (has(p, "deps") && has(p, ".fingerprint")) || has_cargo_lock_path(p)),
         );
     }
     out.sort();

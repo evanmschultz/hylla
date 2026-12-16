@@ -223,7 +223,11 @@ fn run_checked(
         ))
     };
     let lock = checked_lock()?;
-    check_single_build_root(Path::new(lane), base)?;
+    check_single_build_root(
+        Path::new(lane),
+        base,
+        std::env::var_os("CARGO_BUILD_BUILD_DIR").as_deref(),
+    )?;
     let mut id = [0; 32];
     std::io::stdin().read_exact(&mut id)?;
     use std::io::Write as _;
@@ -327,9 +331,21 @@ fn guarded_policy_since(
 }
 
 /// Cleanup locks only the verified base; it never follows a configured intermediate root.
-fn check_single_build_root(lane: &Path, base: &Path) -> Result<()> {
+/// This checks the environment and lane-local files below, not ancestor or Cargo home config
+/// files or additional includes. A relative setting is refused rather than resolved for deletion.
+fn check_single_build_root(
+    lane: &Path,
+    base: &Path,
+    env_build_dir: Option<&std::ffi::OsStr>,
+) -> Result<()> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
+    if let Some(dir) = env_build_dir {
+        anyhow::ensure!(
+            Path::new(dir) == base,
+            Refused("CARGO_BUILD_BUILD_DIR must be the verified build folder".into())
+        );
+    }
     for relative in [
         ".cargo/config",
         ".cargo/config.toml",
@@ -931,6 +947,20 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn separate_build_directory_in_the_environment_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().join("target");
+        check_single_build_root(t.path(), &base, Some(base.as_os_str())).unwrap();
+        let other = t.path().join("elsewhere");
+        let err = check_single_build_root(t.path(), &base, Some(other.as_os_str())).unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("CARGO_BUILD_BUILD_DIR"),
+            "{err}"
+        );
+        assert!(!other.exists());
     }
 
     #[test]

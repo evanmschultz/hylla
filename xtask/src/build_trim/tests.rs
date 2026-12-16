@@ -958,21 +958,27 @@ fn trim_skips_a_new_layout_profile_with_a_shared_cargo_lock() {
         for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
             let t = build_folder();
             let p = t.path().join(profile);
-            let out = p.join("build/example/0123456789abcdef/out");
-            fs::create_dir_all(&out).unwrap();
-            let artifact = out.join("example");
-            fs::write(&artifact, b"live").unwrap();
+            fs::create_dir_all(&p).unwrap();
             let lock_path = p.join(name);
             let holder = fs::File::create(&lock_path).unwrap();
             holder.try_lock_shared().unwrap();
-            let lines = trim_folder(t.path(), &output_only(1), SystemTime::now(), true, None);
-            assert!(
-                lines
-                    .iter()
-                    .any(|s| s.contains("skipped") && s.contains(lock_path.to_str().unwrap())),
-                "{profile}/{name}: {lines:?}"
-            );
-            assert_eq!(fs::read(artifact).unwrap(), b"live");
+            let artifact = p.join("build/example/0123456789abcdef/out/example");
+            for output_exists in [false, true] {
+                if output_exists {
+                    fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+                    fs::write(&artifact, b"live").unwrap();
+                }
+                let lines = trim_folder(t.path(), &output_only(1), SystemTime::now(), true, None);
+                assert!(
+                    lines
+                        .iter()
+                        .any(|s| s.contains("skipped") && s.contains(lock_path.to_str().unwrap())),
+                    "{profile}/{name}, output={output_exists}: {lines:?}"
+                );
+                if output_exists {
+                    assert_eq!(fs::read(&artifact).unwrap(), b"live");
+                }
+            }
         }
     }
 }
