@@ -217,6 +217,14 @@ pub(crate) fn cached_edge_sql(role: crate::StoreRole, full: bool) -> &'static st
     }
 }
 
+/// Closes every open edge row of artifact `?2` on branch `?3` at `?1`.
+/// `artifact`'s `delete_artifact` runs it uncached; the count is unused.
+pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE edges SET snapshot_end = ?1
+             WHERE scope_kind = 'artifact' AND artifact_id = ?2 AND branch = ?3 AND ",
+    w::open!()
+));
+
 /// Closes the open window of an edge incident to an evicted node, at the
 /// batch's close point. `apply`'s `close_incident_edges` runs it cached and
 /// counts the close itself.
