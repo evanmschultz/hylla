@@ -105,7 +105,7 @@ impl Sandbox {
     }
 
     fn hylla(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        let mut command = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
         command.env("HYLLA_DATA_DIR", self.state());
         command
     }

@@ -12,7 +12,6 @@
 use hylla_test_support::rows::open_sql;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 const TOML: &str = "# Service settings.\nname = \"demo\"\nversion = 3\n\n[server]\nhost = \"localhost\"\nport = 8080\n\n[[plugins]]\nname = \"alpha\"\n\n[[plugins]]\nname = \"beta\"\n";
 
@@ -31,7 +30,7 @@ const FILES: [(&str, &str, &str); 3] = [
 fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str, artifact: &str) {
     let dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .current_dir(repo)
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)

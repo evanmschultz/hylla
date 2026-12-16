@@ -6,7 +6,7 @@
 //! and a registered ghost remain distinguishable.
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::json;
 
@@ -72,7 +72,7 @@ fn admin_registry_matches_served_router() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

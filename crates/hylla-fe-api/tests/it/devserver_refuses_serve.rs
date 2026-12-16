@@ -2,7 +2,7 @@
 //! no MCP, so asked to `serve` it must exit at once naming the fix — never start its HTTP server
 //! under an MCP client that then waits for a handshake that never comes.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Far past a refusal's exit; a devserver that started instead is still running here.
@@ -11,7 +11,7 @@ const CEILING: Duration = Duration::from_secs(30);
 #[test]
 fn asked_to_serve_it_exits_naming_the_fix_before_starting_anything() {
     let data = tempfile::tempdir().expect("tempdir");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let mut child = crate::devserver_command()
         .arg("serve")
         .env("HYLLA_DATA_DIR", data.path())
         .stdin(Stdio::piped())
