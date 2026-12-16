@@ -1681,20 +1681,40 @@ impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
     }
 }
 
-/// One imported use without a complete answer.
+/// Keep a large set of missing answers from crowding out the ingest receipt.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnresolvedImportDto {
-    /// Root-relative source path.
-    pub path: String,
-    /// One-based source line.
-    pub line: u32,
-    /// Imported name.
-    pub name: String,
-    /// Parser language.
-    pub language: String,
-    /// First missing answer; absent for a completed lookup with no target.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+pub struct UnresolvedImportsDto {
+    /// All unresolved uses, including those in files not shown.
+    pub total: usize,
+    /// Uses per reason across every file.
+    pub by_reason: std::collections::BTreeMap<String, usize>,
+    /// Uses per file for the first ten root-relative paths in lexical order.
+    pub files: std::collections::BTreeMap<String, usize>,
+    /// Number of affected files not shown.
+    pub more_files: usize,
+    /// Where to find each use.
+    pub details: String,
+}
+
+impl From<Vec<hylla_ingest::lsp::imports::UnresolvedImport>> for UnresolvedImportsDto {
+    fn from(gaps: Vec<hylla_ingest::lsp::imports::UnresolvedImport>) -> Self {
+        use std::collections::BTreeMap;
+        let total = gaps.len();
+        let mut by_reason = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for gap in gaps {
+            let reason = gap.reason.unwrap_or_else(|| "no target found".to_owned());
+            *by_reason.entry(reason).or_insert(0) += 1;
+            *files.entry(gap.path.into_string()).or_insert(0) += 1;
+        }
+        Self {
+            total,
+            by_reason,
+            more_files: files.len().saturating_sub(10),
+            files: files.into_iter().take(10).collect(),
+            details: "The full list is in the gap rows.".to_owned(),
+        }
+    }
 }
 
 /// One exposed name, or a statement with none, left with no edge to what it
@@ -1902,7 +1922,7 @@ pub struct IngestOutput {
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
     /// Imports with no target or an incomplete answer.
-    pub unresolved_imports: Vec<UnresolvedImportDto>,
+    pub unresolved_imports: UnresolvedImportsDto,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
     /// The declared character size units were split at; every ingest has one.
@@ -2037,17 +2057,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(|gap| gap.node_id)
                 .collect(),
-            unresolved_imports: r
-                .unresolved_imports
-                .into_iter()
-                .map(|gap| UnresolvedImportDto {
-                    path: gap.path.into_string(),
-                    line: gap.line,
-                    name: gap.name,
-                    language: gap.language,
-                    reason: gap.reason,
-                })
-                .collect(),
+            unresolved_imports: r.unresolved_imports.into(),
             re_export_gaps: r
                 .re_export_gaps
                 .into_iter()
@@ -2509,37 +2519,43 @@ mod tests {
     }
 
     #[test]
-    fn silent_import_output_distinguishes_no_answer_from_no_target() {
+    fn silent_import_output_counts_all_uses_but_limits_the_reply_to_ten_files() {
         use hylla_ingest::lsp::imports::UnresolvedImport;
 
-        let reason = "The language server did not answer before the deadline.";
+        let reason = "This lookup was not sent after two deadlines.";
+        let empty =
+            serde_json::to_vec(&IngestOutput::from(hylla_ingest::IngestReport::default())).unwrap();
         let report = hylla_ingest::IngestReport {
-            unresolved_imports: vec![
-                UnresolvedImport {
-                    path: "src/lib.rs".into(),
-                    line: 3,
-                    name: "swap".into(),
-                    language: "rust".into(),
-                    reason: Some(reason.into()),
-                },
-                UnresolvedImport {
-                    path: "src/lib.rs".into(),
-                    line: 4,
+            nodes_written: 42,
+            unresolved_imports: (0..24_000)
+                .map(|i| UnresolvedImport {
+                    path: format!("src/{:02}.rs", i % 12).into(),
+                    line: i + 1,
                     name: "take".into(),
                     language: "rust".into(),
-                    reason: None,
-                },
-            ],
+                    reason: (i % 3 != 0).then(|| reason.to_owned()),
+                })
+                .collect(),
             ..Default::default()
         };
-        let wire = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
-        assert_eq!(
-            wire["unresolved_imports"],
-            serde_json::json!([
-                {"path": "src/lib.rs", "line": 3, "name": "swap", "language": "rust", "reason": reason},
-                {"path": "src/lib.rs", "line": 4, "name": "take", "language": "rust"}
-            ])
+        let bytes = serde_json::to_vec(&IngestOutput::from(report)).unwrap();
+        assert!(
+            bytes.len() <= empty.len() + 1024,
+            "{} extra bytes",
+            bytes.len() - empty.len()
         );
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["nodes_written"], 42);
+        let gaps = &wire["unresolved_imports"];
+        assert_eq!(gaps["total"], 24_000);
+        assert_eq!(gaps["by_reason"][reason], 16_000);
+        assert_eq!(gaps["by_reason"]["no target found"], 8_000);
+        assert_eq!(gaps["files"].as_object().unwrap().len(), 10);
+        for i in 0..10 {
+            assert_eq!(gaps["files"][format!("src/{i:02}.rs")], 2_000);
+        }
+        assert_eq!(gaps["more_files"], 2);
+        assert_eq!(gaps["details"], "The full list is in the gap rows.");
     }
 
     /// Protocol consumers must branch on data, not the human error text.
