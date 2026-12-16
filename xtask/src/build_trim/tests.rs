@@ -921,6 +921,31 @@ fn every_unit_that_stored_a_hash_a_kept_unit_was_built_on_stays() {
 }
 
 #[test]
+fn trim_skips_a_new_layout_profile_with_a_shared_cargo_lock() {
+    for profile in ["debug", "aarch64-apple-ios/debug"] {
+        for name in [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"] {
+            let t = build_folder();
+            let p = t.path().join(profile);
+            let out = p.join("build/example/0123456789abcdef/out");
+            fs::create_dir_all(&out).unwrap();
+            let artifact = out.join("example");
+            fs::write(&artifact, b"live").unwrap();
+            let lock_path = p.join(name);
+            let holder = fs::File::create(&lock_path).unwrap();
+            holder.try_lock_shared().unwrap();
+            let lines = trim_folder(t.path(), &output_only(1), SystemTime::now(), true, None);
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.contains("skipped") && s.contains(lock_path.to_str().unwrap())),
+                "{profile}/{name}: {lines:?}"
+            );
+            assert_eq!(fs::read(artifact).unwrap(), b"live");
+        }
+    }
+}
+
+#[test]
 fn a_cross_build_keeps_the_host_units_it_was_built_on() {
     let t = build_folder();
     let host = t.path().join("debug");

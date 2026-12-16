@@ -223,6 +223,7 @@ fn run_checked(
         ))
     };
     let lock = checked_lock()?;
+    check_single_build_root(Path::new(lane), base)?;
     let mut id = [0; 32];
     std::io::stdin().read_exact(&mut id)?;
     use std::io::Write as _;
@@ -323,6 +324,47 @@ fn guarded_policy_since(
         }
     }
     Ok(0)
+}
+
+/// Cleanup locks only the verified base; it never follows a configured intermediate root.
+fn check_single_build_root(lane: &Path, base: &Path) -> Result<()> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    for relative in [
+        ".cargo/config",
+        ".cargo/config.toml",
+        ".hylla/cargo-build.toml",
+    ] {
+        let path = lane.join(relative);
+        let file = match std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.with_context(|| format!("read {}", path.display()))?,
+        };
+        anyhow::ensure!(
+            file.metadata()?.is_file(),
+            "not a config file: {}",
+            path.display()
+        );
+        let mut text = String::new();
+        file.take(65537).read_to_string(&mut text)?;
+        anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
+        let config: toml::Table =
+            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        if let Some(value) = config.get("build").and_then(|build| build.get("build-dir")) {
+            anyhow::ensure!(
+                value.as_str().is_some_and(|s| Path::new(s) == base),
+                Refused(format!(
+                    "{}: build-dir must be the verified build folder",
+                    path.display()
+                ))
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
@@ -889,6 +931,40 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn scoped_worker_refuses_a_separate_lane_build_directory() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let lane = root.join("wt-example");
+        let base = root.join("hylla-build-wt-example");
+        std::fs::create_dir_all(lane.join(".hylla")).unwrap();
+        std::fs::write(
+            lane.join(".hylla/cargo-build.toml"),
+            "[build]\nbuild-dir = 'separate'\n",
+        )
+        .unwrap();
+        let args = [
+            lane.to_str().unwrap(),
+            base.to_str().unwrap(),
+            "object-prune",
+            base.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        let verdict = run_checked(&root, &args, Some(root.clone().into_os_string()), |_| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"checked-lock\n".to_vec(),
+                stderr: vec![],
+            })
+        });
+        let err = verdict.unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("build-dir"),
+            "{err:#}"
+        );
     }
 
     #[test]
