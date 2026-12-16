@@ -2019,6 +2019,10 @@ pub trait Storage: Send + Sync {
     /// Deletes the artifact's bookkeeping row and, in the same write, closes
     /// its open nodes, edges and vectors. The rows are closed, not erased: a
     /// read at an earlier snapshot still finds them.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::CasDrift`] with cause [`crate::CasDriftCause::WorkingBandClobber`]
+    /// if deleting would overwrite a live edit. The artifact stays unchanged.
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError>;
 
     /// Lists every tracked artifact with its metadata in one call, so a

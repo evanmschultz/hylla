@@ -247,6 +247,8 @@ impl SqliteStorage {
     /// read again under the write lock; nothing is written.
     /// [`SqliteError::Snapshot`] when no committed snapshot is left after the
     /// newest one `r` names; the transaction rolls back.
+    /// [`SqliteError::CasDrift`] with cause [`hylla_storage::CasDriftCause::WorkingBandClobber`]
+    /// if a node or edge carries a working stamp on either end; nothing is written.
     pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), SqliteError> {
         r.validate().map_err(|e| {
             SqliteError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
@@ -350,9 +352,13 @@ fn reject_working_delete(
             "SELECT {id}, snapshot_start, snapshot_end FROM {table}
              WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
                AND ((snapshot_start >= ?3 AND snapshot_start % ?3 != 0)
-                 OR (NOT ({open}) AND snapshot_end >= ?3 AND snapshot_end % ?3 != 0))
+                 OR ({closed_end} AND snapshot_end >= ?3 AND snapshot_end % ?3 != 0))
              LIMIT 1",
-            open = crate::window::open(layout, ""),
+            closed_end = crate::window::in_layout!(layout, |w| concat!(
+                w::closed!(),
+                " AND ",
+                w::not_open_end!()
+            )),
         );
         let mut stmt = tx.prepare(&sql)?;
         let mut rows = stmt.query((key.0, key.1, Snapshot::SCALE))?;
@@ -915,24 +921,83 @@ mod tests {
 
     #[tokio::test]
     async fn delete_artifact_refuses_live_working_content_without_writes() {
-        let storage = store().await;
         let r = artifact();
         let head = Snapshot::committed(1).unwrap();
         let working = Snapshot::working(1, 1).unwrap();
         let original = meta("edited", head.value());
-        storage.upsert_artifact(&r, &original).await.unwrap();
-        seed_content(&storage, &r, working, false).await;
-        assert_eq!(read_at(&storage, &r, working).await, (2, 1));
-        let before = storage.working_band_state(&r).await.unwrap().unwrap();
-
-        let result = storage.delete_artifact(&r).await;
-        assert!(
-            matches!(result, Err(SqliteError::CasDrift { .. })),
-            "{result:?}"
-        );
-        assert_eq!(storage.get_artifact(&r).await.unwrap(), original);
-        assert_eq!(read_at(&storage, &r, working).await, (2, 1));
-        assert_eq!(storage.working_band_state(&r).await.unwrap(), Some(before));
+        for (case, window, at, live) in [
+            (
+                "working start",
+                Window::open(working.value()),
+                working,
+                true,
+            ),
+            (
+                "working close",
+                Window::closed(head.value(), working.value()),
+                head,
+                true,
+            ),
+            (
+                "numeric open end",
+                Window::closed(head.value(), hylla_model::axes::OPEN),
+                head,
+                false,
+            ),
+        ] {
+            let storage = store().await;
+            storage.upsert_artifact(&r, &original).await.unwrap();
+            let key = r.clone();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    let scope = ScopeKey::artifact(key.artifact_id.as_str(), key.branch.as_str());
+                    let id = NodeIdBuilder::new(&key).segment("edited").build();
+                    NodeRow::new(scope, id.as_str(), window).insert(conn)?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            if live {
+                let before = storage.working_band_state(&r).await.unwrap().unwrap();
+                assert_eq!(read_at(&storage, &r, at).await, (1, 0), "{case}");
+                let result = storage.delete_artifact(&r).await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(SqliteError::CasDrift {
+                            cause: hylla_storage::CasDriftCause::WorkingBandClobber { .. },
+                            ..
+                        })
+                    ),
+                    "{case}: {result:?}"
+                );
+                assert_eq!(storage.get_artifact(&r).await.unwrap(), original, "{case}");
+                assert_eq!(read_at(&storage, &r, at).await, (1, 0), "{case}");
+                assert_eq!(
+                    storage.working_band_state(&r).await.unwrap(),
+                    Some(before),
+                    "{case}"
+                );
+                storage
+                    .reconcile_working_band(&r, head.band())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                storage.working_band_state(&r).await.unwrap(),
+                None,
+                "{case}"
+            );
+            storage.delete_artifact(&r).await.unwrap();
+            assert!(
+                matches!(
+                    storage.get_artifact(&r).await,
+                    Err(SqliteError::ArtifactNotFound(_))
+                ),
+                "{case}"
+            );
+        }
     }
 
     /// Deleting an artifact must not write to another scope's snapshot history.
