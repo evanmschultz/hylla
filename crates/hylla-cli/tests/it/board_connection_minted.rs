@@ -343,6 +343,13 @@ async fn stored_type(settings: &SettingsDb, name: &str, limit: &str) -> String {
 async fn saved_graph_entry_exposes_only_reads() {
     let fixture = Fixture::new().await;
     let settings = fixture.settings().await;
+    assert!(
+        settings
+            .setting_get(hylla_config::STORAGE_WRITE_ROW)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let type_id = stored_type(&settings, "graph-probe", "builder").await;
     let drawn = fixture.draw(&settings, &type_id, Some("graph-probe")).await;
     let start = fixture.dir.path().join("start");

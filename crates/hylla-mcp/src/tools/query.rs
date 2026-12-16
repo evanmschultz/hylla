@@ -1014,15 +1014,13 @@ mod tests {
     }
 
     async fn advance_graph(storage: &SqliteStorage) {
-        storage
-            .apply(ChangeSet {
-                scope: Scope::Artifact(artifact()),
-                evict_file_paths: Vec::new(),
-                nodes: vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],
-                edges: Vec::new(),
-            })
-            .await
-            .expect("store band 2 without publishing it");
+        crate::testing::apply_pending_candidate(
+            storage,
+            &artifact(),
+            vec![node("later.rs", "code.Function", "parse_tokens_v2", 2)],
+            vec![],
+        )
+        .await;
     }
 
     async fn publish(storage: &SqliteStorage, latest_version: Snapshot) {
@@ -1077,16 +1075,6 @@ mod tests {
             .expect("stable publication");
         assert!(answer.vector.is_some());
         assert_eq!(answer.read_at, launch.value());
-        publish(&f.storage, Snapshot::committed(2).unwrap()).await;
-        let ahead = server
-            .run_query(request())
-            .await
-            .expect_err("the publication is ahead of the vector index");
-        assert!(
-            ahead.to_string().contains("an ingest is being stored"),
-            "{ahead}"
-        );
-        publish(&f.storage, launch).await;
         advance_graph(&f.storage).await;
         let err = server
             .run_query(request())
@@ -1119,9 +1107,10 @@ mod tests {
             let (base, requests) = spawn_embeddings_server(move |_| {
                 let (handle, writer) = write.lock().unwrap().take().expect("one query embed");
                 handle.block_on(async {
-                    advance_graph(&writer).await;
                     if publish_during_embed {
                         publish(&writer, Snapshot::committed(2).unwrap()).await;
+                    } else {
+                        advance_graph(&writer).await;
                     }
                 });
                 EmbeddingsReply::Vectors(vec![crate::testing::expected_vector()])

@@ -274,14 +274,19 @@ impl HyllaServer {
         bounded: &crate::BoundedRead,
     ) -> Result<(), ToolError> {
         if self.scope().published_graph {
+            // A manual abandon between checks escapes detection (card b50884b1-c771-46c5-8a6c-09dbecdd4fd7).
+            if self
+                .storage()
+                .ingest_checkpoint(&bounded.artifact_ref)
+                .await?
+                .is_some_and(|row| row.state == hylla_storage::IngestCheckpointState::Applied)
+            {
+                return Err(ToolError::PendingIngest);
+            }
+            // Finalization between these reads must be visible to the publication check.
             let meta = self.storage().get_artifact(&bounded.artifact_ref).await?;
             if hylla_model::SnapshotPredicate::At(meta.latest_version) != bounded.at {
                 return Err(ToolError::StalePublication);
-            }
-            let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-            let head = self.storage().graph_head(Some(scope)).await?;
-            if head.max_snapshot != meta.latest_version.value() {
-                return Err(ToolError::PendingIngest);
             }
         }
         Ok(())
@@ -973,6 +978,8 @@ impl HyllaServer {
 
 #[cfg(test)]
 mod tests {
+    mod publication;
+
     use std::sync::Arc;
 
     use hylla_model::{
@@ -1983,19 +1990,18 @@ mod tests {
                     "pendingprobe",
                     Snapshot::committed(2).unwrap(),
                 );
-                rt.block_on(db.apply(ChangeSet {
-                    scope: Scope::Artifact(art),
-                    evict_file_paths: Vec::new(),
-                    nodes: vec![pending],
-                    edges: Vec::new(),
-                }))
-                .expect("apply without publishing");
+                rt.block_on(crate::testing::apply_pending_candidate(
+                    &db,
+                    &art,
+                    vec![pending],
+                    vec![],
+                ));
             }
             EmbeddingsReply::Vectors(vec![crate::testing::expected_vector(); call.inputs.len()])
         });
         let timeout = std::time::Duration::from_secs(5);
         let client = hylla_llm::OpenAiCompat::bounded(
-            &format!("{base}/v1"),
+            format!("{base}/v1"),
             published.model(),
             None,
             timeout,

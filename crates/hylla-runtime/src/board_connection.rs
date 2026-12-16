@@ -277,6 +277,7 @@ async fn mint_for_checkout(
         Some(path) => {
             let connect = async {
                 let mut host = hylla_config::Cascade::new();
+                hylla_config::push_shipped_defaults(&mut host).map_err(|e| e.to_string())?;
                 host.push(hylla_config::Layer::from_pairs(std::iter::once((
                     DATA_DIR_VAR.to_owned(),
                     root.clone(),

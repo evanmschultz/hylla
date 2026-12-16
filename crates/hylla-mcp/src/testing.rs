@@ -23,6 +23,39 @@ use hylla_storage::{
     WorkingBandState, WorkingSetOp,
 };
 
+/// Leave a real candidate applied but unpublished over the fixture's first band.
+pub(crate) async fn apply_pending_candidate(
+    storage: &hylla_storage_sqlite::SqliteStorage,
+    artifact: &ArtifactRef,
+    nodes: Vec<Node>,
+    evict_file_paths: Vec<camino::Utf8PathBuf>,
+) -> IngestCheckpoint {
+    use hylla_storage::{INGEST_RECEIPT_PAYLOAD_VERSION, IngestCheckpointState, IngestDigest};
+    let outcome = storage
+        .apply_ingest_candidate(IngestCandidateApply {
+            artifact: artifact.clone(),
+            expected_base: Some(Snapshot::committed(1).unwrap()),
+            expected_mutation_epoch: storage.artifact_mutation_epoch(artifact).await.unwrap(),
+            candidate: Snapshot::committed(2).unwrap(),
+            publication_mapping: None,
+            request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+            write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            changes: ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths,
+                nodes,
+                edges: vec![],
+            },
+            embeddings: vec![],
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.checkpoint.state, IngestCheckpointState::Applied);
+    outcome.checkpoint
+}
+
 /// Declared aggregate budget wide enough that a fixture's inputs ride ONE
 /// request — these fixtures assert server wiring, never the partition.
 pub(crate) fn one_request_limits() -> BatchLimits {

@@ -192,6 +192,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn launch_refuses_an_unstamped_corpus_without_initializing_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let corpus = temp.path().join("graph.db");
+        std::fs::write(&corpus, []).unwrap();
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        let refusal = resolve(&corpus, temp.path(), &cascade).await.unwrap_err();
+        assert!(refusal.contains("schema version 0"), "{refusal}");
+        assert_eq!(std::fs::metadata(corpus).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
     async fn linked_checkout_uses_only_its_own_repository_and_prefers_its_branch() {
         let temp = tempfile::tempdir().unwrap();
         let corpus = temp.path().join("hylla.db");

@@ -1,0 +1,178 @@
+use pretty_assertions::assert_eq;
+
+use super::*;
+
+#[tokio::test]
+async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
+    use hylla_storage::{IngestCheckpointState, IngestFinalize};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        Unchanged,
+        Deletion,
+        Working,
+    }
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let first = Snapshot::committed(1).unwrap();
+    let second = Snapshot::committed(2).unwrap();
+    let pin = format!("snapshot:{}", first.value());
+    let probe = "zzqvectoronlyprobeterm";
+    let search = || SearchParams {
+        mode: Some(SearchMode::Vector(VectorMode { k: 64 })),
+        ..params_at(probe, &artifact, &pin)
+    };
+    let query = || {
+        serde_json::from_value(serde_json::json!({
+            "artifact_id": artifact.artifact_id.to_string(),
+            "branch": artifact.branch.to_string(),
+            "version_pin": pin,
+            "vector": {"text": probe},
+        }))
+        .expect("vector-only query")
+    };
+
+    for case in [Case::Unchanged, Case::Deletion, Case::Working] {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_search_schema().await.unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let blobs = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).unwrap();
+        for (file, name) in [("lib.rs", "greet"), ("gone.rs", "farewell")] {
+            std::fs::write(
+                root.join(file),
+                format!("pub fn {name}() -> &'static str {{\n    \"hello\"\n}}\n"),
+            )
+            .unwrap();
+        }
+        let pipeline = hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+            storage.clone(),
+            None,
+            hylla_blob_fs::FsBlobStore::new(
+                camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).unwrap(),
+            ),
+        )
+        .with_language_servers(crate::testing::serverless_languages())
+        .with_content_embedding(crate::testing::content_embedding_runtime())
+        .with_embedding_units(crate::testing::shipped_embedding_units());
+        pipeline
+            .ingest(&root, artifact.clone(), first)
+            .await
+            .unwrap();
+        let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage.clone()));
+        let head = || storage.graph_head(Some(scope.clone()));
+        let expected = match case {
+            Case::Unchanged => {
+                let report = pipeline
+                    .ingest(&root, artifact.clone(), second)
+                    .await
+                    .unwrap();
+                assert!(report.unchanged.nodes > 0);
+                assert_eq!(head().await.unwrap().max_snapshot, first.value());
+                second
+            }
+            Case::Deletion => {
+                let before = graph.run_search(search()).await.unwrap();
+                assert!(before.items.iter().any(|hit| hit.name == "farewell"));
+                crate::testing::apply_pending_candidate(
+                    &storage,
+                    &artifact,
+                    vec![],
+                    vec!["gone.rs".into()],
+                )
+                .await;
+                let pending = storage.ingest_checkpoint(&artifact).await.unwrap().unwrap();
+                assert_eq!(pending.state, IngestCheckpointState::Applied);
+                assert!(pending.apply_report.windows_closed > 0);
+                assert_eq!(head().await.unwrap().max_snapshot, first.value());
+                assert_eq!(
+                    storage
+                        .get_artifact(&artifact)
+                        .await
+                        .unwrap()
+                        .latest_version,
+                    first
+                );
+                for (tool, error) in [
+                    ("search", graph.run_search(search()).await.unwrap_err()),
+                    ("query", graph.run_query(query()).await.unwrap_err()),
+                ] {
+                    assert!(
+                        matches!(error, ToolError::PendingIngest),
+                        "{tool}: {error:?}"
+                    );
+                }
+                storage
+                    .finalize_ingest_candidate(IngestFinalize {
+                        artifact: artifact.clone(),
+                        candidate: second,
+                        publication_mapping: pending.publication_mapping,
+                        request_digest: pending.request_digest,
+                        payload_version: pending.payload_version,
+                        result_receipt: vec![1],
+                        split_label: None,
+                        structural_only: false,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(head().await.unwrap().max_snapshot, first.value());
+                second
+            }
+            Case::Working => {
+                let seed = make_located_node(&artifact, "wip.rs", first.value(), REGION_HEX);
+                storage
+                    .apply(ChangeSet {
+                        scope: scope.clone(),
+                        evict_file_paths: vec![],
+                        nodes: vec![seed],
+                        edges: vec![],
+                    })
+                    .await
+                    .unwrap();
+                let mut edit = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+                edit.core.name = "workinginflightname".into();
+                storage
+                    .advance_working(WorkingAdvance {
+                        node: edit,
+                        expected_snapshot: first,
+                        expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+                    })
+                    .await
+                    .unwrap();
+                assert!(head().await.unwrap().max_snapshot > first.value());
+                first
+            }
+        };
+        let hits = graph
+            .run_search(search())
+            .await
+            .unwrap_or_else(|e| panic!("{case:?}: {e}"));
+        let answer = graph
+            .run_query(query())
+            .await
+            .unwrap_or_else(|e| panic!("{case:?}: {e}"));
+        assert_eq!(answer.read_at, expected.value(), "{case:?}");
+        assert!(
+            hits.limited.is_none() && answer.limited.is_none(),
+            "{case:?}"
+        );
+        assert!(answer.vector.is_some(), "{case:?}");
+        assert!(hits.items.iter().any(|hit| hit.name == "greet"), "{case:?}");
+        assert!(
+            answer
+                .items
+                .iter()
+                .any(|hit| hit.name == "greet" && hit.parts.vector.is_some()),
+            "{case:?}"
+        );
+        if matches!(case, Case::Deletion) {
+            assert!(!hits.items.iter().any(|hit| hit.name == "farewell"));
+            assert!(!answer.items.iter().any(|hit| hit.name == "farewell"));
+        }
+    }
+}

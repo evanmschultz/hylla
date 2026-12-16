@@ -740,7 +740,7 @@ mod tests {
                 .await
         }
 
-        let db = Arc::new(seeded(3).await);
+        let db = Arc::new(seeded(1).await);
         let launch = Snapshot::committed(1).unwrap();
         let binding = bound_to(VersionPin::Snapshot(launch));
         let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
@@ -755,6 +755,14 @@ mod tests {
             structural_only: false,
         };
         db.upsert_artifact(&artifact(), &meta).await.unwrap();
+        let candidate = Snapshot::committed(2).unwrap();
+        crate::testing::apply_pending_candidate(
+            &db,
+            &art,
+            vec![make_node(&art, "fn_2", candidate.value())],
+            vec![],
+        )
+        .await;
         let first = read(&graph).await.unwrap();
         assert_eq!(first.at, at(1));
         assert!(matches!(
@@ -766,7 +774,8 @@ mod tests {
             Err(ToolError::PendingIngest)
         ));
 
-        meta.latest_version = Snapshot::committed(2).unwrap();
+        db.abandon_ingest_candidate(&art, candidate).await.unwrap();
+        meta.latest_version = candidate;
         db.upsert_artifact(&artifact(), &meta).await.unwrap();
         assert_eq!(read(&graph).await.unwrap().at, at(2));
         assert_eq!(read(&fixed).await.unwrap().at, at(1));
