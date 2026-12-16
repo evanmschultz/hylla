@@ -106,10 +106,15 @@ fn is_behavior_kind(kind: &str) -> bool {
 /// relevance has no ceiling, so any constant large enough to mean "ranks
 /// above" is a constant some legitimate relevance eventually beats.
 pub fn rerank(mut hits: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
+    rerank_page(&mut hits, query);
+    hits
+}
+
+pub(crate) fn rerank_page(hits: &mut [SearchHit], query: &str) {
     let segments = tokenize_qualified(query);
     let last_segment = segments.last().copied();
 
-    for hit in &mut hits {
+    for hit in hits.iter_mut() {
         hit.match_tier = if hit.name.eq_ignore_ascii_case(query) {
             MatchTier::ExactQuery
         } else if last_segment.is_some_and(|segment| hit.name.eq_ignore_ascii_case(segment)) {
@@ -129,7 +134,6 @@ pub fn rerank(mut hits: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    hits
 }
 
 /// The resolved weighted-graph tuning parameters the [`blend`] pass consumes,
