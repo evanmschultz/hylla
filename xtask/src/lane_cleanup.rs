@@ -153,6 +153,7 @@ fn run_checked(
     volume: Option<std::ffi::OsString>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
+    let started = std::time::Instant::now();
     let [lane, base, command, rest @ ..] = args else {
         bail!("missing cleanup scope");
     };
@@ -220,7 +221,7 @@ fn run_checked(
                 .as_secs())
         },
     )?;
-    guarded_policy(main, root, &targets, policy, || {
+    guarded_policy_since(main, root, &targets, policy, started, || {
         use std::os::unix::fs::MetadataExt as _;
         let current = std::fs::symlink_metadata(checked_lock()?)?;
         if fresh && !matches!(policy, Policy::Prune(_)) {
@@ -235,11 +236,30 @@ fn run_checked(
     })
 }
 
+#[cfg(test)]
 pub(super) fn guarded_policy(
     main: &Path,
     root: &Path,
     targets: &[PathBuf],
     policy: Policy,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<i32> {
+    guarded_policy_since(
+        main,
+        root,
+        targets,
+        policy,
+        std::time::Instant::now(),
+        verify,
+    )
+}
+
+fn guarded_policy_since(
+    main: &Path,
+    root: &Path,
+    targets: &[PathBuf],
+    policy: Policy,
+    started: std::time::Instant,
     verify: impl FnOnce() -> Result<()>,
 ) -> Result<i32> {
     let _volume = hold_volume(root)?;
@@ -255,7 +275,7 @@ pub(super) fn guarded_policy(
             let base = &targets[0];
             match check_prune_base(root, base, lane)? {
                 Some(reason) => println!("object files: skipped: {reason}"),
-                None => prune_verified_base(base)?,
+                None => prune_verified_base(base, &started)?,
             }
         }
     }
@@ -348,12 +368,17 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
 
 /// A write anywhere in the profile protects it. Directory timestamps and the three
 /// top-level locks are not build output; taking a missing lock creates its file.
-fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+fn newest_profile_write(
+    profile: &Path,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<std::time::SystemTime>> {
     let mut newest = None;
     let mut dirs = vec![profile.to_owned()];
     while let Some(dir) = dirs.pop() {
+        checkpoint()?;
         for entry in std::fs::read_dir(&dir)? {
             let entry = entry?;
+            checkpoint()?;
             if dir == profile
                 && crate::object_prune::LOCK_FILES
                     .iter()
@@ -375,10 +400,11 @@ fn newest_profile_write(profile: &Path) -> std::io::Result<Option<std::time::Sys
 
 /// Cross builds use host artifacts but take locks and write output in `<target>/debug`.
 /// Discover their real profile folders without following a top-level symlink.
-fn debug_profiles(base: &Path) -> Result<Vec<PathBuf>> {
+fn debug_profiles(base: &Path, checkpoint: impl Fn() -> Result<()>) -> Result<Vec<PathBuf>> {
     let mut profiles = vec![base.join("debug")];
     for entry in std::fs::read_dir(base)? {
         let entry = entry?;
+        checkpoint()?;
         if entry.file_name() == "debug" || !entry.file_type()?.is_dir() {
             continue;
         }
@@ -398,18 +424,92 @@ fn debug_profiles(base: &Path) -> Result<Vec<PathBuf>> {
 /// a write to build output in any host or cross debug profile. Even the lane's
 /// entire compiled set can qualify; its next build uses the compile cache and rebuilds misses.
 /// An incomplete scan or removal must not be reported as success.
-fn prune_verified_base(base: &Path) -> Result<()> {
-    prune_with_open_check(base, |folder, locked| {
-        if locked {
-            Lsof.other_processes(folder)
-        } else {
-            Lsof.check(folder)
-        }
-    })
+fn prune_verified_base(base: &Path, started: &std::time::Instant) -> Result<()> {
+    scoped_prune_timed(
+        base,
+        |folder, locked, left| Lsof.scoped_check(folder, locked, left),
+        started,
+        std::io::stdout(),
+    )
 }
 
-fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open) -> Result<()> {
-    use crate::object_prune::{delete, hold_cargo_locks, plan_with_fingerprint_reads, prune_lines};
+const PRUNE_BOUND: std::time::Duration = std::time::Duration::from_secs(45);
+
+trait Elapsed {
+    fn elapsed(&self) -> std::time::Duration;
+}
+
+impl Elapsed for std::time::Instant {
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Instant::elapsed(self)
+    }
+}
+
+#[cfg(test)]
+fn prune_with_open_check(base: &Path, check: impl FnMut(&Path, bool) -> Open) -> Result<()> {
+    scoped_prune(base, check, &std::time::Instant::now(), std::io::stdout())
+}
+
+#[derive(Debug)]
+struct TimeBound;
+
+impl std::fmt::Display for TimeBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("prune skipped: time bound reached")
+    }
+}
+impl std::error::Error for TimeBound {}
+
+#[cfg(test)]
+fn scoped_prune(
+    base: &Path,
+    mut check: impl FnMut(&Path, bool) -> Open,
+    clock: &impl Elapsed,
+    output: impl std::io::Write,
+) -> Result<()> {
+    scoped_prune_timed(
+        base,
+        |folder, locked, _| check(folder, locked),
+        clock,
+        output,
+    )
+}
+
+fn scoped_prune_timed(
+    base: &Path,
+    mut probe: impl FnMut(&Path, bool, std::time::Duration) -> Open,
+    clock: &impl Elapsed,
+    mut output: impl std::io::Write,
+) -> Result<()> {
+    let remaining = || {
+        let left = PRUNE_BOUND.saturating_sub(clock.elapsed());
+        anyhow::ensure!(!left.is_zero(), TimeBound);
+        Ok(left)
+    };
+    let checkpoint = || remaining().map(|_| ());
+    let check = |folder: &Path, locked| -> Result<Open> {
+        let verdict = probe(folder, locked, remaining()?);
+        anyhow::ensure!(
+            clock.elapsed() < PRUNE_BOUND,
+            "lsof could not tell: scoped prune time bound reached during lsof"
+        );
+        Ok(verdict)
+    };
+    match prune_before_deadline(base, check, checkpoint, &mut output) {
+        Err(e) if e.is::<TimeBound>() => Ok(writeln!(output, "{TimeBound}")?),
+        result => result,
+    }
+}
+
+fn prune_before_deadline(
+    base: &Path,
+    mut check: impl FnMut(&Path, bool) -> Result<Open>,
+    checkpoint: impl Fn() -> Result<()>,
+    output: &mut impl std::io::Write,
+) -> Result<()> {
+    use crate::object_prune::{
+        delete_units, hold_cargo_locks, plan_with_fingerprint_reads, prune_lines,
+    };
     use std::time::{Duration, SystemTime};
 
     let profile = base.join("debug");
@@ -422,7 +522,7 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
         Ok(meta) => anyhow::ensure!(meta.is_dir(), "debug profile is not a directory"),
     }
     let mut clear = |locked| -> Result<bool> {
-        match check(base, locked) {
+        match check(base, locked)? {
             Open::Clear => Ok(true),
             Open::Some(who) => {
                 println!("object files: skipped: files open ({who})");
@@ -434,9 +534,10 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     if !clear(false)? {
         return Ok(());
     }
-    let profiles = debug_profiles(base)?;
+    let profiles = debug_profiles(base, &checkpoint)?;
     let mut held = Vec::new();
     for dir in &profiles {
+        checkpoint()?;
         match hold_cargo_locks(dir, true) {
             Ok(locks) => held.extend(locks),
             Err(e) if e.is::<crate::object_prune::LockHeld>() => {
@@ -448,7 +549,7 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     }
     let now = SystemTime::now();
     let limit = Duration::from_secs(24 * 3600);
-    let plan = plan_with_fingerprint_reads(&profile, limit, now, false);
+    let plan = plan_with_fingerprint_reads(&profile, limit, now, false, &checkpoint)?;
     for skipped in &plan.skipped {
         println!("object files: skipped symlink {}", skipped.display());
     }
@@ -460,7 +561,7 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     }
     let mut newest = None;
     for dir in &profiles {
-        newest = newest.max(newest_profile_write(dir)?);
+        newest = newest.max(newest_profile_write(dir, &checkpoint)?);
     }
     if let Some(newest) = newest {
         let age = now.duration_since(newest).unwrap_or_default();
@@ -474,14 +575,19 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
     }
     // A runner may open an artifact during planning without holding a Cargo lock.
     // This narrows that window; it cannot exclude an opener after the check.
-    if debug_profiles(base)? != profiles {
+    if debug_profiles(base, &checkpoint)? != profiles {
         println!("object files: skipped: debug profiles changed during planning");
         return Ok(());
     }
     if !clear(true)? {
         return Ok(());
     }
-    let removed = delete(&plan);
+    // Check between units, never between a fingerprint and the rest of its outputs.
+    let mut expired = None;
+    let removed = delete_units(plan.stale().take_while(|_| {
+        expired = checkpoint().err();
+        expired.is_none()
+    }));
     if let Some(error) = removed.errors.first() {
         bail!(
             "prune incomplete: {} units removed, {} failed: {error}",
@@ -489,15 +595,172 @@ fn prune_with_open_check(base: &Path, mut check: impl FnMut(&Path, bool) -> Open
             removed.failed.len()
         );
     }
-    for line in prune_lines(&removed) {
-        println!("{line}");
+    drop(held);
+    if expired.is_none() || removed.removed > 0 {
+        for line in prune_lines(&removed) {
+            writeln!(output, "{line}")?;
+        }
     }
-    Ok(())
+    expired.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadline_finishes_one_unit_then_releases_locks_for_the_next_run() {
+        use std::time::{Duration, SystemTime};
+        struct Clock(PathBuf);
+        impl Elapsed for Clock {
+            fn elapsed(&self) -> Duration {
+                Duration::from_secs(if self.0.exists() { 44 } else { 45 })
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("debug");
+        let deps = profile.join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(30 * 3600);
+        let unit = |hash, ext| deps.join(format!("libtest-{hash:016x}.{ext}"));
+        for hash in [1, 2] {
+            for ext in ["rlib", "rmeta"] {
+                std::fs::File::create(unit(hash, ext))
+                    .unwrap()
+                    .set_times(
+                        std::fs::FileTimes::new()
+                            .set_modified(old)
+                            .set_accessed(old),
+                    )
+                    .unwrap();
+            }
+        }
+        let mut output = Vec::new();
+        scoped_prune(
+            tmp.path(),
+            |_, _| Open::Clear,
+            &Clock(unit(1, "rlib")),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            b"object files: removed 1 units, 0.0 GiB\nprune skipped: time bound reached\n"
+        );
+        for ext in ["rlib", "rmeta"] {
+            assert!(!unit(1, ext).exists());
+            assert!(unit(2, ext).exists());
+        }
+        drop(crate::object_prune::hold_cargo_locks(&profile, true).unwrap());
+        output.clear();
+        scoped_prune(
+            tmp.path(),
+            |_, _| Open::Clear,
+            &Clock(unit(2, "rlib")),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, b"object files: removed 1 units, 0.0 GiB\n");
+        for ext in ["rlib", "rmeta"] {
+            assert!(!unit(2, ext).exists());
+        }
+    }
+
+    #[test]
+    fn expired_clock_stops_planning_before_taking_cargo_locks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("debug");
+        std::fs::create_dir(&profile).unwrap();
+        let started = std::time::Instant::now() - std::time::Duration::from_secs(46);
+        let mut output = Vec::new();
+        scoped_prune(tmp.path(), |_, _| Open::Clear, &started, &mut output).unwrap();
+        assert_eq!(output, b"prune skipped: time bound reached\n");
+        assert!(!profile.join(".cargo-lock").exists());
+    }
+
+    #[test]
+    fn both_lsof_probes_get_the_remaining_worker_time_and_fail_if_it_runs_out() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        struct Clock(Cell<u64>);
+        impl Elapsed for Clock {
+            fn elapsed(&self) -> Duration {
+                Duration::from_secs(self.0.get())
+            }
+        }
+        for expire_while_locked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            for folder in ["debug/deps", "debug/build", "debug/.fingerprint"] {
+                std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
+            }
+            let clock = Clock(Cell::new(17));
+            let mut calls = Vec::new();
+            let mut output = Vec::new();
+            let err = scoped_prune_timed(
+                tmp.path(),
+                |_, locked, left| {
+                    calls.push((locked, left.as_secs()));
+                    if locked == expire_while_locked {
+                        clock.0.set(45);
+                        Open::Some("late result".into())
+                    } else {
+                        clock.0.set(42);
+                        Open::Clear
+                    }
+                },
+                &clock,
+                &mut output,
+            )
+            .unwrap_err();
+            let expected = [(false, 28), (true, 3)];
+            assert_eq!(calls, &expected[..if expire_while_locked { 2 } else { 1 }]);
+            assert_eq!(
+                err.to_string(),
+                "lsof could not tell: scoped prune time bound reached during lsof"
+            );
+            assert!(output.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_open_files_fail_without_a_deadline_skip() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("debug")).unwrap();
+        let mut output = Vec::new();
+        let err = scoped_prune(
+            tmp.path(),
+            |_, _| Open::Unknown("probe failed".into()),
+            &std::time::Instant::now(),
+            &mut output,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "lsof could not tell: probe failed");
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn recent_cross_profile_write_protects_an_old_host_unit() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let deps = tmp.path().join("debug/deps");
+        let cross = tmp.path().join("cross/debug");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(&cross).unwrap();
+        let lib = deps.join("libtest-0000000000000001.rlib");
+        for (path, age) in [(&lib, 48), (&cross.join("output"), 12)] {
+            let time = SystemTime::now() - Duration::from_secs(age * 3600);
+            std::fs::File::create(path)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(time)
+                        .set_accessed(time),
+                )
+                .unwrap();
+        }
+        prune_with_open_check(tmp.path(), |_, _| Open::Clear).unwrap();
+        assert!(lib.exists());
+    }
 
     #[test]
     fn a_file_opened_after_planning_protects_the_stale_unit() {
