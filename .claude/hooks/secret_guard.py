@@ -92,7 +92,7 @@ from functools import lru_cache
 
 # The resolver every Bash hook shares, so a name bound to a program is read as
 # that program here exactly as every other hook reads it.
-from shell_words import bound_expansion
+from shell_words import bound_expansion, readings
 
 # Command lines nested inside command lines: `$(...)`, `sh -c`, heredoc scripts.
 # Each level re-reads its text, so an unbounded depth would make the scan quadratic.
@@ -1507,16 +1507,15 @@ def argv_span(words: list[str]) -> tuple[int | None, int | None]:
 def printers(command: str, depth: int = 0, captured: bool = False) -> list[Finding]:
     """`captured` is set for a command substitution's body: its stdout becomes a value.
 
-    At the top level the command is read twice: as written, and with every name
-    it binds to a literal substituted, because `P=pgrep; $P -fl x` runs pgrep and
-    the subagent gate allows a command word spelled that way.
+    At the top level each reading of the command is judged twice: as written, and
+    with every name it binds to a literal substituted, because `P=pgrep; $P -fl x`
+    runs pgrep and the subagent gate allows a command word spelled that way.
     """
     try:
-        found = _printers(command, depth, captured, False, None)
-        expanded = bound_expansion(command) if depth == 0 else None
-        if expanded:
-            found += _printers(expanded, depth, captured, False, None)
-        return found
+        if depth:
+            return _printers(command, depth, captured, False, None)
+        texts = (t for text in readings(command) for t in (text, bound_expansion(text)) if t)
+        return [f for text in texts for f in _printers(text, depth, captured, False, None)]
     except TooComplex as e:
         return [Finding("command-too-complex", f"{e}, past what this guard reads", COMPLEX_FIX)]
 
