@@ -335,6 +335,47 @@ const NEWEST_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
     "), 0))"
 ));
 
+/// A working stamp on either end belongs to the edit session, including a
+/// working close with no successor. Never close the artifact past that edit.
+fn reject_working_delete(
+    tx: &Connection,
+    format: BoardFormat,
+    key: (&str, &str),
+) -> Result<(), SqliteError> {
+    use hylla_storage::{ClobberRemedy, WindowBound};
+
+    let layout = crate::schema::layout_of(format);
+    for (table, id) in [("nodes", "node_id"), ("edges", "from_id")] {
+        let sql = format!(
+            "SELECT {id}, snapshot_start, snapshot_end FROM {table}
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND ((snapshot_start >= ?3 AND snapshot_start % ?3 != 0)
+                 OR (NOT ({open}) AND snapshot_end >= ?3 AND snapshot_end % ?3 != 0))
+             LIMIT 1",
+            open = crate::window::open(layout, ""),
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let mut rows = stmt.query((key.0, key.1, Snapshot::SCALE))?;
+        if let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let start: i64 = row.get(1)?;
+            let (stamp, bound) = if is_gdd_working_band(Snapshot::new(start)) {
+                (start, WindowBound::Start)
+            } else {
+                (row.get(2)?, WindowBound::End)
+            };
+            crate::apply::reject_working_clobber(
+                &id,
+                stamp,
+                bound,
+                "artifact deletion",
+                ClobberRemedy::Ingest,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Closes every open node, edge and vector row of `r` at the committed
 /// snapshot after the newest one its rows, its head or its mappings name, so
 /// every closed window ends after it starts and after every snapshot a reader
@@ -346,6 +387,7 @@ fn close_open_content(
 ) -> Result<(), SqliteError> {
     let layout = crate::schema::layout_of(format);
     let key = (r.artifact_id.as_str(), r.branch.as_str());
+    reject_working_delete(tx, format, key)?;
     let rows = crate::reads::scope_high_water(tx, "artifact", key.0, key.1, format, None)?;
     let recorded: i64 = tx.query_row(NEWEST_RECORDED_SQL, key, |row| row.get(0))?;
     let vectors = crate::vector::node_embeddings_table_present(tx)?;
@@ -869,6 +911,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn delete_artifact_refuses_live_working_content_without_writes() {
+        let storage = store().await;
+        let r = artifact();
+        let head = Snapshot::committed(1).unwrap();
+        let working = Snapshot::working(1, 1).unwrap();
+        let original = meta("edited", head.value());
+        storage.upsert_artifact(&r, &original).await.unwrap();
+        seed_content(&storage, &r, working, false).await;
+        assert_eq!(read_at(&storage, &r, working).await, (2, 1));
+        let before = storage.working_band_state(&r).await.unwrap().unwrap();
+
+        let result = storage.delete_artifact(&r).await;
+        assert!(
+            matches!(result, Err(SqliteError::CasDrift { .. })),
+            "{result:?}"
+        );
+        assert_eq!(storage.get_artifact(&r).await.unwrap(), original);
+        assert_eq!(read_at(&storage, &r, working).await, (2, 1));
+        assert_eq!(storage.working_band_state(&r).await.unwrap(), Some(before));
     }
 
     /// Deleting an artifact must not write to another scope's snapshot history.

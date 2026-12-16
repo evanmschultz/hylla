@@ -1297,7 +1297,7 @@ pub(crate) use hylla_storage::{CasDriftCause, ClobberRemedy, REMEDY_MARKER, erro
 /// (see [`ClobberRemedy`]) — the guard cannot know it. `end` is the bound the
 /// offender came from, so the detail sends the reader to the column that
 /// actually collided instead of the one a start-shaped caller happens to hold.
-fn reject_working_clobber(
+pub(crate) fn reject_working_clobber(
     id_raw: &str,
     offender: i64,
     end: WindowBound,
