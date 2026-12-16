@@ -841,10 +841,10 @@ impl AuditDb {
     /// NO SILENT CAP. [`Retention::Forever`] prunes nothing but
     /// still writes a zero-count `gc_log` row (an auditable "kept all").
     ///
-    /// A closed run ages from its end. An open run ages from its newest tool
-    /// call, or from its start when it has none: a live run that works keeps
-    /// recording, and a run whose server was killed goes once its last call is
-    /// older than the window. Stored times compare as text, which is time order.
+    /// This manual pass ages a closed run from its end and an open run from its
+    /// newest tool call (or its start if it has no calls). It can prune an idle
+    /// run whose server is still alive. The core timer uses [`Self::gc_scheduled`]
+    /// instead and keeps every open run.
     ///
     /// The pass deletes in batches of at most [`GC_BATCH`] runs and
     /// [`GC_BATCH`] reports, each batch one `IMMEDIATE` transaction that also
@@ -2448,9 +2448,7 @@ fn gc_batch(
     let mut delete_calls = tx
         .prepare("DELETE FROM tool_calls WHERE run_id = ?1")
         .seal()?;
-    let mut delete_contributions = tx
-        .prepare("DELETE FROM contributions WHERE run_id = ?1")
-        .seal()?;
+    let mut eligible = Vec::with_capacity(expired.len());
     let mut delete_run = tx.prepare("DELETE FROM runs WHERE run_id = ?1").seal()?;
     for run_id in expired {
         // A competing pass may have removed the original row and a live run
@@ -2462,8 +2460,19 @@ fn gc_batch(
         {
             continue;
         }
+        eligible.push(run_id);
+    }
+    if !eligible.is_empty() {
+        // Contributions have no run_id index. Scan them once for this batch.
+        let slots = vec!["?"; eligible.len()].join(",");
+        tx.execute(
+            &format!("DELETE FROM contributions WHERE run_id IN ({slots})"),
+            rusqlite::params_from_iter(eligible.iter().copied()),
+        )
+        .seal()?;
+    }
+    for run_id in eligible {
         pruned_calls += delete_calls.execute([run_id]).seal()? as u64;
-        delete_contributions.execute([run_id]).seal()?;
         pruned_runs += delete_run.execute([run_id]).seal()? as u64;
     }
     // A report ages from when it was written: the runs it was computed from are
@@ -4104,23 +4113,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scheduled_retention_drains_a_mixed_backlog() {
+    async fn scheduled_retention_keeps_open_runs_and_rechecks_candidates_across_batches() {
         let db = AuditDb::open_in_memory().await.expect("open");
-        for (prefix, count, start) in [("a-young", 4000, 9000), ("z-old", 2001, 1000)] {
-            for i in 0..count {
-                db.promote(&run(&format!("{prefix}-{i}"), None, "a", start), &[], &[])
-                    .await
-                    .expect("seed run");
+        for (id, start, open) in [
+            ("a", 1_000, false),
+            ("b", 1_000, false),
+            ("c", 1_000, false),
+            ("d", 1_000, false),
+            ("e", 1_000, false),
+            ("open", 1_000, true),
+            ("young", 9_000, false),
+        ] {
+            let mut meta = run(id, None, "agent", start);
+            if open {
+                meta.ended_ms = None;
             }
+            db.promote(&meta, &[call(0)], &[contrib(id, 1.0)])
+                .await
+                .expect("seed run and children");
         }
-        let started = std::time::Instant::now();
+        // At the first batch boundary, the next two candidate IDs now denote open runs.
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reopen_candidates AFTER INSERT ON gc_log BEGIN
+                 UPDATE runs SET ended_at = NULL WHERE run_id IN ('c', 'd'); END;",
+            )
+            .seal()
+        })
+        .await
+        .expect("install deterministic interleaving");
+
         let report = db
-            .gc_scheduled(Retention::Window(Duration::from_secs(2)), 10_000)
+            .gc_in_batches(Retention::Window(Duration::from_secs(2)), 10_000, 2, true)
             .await
             .expect("scheduled pass");
-        eprintln!("scheduled mixed backlog: {:?}", started.elapsed());
-        assert_eq!(report.pruned_runs, 2001);
-        assert!(db.run("a-young-0").await.expect("read").is_some());
+        assert_eq!((report.pruned_runs, report.pruned_calls), (3, 3));
+        let journal = db.gc_log(None).await.expect("journal");
+        let counts: Vec<_> = journal.items.iter().map(|p| p.pruned_runs).collect();
+        assert_eq!(counts, [2, 0, 1]);
+        for id in ["c", "d", "open", "young"] {
+            assert!(db.run(id).await.expect("read run").is_some(), "{id}");
+            assert_eq!(db.tool_calls(id, None).await.expect("calls").items.len(), 1);
+        }
+        let kept: Vec<String> = rows(
+            &db,
+            "SELECT run_id FROM contributions ORDER BY run_id",
+            |row| row.get(0),
+        )
+        .await;
+        assert_eq!(kept, ["c", "d", "open", "young"]);
     }
 
     fn model_start(call_id: &str, started_ms: i64) -> ModelCallStart {
