@@ -219,7 +219,7 @@ impl IntoResponse for FeError {
             }
             // The same contract: an open edit session is the artifact's state,
             // and the message names the two acts that end it.
-            FeError::EditSessionOpen(_) => StatusCode::CONFLICT,
+            FeError::EditSessionOpen(_) | FeError::InterruptedConflict(_) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(self.wire_body())).into_response()
@@ -405,6 +405,9 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::TypeDoesNotCover(refusal) => FeError::TypeDoesNotCover(refusal),
         IngestError::TypeSplitMismatch(refusal) => FeError::TypeSplitMismatch(refusal),
         IngestError::EditSessionOpen(refusal) => FeError::EditSessionOpen(refusal),
+        conflict @ IngestError::InterruptedConflict { .. } => {
+            FeError::InterruptedConflict(conflict.to_string())
+        }
         IngestError::TextRoute(refusal) => FeError::TextRoute(refusal),
         IngestError::Split(refusal) => FeError::Split(refusal),
         // The only gate this host installs is [`PromptProfileGate`]'s, and it
@@ -454,6 +457,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport, artifact: ArtifactRef) -> 
                 command: s.command,
             })
             .collect(),
+        unresolved_imports: report.unresolved_imports,
         ignore_patterns: report.ignore_patterns,
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
@@ -7257,6 +7261,69 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn silent_import_interrupted_conflict_returns_409_with_the_candidate_remedy() {
+        use hylla_storage::IngestDigest;
+
+        let remedy = "hylla ingest abandon --artifact-id github.com/hylla-io/fe-api-fixture \
+                      --branch main --candidate 1000000";
+        let error = map_code_ingest_error(IngestError::InterruptedConflict {
+            source: StorageError::IngestDigestConflict {
+                artifact: artifact(),
+                candidate: 1_000_000,
+                expected_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+                actual_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            },
+            remedy: remedy.to_owned(),
+        });
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        assert!(
+            json["error"]
+                .as_str()
+                .is_some_and(|m| m.lines().any(|line| line == remedy)),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn silent_import_summary_distinguishes_no_answer_from_no_target() {
+        use hylla_ingest::lsp::imports::UnresolvedImport;
+
+        let reason = "The language server did not answer before the deadline.";
+        let report = hylla_ingest::IngestReport {
+            unresolved_imports: vec![
+                UnresolvedImport {
+                    path: "lib.rs".into(),
+                    line: 4,
+                    name: "take".into(),
+                    language: "rust".into(),
+                    reason: Some(reason.into()),
+                },
+                UnresolvedImport {
+                    path: "lib.rs".into(),
+                    line: 7,
+                    name: "missing".into(),
+                    language: "rust".into(),
+                    reason: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(ingest_summary(report, artifact())).expect("serialize");
+        assert_eq!(
+            wire["unresolved_imports"],
+            serde_json::json!([
+                {"path": "lib.rs", "line": 4, "name": "take", "language": "rust", "reason": reason},
+                {"path": "lib.rs", "line": 7, "name": "missing", "language": "rust"}
+            ])
+        );
+    }
+
     /// RECEIPT + WIRE CONTRACT: `IngestSummary.embedded` is exactly
     /// `IngestReport::embedding.embedded()`, all THREE states, and serializes
     /// under the key `embedded`. Both halves are load-bearing: `Some(0)` is the
@@ -7365,6 +7432,7 @@ mod tests {
                 "embedded",
                 "unserved_languages",
                 "servers_without_ready_signal",
+                "unresolved_imports",
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",

@@ -143,6 +143,8 @@ struct Names {
     /// A use the server resolves to a declaration other than the first of
     /// its name: text the asked line holds, and that declaration.
     resolve: BTreeMap<String, String>,
+    /// Additional definition targets for a use on a matching line.
+    extra_definitions: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Script {
@@ -210,6 +212,9 @@ const OPTIONS: &[(&str, Setter)] = &[
     }),
     ("--implementations", |s, v| {
         table(&v).map(|t| s.names.get_or_insert_default().implementations = t)
+    }),
+    ("--extra-definitions", |s, v| {
+        table(&v).map(|t| s.names.get_or_insert_default().extra_definitions = t)
     }),
     ("--resolve", |s, v| {
         serde_json::from_str(&v)
@@ -1037,10 +1042,22 @@ impl Project {
                     json!([{"uri": module, "range": span(0, 0, 0)}])
                 } else {
                     let found = self.resolve(names, uri, line, character);
+                    let extra = names
+                        .extra_definitions
+                        .iter()
+                        .filter(|(at, _)| {
+                            self.text(uri)
+                                .lines()
+                                .nth(line as usize)
+                                .is_some_and(|s| s.contains(at.as_str()))
+                        })
+                        .flat_map(|(_, targets)| targets)
+                        .filter_map(|spec| self.locate(spec, uri));
                     json!(
                         found
-                            .map(|d| json!({"uri": d.uri, "range": d.name_span()}))
                             .into_iter()
+                            .chain(extra)
+                            .map(|d| json!({"uri": d.uri, "range": d.name_span()}))
                             .collect::<Vec<_>>()
                     )
                 }
@@ -1614,6 +1631,7 @@ mod tests {
                         .into(),
                         implementations: [("Shape".to_owned(), vec!["Square".to_owned()])].into(),
                         resolve: [("b::g(".to_owned(), "src/b.rs#g".to_owned())].into(),
+                        ..Default::default()
                     });
                 },
             ),
