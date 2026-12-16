@@ -3,7 +3,7 @@
 //! Run as `recording_lsp_server <dump>`. It speaks LSP over stdio: it appends each
 //! `initialize` request's params to `<dump>`, one JSON value per line, answers it with empty
 //! capabilities, answers `shutdown`, and leaves on `exit` or when its input ends. It also exits
-//! with an error if it tries to reply after its output closes. Every other message gets no answer.
+//! with code 32 if it tries to reply after its output pipe closes. Every other message gets no answer.
 //! Tests read the dump to check which declarations reached the wire. They do not need an
 //! installed language server.
 
@@ -82,8 +82,14 @@ fn read(input: &mut impl BufRead) -> Option<Value> {
 
 fn write(output: &mut impl Write, message: &Value) {
     let body = message.to_string();
-    write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write a message");
-    output.flush().expect("flush a message");
+    if let Err(error) =
+        write!(output, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|()| output.flush())
+    {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(32);
+        }
+        panic!("send a reply: {error}");
+    }
 }
 
 #[cfg(test)]
