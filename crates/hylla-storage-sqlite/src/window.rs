@@ -418,7 +418,7 @@ pub(crate) fn push_snapshot_predicate(
     }
 }
 
-/// Corpus point reads require both exact endpoint rows as well as the edge.
+/// Corpus point reads require the edge and each recorded endpoint row to be visible.
 pub(crate) fn push_edge_visibility(
     layout: Layout,
     role: crate::StoreRole,
@@ -432,25 +432,15 @@ pub(crate) fn push_edge_visibility(
         return;
     }
 
-    let endpoint = |column: &str, params: &mut Vec<Value>| {
+    // NULL cannot distinguish a legacy, foreign or absent end. Only a writer or re-ingest can supply the binding.
+    for column in ["from_row", "to_row"] {
         let mut point = vec![format!("n.uuid = edges.{column}")];
         push_snapshot_predicate(layout, &mut point, params, pred, ALIASED_NODE_IDENTITY);
-        format!(
-            "EXISTS (SELECT 1 FROM nodes n WHERE {})",
+        clauses.push(format!(
+            "(edges.{column} IS NULL OR EXISTS (SELECT 1 FROM nodes n WHERE {}))",
             point.join(" AND ")
-        )
-    };
-    clauses.push(endpoint("from_row", params));
-    let target = endpoint("to_row", params);
-    // 42a5c470-e3c5-40f6-b78c-ac878bf2853d: a cross-scope expresses target
-    // belongs to the corpus clock, not the artifact's snapshot.
-    let corpus_head = open(layout, "n.");
-    clauses.push(format!(
-        "({target} OR (edges.to_row IS NULL AND edges.scope_kind = 'artifact' \
-         AND edges.edge_family = 'depends_on' AND edges.relation_kind = 'expresses' \
-         AND EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind = 'corpus' \
-         AND n.artifact_id = '' AND n.branch = '' AND n.node_id = edges.to_id AND {corpus_head})))"
-    ));
+        ));
+    }
 }
 
 /// Keeps rows that start on a committed boundary only: `start % SCALE = 0`.
