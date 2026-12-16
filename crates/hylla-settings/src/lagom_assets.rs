@@ -1002,6 +1002,32 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn graph_reader_resolves_to_only_the_session_graph_reads() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let reader = db
+            .lagom_policy("graph-reader")
+            .await
+            .expect("read")
+            .expect("ships");
+        assert_eq!(reader.origin, AssetOrigin::Default);
+        assert_eq!(reader.policy.default_presence, Presence::Drop);
+        let reads = [
+            "hylla_search",
+            "hylla_node_full",
+            "hylla_graph_nav",
+            "hylla_imports_find",
+            "hylla_god_nodes",
+            "hylla_shortest_path",
+            "hylla_graph_stats",
+            "hylla_query",
+        ];
+        assert_eq!(reader.policy.tools.len(), reads.len());
+        for tool in reads {
+            assert!(reader.keeps(tool), "{tool}");
+        }
+    }
+
     #[test]
     fn every_shipped_document_passes_the_write_rule() {
         let policies = shipped_lagom_policies().expect("shipped ceilings");
@@ -1015,6 +1041,7 @@ mod tests {
                 "concept-judge",
                 "enrichment",
                 "gdd-editor",
+                "graph-reader",
                 "orchestrator",
                 "planner",
                 "researcher",
