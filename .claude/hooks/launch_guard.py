@@ -87,9 +87,9 @@ import re
 import shlex
 import sys
 
-from shell_words import (HEREDOC_MARK, SUBST, _body_substitutions, _cut_heredocs,
+from shell_words import (HEREDOC_MARK, SUBST, Paren, _body_substitutions, _cut_heredocs,
                          _mask_substitutions, _prerender, _redirection_span, _segment_tokens,
-                         bound_expansion, shell_script, split_segments)
+                         bound_expansion, readings, shell_script, split_segments)
 
 MAX_DEPTH = 6
 # Only a command holding one of these words can break a rule; every other command leaves at once.
@@ -207,8 +207,7 @@ TERMINAL_TOOLS = {("launch",): "hylla_agent_launch",
 
 def refusal(command: str, cwd: str, *, helper: bool = False) -> str | None:
     """Why the launch rules refuse `command` run in `cwd`, as the whole deny reason, or None."""
-    bound = bound_expansion(command)
-    texts = [t for t in (command, bound) if t]
+    texts = [t for text in readings(command) for t in (text, bound_expansion(text)) if t]
     role = os.environ.get("HYLLA_AGENT_TYPE")
     restriction = ("a helper" if helper else "HYLLA_AGENT_TYPE is absent or empty" if not role
                    else f"agent type {role!r}" if role != TERMINAL_ROLE else None)
@@ -264,7 +263,7 @@ def _groups(tokens: list[str]) -> list[list[str]]:
     """The word lists between unquoted parens, each of which opens a command position."""
     groups, current = [], []
     for t in tokens:
-        if t in ("(", ")"):
+        if isinstance(t, Paren):
             groups.append(current)
             current = []
         else:
@@ -691,7 +690,8 @@ def helper_git_refusal(command: str) -> str | None:
     a command, after `cd <dir> &&`, `;` or inside `( )`. Redirections and a `#` comment are
     dropped first. The real wall is a Rust guard or the OS sandbox (card "Tooling: remove five
     Python guards; keep three until a small Rust guard replaces them")."""
-    for segment in split_segments(_cut_heredocs(command, {})):
+    texts = [_cut_heredocs(text, {}) for text in readings(command)]
+    for segment in (s for text in texts for s in split_segments(text)):
         tokens = _segment_tokens(segment.strip())
         if tokens is None and re.search(r"(?<![\w-])(?:git|gh|lane)(?![\w-])", segment):
             return REFUSED_HELPER_UNSPLIT

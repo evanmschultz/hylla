@@ -79,6 +79,7 @@ function runPinned(
   try {
     execFileSync(executable, args, {
       cwd,
+      env: { ...process.env, SHELL: undefined },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 300_000,
       maxBuffer: SEED_CAPTURE_LIMIT_BYTES,

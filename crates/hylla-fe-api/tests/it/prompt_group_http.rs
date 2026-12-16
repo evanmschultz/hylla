@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -90,7 +90,7 @@ fn request(addr: SocketAddr, method: &str, target: &str, body: Option<&str>) -> 
 fn start_devserver() -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
-    let child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let child = crate::devserver_command()
         .env("HYLLA_FE_API_ADDR", addr.to_string())
         .env("HYLLA_MODELS__EMBED_CONTENT__MODEL", "fixture/embed")
         .env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", "8")

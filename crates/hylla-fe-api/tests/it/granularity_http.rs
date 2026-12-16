@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -93,7 +93,7 @@ fn start_devserver() -> Server {
     let settings_db = settings_dir.path().join("settings.db");
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
-    let child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let child = crate::devserver_command()
         .arg("--settings-db")
         .arg(&settings_db)
         .env("HYLLA_FE_API_ADDR", addr.to_string())

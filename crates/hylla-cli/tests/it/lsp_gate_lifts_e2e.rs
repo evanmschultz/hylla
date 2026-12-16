@@ -21,7 +21,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ fn write_config(dir: &Path) -> String {
 /// Runs the SHIPPED `hylla` binary and fails loud on a non-zero exit — the
 /// operator path, never a direct settings write.
 fn run_cli(config: &str, args: &[&str]) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .args(args)
         .output()
@@ -86,7 +86,7 @@ fn record_artifact_root(settings: &Path, artifact: &str, repo: &Path) {
 /// hylla_graph_edit` create_file leg on `path`, stdin EOF, then the id=2
 /// response.
 fn graph_edit_create(config: &str, artifact: &str, path: &str, content: &str) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .arg("serve")
         .stdin(Stdio::piped())
