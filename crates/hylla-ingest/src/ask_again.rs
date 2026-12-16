@@ -255,25 +255,7 @@ pub fn files_to_ask(inputs: &AskAgainInputs<'_>) -> FilesToAsk {
             || in_changed_file(current.get(id).copied())
     };
 
-    // A server may place a name used through a re-export at the original
-    // declaration, so a changed re-export leaves no prior edge into its file.
-    let mut forwards: HashMap<&NodeId, Vec<&NodeId>> = HashMap::new();
-    for edge in prior_edges_of(FilteredPass::ReExports, prior.edges) {
-        forwards.entry(&edge.from).or_default().push(&edge.to);
-    }
-    let mut next: Vec<&NodeId> = Vec::new();
-    for (from, to) in &forwards {
-        if changed(from) {
-            next.extend(to.iter().copied());
-        }
-    }
-    let mut forwarded: HashSet<&NodeId> = HashSet::new();
-    while let Some(target) = next.pop() {
-        if !forwarded.insert(target) {
-            continue;
-        }
-        next.extend(forwards.get(target).into_iter().flatten().copied());
-    }
+    let forwarded = changed_re_export_targets(prior.edges, changed);
 
     let mut ask = changed_files.clone();
     ask.extend(gaps.iter().map(Utf8PathBuf::as_path));
@@ -312,6 +294,32 @@ pub fn files_to_ask(inputs: &AskAgainInputs<'_>) -> FilesToAsk {
             .map(Utf8Path::to_path_buf)
             .collect(),
     )
+}
+
+/// A server may place a name used through a re-export at the original
+/// declaration, so a changed re-export leaves no prior edge into its file.
+pub(crate) fn changed_re_export_targets(
+    edges: &[Edge],
+    changed: impl Fn(&NodeId) -> bool,
+) -> HashSet<&NodeId> {
+    let mut forwards: HashMap<&NodeId, Vec<&NodeId>> = HashMap::new();
+    for edge in prior_edges_of(FilteredPass::ReExports, edges) {
+        forwards.entry(&edge.from).or_default().push(&edge.to);
+    }
+    let mut next: Vec<&NodeId> = Vec::new();
+    for (from, to) in &forwards {
+        if changed(from) {
+            next.extend(to.iter().copied());
+        }
+    }
+    let mut forwarded: HashSet<&NodeId> = HashSet::new();
+    while let Some(target) = next.pop() {
+        if !forwarded.insert(target) {
+            continue;
+        }
+        next.extend(forwards.get(target).into_iter().flatten().copied());
+    }
+    forwarded
 }
 
 /// Whether two rows of one node hold the same content: equal exactly when
