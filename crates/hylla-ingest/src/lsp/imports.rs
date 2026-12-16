@@ -797,62 +797,75 @@ fn definitions(
             .map(|query| (query.path.as_path(), query.document.text())),
     )?;
     let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
-    let answers = reached(root, &plan.queries, in_flight, &mut progress, |asked| {
+    plan.lookup(root, scope.language(), in_flight, &mut progress, |asked| {
         symbols::definition_many(client, root, asked, in_flight)
-    })?;
-    let mut found = Vec::new();
-    let mut stayed = Vec::new();
-    for (query, answers) in plan.queries.iter().zip(answers) {
-        let absolute = root.join(&query.path);
-        let uses = || {
-            std::iter::once((&query.from, query.line))
-                .chain(query.others.iter().map(|(id, line)| (id, *line)))
-        };
-        let mut reason = None;
-        // A completed lookup with no answer is a diagnostic only for an import.
-        let mut resolved = !query.imported;
-        for answer in answers {
-            let at = match answer {
-                Reached::Location(at) => at,
-                Reached::Gap(why) => {
-                    reason.get_or_insert(why);
-                    continue;
-                }
+    })
+}
+
+impl Plan {
+    fn lookup(
+        &self,
+        root: &Utf8Path,
+        language: &str,
+        in_flight: NonZeroUsize,
+        progress: &mut symbols::QueryProgress<'_>,
+        send: impl FnMut(&[Ask<'_>]) -> Vec<Reply>,
+    ) -> Result<Asked, PassFailure> {
+        let answers = reached(root, &self.queries, in_flight, progress, send)?;
+        let mut found = Vec::new();
+        let mut stayed = Vec::new();
+        for (query, answers) in self.queries.iter().zip(answers) {
+            let absolute = root.join(&query.path);
+            let uses = || {
+                std::iter::once((&query.from, query.line))
+                    .chain(query.others.iter().map(|(id, line)| (id, *line)))
             };
-            resolved = resolved
-                || !crate::lsp::ready::same_file(&at.path, &absolute)
-                || query
-                    .document
-                    .byte_offset(at.start_line, at.start_char)
-                    .is_ok_and(|byte| {
-                        plan.declared
-                            .get(&query.path)
-                            .is_some_and(|names| names.contains(&(byte as u64)))
-                    });
-            found.extend(uses().map(|(from, _)| Definition {
-                from: from.clone(),
-                from_file: query.from_file.clone(),
-                path: at.path.clone(),
-                line: at.start_line,
-                character: at.start_char,
-            }));
+            let mut reason = None;
+            // A completed lookup with no answer is a diagnostic only for an import.
+            let mut resolved = !query.imported;
+            for answer in answers {
+                let at = match answer {
+                    Reached::Location(at) => at,
+                    Reached::Gap(why) => {
+                        reason.get_or_insert(why);
+                        continue;
+                    }
+                };
+                resolved = resolved
+                    || !crate::lsp::ready::same_file(&at.path, &absolute)
+                    || query
+                        .document
+                        .byte_offset(at.start_line, at.start_char)
+                        .is_ok_and(|byte| {
+                            self.declared
+                                .get(&query.path)
+                                .is_some_and(|names| names.contains(&(byte as u64)))
+                        });
+                found.extend(uses().map(|(from, _)| Definition {
+                    from: from.clone(),
+                    from_file: query.from_file.clone(),
+                    path: at.path.clone(),
+                    line: at.start_line,
+                    character: at.start_char,
+                }));
+            }
+            if reason.is_some() || !resolved {
+                stayed.extend(uses().map(|(from, line)| {
+                    (
+                        from.clone(),
+                        UnresolvedImport {
+                            path: query.path.clone(),
+                            line: line + 1,
+                            name: query.name.clone(),
+                            language: language.to_owned(),
+                            reason: reason.map(str::to_owned),
+                        },
+                    )
+                }));
+            }
         }
-        if reason.is_some() || !resolved {
-            stayed.extend(uses().map(|(from, line)| {
-                (
-                    from.clone(),
-                    UnresolvedImport {
-                        path: query.path.clone(),
-                        line: line + 1,
-                        name: query.name.clone(),
-                        language: scope.language().to_owned(),
-                        reason: reason.map(str::to_owned),
-                    },
-                )
-            }));
-        }
+        Ok((found, stayed))
     }
-    Ok((found, stayed))
 }
 
 const SILENT: &str = "The language server did not answer before the deadline.";
