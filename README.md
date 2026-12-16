@@ -612,9 +612,10 @@ heap, 256 KiB stack, 5,000,000 interrupt ticks, 1 MiB GC threshold, 1,000 ms dea
 
 **Audit.** `audit.db` records the tool calls of agents Hylla runs, separately from your corpus and
 settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`. The setting
-`audit.retention_days` (7 as shipped, in the `audit` row of `settings.db`) says how many days
-`audit.db` keeps a record: a run, counted from its end, or from its newest tool call while it is
-open, and a stored model call. A model call's request and response go sooner: after 7 days, or a
+`audit.retention_days` sets the retention window. The core timer reads the `audit` row of
+`settings.db` or uses the shipped value of 7 days; it does not read `HYLLA_AUDIT__RETENTION_DAYS`.
+The timer keeps open runs. For closed runs it counts from the end, and for stored model calls
+it counts from the start. A model call's request and response go sooner: after 7 days, or a
 day before the call itself when the setting is 7 or less (with 1, just before it). The word
 `"forever"` keeps everything.
 The core prunes when it starts and once a day, and writes each pass to `gc_log` in `audit.db`.

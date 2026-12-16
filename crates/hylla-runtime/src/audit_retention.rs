@@ -2,9 +2,10 @@
 //! `audit.db` by the declared `audit.retention_days`, and `audit.db` journals each pass in
 //! `gc_log`.
 //!
-//! One number keeps both kinds of record: a run, with its tool calls, contributions and workflow
-//! audit report, goes once it is older than the window, and so does a stored model call. A
-//! model call's bodies go sooner, at [`MODEL_CALL_COMPACT_AFTER`] when that is shorter than the
+//! The timer keeps open runs. It prunes a closed run with its tool calls and contributions once
+//! its end is older than the window. Workflow audit reports age from when they were written;
+//! stored model calls age from their start. A model call's bodies go sooner, at
+//! [`MODEL_CALL_COMPACT_AFTER`] when that is shorter than the
 //! window, else one day before the call itself goes ([`model_call_retention`]). The word
 //! `"forever"` prunes nothing, and its journal line says so.
 //!
