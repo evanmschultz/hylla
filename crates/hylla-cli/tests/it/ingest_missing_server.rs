@@ -4,7 +4,7 @@
 //! object on stdout a script branches on without parsing prose.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use hylla_settings::{LspServer, SettingsDb};
 
@@ -13,7 +13,7 @@ const INSTALL_HINT: &str = "cargo install hylla-cli-absent-language-server";
 const ARTIFACT_ID: &str = "github.com/hylla-io/missing-server-fixture";
 
 fn hylla(data_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hylla"))
+    crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)
         .args(args)

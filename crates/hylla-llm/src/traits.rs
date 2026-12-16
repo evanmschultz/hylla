@@ -123,6 +123,14 @@ pub enum LlmError {
     )]
     RequestExtraHoldsApiKey,
 
+    /// A client whose key is read at its first request found none. Nothing was sent. The
+    /// reason names where the key was looked for, never a value.
+    #[error("api key unavailable: {reason}")]
+    ApiKeyUnavailable {
+        /// Where the key was looked for and why it was not found.
+        reason: String,
+    },
+
     /// A caller's model-call recorder failed. At `Begin` nothing was sent; at
     /// `Finish` the request was spent and `source` holds the call's own error
     /// when it failed too.
@@ -228,6 +236,13 @@ pub trait RequestAdmission: Send + Sync {
     fn dispatch(&self) -> Result<(), crate::EmbeddingHookError> {
         Ok(())
     }
+}
+
+/// An API key read when the first request needs it, not when the client is built.
+#[async_trait]
+pub trait ApiKeyLater: Send + Sync {
+    /// The key's value, or [`LlmError::ApiKeyUnavailable`] naming why there is none.
+    async fn api_key(&self) -> Result<String, LlmError>;
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter

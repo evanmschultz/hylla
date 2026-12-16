@@ -2115,7 +2115,7 @@ impl HyllaServer {
         };
         let content_embedding = match params.mode {
             IngestMode::Full => return Err(IngestToolError::EnrichmentUnavailable),
-            IngestMode::Embeddings => Some(self.content_embedding()?.clone()),
+            IngestMode::Embeddings => Some(self.content_embedding().await?.clone()),
             IngestMode::Structural => None,
         };
         // The per-ingest split size, rebound on the SAME cap-checking
