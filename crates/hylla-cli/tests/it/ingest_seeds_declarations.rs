@@ -4,7 +4,6 @@
 //! re-seeds without reverting a user's edit.
 
 use std::path::Path;
-use std::process::Command;
 
 use hylla_model::{UnitClass, UnitRuleError};
 use hylla_settings::SettingsDb;
@@ -12,7 +11,7 @@ use hylla_settings::SettingsDb;
 fn ingest(data_dir: &Path, repo: &Path, embed_base_url: &str) {
     let dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .current_dir(repo)
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)
@@ -64,7 +63,7 @@ async fn open(data_dir: &Path) -> SettingsDb {
 }
 
 fn lsp(data_dir: &Path, args: &[&str]) -> serde_json::Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)
         .args(["--json", "lsp"])

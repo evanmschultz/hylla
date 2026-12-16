@@ -31,7 +31,8 @@ pub trait EmbedderSource: Send + Sync {
 }
 
 /// The one embedding route every surface embeds by. The key is read where
-/// that route reads it, from the program's environment, and never kept here.
+/// that route reads it, from the program's environment or, when its host
+/// turned that on, a new terminal's, and never kept here.
 pub struct DeclaredEmbedders;
 
 impl EmbedderSource for DeclaredEmbedders {
@@ -136,6 +137,7 @@ pub fn failure_class(error: &LlmError) -> ModelFailure {
             request("the provider's answer could not be read")
         }
         LlmError::WidthMismatch { .. } => wide("the provider's vectors are not the declared width"),
+        LlmError::ApiKeyUnavailable { .. } => wide("the embedding API key is missing"),
         LlmError::EmbeddingAdmission(_) => ModelFailure::NotSent,
         LlmError::EmbeddingObserver { .. } => wide("the request count could not be kept"),
         _ => wide("the embedding route failed"),
@@ -245,6 +247,7 @@ impl<E: EmbedderSource> Model for BoardModel<E> {
                 "the declared board model changed since this turn read it",
             ));
         }
+        hylla_ingest::content_runtime::ask_key_off_runtime(&current.cascade, &current.algo).await;
         let observer: Arc<dyn EmbeddingRequestObserver> =
             Arc::<RequestCounts>::clone(&self.requests);
         match self
