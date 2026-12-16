@@ -374,6 +374,7 @@ fn chain<A: Asks>(
     if !answered(&chain.calls) {
         return chain;
     }
+    deadlines.begin_imports();
     chain.imports = step(&mut chain, 1, asking, sinks, stop, |c| {
         asks.imports(scope, c, &mut deadlines)
     });

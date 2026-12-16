@@ -848,12 +848,16 @@ const UNSENT: &str = "This lookup was not sent after two deadlines.";
 type Reply<T> = Result<Vec<T>, LspError>;
 type CallReplies<T> = Result<Vec<Result<Vec<T>, &'static str>>, crate::lsp::calls::Failed>;
 
-/// Each server session gets at most two expired batches across calls and imports.
-/// Only the unfinished neighbours of the first timeout get another attempt.
+/// Calls and imports share two expiries. If calls spend both, imports get
+/// one expiry of their own: definition lookups can still answer promptly.
 #[derive(Default)]
 pub(crate) struct Deadlines(u8);
 
 impl Deadlines {
+    pub(super) fn begin_imports(&mut self) {
+        self.0 = self.0.min(1);
+    }
+
     fn exhausted(&self) -> bool {
         self.0 >= 2
     }
