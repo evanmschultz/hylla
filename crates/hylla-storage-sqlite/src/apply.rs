@@ -580,7 +580,7 @@ impl SqliteStorage {
         // concept are the membership batches above, and they are in THIS
         // transaction. Reading the predicate first would refuse every merge that
         // had any member at all.
-        gate_retirements_have_no_members(&tx, layout, &write.retirements)?;
+        gate_retirements_have_no_members(&tx, layout, role, &write.retirements)?;
 
         crate::vector::sweep_orphan_embedding_windows(
             &tx,
@@ -3752,22 +3752,23 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
     w::open!()
 ));
 
-fn corpus_live_containment_children_sql(layout: Layout) -> String {
+/// Adds Corpus HEAD endpoint checks before the statement's ordering or limit.
+fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str) -> String {
+    let head = sql
+        .get(layout)
+        .strip_suffix(tail)
+        .expect("edge statement ends with its SQL tail");
     let mut clauses = Vec::new();
     let mut params = Vec::new();
     push_edge_endpoint_visibility(layout, &mut clauses, &mut params, None);
     assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
-    format!(
-        "{} AND {}",
-        LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
-        clauses.join(" AND ")
-    )
+    format!("{head} AND {}{tail}", clauses.join(" AND "))
 }
 
 fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
     static CORPUS_SQL: [LazyLock<String>; 2] = [
-        LazyLock::new(|| corpus_live_containment_children_sql(Layout::NullOpen)),
-        LazyLock::new(|| corpus_live_containment_children_sql(Layout::MaxOpen)),
+        LazyLock::new(|| corpus_head_edge_sql(Layout::NullOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
+        LazyLock::new(|| corpus_head_edge_sql(Layout::MaxOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
     ];
     match role {
         StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
@@ -3985,7 +3986,7 @@ fn cas_gate(
             // artifact membership lives in another scope this single-scope batch
             // cannot reach. `apply_concept_refine` is exactly the caller that
             // can, and it runs this predicate AFTER its own membership closes.
-            gate_retirements_have_no_members(tx, layout, retirements)
+            gate_retirements_have_no_members(tx, layout, role, retirements)
         }
         CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
@@ -4655,10 +4656,11 @@ fn gate_concept_anchors(
 fn gate_retirements_have_no_members(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     retirements: &BTreeSet<NodeId>,
 ) -> Result<(), SqliteError> {
     for id in retirements {
-        if let Some(member) = first_live_expresses_member(tx, layout, id)? {
+        if let Some(member) = first_live_expresses_member(tx, layout, role, id)? {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
@@ -4882,17 +4884,40 @@ fn live_alias_projections(
     Ok(projections)
 }
 
-/// The first live `expresses` source into a concept, as
-/// [`first_live_expresses_member`] reads it.
+macro_rules! first_live_expresses_member_tail {
+    () => {
+        "
+             ORDER BY scope_kind, artifact_id, branch, from_id
+             LIMIT 1"
+    };
+}
+
+/// The Work statement and the base for the Corpus statement.
 pub(crate) const FIRST_LIVE_EXPRESSES_MEMBER_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'expresses' AND ",
     w::open!(),
-    "
-             ORDER BY scope_kind, artifact_id, branch, from_id
-             LIMIT 1"
+    first_live_expresses_member_tail!()
 ));
+
+fn first_live_expresses_member_sql(layout: Layout, role: StoreRole) -> &'static str {
+    fn corpus_sql(layout: Layout) -> String {
+        corpus_head_edge_sql(
+            layout,
+            FIRST_LIVE_EXPRESSES_MEMBER_SQL,
+            first_live_expresses_member_tail!(),
+        )
+    }
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| corpus_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_sql(Layout::MaxOpen)),
+    ];
+    match role {
+        StoreRole::Work => FIRST_LIVE_EXPRESSES_MEMBER_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
 
 /// One globally live `expresses` source targeting `concept_id`, if any.
 ///
@@ -4901,9 +4926,10 @@ pub(crate) const FIRST_LIVE_EXPRESSES_MEMBER_SQL: PerLayout = per_layout!(|w| co
 fn first_live_expresses_member(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     concept_id: &NodeId,
 ) -> Result<Option<String>, SqliteError> {
-    let mut stmt = tx.prepare_cached(FIRST_LIVE_EXPRESSES_MEMBER_SQL.get(layout))?;
+    let mut stmt = tx.prepare_cached(first_live_expresses_member_sql(layout, role))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
@@ -9451,6 +9477,116 @@ mod tests {
         assert!(
             matches!(err, SqliteError::CasDrift { detail, .. } if detail.contains(member.as_str()))
         );
+    }
+
+    #[tokio::test]
+    async fn concept_retirement_counts_only_visible_expresses_members() {
+        let storage = store().await;
+        let project_start = Snapshot::committed(2).unwrap();
+        let project_end = Snapshot::committed(3).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let concept_end = Snapshot::committed(21).unwrap();
+        let concept = race_concept(concept_start);
+        let id = concept.core.id.clone();
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        // The hidden member sorts first, so a raw open-row scan names the wrong blocker.
+        let mut closed = plain_node("a-closed-member", project_start.value());
+        let mut live = plain_node("z-live-member", project_start.value());
+        let scope = closed.core.scope.clone();
+        let membership = |source: &Node| Edge {
+            from: source.core.id.clone(),
+            to: id.clone(),
+            scope: scope.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(project_start),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![closed.clone(), live.clone()],
+                edges: vec![membership(&closed), membership(&live)],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("seed both artifact memberships");
+
+        closed.version = closed.version.close(project_end).unwrap();
+        let closed_id = closed.core.id.clone();
+        storage
+            .apply(changeset_with(vec![closed]))
+            .await
+            .expect("close the first source without restating its membership");
+        use futures::TryStreamExt;
+        let members = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(id.clone()),
+            kinds: vec!["expresses".into()],
+            ..Default::default()
+        };
+        let at_head = storage
+            .edges(members.clone())
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(at_head.len(), 1);
+        assert_eq!(at_head[0].from, live.core.id);
+        let history = storage
+            .edges(hylla_model::EdgeQuery {
+                from: Some(closed_id),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(project_end)),
+                ..members
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(history[0].version.is_open(), "only the source closed");
+
+        let mut retired = concept;
+        retired.version = retired.version.close(concept_end).unwrap();
+        let retire = || {
+            storage.apply_cas(
+                corpus(retired.clone()),
+                concept_race_expectation(&id, concept_start, true),
+            )
+        };
+        let err = retire()
+            .await
+            .expect_err("the live source blocks retirement");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    id: ref concept_id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if concept_id == &id && detail.ends_with(live.core.id.as_str())
+            ),
+            "the refusal must name the visible member, not the earlier closed member: {err:?}"
+        );
+
+        live.version = live.version.close(project_end).unwrap();
+        storage
+            .apply(changeset_with(vec![live]))
+            .await
+            .expect("close the last visible source without restating its membership");
+        retire().await.expect("no visible member blocks retirement");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
     }
 
     /// Two independent real-SQLite handles start from the same exact live
