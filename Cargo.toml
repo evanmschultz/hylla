@@ -137,6 +137,9 @@ inherits = "dev"
 debug = true
 
 [profile.test]
+opt-level = 0
+
+[profile.test.package."*"]
 opt-level = 1
 
 [profile.release]
