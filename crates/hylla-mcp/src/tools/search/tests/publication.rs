@@ -4,10 +4,45 @@ use super::*;
 
 #[tokio::test]
 async fn function_text_comes_from_the_nested_pieces_at_publication() {
+    let expected = "pub fn lighthouse() -> usize {\n    fn inner() -> usize { 42 }\n    inner()\n}";
+    let (graph, id) = published_function(expected).await;
+    let output = graph.run_node_full(detail(&id)).await.unwrap();
+    assert_eq!(output.content.as_deref(), Some(expected));
+}
+
+#[tokio::test]
+async fn split_function_text_is_whole_by_plain_or_piece_id() {
+    let expected = format!(
+        "pub fn lighthouse() {{\n{} }}",
+        "    // light\n".repeat(850)
+    );
+    let (graph, piece) = published_function(&expected).await;
+    let (plain, _) = piece.rsplit_once('_').expect("a split id");
+    for id in [piece.as_str(), plain] {
+        let output = graph.run_node_full(detail(id)).await.unwrap();
+        assert_eq!(
+            output.content.as_deref().map(str::len),
+            Some(expected.len()),
+            "{id}"
+        );
+        assert_eq!(output.content.as_deref(), Some(expected.as_str()));
+        assert_eq!(output.locator.unwrap().end_byte, expected.len() as u64);
+    }
+}
+
+fn detail(id: &str) -> crate::tools::read::NodeFullParams {
+    let artifact = artifact();
+    serde_json::from_value(serde_json::json!({
+        "id": id, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
+        "version_pin": "snapshot:1000000"
+    }))
+    .unwrap()
+}
+
+async fn published_function(expected: &str) -> (HyllaServer, String) {
     let artifact = artifact();
     let repo = tempfile::tempdir().unwrap();
     let source = repo.path().join("lib.rs");
-    let expected = "pub fn lighthouse() -> usize {\n    fn inner() -> usize { 42 }\n    inner()\n}";
     std::fs::write(&source, format!("{expected}\n")).unwrap();
     std::fs::write(
         repo.path().join("Cargo.toml"),
@@ -46,17 +81,7 @@ async fn function_text_comes_from_the_nested_pieces_at_publication() {
         .iter()
         .find(|hit| hit.name == "lighthouse")
         .unwrap_or_else(|| panic!("missing outer function: {result:?}"));
-    let output = graph
-        .run_node_full(
-            serde_json::from_value(serde_json::json!({
-                "id": function.id, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
-                "version_pin": "snapshot:1000000"
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(output.content.as_deref(), Some(expected));
+    (graph, function.id.clone())
 }
 
 #[test]

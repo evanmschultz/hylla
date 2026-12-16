@@ -61,6 +61,8 @@ pub struct LocatorDto {
 pub struct NodeFullOutput {
     /// The snapshot read, which can be later than this row's start.
     pub read_at: i64,
+    /// More than one means the locator and source cover the whole split function.
+    pub piece_count: usize,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -131,12 +133,23 @@ impl HyllaServer {
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
 
-        let mut node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
+        let mut node = match read_node_at(self.storage(), &scope, &id, bounded.at).await {
+            Err(missing @ ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+                match read_node_at(self.storage(), &scope, &id.piece(0), bounded.at).await {
+                    Ok(first) => first,
+                    Err(ToolError::Storage(hylla_storage::StorageError::NodeNotFound {
+                        ..
+                    })) => return Err(missing),
+                    Err(other) => return Err(other),
+                }
+            }
+            result => result?,
+        };
         let language = hylla_ingest::router::node_language(&node.core);
         if !visible(self.scope(), node.core.kind.as_str(), language) {
             return Err(ToolError::NodeNotVisible { id: params.id });
         }
-        hylla_search::analytics::function_text::fill_function_text(
+        let pieces = hylla_search::analytics::function_text::fill_function_text(
             self.storage(),
             bounded.at,
             &mut node,
@@ -144,7 +157,11 @@ impl HyllaServer {
         )
         .await?;
 
+        if node.core.id != id && pieces.is_empty() {
+            return Err(hylla_storage::StorageError::NodeNotFound { scope, id }.into());
+        }
         Ok(NodeFullOutput {
+            piece_count: pieces.len().max(1),
             read_at: super::link::read_at(bounded.at),
             id: node.core.id.to_string(),
             kind: node.core.kind.to_string(),
@@ -198,6 +215,7 @@ mod tests {
     fn node_full_output_names_its_snapshot_wire_keys() {
         let out = NodeFullOutput {
             read_at: 4,
+            piece_count: 1,
             id: "n".to_owned(),
             kind: "code.Function".to_owned(),
             name: "f".to_owned(),
