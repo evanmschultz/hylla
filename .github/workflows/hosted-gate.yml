@@ -893,7 +893,9 @@ jobs:
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
               if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
-              run: cargo xtask build-trim target --delete
+              run: |
+                  cargo xtask build-trim target --delete
+                  rm -rf -- target/cargo-timings
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
