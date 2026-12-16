@@ -214,7 +214,7 @@ async fn edge_is_live_only_while_both_endpoint_rows_are_live() {
     let head = store.graph_head(Some(scope)).await.unwrap();
     assert_eq!(
         (head.node_count, head.edge_count, head.max_snapshot),
-        (1, 0, 1)
+        (1, 0, 2)
     );
 }
 

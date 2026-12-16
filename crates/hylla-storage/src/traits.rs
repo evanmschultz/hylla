@@ -1507,15 +1507,14 @@ pub struct WorkingBandState {
     pub row_count: u64,
 }
 
-/// Cheap O(1) live-head marker for one scope — the poll target of the FE
+/// Live-head marker for one scope — the poll target of the FE
 /// live-growth seam (F1).
 ///
-/// Computed by a single `COUNT`/`MAX` aggregate over the OPEN (HEAD) window
-/// (`snapshot_end IS NULL`), NEVER a cursor-drain of `nodes`/`edges`: a poll
-/// marker must stay O(1) so the FE can hit it frequently and refetch the
-/// expensive `graph_view` only when this value moves. Because it reads the
-/// db itself (not a process-lifetime in-memory `ingest_status` signal), it
-/// picks up writes from ANY writer sharing the db — an MCP/CLI ingest or a
+/// Counts visible HEAD rows without draining `nodes` or `edges`. The maximum
+/// comes from all stored-open rows, including edges hidden by closed endpoints.
+/// The FE can refetch the expensive `graph_view` only when this value moves.
+/// Reading the database rather than a process-local `ingest_status` signal
+/// picks up writes from any writer sharing it — an MCP/CLI ingest or a
 /// GDD promotion running in a separate process.
 ///
 /// All three fields together form a GROWTH token, NOT a general change token: a
