@@ -34,7 +34,8 @@
 //! the record that holds a launch's given name, and ends that record in the launch's own save,
 //! which frees the name. An end is final, so there a failed try of the host's lock counts as
 //! held: only the lock file the record stored, taken without waiting, or a missing lock file,
-//! lets it end the record.
+//! lets it end the record. Across boots, compare the inode at that host's path: remounting the
+//! volume can change its device number. A held lock still wins, even with a different boot id.
 //! [`SettingsDb::agent_record_name_held_from_an_earlier_boot`] reads the same proof and writes
 //! nothing, so a saved start can tell such a record from one it may start as it is.
 //!
@@ -541,6 +542,8 @@ enum Probe {
     /// Nothing to lock: the folder or its lock file is missing, or this platform proves
     /// nothing.
     Absent,
+    /// The path now names a file other than the locked file.
+    Replaced,
     /// A step failed.
     Failed(io::ErrorKind),
 }
@@ -576,11 +579,20 @@ fn probe(_lock_path: &Path) -> Probe {
 /// must still name the locked file: a lock file moved aside and taken there is not the
 /// published claim.
 fn probe_published(hosts: &Path, id: &str) -> Probe {
+    probe_published_with(hosts, id, named_identity)
+}
+
+fn probe_published_with(
+    hosts: &Path,
+    id: &str,
+    read_identity: impl FnOnce(&Path) -> io::Result<Option<HostLockIdentity>>,
+) -> Probe {
     let path = host_folder(hosts, id).join(LOCK_FILE);
     match probe(&path) {
-        Probe::Taken { lock, identity } => match named_identity(&path) {
+        Probe::Taken { lock, identity } => match read_identity(&path) {
             Ok(Some(named)) if named == identity => Probe::Taken { lock, identity },
-            Ok(_) => Probe::Absent,
+            Ok(Some(_)) => Probe::Replaced,
+            Ok(None) => Probe::Absent,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Probe::Absent,
             Err(e) => Probe::Failed(e.kind()),
         },
@@ -755,7 +767,7 @@ impl SettingsDb {
             }
             match found {
                 Probe::Held => pass.hosts_live += 1,
-                Probe::Absent => pass
+                Probe::Absent | Probe::Replaced => pass
                     .unproven
                     .extend(rows.into_iter().map(|row| row.short_id)),
                 Probe::Failed(kind) => {
@@ -1046,9 +1058,9 @@ impl SettingsDb {
         // name: a failed try, a lock file put back in its place, or a host the runtime dropped
         // unprobed proves nothing.
         let free = blocking(move || match probe_published(&root, &id) {
-            Probe::Taken { identity, .. } => recorded == Some(identity),
+            Probe::Taken { identity, .. } => recorded.is_some_and(|lock| lock.ino == identity.ino),
             Probe::Absent => true,
-            Probe::Held | Probe::Failed(_) => false,
+            Probe::Held | Probe::Replaced | Probe::Failed(_) => false,
         })
         .await
         .unwrap_or(false);
@@ -1355,6 +1367,24 @@ mod tests {
         assert_eq!(again.hosts_gone, 0, "{again}");
     }
 
+    /// The probe distinguishes a path on another device from a missing path, even if the inodes match.
+    #[test]
+    fn a_different_device_during_the_probe_is_not_a_missing_path() {
+        let hosts = tempfile::tempdir().expect("tempdir");
+        let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+        let id = host.id().to_owned();
+        drop(host);
+        let found = probe_published_with(hosts.path(), &id, |path| {
+            named_identity(path).map(|identity| {
+                identity.map(|mut lock| {
+                    lock.dev ^= 1;
+                    lock
+                })
+            })
+        });
+        assert!(matches!(found, Probe::Replaced));
+    }
+
     /// Each case alone leaves its record starting and counts it unproven: no stored host, a
     /// missing host folder, a missing lock file, a lock file put back in its place with no
     /// live owner, a record with a terminal, and a stored identity that does not parse. Each
@@ -1370,6 +1400,7 @@ mod tests {
             MissingFolder,
             MissingLockFile,
             ReplacedLockFile,
+            SameInodeOtherDevice,
             Terminal,
             UnreadableIdentity,
         }
@@ -1379,6 +1410,7 @@ mod tests {
                 Case::MissingFolder,
                 Case::MissingLockFile,
                 Case::ReplacedLockFile,
+                Case::SameInodeOtherDevice,
                 Case::Terminal,
                 Case::UnreadableIdentity,
             ] {
@@ -1392,6 +1424,13 @@ mod tests {
                 });
                 let (saved, terminal) = match case {
                     Case::NoHost => (None, None),
+                    Case::SameInodeOtherDevice => (
+                        stamp.map(|mut m| {
+                            m.lock.dev ^= 1;
+                            m
+                        }),
+                        None,
+                    ),
                     Case::Terminal => (stamp, Some("term-1")),
                     _ => (stamp, None),
                 };
@@ -1420,7 +1459,7 @@ mod tests {
                             .await
                             .expect("written around the store");
                     }
-                    Case::NoHost | Case::Terminal => {}
+                    Case::NoHost | Case::Terminal | Case::SameInodeOtherDevice => {}
                 }
 
                 let pass = pass_in(&db, hosts.path(), &NOW).await;
@@ -1910,13 +1949,11 @@ mod tests {
     /// one write. Every other holder refuses the save as a plain save does, and writes nothing.
     /// No other table changes. The read-only proof a saved start reads first,
     /// [`SettingsDb::agent_record_name_held_from_an_earlier_boot`], names the holder in exactly
-    /// the cases the save takes over, and writes nothing. Red: in `holder_to_end`, change
-    /// `Ok(free.then_some((holder, stored)))` to `Ok(Some((holder, stored)))` (the held case
-    /// takes over), or let `Probe::Failed(_)` answer true (an unreadable lock file takes over),
-    /// or change `Probe::Taken { identity, .. } => recorded == Some(identity),` to
-    /// `Probe::Taken { .. } => true,` (a lock file put back in its place takes over), or change
-    /// `earlier_boot(` there to return `Some` for any stored boot (this boot, no boot and a
-    /// malformed boot take over).
+    /// the cases the save takes over, and writes nothing.
+    /// Red: ignore `free` and the held-lock case takes over. Accept `Probe::Failed` and an
+    /// unreadable lock takes over. Ignore the inode and a replacement file takes over; compare
+    /// the old device as well and a remount is refused. Skip the boot proof and a current or
+    /// malformed boot can take over.
     #[tokio::test]
     async fn a_launch_takes_over_a_name_only_from_a_record_of_an_earlier_boot() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1963,6 +2000,12 @@ mod tests {
             let old_host = AgentHost::claim_in_boot(hosts.path(), boot).expect("claim");
             let old_lock = host_folder(hosts.path(), old_host.id()).join(LOCK_FILE);
             let old_mark = match holder {
+                Holder::EarlierBootLockFree | Holder::EarlierBootMarkedLost => {
+                    mark(&old_host).map(|mut m| {
+                        m.lock.dev ^= 1; // The volume had a different device number before reboot.
+                        m
+                    })
+                }
                 Holder::NoStoredBoot => mark(&old_host).map(|m| AgentHostMark { boot: None, ..m }),
                 _ => mark(&old_host),
             };
