@@ -168,6 +168,16 @@ DENIED = [
     f"echo $(bash -c 'kill {DAEMON}')",
     f"(sh -c 'kill {DAEMON}')",
     f"(sh -c '(kill {DAEMON})')",
+    # A quote inside a comment opens nothing: the shell runs the lines after it.
+    f"# don't wait\nkill {DAEMON}\necho 'done'",
+    f"ls # it's here\nkill {DAEMON} # that's it",
+    f"# don't\nbash <<E\nkill {DAEMON}\nE\n# it's",
+    f"# don't\ncat <<E\n$(kill {DAEMON})\nE\n# it's",
+    # zsh runs the body of `=(...)`, as bash runs the body of `<(...)`.
+    f"echo =(kill {DAEMON})",
+    f"(: #'\n(kill {DAEMON})\n#'\n)",
+    f"echo a; # \"x\nkill -9 {DAEMON}\necho \"b\"",
+    f"echo \"$(ls # don't\nkill {DAEMON})\" 'x'",
     f"(sh -c '(cd /x && kill {DAEMON})')",
     # A quoted paren, or a byte decoded from `$'...'`, ends no subshell.
     f"(kill ')' {DAEMON})",
@@ -253,6 +263,11 @@ ALLOWED = [
     # A quoted paren opens no command, also inside a subshell.
     "(cd /x && cargo mutants --list -F '(can_record| in gap_files$)')",
     "(cd /x && rg '(kill 4101)' .)",
+    "# don't wait, it's slow: `rg`\nls -la",
+    "echo 'a # b' && rg '#kill 4101' .",
+    "a=(kill 4101)",
+    "a+=(four five)",
+    "cat > f <<'EOF'\n# don't\necho hi\nEOF\nls",
     "pkill node",
     "pkill -f 'cargo nextest'",
     "pkill -x sleep",

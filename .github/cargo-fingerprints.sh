@@ -7,7 +7,7 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     BEGIN { $active = $ENV{PHASE} eq "archive"; $units = $dirty = $new = 0; $| = 1 }
     # Ignore fingerprints from building xtask itself before its cargo doc step.
     if (/▶ (?:RUSTDOCFLAGS="[^"]*" )?cargo doc\b/) { $active = 1 }
-    if ($ENV{PHASE} eq "docs" && /report saved to/) {
+    if (/report saved to/) {
         my $line = $_ =~ s/\e\[[0-9;]*m//gr;
         if ($line =~ m{^\s*Timing report saved to ([^\r\n]*/cargo-timings/cargo-timing-[0-9TZ]+-[0-9a-f]+\.html)\s*$}) {
             $timing_file = $1;
@@ -54,7 +54,7 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
             my $shown = 0;
             print "\n### Slowest Cargo units\n";
             while (my $row = <$html>) {
-                if ($row =~ m{<td>Max concurrency:</td><td>([0-9]+) }) {
+                if ($ENV{PHASE} eq "docs" && $row =~ m{<td>Max concurrency:</td><td>([0-9]+) }) {
                     print "Peak concurrent units: $1\n";
                 }
                 next unless $row =~ m{<td>[0-9]+\.</td>\s*<td>([^<>\n]+)</td>\s*<td>([0-9.]+s)</td>};
@@ -62,7 +62,9 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
                 last if ++$shown == 20;
             }
             print "No timed units reported.\n" unless $shown;
-            seek($html, 0, 0) or die "Cannot rewind Cargo timings: $!";
+        }
+        if (defined $timing_file && $ENV{PHASE} eq "docs") {
+            open(my $html, "<", $timing_file) or die "Cannot read Cargo timeline: $!";
             local $/;
             my $page = <$html>;
             if ($page =~ /^const UNIT_DATA = (\[.*?^\]);/ms) {
