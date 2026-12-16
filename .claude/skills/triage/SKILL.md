@@ -39,7 +39,7 @@ Let the decider pick. Every card is a titled link.
 **triage: apply the outcome.**
 - Ready for an agent: write the brief (appendix A), name the owner role, move the card to Ready.
 - Needs the developer: same brief shape, plus why an agent cannot do it. Put the decision on a `Q:` card in Discussions, one question per decision, each complete: what it is, where it stands, what each answer does, your recommendation.
-- Needs info: write triage notes (appendix B) as a comment addressed to the reporter's session, leave the card in its column, and ask orch2 to set its queue row to blocked with a link to that comment. If the reporter is the developer, the questions go on a `Q:` card and the blocked card links it.
+- Needs info: write triage notes (appendix B) as a comment addressed to the reporter's session, leave the card in its column, and ask the orch that owns the queue row to set it to blocked with a link to that comment. If the reporter is the developer, the questions go on a `Q:` card and the blocked card links it.
 - Will not be done, already built: the outcome links where it lives, then Done. Write no `OUT:` card.
 - Will not be done, rejected bug: the outcome explains why, politely, then Done.
 - Will not be done, rejected feature: the developer rules it. Then add this card to its `OUT:` card, or make one (appendix C), and give this card an outcome that links it, then Done. If he says "later, not never", it is a deferral: Deferred, with his ruling linked.
