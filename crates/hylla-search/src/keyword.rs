@@ -72,6 +72,40 @@ pub async fn search(
     Ok(page)
 }
 
+/// Fetches every candidate for a whole-result blend. Keep the requested
+/// ranking blocks: stable ties after blending depend on their order. A wide
+/// storage page avoids repeating the same full-text match for each block.
+///
+/// # Errors
+/// Propagates storage and import lookup failures.
+pub async fn all_candidates(
+    storage: &dyn Storage,
+    query: SearchQuery,
+) -> Result<Vec<SearchHit>, SearchError> {
+    if query.imports.is_some() {
+        return Ok(search(storage, query).await?.items);
+    }
+    let mut raw = narrowed(&query);
+    raw.page_rows = Some(std::num::NonZeroU32::MAX);
+    let mut page = storage.search(raw.clone()).await?;
+    let mut hits = page.items;
+    while let Some(cursor) = page.next_cursor {
+        raw.after = Some(cursor);
+        page = storage.search(raw.clone()).await?;
+        if page.items.is_empty() {
+            break;
+        }
+        hits.extend(page.items);
+    }
+    let block = query
+        .page_rows
+        .map_or(usize::MAX, |rows| rows.get() as usize);
+    for chunk in hits.chunks_mut(block) {
+        rank::rerank_page(chunk, &query.query);
+    }
+    Ok(hits)
+}
+
 /// The query text the keyword index is actually sent: a qualified reference
 /// (`pkg.Foo`, `pkg::Foo`) narrows to its last segment, the identifier the index
 /// can match. Every other field rides through unchanged.

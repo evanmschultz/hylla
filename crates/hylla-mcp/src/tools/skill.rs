@@ -2269,6 +2269,7 @@ mod tests {
             "work_embedding_result",
             Inherited::Refuses("work-embedding-job-unsupported"),
         ),
+        ("latest_open_snapshot", Inherited::PinnedByProjection),
         ("node_ids", Inherited::PinnedByProjection),
         ("open_nodes_with_id_prefix", Inherited::PinnedByProjection),
         (
@@ -3202,6 +3203,11 @@ mod tests {
                 .uuid,
             job.uuid,
         );
+
+        // The default projects this view's graph head, never the raw store's.
+        let latest = view.latest_open_snapshot(&scope).await.unwrap();
+        assert_eq!(latest, band.value());
+        assert!(storage.latest_open_snapshot(&scope).await.unwrap() > latest);
 
         // `node_ids` is the inherited default classified PinnedByProjection: it
         // maps `self.nodes`, which IS this view's pin-forcing override, so the
