@@ -53,7 +53,9 @@ pub trait ConceptHost: SettingRows {
     ///
     /// # Errors
     /// The host's error when it cannot embed.
-    fn prefilter_embedding(&self) -> Result<PrefilterEmbedding<'_>, Self::Error>;
+    fn prefilter_embedding(
+        &self,
+    ) -> impl Future<Output = Result<PrefilterEmbedding<'_>, Self::Error>> + Send;
 }
 
 /// Checks the artifact boundary as `<artifact-ref>/...`, including the slash.
@@ -302,6 +304,7 @@ pub(crate) async fn prefilter_declaration<H: ConceptHost>(
     let policy = analogy_policy(host).await?;
     let embedding = host
         .prefilter_embedding()
+        .await
         .map_err(ConceptSubmitError::Host)?;
     let embed_threshold = thresholds_for(&policy.thresholds, embedding.model)
         .map_err(AnalogyQueueError::from)?

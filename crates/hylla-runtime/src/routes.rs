@@ -493,7 +493,7 @@ pub struct RouteInputs {
 
 /// A route's declared upstream, env values resolved for this run, plus the bound on every call
 /// Hylla makes to it. Spawn-scoped: never persisted.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RouteDriver {
     /// The declared upstream, carrying the values of exactly its declared variable names.
     pub upstream: hylla_harness::UpstreamCommand,
@@ -502,6 +502,16 @@ pub struct RouteDriver {
     /// Run-tree base the driven server's own RunDir is minted under; its workspace is the
     /// server's working dir, as an agent's is.
     pub run_root: String,
+}
+
+impl std::fmt::Debug for RouteDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteDriver")
+            .field("command", &self.upstream.command)
+            .field("ceiling", &self.ceiling)
+            .field("run_root", &self.run_root)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by

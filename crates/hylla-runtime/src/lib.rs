@@ -22,6 +22,8 @@
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
+pub use hylla_sessions::fork_lock;
+
 pub mod admission;
 
 /// Agent end: an ended agent's record is ended, then its unfinished duties are marked.
@@ -33,6 +35,10 @@ pub use agent_start::{
     AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, TakenBy,
     board_admission, draw_agent,
 };
+
+/// Audit retention: the core's pass that prunes `audit.db` by the declared window, at start and
+/// once a day.
+pub mod audit_retention;
 
 /// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
 pub mod board_connection;
@@ -452,7 +458,7 @@ pub mod run {
             composition.serve.server_env(),
             composition.gate,
         )
-        .with_server_secrets(composition.serve.server_secrets());
+        .with_server_secrets(composition.serve.server_secrets().await);
         let claim_units = u32::try_from(composition.spawn_concurrency).map_err(|_| {
             RuntimeError::SpawnBoundTooLarge {
                 spawn_concurrency: composition.spawn_concurrency,
