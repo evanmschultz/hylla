@@ -300,6 +300,8 @@ pub struct Starting {
     pub type_name: String,
     /// The folder the program starts in.
     pub folder: PathBuf,
+    /// The graph the agent can read, or why the launch has no graph connection.
+    pub graph: String,
     /// The record of an earlier boot this new start took the name over from; `None` when it
     /// took over none.
     pub took_over: Option<TookOver>,
@@ -3142,6 +3144,10 @@ async fn run_begun<W: SignalWatch>(
         name: begun.name.clone(),
         type_name: begun.type_name.clone(),
         folder: PathBuf::from(&begun.start_folder),
+        graph: minted.as_ref().map_or_else(
+            || "No graph: the start profile does not load the board connection.".to_owned(),
+            |saved| saved.graph.clone(),
+        ),
         took_over: begun.took_over.clone(),
     });
     if let Some(signal) = watch.arrived(LaunchStep::Spawn) {

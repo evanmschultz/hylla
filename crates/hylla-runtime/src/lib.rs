@@ -40,6 +40,8 @@ pub use board_connection::{
     FolderLeft, MintSaved, MintSavedError, RecordLeft, SavedConnection, mint_saved,
 };
 pub mod command_run;
+mod graph_connection;
+mod graph_target;
 
 /// Launch: one agent program started in this terminal under one saved record that holds its name
 /// and short id, bound living while it runs and ended when it exits.

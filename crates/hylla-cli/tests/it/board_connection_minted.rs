@@ -338,6 +338,86 @@ async fn stored_type(settings: &SettingsDb, name: &str, limit: &str) -> String {
         .id
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_graph_entry_exposes_only_reads() {
+    let fixture = Fixture::new().await;
+    let settings = fixture.settings().await;
+    let type_id = stored_type(&settings, "graph-probe", "builder").await;
+    let drawn = fixture.draw(&settings, &type_id, Some("graph-probe")).await;
+    let start = fixture.dir.path().join("start");
+    std::fs::write(
+        start.join("guide.md"),
+        "# Graph fixture\n\nAn amber lighthouse.\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .env("HYLLA_DATA_DIR", fixture.data_dir())
+        .args([
+            "ingest",
+            "repo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+            "--mode",
+            "structural",
+        ])
+        .arg(&start)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved = fixture
+        .mint_saved(&settings, &drawn.short_id)
+        .await
+        .unwrap();
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(saved.connection.config_path).unwrap()).unwrap();
+    let servers = &config["mcpServers"];
+    assert!(servers[SERVER].is_object());
+    let graph = &servers["hylla_graph"];
+    assert!(
+        graph.is_object(),
+        "missing separate graph entry: {}",
+        saved.graph
+    );
+    assert_eq!(
+        offered(graph),
+        [
+            "hylla_god_nodes",
+            "hylla_graph_nav",
+            "hylla_graph_stats",
+            "hylla_imports_find",
+            "hylla_node_full",
+            "hylla_query",
+            "hylla_search",
+            "hylla_shortest_path"
+        ]
+    );
+    let mut session = Gated::spawn(graph);
+    session.initialize();
+    let stats = session.call("hylla_graph_stats", json!({}));
+    assert!(
+        stats["result"]["content"].is_array() && stats["result"]["isError"] != true,
+        "{stats}"
+    );
+    let conflict = session.call("hylla_graph_stats", json!({"branch":"another"}));
+    assert!(is_lagom_refusal(&conflict, "branch"), "{conflict}");
+    for name in [
+        "hylla_graph_edit",
+        "hylla_card_create",
+        "hylla_ingest",
+        "hylla_settings_model_set",
+    ] {
+        let reply = session.call(name, json!({}));
+        assert!(is_lagom_refusal(&reply, name), "{name}: {reply}");
+    }
+}
+
 /// The written entry's `mcpServers` entry.
 fn entry_of(connection: &BoardConnection) -> Value {
     let written: Value =
@@ -711,6 +791,10 @@ async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
     assert_eq!(saved.type_id, type_id);
     assert_eq!(saved.start_folder, fixture.dir.path().join("start"));
     assert_eq!(saved.working_folder, None);
+    assert!(saved.graph.starts_with("No graph:"), "{}", saved.graph);
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(&saved.connection.config_path).unwrap()).unwrap();
+    assert!(config["mcpServers"].get("hylla_graph").is_none());
     assert_eq!(saved.connection.name, drawn.name);
     let folder = fixture.run_folder(drawn.short_id.as_str());
     assert_eq!(saved.connection.run.root().as_std_path(), folder);
