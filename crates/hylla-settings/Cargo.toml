@@ -10,6 +10,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # WHY: another crate's tests need a settings.db left in the rollback journal, where a
 # rival's lock refuses readers; only test builds turn it on, never a release.
