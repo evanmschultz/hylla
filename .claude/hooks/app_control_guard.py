@@ -64,7 +64,7 @@ import os
 import re
 import sys
 
-from shell_words import _segment_tokens, bound_expansion, split_segments
+from shell_words import _segment_tokens, bound_expansion, readings, split_segments
 
 # The two files, in any spelling a shell or a case-insensitive volume reads as one of them, and
 # any glob that could reach them: `app-control` then a dot or a glob character. The audit file's
@@ -201,7 +201,8 @@ def offending_segment(segment: str, cwd: str) -> tuple[bool, str]:
 
 
 def offending_command(command: str, cwd: str) -> bool:
-    for text in filter(None, (command, bound_expansion(command))):
+    texts = (t for text in readings(command) for t in (text, bound_expansion(text)) if t)
+    for text in texts:
         # A move is carried to every later segment, even past the `)` that undoes it: the
         # docstring lists that as a spelling not judged truly.
         here = cwd
