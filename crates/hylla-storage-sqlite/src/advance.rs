@@ -395,8 +395,13 @@ fn validate_and_plan(
     // OPEN (create / move-dest): no prior-row CAS — assert open-row ABSENCE
     // and plan a fresh INSERT at the caller-derived working snapshot. Handled
     // first so the CAS read below never runs on an op with no row to anchor.
-    if let WorkingSetOp::Open(o) = op {
-        return validate_and_plan_open(tx, layout, o);
+    if let WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) = op {
+        return validate_and_plan_open(
+            tx,
+            layout,
+            o,
+            matches!(op, WorkingSetOp::OpenMoveDestination(_)),
+        );
     }
 
     // Node-only path: the caller routes edge legs to `validate_and_plan_edge`
@@ -594,7 +599,7 @@ pub(crate) const NODE_OPEN_GATE_SQL: PerLayout = per_layout!(|w| concat!(
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
 ));
 
-/// CAS-less read leg for ONE [`WorkingSetOp::Open`] (create / move-dest):
+/// CAS-less read leg for a node open (create or move destination):
 /// asserts the identity has NO open row under `tx`'s write lock — the
 /// anti-clobber gate an open runs INSTEAD of a prior-row compare-and-set (there
 /// is no prior row to anchor a snapshot/`region_hash` against). An existing open
@@ -608,6 +613,7 @@ fn validate_and_plan_open(
     tx: &Connection,
     layout: Layout,
     o: &WorkingOpen,
+    is_move_destination: bool,
 ) -> Result<AdvancePlan, SqliteError> {
     let id = &o.node.core.id;
     let open_at = o.node.version.snapshot_start;
@@ -716,11 +722,13 @@ fn validate_and_plan_open(
         // No prior open row to guard on; the write leg is a plain INSERT.
         open_start: 0,
         // The gate proved all windows closed and the new start strictly forward.
-        // Only a close in this working session can bridge a gap to the latest row.
+        // A move into this path does not continue the closed node's links.
+        // For ordinary opens, only a close in this session can bridge the gap.
         incident_predecessor: max_start.filter(|_| {
-            max_end
-                .map(Snapshot::new)
-                .is_some_and(|end| is_gdd_working_band(end) && end.band() == session_band)
+            !is_move_destination
+                && max_end
+                    .map(Snapshot::new)
+                    .is_some_and(|end| is_gdd_working_band(end) && end.band() == session_band)
         }),
         // An open edits no prior row, so it marks nothing.
         marks_review_due: false,
@@ -833,7 +841,7 @@ fn execute_plan(
     let node_id = match op {
         WorkingSetOp::Advance(a) => a.node.core.id.as_str(),
         WorkingSetOp::Close(c) => c.id.as_str(),
-        WorkingSetOp::Open(o) => o.node.core.id.as_str(),
+        WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => o.node.core.id.as_str(),
         _ => unreachable!("execute_plan is node-only; edge legs route to execute_edge_plan"),
     };
     let new_snapshot = plan.new_snapshot;
@@ -843,7 +851,7 @@ fn execute_plan(
         // identity at its caller-derived snapshot. No window closed (there was
         // no prior open row — the anti-clobber gate proved it), so this cannot
         // collide with an existing row.
-        WorkingSetOp::Open(o) => {
+        WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => {
             insert_working_row(tx, scope_kind, artifact_id, branch, &o.node, plan)?;
             Ok(0)
         }
@@ -1455,7 +1463,7 @@ impl SqliteStorage {
                     .validate()
                     .map_err(ChangeSetError::from)
                     .map_err(SqliteError::Validation)?,
-                WorkingSetOp::Open(o) => {
+                WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => {
                     // A working-band MINT requires an artifact-keyed scope:
                     // the working band is per-(artifact,branch), so a
                     // corpus-scoped open row would be un-promotable/un-reconcilable

@@ -3275,7 +3275,9 @@ impl HyllaServer {
                     expected_region_hash: region_hash,
                 }));
             }
-            ops.push(WorkingSetOp::Open(WorkingOpen { node: dest }));
+            ops.push(WorkingSetOp::OpenMoveDestination(WorkingOpen {
+                node: dest,
+            }));
             self.storage()
                 .advance_working_set(ops)
                 .await
@@ -13680,6 +13682,38 @@ mod tests {
 
         // Dst path lives then dies — leaves a CLOSED row at dst_id.
         create(&server, &artifact, &dst_str, SRC).await; // dst working(1, 1)
+        let peer = NodeIdBuilder::new(&artifact).segment("peer").build();
+        seed_committed_node(&server, &scope, &peer, "code.Function").await;
+        server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: dst_id.to_string(),
+                to: peer.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .unwrap();
+        let links = EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(dst_id.clone()),
+            to: Some(peer),
+            ..Default::default()
+        };
+        assert!(
+            server
+                .storage()
+                .edges(links.clone())
+                .next()
+                .await
+                .unwrap()
+                .is_ok()
+        );
         server
             .run_graph_edit(params(
                 &artifact,
@@ -13712,6 +13746,10 @@ mod tests {
             "dest opens above its own closed delete row (working(1,2)), not at seq 1"
         );
         assert_no_overlap_for(&server, &scope, &dst_id, &dst_str, 4).await;
+        assert!(
+            server.storage().edges(links).next().await.is_none(),
+            "a moved file inherited the deleted file's link"
+        );
     }
 
     // ---- T2 trust gate ----
