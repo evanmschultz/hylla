@@ -11339,6 +11339,73 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn latest_open_snapshot_matches_graph_head_across_windows_and_scopes() {
+        use hylla_storage::Storage;
+
+        let storage = store().await;
+        let main = ArtifactRef::new("github.com/example/one", "main").unwrap();
+        let branch = ArtifactRef::new("github.com/example/one", "topic").unwrap();
+        let other = ArtifactRef::new("github.com/example/two", "main").unwrap();
+        let committed = |band| Snapshot::committed(band).unwrap();
+        let working = Snapshot::working(5, 1).unwrap();
+        for (label, art, start, end) in [
+            ("empty", &main, None, None),
+            ("other branch", &branch, Some(committed(8)), None),
+            ("other artifact", &other, Some(committed(9)), None),
+            ("only closed", &main, Some(committed(1)), Some(committed(2))),
+            ("open beside closed", &main, Some(committed(2)), None),
+            ("newest open", &main, Some(committed(3)), None),
+            (
+                "newest closed again",
+                &main,
+                Some(committed(3)),
+                Some(committed(4)),
+            ),
+            ("working", &main, Some(working), None),
+        ] {
+            if start == Some(working) {
+                use hylla_test_support::fixtures::make_located_node;
+                let hash = "ef46db3751d8e999";
+                let seed = make_located_node(art, "edit.rs", committed(5).value(), hash);
+                apply(
+                    &storage,
+                    make_changeset(seed.core.scope.clone(), vec![seed]),
+                )
+                .await;
+                storage
+                    .advance_working(hylla_storage::WorkingAdvance {
+                        node: make_located_node(art, "edit.rs", 0, hash),
+                        expected_snapshot: committed(5),
+                        expected_region_hash: hylla_model::HashHex::parse(hash).unwrap(),
+                    })
+                    .await
+                    .unwrap();
+            } else if let Some(start) = start {
+                let name = format!("item{}", start.value());
+                let mut node = make_node(art, &name, start.value());
+                let mut edge = edge_between(art, &name, "target", start.value());
+                if let Some(end) = end {
+                    node.version = node.version.close(end).unwrap();
+                    edge.version = edge.version.close(end).unwrap();
+                }
+                let mut changes = make_changeset(Scope::Artifact(art.clone()), vec![node]);
+                changes.edges.push(edge);
+                apply(&storage, changes).await;
+            }
+            for scope in [&main, &branch, &other].map(|a| Scope::Artifact(a.clone())) {
+                let head = storage.graph_head(Some(scope.clone())).await.unwrap();
+                assert_eq!(
+                    Storage::latest_open_snapshot(&storage, &scope)
+                        .await
+                        .unwrap(),
+                    head.max_snapshot,
+                    "{label}: {scope:?}"
+                );
+            }
+        }
+    }
+
     /// The F1 contract: an ingest BETWEEN two `graph_head` calls moves both the
     /// counts and `max_snapshot`, and with no write in between the marker is
     /// byte-identical (a stable poll skips the expensive `graph_view`
