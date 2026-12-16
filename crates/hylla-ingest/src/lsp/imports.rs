@@ -959,7 +959,7 @@ enum Hop {
 }
 
 /// Every query's definitions, a chunk at a time through `send`: first at each
-/// use, then once more at each answer that stayed inside the asking file. The
+/// use, then once more for imports that stayed inside the asking file. The
 /// uses inside one macro call go out as [`symbols::ask_grouped`] says.
 ///
 /// An answer inside the asking file says nothing about another file: a package
@@ -988,6 +988,8 @@ fn reached(
     let groups: Vec<Option<usize>> = queries.iter().map(|query| query.group).collect();
     let mut deadlines = Deadlines::default();
     let mut silent_groups = HashSet::new();
+    // Ungrouped chunks arrive in plan order without an index map.
+    let mut offset = 0;
     symbols::ask_grouped(
         PASS,
         &asks,
@@ -1008,6 +1010,8 @@ fn reached(
                     .map(|_| Ok(vec![Reached::Gap(UNSENT)]))
                     .collect();
             }
+            let start = offset;
+            offset += chunk.len();
             let group = |i: usize| indices.get(i).and_then(|&at| groups[at]);
             let skipped = |i| group(i).is_some_and(|id| silent_groups.contains(&id));
             let filtered: Vec<_> = if silent_groups.is_empty() {
@@ -1059,11 +1063,12 @@ fn reached(
                         continue;
                     }
                 };
+                let query = &queries[indices.get(i).copied().unwrap_or(start + i)];
                 let absolute = root.join(ask.path);
                 hops.push(Ok(answer
                     .into_iter()
                     .map(|at| {
-                        if at.path == absolute.as_str() {
+                        if query.imported && at.path == absolute.as_str() {
                             again.push(Ask {
                                 line: at.start_line,
                                 character: at.start_char,
@@ -1840,6 +1845,129 @@ mod tests {
             ],
             "the parser read these occurrences: {occurrences:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn value_links_follow_server_positions_not_spelling() {
+        // The server answers at the use, not at the declaration itself.
+        for (case, src, spelling, column, expected) in [
+            (
+                "shared value",
+                "fn handler() {}\nfn router() { get(handler); }\nfn other() { get(handler); }\n",
+                "handler",
+                3,
+                &["router", "other"][..],
+            ),
+            (
+                "shadow",
+                "fn handler() {}\nfn local() { let handler = 1; get(handler); }\n",
+                "handler",
+                3,
+                &[],
+            ),
+            ("self", "fn recurse() { recurse(); }\n", "recurse", 3, &[]),
+            (
+                "constant",
+                "const LIMIT: u32 = 3;\nfn read() { consume(LIMIT); }\n",
+                "LIMIT",
+                6,
+                &["read"],
+            ),
+            (
+                "variant path head",
+                "enum Error { Io(u32) }\nfn convert() { result.map_err(Error::Io); }\n",
+                "Error",
+                5,
+                &["convert"],
+            ),
+        ] {
+            let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+            let (_, facts) = crate::parser::FileParser::new()
+                .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+                .unwrap();
+            let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
+            let plan = plan(
+                &HashSet::from(["rust".to_owned()]),
+                &crate::testing::shipped_embedding_units(),
+                &documents,
+                &built.name_starts.iter().cloned().collect(),
+                &[facts.unwrap()],
+                &artifact,
+                &built.nodes,
+                &ContainmentDepth::of(&built.edges),
+            )
+            .unwrap();
+            let rust = &plan.plans["rust"];
+            let root = Utf8Path::new("/root");
+            let mut progress = symbols::QueryProgress::new(PASS, "rust", rust.queries.len());
+            let output = rust.lookup(root, "rust", FOUR, &mut progress, |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        let line = src.lines().nth(ask.line as usize).unwrap();
+                        let hit = (ask.line != 0 || ask.character != column)
+                            && line[ask.character as usize..].starts_with(spelling);
+                        Ok(if hit {
+                            vec![SymbolLocation {
+                                start_char: column,
+                                end_char: column + 1,
+                                ..at("/root/lib.rs", 0)
+                            }]
+                        } else {
+                            Vec::new()
+                        })
+                    })
+                    .collect()
+            });
+            let result = fold(
+                &plan,
+                vec![SessionOutput {
+                    language: "rust".into(),
+                    command: "test".into(),
+                    install_hint: None,
+                    query_bounds: None,
+                    output,
+                }],
+                root,
+                &artifact,
+                Snapshot::new(1),
+            )
+            .unwrap();
+            assert!(
+                result.unresolved.is_empty(),
+                "{case}: {:?}",
+                result.unresolved
+            );
+            let name = |id: &NodeId| {
+                built
+                    .nodes
+                    .iter()
+                    .find(|n| &n.core.id == id)
+                    .unwrap()
+                    .core
+                    .name
+                    .to_string()
+            };
+            let links: BTreeSet<_> = result
+                .edges
+                .iter()
+                .map(|edge| {
+                    assert_eq!(edge.relation_kind.as_deref(), Some("references"), "{case}");
+                    assert_eq!(
+                        edge.algo_provenance.as_str(),
+                        "lsp.definition.same_file@0.1.0"
+                    );
+                    (name(&edge.from), name(&edge.to))
+                })
+                .collect();
+            assert_eq!(
+                links,
+                expected
+                    .iter()
+                    .map(|from| (from.to_string(), spelling.to_owned()))
+                    .collect(),
+                "{case}"
+            );
+        }
     }
 
     /// One file of 400 bytes on a single line, so a byte is its character,
