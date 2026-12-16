@@ -30,34 +30,87 @@ fn before<'a>(lines: &'a [&'a str], step: &str) -> &'a [&'a str] {
     &lines[..end]
 }
 
-fn native_setting(name: &str) -> bool {
-    name.starts_with("CARGO_")
-        || name.starts_with("RUST")
-        || name.starts_with("CMAKE_")
-        || name.starts_with("PKG_CONFIG")
-        || matches!(
-            name,
-            "PATH"
-                | "CC"
-                | "CXX"
-                | "AR"
-                | "CFLAGS"
-                | "CXXFLAGS"
-                | "SDKROOT"
-                | "MACOSX_DEPLOYMENT_TARGET"
-                | "LIBRARY_PATH"
-                | "LD_LIBRARY_PATH"
-        )
+// Read the workflow's block-style env maps, not similarly named action or shell inputs.
+// Keep the scope: moving a variable to a different step changes who receives it.
+fn settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(&'a str, &'a str)> {
+    let mut vars = Vec::new();
+    let mut scope = "";
+    let mut env_indent = None;
+    for line in lines {
+        let text = line.trim_start();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - text.len();
+        if env_indent.is_some_and(|parent| indent > parent) {
+            vars.push((scope, text));
+            continue;
+        }
+        if let Some(step) = line.strip_prefix(STEP) {
+            scope = step;
+        }
+        env_indent = None;
+        if matches!(indent, 0 | 8 | 14) && text.starts_with("env:") {
+            assert_eq!(text, "env:", "expected a block-style env map");
+            env_indent = Some(indent);
+        }
+    }
+    vars
 }
 
-fn settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    lines
-        .filter(|line| {
-            line.trim().split_once(':').is_some_and(|(key, _)| {
-                key.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                    && native_setting(key)
-            })
+#[test]
+fn declared_environment_detects_drift_without_a_variable_name_list() {
+    let fixture = "        env:\n            new_flag: enabled\n            MixedCase: enabled\n        steps:\n            - name: Compile\n              env:\n                  OTHER: value\n              with:\n                  ignored: input";
+    let original = mac_settings(fixture.lines());
+    assert_eq!(
+        original,
+        [
+            ("", "new_flag: enabled"),
+            ("", "MixedCase: enabled"),
+            ("Compile", "OTHER: value")
+        ]
+    );
+    for key in ["new_flag", "MixedCase", "OTHER"] {
+        let drift = fixture.replace(key, "changed");
+        assert_ne!(original, mac_settings(drift.lines()), "{key}");
+    }
+}
+
+const GATE_SAVE: &str =
+    "SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
+const DOC_PACKAGES: &str = "PACKAGES: ${{ github.event_name == 'push' && '--workspace' || needs.changes.outputs.test_packages }}";
+const DOC_REPORT: &str = "DOC_REPORT_DIR: ${{ runner.temp }}/docs-report";
+
+fn mac_settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(&'a str, &'a str)> {
+    settings(lines)
+        .into_iter()
+        .filter(|&(scope, var)| {
+            !matches!(
+                (scope, var),
+                // Save policy, package selection, test partitioning and report probes differ by job.
+                (
+                    "",
+                    GATE_SAVE | "SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}"
+                ) | ("Plan", "EVENT: ${{ github.event_name }}")
+                    | (
+                        "Build" | "Tests" | "Cache contents",
+                        "PACKAGES: ${{ steps.plan.outputs.mac_packages }}"
+                    )
+                    | (
+                        "Why cargo rebuilds" | "Tests",
+                        "PACKAGES: ${{ needs.changes.outputs.mac_packages }}"
+                    )
+                    | (
+                        "Cache contents" | "Why cargo rebuilds",
+                        "PROBES: aws-lc-sys libsqlite3-sys tokio"
+                    )
+                    | (
+                        "Tests",
+                        "PARTITIONS: 2"
+                            | "HANDOVER: ${{ needs.changes.outputs.mac_handover }}"
+                            | "HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}"
+                    )
+            )
         })
         .collect()
 }
@@ -66,7 +119,7 @@ fn settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
     let gate = workflow("hosted-gate.yml");
     let reader = job_lines(&gate, "mac-crates");
-    let inputs = |lines: &[&str], build| {
+    let inputs = |lines: &[&str], build, build_only: bool| {
         let mut inputs = Vec::new();
         let prefix = before(lines, build);
         for step in prefix.chunk_by(|_, b| !b.starts_with(STEP)) {
@@ -88,37 +141,50 @@ fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
                 .first()
                 .is_some_and(|line| line.strip_prefix(STEP) == Some("Switch pnpm to its pin"))
             {
-                inputs.extend(
-                    step.iter()
-                        .map(|line| line.split(" #").next().unwrap().to_string()),
-                );
+                let node = step
+                    .iter()
+                    .any(|s| s.trim_start().starts_with("uses: actions/setup-node@"));
+                let mut cache_paths = false;
+                for line in step {
+                    // The reader installs JS packages; the build-only writer needs only Node.
+                    if node {
+                        if cache_paths && line.starts_with("                      ") {
+                            continue;
+                        }
+                        cache_paths = line.starts_with("                  cache-dependency-path:");
+                        if cache_paths || line.starts_with("                  cache:") {
+                            assert!(
+                                !build_only,
+                                "build-only writer must not cache a store: {line}"
+                            );
+                            continue;
+                        }
+                        if line.strip_prefix(STEP)
+                            == Some("Install Node, with the pnpm store cache")
+                        {
+                            inputs.push(format!("{STEP}Install Node"));
+                            continue;
+                        }
+                    }
+                    inputs.push(line.split(" #").next().unwrap().to_string());
+                }
             }
             inputs.extend(
                 step.iter()
                     .filter(|s| {
                         s.contains("$GITHUB_PATH")
                             || (s.contains("$GITHUB_ENV")
-                                && !s.contains("PDFIUM_TEST_LIB_DIR=$dir/lib"))
+                                // Only test execution loads the downloaded PDF library.
+                                && s.trim() != r#"echo "PDFIUM_TEST_LIB_DIR=$dir/lib" >> "$GITHUB_ENV""#)
                     })
                     .map(ToString::to_string),
             );
         }
         inputs
     };
-    let global = |yml: &str| -> Vec<String> {
-        settings(
-            yml.split_once("\nenv:\n")
-                .unwrap()
-                .1
-                .split_once("\njobs:\n")
-                .unwrap()
-                .0
-                .lines(),
-        )
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-    };
+    fn global(yml: &str) -> Vec<(&str, &str)> {
+        mac_settings(yml.split_once("\njobs:\n").unwrap().0.lines())
+    }
     for file in ["mac-cache.yml", "nightly.yml"] {
         let writer = workflow(file);
         let job = job_lines(&writer, "mac-crates");
@@ -136,13 +202,13 @@ fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
             "{file}: workflow environment"
         );
         assert_eq!(
-            settings(job.iter().copied()),
-            settings(reader.iter().copied()),
+            mac_settings(job.iter().copied()),
+            mac_settings(reader.iter().copied()),
             "{file}: native build variables"
         );
         assert_eq!(
-            inputs(&job, "Plan"),
-            inputs(&reader, "Why cargo rebuilds"),
+            inputs(&job, "Plan", file == "mac-cache.yml"),
+            inputs(&reader, "Why cargo rebuilds", false),
             "{file}: native tool setup before the first Cargo build"
         );
     }
@@ -213,15 +279,29 @@ fn linux_cache_writers_and_readers_share_setup_even_when_package_scope_differs()
             _ => unreachable!(),
         };
         assert_eq!(branches, allowed, "{job}: event-dependent build inputs");
-        for var in settings(
-            lines
-                .iter()
-                .copied()
-                .chain(gate.split_once("\njobs:\n").unwrap().0.lines()),
-        ) {
+        for (step, var) in settings(lines.iter().copied())
+            .into_iter()
+            .chain(settings(gate.split_once("\njobs:\n").unwrap().0.lines()))
+        {
+            // Only cache policy, package selection and the docs report destination vary.
+            if matches!(
+                (job, step, var),
+                (_, "", GATE_SAVE)
+                    | ("lint", "Lint", "EVENT: ${{ github.event_name }}")
+                    | ("docs", "Rustdoc", DOC_PACKAGES)
+                    | ("docs", "Rustdoc" | "Report docs checkpoints", DOC_REPORT)
+                    | (
+                        "rust-build",
+                        "Build the test archive",
+                        "PACKAGES: ${{ needs.changes.outputs.archive_packages }}"
+                            | "TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}"
+                    )
+            ) {
+                continue;
+            }
             assert!(
                 !var.contains("${{"),
-                "{job}: variable can differ by event: {var}"
+                "{job}: {step}: variable can differ by event: {var}"
             );
         }
     }
@@ -234,6 +314,9 @@ fn linux_cache_writers_and_readers_share_setup_even_when_package_scope_differs()
                 .copied()
                 .take_while(|s| !s.starts_with(STEP)),
         )
+        .into_iter()
+        .filter(|&(_, var)| name != "Rustdoc" || !matches!(var, DOC_PACKAGES | DOC_REPORT))
+        .collect::<Vec<_>>()
     };
     assert_eq!(
         step_settings("Rustdoc"),
