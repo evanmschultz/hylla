@@ -23,7 +23,7 @@ use hylla_llm::{Embedder, OpenAiCompat};
 use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeId, NodeQuery, Scope, UnitWeight};
 use hylla_settings::SettingsDb;
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
-use hylla_test_support::board_format::{BOARD_FORMATS, BoardFormat, prepare_board_file};
+use hylla_test_support::board_format::{BoardFormat, prepare_board_file};
 use hylla_test_support::fixture_server::{
     BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
 };
@@ -602,10 +602,13 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
 /// after a card's text changes so its vector is no longer the text's, on both
 /// board-file formats.
 #[tokio::test]
-async fn every_search_by_meaning_answers_as_the_whole_board_read_does() {
-    for format in BOARD_FORMATS {
-        every_search_by_meaning_answers_as_the_whole_board_read_does_on(format).await;
-    }
+async fn every_search_by_meaning_answers_as_the_whole_board_read_does_legacy() {
+    every_search_by_meaning_answers_as_the_whole_board_read_does_on(BoardFormat::Legacy).await;
+}
+
+#[tokio::test]
+async fn every_search_by_meaning_answers_as_the_whole_board_read_does_compact() {
+    every_search_by_meaning_answers_as_the_whole_board_read_does_on(BoardFormat::Compact).await;
 }
 
 async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format: BoardFormat) {
