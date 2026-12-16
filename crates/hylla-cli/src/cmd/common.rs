@@ -805,7 +805,10 @@ pub struct ServeCorpus {
 ///
 /// # Errors
 /// As [`open_corpus_with_cascade`], less the reasons held above.
-pub async fn open_corpus_for_serve(env: &HostEnv) -> anyhow::Result<ServeCorpus> {
+pub async fn open_corpus_for_serve(
+    env: &HostEnv,
+    published_graph: bool,
+) -> anyhow::Result<ServeCorpus> {
     let (cascade, unreadable) = compose_with_settings(env, Unreadable::LeaveOut).await?;
     let declared = match models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO) {
         Ok(Some(dim)) => Ok(dim),
@@ -817,6 +820,35 @@ pub async fn open_corpus_for_serve(env: &HostEnv) -> anyhow::Result<ServeCorpus>
             source: Box::new(source),
         }),
     };
+    if published_graph {
+        // Only the ingest writer may prepare the graph or sweep embedding windows.
+        let dirs = resolve_data_dirs(&cascade, None)?;
+        let storage = SqliteStorage::open_read_only(dirs.corpus_db.path).await?;
+        storage.configure_vector_index(resolve_vector_index(&cascade)?)?;
+        let width = match declared {
+            Ok(dim) => match storage.stored_vector_width().await? {
+                Some(existing) if existing != dim.value.get() as usize => {
+                    Err(hylla_ingest::ContentRuntimeError::CorpusWidthDisagrees {
+                        existing,
+                        declared: dim.value,
+                        provenance: dim.provenance,
+                    })
+                }
+                Some(_) => {
+                    storage.configure_embedding_dim(dim.value)?;
+                    Ok(dim)
+                }
+                None => Err(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved),
+            },
+            Err(reason) => Err(reason),
+        };
+        return Ok(ServeCorpus {
+            storage,
+            cascade,
+            width,
+            unreadable,
+        });
+    }
     let (storage, width) = match declared {
         Ok(dim) => match open_corpus_from(&cascade, Some(&dim)).await {
             Ok(storage) => (storage, Ok(dim)),
@@ -1865,7 +1897,7 @@ mod tests {
             .expect("seed its vector");
         drop(width_a);
 
-        let served = match open_corpus_for_serve(&config_b).await {
+        let served = match open_corpus_for_serve(&config_b, false).await {
             Ok(served) => served,
             Err(e) => panic!("serve opens a corpus of another width: {e:#}"),
         };

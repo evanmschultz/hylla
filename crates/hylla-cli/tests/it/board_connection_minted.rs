@@ -348,29 +348,51 @@ async fn saved_graph_entry_exposes_only_reads() {
     let start = fixture.dir.path().join("start");
     std::fs::write(
         start.join("guide.md"),
-        "# Graph fixture\n\nAn amber lighthouse.\n",
+        "# Lighthouse\n\nAn amber lighthouse.\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
-        .env("HYLLA_DATA_DIR", fixture.data_dir())
-        .args([
-            "ingest",
-            "repo",
-            "--type",
-            "code",
-            "--prompt-profile",
-            "default",
-            "--mode",
-            "structural",
-        ])
-        .arg(&start)
-        .output()
+    let ingest = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .env("HYLLA_DATA_DIR", fixture.data_dir())
+            .args([
+                "ingest",
+                "repo",
+                "--type",
+                "code",
+                "--prompt-profile",
+                "default",
+                "--mode",
+                "structural",
+            ])
+            .arg(&start)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    ingest();
+    let corpus = hylla_storage_sqlite::SqliteStorage::open_read_only(
+        fixture.dir.path().join("hylla.sqlite3"),
+    )
+    .await
+    .unwrap();
+    let guide = corpus
+        .nodes_page(
+            hylla_model::NodeQuery {
+                file_path: Some("guide.md".into()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(32).unwrap(),
+            None,
+        )
+        .await
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let ids: Vec<_> = guide.items.into_iter().map(|node| node.core.id).collect();
+    assert!(!ids.is_empty(), "the guide must be indexed");
+    let before = corpus.activations(&ids).await.unwrap();
     let saved = fixture
         .mint_saved(&settings, &drawn.short_id)
         .await
@@ -405,8 +427,23 @@ async fn saved_graph_entry_exposes_only_reads() {
         stats["result"]["content"].is_array() && stats["result"]["isError"] != true,
         "{stats}"
     );
+    for args in [
+        json!({"query":"lighthouse"}),
+        json!({"query":"lighthouse", "reinforce":true}),
+    ] {
+        let search = session.call("hylla_search", args.clone());
+        let hits = search["result"]["structuredContent"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{search}"));
+        assert!(!hits.is_empty(), "{search}");
+        for hit in hits {
+            assert!(ids.iter().any(|id| hit["id"] == id.to_string()), "{hit}");
+        }
+        assert_eq!(corpus.activations(&ids).await.unwrap(), before, "{args}");
+    }
     let conflict = session.call("hylla_graph_stats", json!({"branch":"another"}));
-    assert!(is_lagom_refusal(&conflict, "branch"), "{conflict}");
+    // Lagom replaces caller-supplied pins rather than rejecting the entire call.
+    assert_eq!(conflict["result"], stats["result"], "{conflict}");
     for name in [
         "hylla_graph_edit",
         "hylla_card_create",
@@ -416,6 +453,14 @@ async fn saved_graph_entry_exposes_only_reads() {
         let reply = session.call(name, json!({}));
         assert!(is_lagom_refusal(&reply, name), "{name}: {reply}");
     }
+    std::fs::write(start.join("pier.md"), "# Pier\n\nA blue boat.\n").unwrap();
+    ingest();
+    let refreshed = session.call("hylla_graph_stats", json!({}));
+    assert_eq!(stats["result"]["structuredContent"]["node_count"], 3);
+    assert_eq!(
+        refreshed["result"]["structuredContent"]["node_count"], 5,
+        "{refreshed}"
+    );
 }
 
 /// The written entry's `mcpServers` entry.

@@ -94,6 +94,9 @@ pub(crate) enum ToolError {
     /// declared domain, or names no known key.
     #[error(transparent)]
     QuerySetting(#[from] crate::query_settings::QuerySettingError),
+    /// A HEAD-only index cannot prove its hits belong to the pinned publication.
+    #[error("the published graph changed during vector retrieval; the result is stale")]
+    StalePublication,
     /// A `hylla_search` request whose `mode` and `k` do not form a search,
     /// named so the caller can fix it.
     #[error("hylla_search refused: {reason}")]
@@ -127,6 +130,10 @@ impl From<ToolError> for rmcp::ErrorData {
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Scope(inner) => inner.into(),
+            ToolError::StalePublication => rmcp::ErrorData::internal_error(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "stale-publication" })),
+            ),
             ToolError::EmbeddingUnavailable(unavailable) => unavailable.error_data(),
             ToolError::VectorModeUnsupported { refusal } => rmcp::ErrorData::invalid_params(
                 ToolError::VectorModeUnsupported { refusal }.to_string(),
@@ -203,6 +210,17 @@ impl HyllaServer {
         version_range: Option<&str>,
     ) -> Result<crate::BoundedRead, ToolError> {
         let binding = self.scope().authority.as_ref();
+        if self.scope().published_graph {
+            return Ok(crate::authority_gate::resolve_published_graph(
+                &artifact_id,
+                &branch,
+                version_pin,
+                version_range,
+                binding,
+                self.storage(),
+            )
+            .await?);
+        }
         let pin =
             match version_pin {
                 None => binding.map_or(VersionPin::Latest, |b| b.version_pin.clone()),
@@ -246,8 +264,23 @@ impl HyllaServer {
         }
     }
 
+    /// Discard a HEAD-only result if publication moved during the read.
+    pub(crate) async fn ensure_same_publication(
+        &self,
+        bounded: &crate::BoundedRead,
+    ) -> Result<(), ToolError> {
+        if self.scope().published_graph {
+            let meta = self.storage().get_artifact(&bounded.artifact_ref).await?;
+            if hylla_model::SnapshotPredicate::At(meta.latest_version) != bounded.at {
+                return Err(ToolError::StalePublication);
+            }
+        }
+        Ok(())
+    }
+
     /// True when `bounded` reads the artifact's HEAD — the only pin the vector
-    /// index can answer. Re-resolves `@LATEST` through the one authority path, so a
+    /// index can answer. Graph readers compare publication metadata. For other
+    /// readers, re-resolve `@LATEST` through the one authority path, so a
     /// pin that already names HEAD passes. A bound spawn whose ceiling sits below
     /// HEAD is refused HEAD by that path, which answers this question: not HEAD.
     pub(crate) async fn reads_head(
@@ -256,14 +289,27 @@ impl HyllaServer {
         branch: String,
         bounded: &crate::BoundedRead,
     ) -> Result<bool, ToolError> {
-        match self
-            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
-            .await
-        {
-            Ok(head) => Ok(head.at == bounded.at),
+        match self.check_vector_head(artifact_id, branch, bounded).await {
             Err(ToolError::Scope(crate::McpError::SnapshotBoundExceeded { .. })) => Ok(false),
-            Err(other) => Err(other),
+            result => result,
         }
+    }
+
+    /// Search preserves a bound spawn's precise ceiling refusal on the wire.
+    async fn check_vector_head(
+        &self,
+        artifact_id: String,
+        branch: String,
+        bounded: &crate::BoundedRead,
+    ) -> Result<bool, ToolError> {
+        if self.scope().published_graph {
+            self.ensure_same_publication(bounded).await?;
+            return Ok(true);
+        }
+        let head = self
+            .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
+            .await?;
+        Ok(head.at == bounded.at)
     }
 }
 
@@ -753,13 +799,10 @@ impl HyllaServer {
         let weights = self.blend_weights();
         let (hits, truncated, next_cursor, approximate, limited) = match plan {
             hylla_search::SearchPlan::Meaning(k) | hylla_search::SearchPlan::Mixed(k) => {
-                // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
-                // `@LATEST` through the one authority path, so a pin that already
-                // names HEAD (every lagom-pinned spawn) still succeeds.
-                let head = self
-                    .resolve_authority(artifact_id, branch, Some("@LATEST"), None)
-                    .await?;
-                if head.at != bounded.at {
+                if !self
+                    .check_vector_head(artifact_id, branch, &bounded)
+                    .await?
+                {
                     return Err(ToolError::VectorModeUnsupported {
                         refusal: VectorRefusal::VersionPin,
                     });
@@ -846,6 +889,10 @@ impl HyllaServer {
             }
         };
 
+        if plan != hylla_search::SearchPlan::Keyword {
+            self.ensure_same_publication(&bounded).await?;
+        }
+
         // Scope-filter to the hits the caller may actually see, THEN reinforce
         // (OQ8): usage = what the agent was really served, so a scope-elided or
         // budget-elided hit is never counted — keeps the ranking self-reinforce
@@ -875,7 +922,7 @@ impl HyllaServer {
             .filter(|ranked| seen.insert(ranked.hit.id.clone()))
             .map(|ranked| ranked.hit.id.clone())
             .collect();
-        if params.reinforce && !served_ids.is_empty() {
+        if params.reinforce && !scope_binding.published_graph && !served_ids.is_empty() {
             // Reinforce the SERVED ids only — the sole activation-write surface
             // (plain `hylla_search::search`/`Storage::search` never records).
             self.storage().record_activation(&served_ids, now).await?;

@@ -184,7 +184,8 @@
           "presence": "keep"
         },
         "hylla_search": {
-          "presence": "keep"
+          "presence": "keep",
+          "args": { "reinforce": { "pin": false } }
         },
         "hylla_shortest_path": {
           "presence": "keep"

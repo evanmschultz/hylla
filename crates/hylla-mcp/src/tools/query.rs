@@ -498,6 +498,7 @@ impl HyllaServer {
                     admit,
                 )
                 .await?;
+                self.ensure_same_publication(&bounded).await?;
                 (answer.result, answer.limited)
             }
             None => (
@@ -1010,6 +1011,56 @@ mod tests {
             .expect("no pin = latest");
         assert!(names(&latest).contains(&"parse_tokens_v2".to_string()));
         assert!(names(&latest).contains(&f.caller.core.name.to_string()));
+    }
+
+    #[tokio::test]
+    async fn the_vector_guard_rejects_a_publication_that_advanced_since_resolution() {
+        let f = fixture().await;
+        let launch = Snapshot::committed(1).unwrap();
+        let mut binding =
+            ScopeBinding::unrestricted().with_authority(Some(crate::authority::AuthorityBinding {
+                artifact: artifact(),
+                version_pin: crate::authority::VersionPin::Snapshot(launch),
+                version_range: None,
+                identity: None,
+            }));
+        binding.published_graph = true;
+        let server = server(&f, binding);
+        let storage = &f.storage;
+        let publish = |latest_version| async move {
+            hylla_storage::Storage::upsert_artifact(
+                storage,
+                &artifact(),
+                &hylla_storage::ArtifactMeta {
+                    display_name: "query fixture".into(),
+                    latest_version,
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .expect("publish");
+        };
+        publish(launch).await;
+        let mut request = params(json!({"vector": {"text": "tokenize"}}));
+        request.version_pin = Some(format!("snapshot:{}", launch.value()));
+        let bounded = server
+            .resolve_authority(
+                request.artifact_id.clone(),
+                request.branch.clone(),
+                request.version_pin.as_deref(),
+                None,
+            )
+            .await
+            .expect("resolve the launch publication");
+        let answer = server.run_query(request).await.expect("stable publication");
+        assert!(answer.vector.is_some());
+        assert_eq!(answer.read_at, launch.value());
+        publish(Snapshot::committed(2).unwrap()).await;
+        server
+            .ensure_same_publication(&bounded)
+            .await
+            .expect_err("the earlier vector answer no longer matches the publication");
     }
 
     /// `reads_head` must ask for `@LATEST` explicitly: an absent pin resolves to

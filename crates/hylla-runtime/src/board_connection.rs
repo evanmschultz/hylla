@@ -9,8 +9,8 @@
 //! The written file holds the gate's command and arguments and the data root, a path. No secret
 //! value is in it, so a copy of it grants nothing the record and the name's lock do not.
 //!
-//! A type whose limit keeps a corpus tool needs a corpus pin, which this mint does not resolve;
-//! it is refused. The name's claim reads no agent record: an agent record is metadata.
+//! The board limit cannot carry corpus tools. A saved launch gets a separate read-only gate
+//! for its checkout when a graph is published. That gate never claims a board name.
 
 use std::future::Future;
 use std::io::Write as _;
@@ -104,8 +104,8 @@ pub enum BoardConnectionError {
     /// corpus.
     #[error(
         "agent type {agent_type:?}: its lagom limit keeps {tool}, which reads or writes the \
-         corpus, and a connection for a corpus type is not built yet. Nothing was \
-         minted."
+         corpus. Keep corpus tools out of the board limit. Graph reads use a separate \
+         connection. Nothing was minted."
     )]
     CorpusTypeNotServed {
         /// The type's name.

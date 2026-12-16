@@ -24,11 +24,22 @@ struct Checkout {
 }
 
 fn identify(path: &Path) -> Result<Checkout, String> {
-    let path = Utf8Path::from_path(path).ok_or("checkout path is not UTF-8")?;
-    let path = path
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(path);
+    let real = path
+        .canonicalize()
+        .map_err(|e| format!("cannot locate checkout {}: {e}", path.display()))?;
+    let path = Utf8Path::from_path(&real).ok_or("checkout path is not UTF-8")?;
+    let mut root = path;
+    for dir in path.ancestors() {
+        match std::fs::symlink_metadata(dir.join(".git")) {
+            Ok(_) => {
+                root = dir;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot identify repository at {dir}: {e}")),
+        }
+    }
+    let path = root;
     let (repository, branch) = match checkout_artifact(&GitCheckout, path, None) {
         Ok(key) => (key.artifact_id.to_string(), Some(key.branch.to_string())),
         Err(
@@ -208,5 +219,11 @@ mod tests {
         assert_eq!(own.branch, "topic");
         assert_eq!(own.snapshot, Snapshot::committed(3).unwrap().value());
         assert!(own.message.contains(&branch_hash));
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&subdir, &alias).unwrap();
+            assert_eq!(resolve(root, &alias).await.unwrap().message, own.message);
+        }
     }
 }
