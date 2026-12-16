@@ -1214,9 +1214,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
   the changed files; a change to local tools alone (above) runs only the checks that still read
   them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
-  lint` (on a pull request `ci-job lint-no-doc`, lint less its whole-workspace rustdoc check, and
-  beside it the hosted gate's `docs` job, `ci-job rustdoc-packages` over the packages the change reaches; main's
-  push run and the nightly build every package's docs), the gate's test build once as a nextest archive and hashed partitions of it side by
+  lint` (on a pull request or main push, `ci-job lint-no-doc` with the hosted `docs` job beside it:
+  reached packages on a pull request, the whole workspace when main selects lint). Only a successful
+  main workspace docs build saves the docs cache; a pull request restores it, with lint as fallback.
+  The nightly also builds every package’s docs. The gate runs the test build once as a nextest archive and hashed partitions of it side by
   side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
   the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
   a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
