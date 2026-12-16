@@ -215,13 +215,15 @@ VALUE_END = re.compile(r"[\s\"'`;|&<>(){}\[\],]")
 FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
 
 # The run service's client names each run by a public label, `heavy run --key <label>`, which its
-# log prints. The label is read before the `--` only: after it stands the command being run.
+# log prints. Only a label the client itself reads is one: after the `--`, quoted or not, stands the
+# command being run. Letters with at most one group of digits: a generated key mixes them throughout.
 _GAP = r"(?:[ \t]|\\\n)+"
-_WORD = r"(?!--(?:\s|\\|$))(?:[^\s;&|<>'\"`$()\\]|'[^'\n]*'|\"[^\"\n`$\\]*\")+"
+_WORD = r"(?!(?:['\"]*-){2}['\"]*(?:[\s\\]|$))(?:[^\s;&|<>'\"`$()\\]|'[^'\n]*'|\"[^\"\n`$\\]*\")+"
 RUN_LABEL = re.compile(
     r"(?<![\w./-])(?:/[\w.-]+){1,12}/heavy-bin/heavy" + _GAP + r"run" + _GAP
-    + r"(?:" + _WORD + _GAP + r"){0,24}?--key(?:=|" + _GAP + r")"
-    + r"(?P<quote>['\"]?)(?P<label>[a-z0-9-]{1,40})(?P=quote)(?=[\s;&|)]|$)"
+    + r"(?:" + _WORD + _GAP + r"){0,24}?(?P<flag>--key)(?:=|" + _GAP + r")"
+    + r"(?P<quote>['\"]?)(?P<label>(?=[a-z0-9-]{1,24}(?![a-z0-9-]))[a-z][a-z-]*[0-9]*[a-z-]*)"
+    + r"(?P=quote)(?=[\s;&|)]|$)"
 )
 
 SECRET_WORDS = {
@@ -311,21 +313,12 @@ def secret_name(name: str) -> bool:
     return False
 
 
-def without_run_labels(command: str) -> str:
-    """`command` with each run label blanked to its own length, so positions still hold.
-
-    A generated key mixes letters and digits throughout; a label with more than two
-    groups of digits stays in the text and is judged.
-    """
-
-    def blank(m: re.Match) -> str:
-        label = m.group("label")
-        if len(re.findall(r"[0-9]+", label)) > 2:
-            return m.group(0)
-        at = m.start("label") - m.start()
-        return m.group(0)[:at] + "x" * len(label) + m.group(0)[at + len(label):]
-
-    return RUN_LABEL.sub(blank, command)
+def run_labels(command: str) -> set[tuple[int, str]]:
+    """(position, label) of each run label, at `--key` and at `key`: the two ways it is found below."""
+    found = set()
+    for m in RUN_LABEL.finditer(command):
+        found |= {(m.start("flag"), m.group("label")), (m.start("flag") + 2, m.group("label"))}
+    return found
 
 
 def redact(label: str, text: str) -> str:
@@ -392,9 +385,11 @@ def literal_secrets(command: str) -> list[Finding]:
         body = m.group("body")
         if looks_random(body, 8) and not is_fixture(body, body):
             found.append(Finding("basic-auth-password", f"{redact('user:', body)} at character {m.start()}", fix))
-    unlabelled = without_run_labels(command)
-    values = [(m.group("name"), m.group("body"), m.start(), False) for m in FLAG.finditer(unlabelled)]
-    for name, body, at, marked in values + list(assigned_values(unlabelled)):
+    labels = run_labels(command)
+    values = [(m.group("name"), m.group("body"), m.start(), False) for m in FLAG.finditer(command)]
+    for name, body, at, marked in values + list(assigned_values(command)):
+        if (at, body) in labels:
+            continue
         if marked or not secret_name(name) or not looks_random(body) or is_fixture(body, body):
             continue
         found.append(Finding("secret-assignment", f"{name}={redact('', body)} at character {at}", fix))
