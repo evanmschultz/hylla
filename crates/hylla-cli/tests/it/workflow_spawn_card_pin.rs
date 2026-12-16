@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
@@ -282,7 +281,7 @@ async fn each_spawned_agent_is_pinned_to_its_steps_card_and_its_own_agent_id() {
         .expect("mint the grant");
     drop(audit);
 
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args([
             "--json",
@@ -414,7 +413,7 @@ async fn run_workflow(dirs: &DataDirs, data_dir: &Path, run_id: &str) -> Value {
         .await
         .expect("mint the grant");
     drop(audit);
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .args([
             "--json",
@@ -478,7 +477,7 @@ async fn the_minted_ceiling_is_the_settings_row_and_follows_an_edit() {
     let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
     declare(tmp.path(), &dirs, &record_dir).await;
     let hylla = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &data_dir)
             .args(args)
             .output()

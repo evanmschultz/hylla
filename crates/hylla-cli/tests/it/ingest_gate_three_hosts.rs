@@ -9,7 +9,7 @@
 //! here rather than answering its own way.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
@@ -48,7 +48,7 @@ async fn setup() -> Setup {
     );
 
     // The CLI's own opening seeds the shipped declarations.
-    let seeded = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let seeded = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args(["--json", "lsp", "list"])
         .output()
@@ -127,7 +127,7 @@ async fn oracle(s: &Setup) -> String {
 }
 
 fn cli_answer(s: &Setup) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &s.data_dir)
         .args([
             "ingest",
@@ -178,7 +178,7 @@ fn mcp_ingest_from(s: &Setup, blob_root: Option<&Utf8PathBuf>, cwd: &std::path::
     if let Some(blobs) = blob_root {
         arguments["blob_root"] = json!(blobs.as_str());
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &s.data_dir)
         .arg("serve")
         .current_dir(cwd)

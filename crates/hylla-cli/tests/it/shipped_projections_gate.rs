@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
@@ -97,7 +97,7 @@ impl Fixture {
         );
         // The gate is the subject, not the edges a language server finds.
         settings_rows::declare_no_language_server(&state).await;
-        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &state)
             .args(["ingest", "repo", repo.to_str().expect("utf8")])
             .args(["--mode", "embeddings", "--artifact-id", ARTIFACT])
@@ -309,7 +309,8 @@ impl Gated {
         let no_path = sandbox.join("no-path");
         std::fs::create_dir_all(&no_path).expect("empty PATH dir");
         let stderr = sandbox.join(format!("gate-{name}.stderr"));
-        let mut child = Command::new(entry["command"].as_str().ok_or("entry has no command")?)
+        let program = entry["command"].as_str().ok_or("entry has no command")?;
+        let mut child = settings_rows::command_without_login_shell(program)
             .args(args)
             .env("PATH", &no_path)
             .env("HOME", sandbox.join("home"))
