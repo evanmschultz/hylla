@@ -4221,6 +4221,7 @@ dependencies = [
 name = "hylla-runtime"
 version = "0.0.0"
 dependencies = [
+ "camino",
  "futures",
  "hylla-agent-skill",
  "hylla-audit",
@@ -4231,6 +4232,7 @@ dependencies = [
  "hylla-sessions",
  "hylla-settings",
  "hylla-storage",
+ "hylla-storage-sqlite",
  "hylla-work",
  "hylla-workflow",
  "libc",

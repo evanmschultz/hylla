@@ -1000,7 +1000,8 @@ const FLAG_AGENT_ID: &str = "--agent-id";
 /// carry NONE of them: the per-spawn values are materialized from the request scope
 /// ([`materialize_authority_upstream`]), so a pre-existing one is a fail-loud
 /// [`GateError::UpstreamAuthorityPresent`] rather than a last-wins precedence race.
-const UPSTREAM_AUTHORITY_FLAGS: [&str; 8] = [
+const UPSTREAM_AUTHORITY_FLAGS: [&str; 9] = [
+    "--published-graph",
     FLAG_ARTIFACT_ID,
     FLAG_BRANCH,
     FLAG_VERSION_PIN,
@@ -3934,7 +3935,12 @@ mod tests {
             );
         }
 
-        for (declared, flag) in [("--card-id", "--card-id"), ("--agent-id=x", "--agent-id")] {
+        for (declared, flag) in [
+            ("--card-id", "--card-id"),
+            ("--agent-id=x", "--agent-id"),
+            ("--published-graph", "--published-graph"),
+            ("--published-graph=true", "--published-graph"),
+        ] {
             let mut route = upstream.clone();
             route.args.push(declared.into());
             let err = materialize_authority_upstream(&card_scope(), &route, None).unwrap_err();

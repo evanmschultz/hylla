@@ -9,8 +9,8 @@
 //! The written file holds the gate's command and arguments and the data root, a path. No secret
 //! value is in it, so a copy of it grants nothing the record and the name's lock do not.
 //!
-//! A type whose limit keeps a corpus tool needs a corpus pin, which this mint does not resolve;
-//! it is refused. The name's claim reads no agent record: an agent record is metadata.
+//! The board limit cannot carry corpus tools. A saved launch gets a separate read-only gate
+//! for its checkout when a graph is published. That gate never claims a board name.
 
 use std::future::Future;
 use std::io::Write as _;
@@ -104,8 +104,8 @@ pub enum BoardConnectionError {
     /// corpus.
     #[error(
         "agent type {agent_type:?}: its lagom limit keeps {tool}, which reads or writes the \
-         corpus, and a connection for a corpus type is not built yet. Nothing was \
-         minted."
+         corpus. Keep corpus tools out of the board limit. Graph reads use a separate \
+         connection. Nothing was minted."
     )]
     CorpusTypeNotServed {
         /// The type's name.
@@ -211,6 +211,15 @@ impl From<GateError> for BoardConnectionError {
 pub async fn mint_board_connection(
     request: &BoardConnectionRequest<'_>,
 ) -> Result<BoardConnection, BoardConnectionError> {
+    mint_for_checkout(request, None)
+        .await
+        .map(|(connection, _)| connection)
+}
+
+async fn mint_for_checkout(
+    request: &BoardConnectionRequest<'_>,
+    checkout: Option<&Path>,
+) -> Result<(BoardConnection, String), BoardConnectionError> {
     if request.server_name.is_empty() {
         return Err(BoardConnectionError::BlankServerName);
     }
@@ -259,7 +268,48 @@ pub async fn mint_board_connection(
         fault: crate::upstream::UpstreamProbeFault::Stopped(err),
     })??;
 
+    let (graph, message) = match checkout {
+        None => (None, String::new()),
+        Some(_) if request.server_name == "hylla_graph" => (
+            None,
+            "No graph: the board already uses the graph server name.".to_owned(),
+        ),
+        Some(path) => {
+            let connect = async {
+                let mut host = hylla_config::Cascade::new();
+                hylla_config::push_shipped_defaults(&mut host).map_err(|e| e.to_string())?;
+                host.push(hylla_config::Layer::from_pairs(std::iter::once((
+                    DATA_DIR_VAR.to_owned(),
+                    root.clone(),
+                ))));
+                let cascade = settings
+                    .current_cascade(&host)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let dirs =
+                    hylla_config::resolve_data_dirs(&cascade, None).map_err(|e| e.to_string())?;
+                let target =
+                    crate::graph_target::resolve(dirs.corpus_db.path.as_std_path(), path, &cascade)
+                        .await?;
+                let entry = crate::graph_connection::graph_entry(
+                    run.as_ref(),
+                    request.program,
+                    &root,
+                    &tools,
+                    &target,
+                )
+                .await?;
+                Ok::<_, String>((entry, target.message))
+            };
+            match tokio::time::timeout(request.probe_timeout, connect).await {
+                Ok(Ok((entry, message))) => (Some(entry), message),
+                Ok(Err(reason)) => (None, format!("No graph: {reason}")),
+                Err(_) => (None, "No graph: the connection timed out.".to_owned()),
+            }
+        }
+    };
     let owned = Owned {
+        graph,
         agent_type: agent_type.to_owned(),
         upstream: upstream(request.program, Some(&name.current)),
         name: name.current,
@@ -270,7 +320,8 @@ pub async fn mint_board_connection(
         root,
     };
     let (db, bound) = (settings.clone(), owned.name.clone());
-    mint_tail(claim, run, owned, store_bind(db, bound, Wanted::still), ()).await
+    let connection = mint_tail(claim, run, owned, store_bind(db, bound, Wanted::still), ()).await?;
+    Ok((connection, message))
 }
 
 /// Whether the caller still waits for its mint: it holds the one strong count while it does.
@@ -286,6 +337,7 @@ impl Wanted {
 /// What the mint's task owns beside the claim and the run folder: every value [`Publish`]
 /// borrows. `SettingsDb` is a handle whose clones share one connection, so its clone is cheap.
 struct Owned {
+    graph: Option<Value>,
     agent_type: String,
     name: String,
     base: Policy,
@@ -299,6 +351,7 @@ struct Owned {
 impl Owned {
     fn publishing(&self) -> Publish<'_> {
         Publish {
+            graph: self.graph.as_ref(),
             agent_type: &self.agent_type,
             name: &self.name,
             base: &self.base,
@@ -453,6 +506,7 @@ fn upstream(program: &GateProgram, name: Option<&str>) -> UpstreamCommand {
 
 /// What [`publish_with`] needs beside the run folder.
 struct Publish<'a> {
+    graph: Option<&'a Value>,
     agent_type: &'a str,
     /// The current board name: the session's `author` pin and the identity bound.
     name: &'a str,
@@ -544,6 +598,9 @@ where
     verify_session_pins(&scope, p.base, p.tools, &persisted)?;
 
     let mut entry = gate.mcp_seed;
+    if let Some(graph) = p.graph {
+        entry["mcpServers"]["hylla_graph"] = graph.clone();
+    }
     // The data root is a location, never a secret, so it rides as its value.
     let env: Map<String, Value> =
         std::iter::once((DATA_DIR_VAR.to_owned(), json!(p.root))).collect();
@@ -619,6 +676,8 @@ pub struct SavedConnection {
     pub start_folder: PathBuf,
     /// The folder the agent works in, when the record names one.
     pub working_folder: Option<PathBuf>,
+    /// The selected graph and revision, or why the connection is board-only.
+    pub graph: String,
     /// The minted connection: its entry, its kept run folder and its bound name.
     pub connection: BoardConnection,
 }
@@ -774,7 +833,11 @@ pub async fn mint_saved(ask: MintSaved<'_>) -> Result<SavedConnection, MintSaved
         server_name: ask.server_name,
         probe_timeout: ask.probe_timeout,
     };
-    let connection = match mint_board_connection(&request).await {
+    let checkout = agent
+        .working_folder
+        .as_deref()
+        .unwrap_or(&agent.start_folder);
+    let (connection, graph) = match mint_for_checkout(&request, Some(Path::new(checkout))).await {
         Ok(connection) => connection,
         Err(source) => {
             let record = if matches!(
@@ -802,6 +865,7 @@ pub async fn mint_saved(ask: MintSaved<'_>) -> Result<SavedConnection, MintSaved
         });
     }
     Ok(SavedConnection {
+        graph,
         short_id: agent.short_id,
         name: agent.name,
         type_id: agent.type_id,
@@ -872,6 +936,7 @@ mod tests {
         program: &'a GateProgram,
     ) -> Publish<'a> {
         Publish {
+            graph: None,
             agent_type: "builder",
             name,
             base,
@@ -903,6 +968,7 @@ mod tests {
         let program = program();
         let upstream = upstream(&program, Some(name));
         Owned {
+            graph: None,
             agent_type: "builder".to_owned(),
             name: name.to_owned(),
             base,
