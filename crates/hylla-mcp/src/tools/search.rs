@@ -689,6 +689,8 @@ pub struct MatchReasonDto {
 /// never re-truncates on top of what storage already reported).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SearchOutput {
+    /// The snapshot used for this page.
+    pub read_at: i64,
     /// The scope-visible hits, in ranked order.
     pub items: Vec<SearchHitDto>,
     /// True when the underlying storage page was cut short by an internal
@@ -990,6 +992,7 @@ impl HyllaServer {
             .collect();
 
         Ok(SearchOutput {
+            read_at: now.value(),
             items,
             truncated,
             next_cursor: next_cursor.map(|c| c.to_string()),

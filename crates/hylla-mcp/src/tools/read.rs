@@ -59,6 +59,8 @@ pub struct LocatorDto {
 /// under the current scope binding.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NodeFullOutput {
+    /// The snapshot read, which can be later than this row's start.
+    pub read_at: i64,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -142,6 +144,7 @@ impl HyllaServer {
         }
 
         Ok(NodeFullOutput {
+            read_at: super::link::read_at(bounded.at),
             id: node.core.id.to_string(),
             kind: node.core.kind.to_string(),
             name: node.core.name.to_string(),
@@ -193,6 +196,7 @@ mod tests {
     #[test]
     fn node_full_output_names_its_snapshot_wire_keys() {
         let out = NodeFullOutput {
+            read_at: 4,
             id: "n".to_owned(),
             kind: "code.Function".to_owned(),
             name: "f".to_owned(),

@@ -447,6 +447,23 @@ async fn saved_graph_entry_exposes_only_reads() {
         }
         assert_eq!(corpus.activations(&ids).await.unwrap(), before, "{args}");
     }
+    let id = ids[0].to_string();
+    for (tool, args) in [
+        ("hylla_graph_nav", json!({"start":id,"max_hops":1})),
+        ("hylla_query", json!({"keyword":{"text":"lighthouse"}})),
+        ("hylla_graph_stats", json!({})),
+        ("hylla_god_nodes", json!({"limit":3})),
+        ("hylla_imports_find", json!({"import_name":"lighthouse"})),
+        ("hylla_node_full", json!({"id":id})),
+        ("hylla_search", json!({"query":"lighthouse"})),
+        ("hylla_shortest_path", json!({"from":id,"to":id})),
+    ] {
+        let reply = session.call(tool, args);
+        assert_eq!(
+            reply["result"]["structuredContent"]["read_at"], 1_000_000,
+            "{tool}: {reply}"
+        );
+    }
     let conflict = session.call("hylla_graph_stats", json!({"branch":"another"}));
     // Lagom replaces caller-supplied pins rather than rejecting the entire call.
     assert_eq!(conflict["result"], stats["result"], "{conflict}");
@@ -462,6 +479,10 @@ async fn saved_graph_entry_exposes_only_reads() {
     std::fs::write(start.join("pier.md"), "# Pier\n\nA blue boat.\n").unwrap();
     ingest();
     let refreshed = session.call("hylla_graph_stats", json!({}));
+    assert_eq!(
+        refreshed["result"]["structuredContent"]["read_at"],
+        2_000_000
+    );
     assert_eq!(stats["result"]["structuredContent"]["node_count"], 3);
     assert_eq!(
         refreshed["result"]["structuredContent"]["node_count"], 5,
