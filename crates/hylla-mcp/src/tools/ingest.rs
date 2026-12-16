@@ -234,6 +234,9 @@ impl From<IngestToolError> for rmcp::ErrorData {
                         format!("{}; additionally, {trace}", classified.message).into();
                     return classified;
                 }
+                conflict @ IngestError::InterruptedConflict { .. } => {
+                    return Self::invalid_request(conflict.to_string(), None);
+                }
                 other => IngestToolError::Ingest(Box::new(other)),
             },
             other => other,
@@ -1678,6 +1681,22 @@ impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
     }
 }
 
+/// One imported use without a complete answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnresolvedImportDto {
+    /// Root-relative source path.
+    pub path: String,
+    /// One-based source line.
+    pub line: u32,
+    /// Imported name.
+    pub name: String,
+    /// Parser language.
+    pub language: String,
+    /// First missing answer; absent for a completed lookup with no target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// One exposed name, or a statement with none, left with no edge to what it
 /// exposes: the node holding it is summarised without what it forwards.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1882,6 +1901,8 @@ pub struct IngestOutput {
     /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
+    /// Imports with no target or an incomplete answer.
+    pub unresolved_imports: Vec<UnresolvedImportDto>,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
     /// The declared character size units were split at; every ingest has one.
@@ -2015,6 +2036,17 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .call_hierarchy_gaps
                 .into_iter()
                 .map(|gap| gap.node_id)
+                .collect(),
+            unresolved_imports: r
+                .unresolved_imports
+                .into_iter()
+                .map(|gap| UnresolvedImportDto {
+                    path: gap.path.into_string(),
+                    line: gap.line,
+                    name: gap.name,
+                    language: gap.language,
+                    reason: gap.reason,
+                })
                 .collect(),
             re_export_gaps: r
                 .re_export_gaps
@@ -2455,6 +2487,60 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[test]
+    fn silent_import_interrupted_conflict_keeps_the_exact_command_line() {
+        use hylla_storage::IngestDigest;
+
+        let command = "hylla ingest abandon --artifact-id github.com/me/foo \
+                       --branch dev --candidate 3000000";
+        let error: IngestError<DocLoadError> = IngestError::InterruptedConflict {
+            source: StorageError::IngestDigestConflict {
+                artifact: ArtifactRef::new("github.com/me/foo", "dev").unwrap(),
+                candidate: 3 * Snapshot::SCALE,
+                expected_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+                actual_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            },
+            remedy: command.into(),
+        };
+        let wire = rmcp::ErrorData::from(IngestToolError::from(error));
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_REQUEST);
+        assert_eq!(wire.message.lines().last(), Some(command));
+    }
+
+    #[test]
+    fn silent_import_output_distinguishes_no_answer_from_no_target() {
+        use hylla_ingest::lsp::imports::UnresolvedImport;
+
+        let reason = "The language server did not answer before the deadline.";
+        let report = hylla_ingest::IngestReport {
+            unresolved_imports: vec![
+                UnresolvedImport {
+                    path: "src/lib.rs".into(),
+                    line: 3,
+                    name: "swap".into(),
+                    language: "rust".into(),
+                    reason: Some(reason.into()),
+                },
+                UnresolvedImport {
+                    path: "src/lib.rs".into(),
+                    line: 4,
+                    name: "take".into(),
+                    language: "rust".into(),
+                    reason: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(IngestOutput::from(report)).expect("serialize");
+        assert_eq!(
+            wire["unresolved_imports"],
+            serde_json::json!([
+                {"path": "src/lib.rs", "line": 3, "name": "swap", "language": "rust", "reason": reason},
+                {"path": "src/lib.rs", "line": 4, "name": "take", "language": "rust"}
+            ])
+        );
+    }
 
     /// Protocol consumers must branch on data, not the human error text.
     #[test]

@@ -684,6 +684,7 @@ mod tests {
             line: 1,
             name: "take".into(),
             language: "rust".into(),
+            reason: None,
         };
         let re_export = ReExportGap {
             node_id: "example/gaps@main::src/re.rs".into(),

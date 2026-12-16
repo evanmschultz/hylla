@@ -404,7 +404,7 @@ where
     CheckpointApply(#[source] StorageError),
     /// A changed answer after apply can prevent replay (card d8a7cf05-3dfa-4fda-b09e-9a7cc65ee87d).
     #[error(
-        "{source}. To discard the unpublished changes, run this command, then ingest again:\n{remedy}"
+        "{source}. To discard the unpublished changes, run this command, then ingest again:\n{remedy}\n"
     )]
     InterruptedConflict {
         /// The digest mismatch that prevents replay.
@@ -2719,7 +2719,7 @@ where
             for ((path, reason), names) in gaps {
                 tracing::warn!(artifact = %artifact, file = %path, ?names, %reason, "import targets incomplete");
             }
-            imports.retain_known(&prior_nodes, &prior_edges, &cs.nodes, version);
+            imports.retain_known(&prior_nodes, &prior_edges, &cs.nodes, &cs.edges, version);
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
@@ -9708,6 +9708,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/macro-imports", "main").unwrap();
         let source = "use std::mem::{take, swap, replace, drop};\npub fn caller() {\n    drop(1);\n    vec![take, swap, replace];\n}\n";
         let mut args = vec!["0".to_owned()];
+        let logs = TempDir::new().unwrap();
+        let log = utf8_root(&logs).join("requests.jsonl");
+        args.extend(crate::testing::request_log(&log));
         args.extend(crate::testing::hold(
             "textDocument/definition",
             "vec![take",
@@ -9725,6 +9728,20 @@ mod tests {
         .await;
         let gaps = outcome.unwrap().unresolved_imports;
         assert_eq!(gaps.len(), 4, "{gaps:?}");
+        let positions: BTreeSet<_> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|entry| {
+                entry["method"] == "textDocument/definition" && entry["position"]["line"] == 3
+            })
+            .map(|entry| entry["position"]["character"].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            positions,
+            BTreeSet::from([9]),
+            "only take reaches the server"
+        );
         for (name, why) in [
             ("drop", None),
             (
@@ -9890,12 +9907,27 @@ mod tests {
             "changed unit",
             "deleted target",
             "shifted unit",
+            "other block",
+            "sibling body",
+            "file import",
+            "module import",
         ] {
             let dir = TempDir::new().unwrap();
             let root = utf8_root(&dir);
             let source = "mod b;\nuse b::{anchor, target};\npub fn caller() -> i32 {\n    anchor()\n        + target()\n}\n";
+            let source = match case {
+                "module import" => format!(
+                    "mod b;\nmod inner {{\n{}\n}}",
+                    source.replace("mod b;\nuse b::", "use crate::b::")
+                ),
+                "other block" => {
+                    format!("{source}mod other {{ use crate::b::target; fn f() {{}} }}\n")
+                }
+                "sibling body" => format!("{source}fn sibling() {{ let _ = 1; }}\n"),
+                _ => source.to_owned(),
+            };
             let anchor = "pub fn anchor() -> i32 { 1 }\n";
-            std::fs::write(root.join("lib.rs"), source).unwrap();
+            std::fs::write(root.join("lib.rs"), &source).unwrap();
             std::fs::write(
                 root.join("b.rs"),
                 format!("{anchor}pub fn target() -> i32 {{ 2 }}\n"),
@@ -9912,20 +9944,44 @@ mod tests {
                     .segment(name)
                     .build()
             };
-            let caller = unit("lib.rs", "caller");
+            let caller = if case == "module import" {
+                hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment("lib.rs")
+                    .segment("inner")
+                    .segment("caller")
+                    .build()
+            } else {
+                unit("lib.rs", "caller")
+            };
             let target = unit("b.rs", "target");
-            for snapshot in 1..=3 {
+            for snapshot in 1..=4 {
                 let mut args = vec!["0".to_owned()];
                 args.extend(resolves(&[]));
-                if snapshot == 3 {
+                if snapshot == 4 {
                     args.extend(crate::testing::refuse(
                         "textDocument/definition",
                         "+ target()",
                         "no target",
                     ));
                 }
-                if snapshot == 2 {
+                if matches!(snapshot, 2 | 3) {
                     match case {
+                        "file import" | "module import" => std::fs::write(
+                            root.join("lib.rs"),
+                            source
+                                .replace("b::{anchor, target}", "b::anchor; use crate::c::target"),
+                        )
+                        .unwrap(),
+                        "other block" => std::fs::write(
+                            root.join("lib.rs"),
+                            source.replace("b::target", "c::target"),
+                        )
+                        .unwrap(),
+                        "sibling body" => std::fs::write(
+                            root.join("lib.rs"),
+                            source.replace("let _ = 1", "let _ = 123"),
+                        )
+                        .unwrap(),
                         "changed unit" => std::fs::write(
                             root.join("lib.rs"),
                             source.replace("+ target()", "+ target() + 1"),
@@ -9986,9 +10042,14 @@ mod tests {
                     }
                 }
                 drop(rows);
-                if snapshot == 2 && case == "shifted unit" {
-                    assert_eq!(starts.len(), 1, "an unrelated edit must not lose the link");
-                } else if snapshot == 1 || (snapshot == 2 && case == "unchanged") {
+                if snapshot == 2 && matches!(case, "shifted unit" | "other block" | "sibling body")
+                {
+                    assert_eq!(
+                        starts.len(),
+                        1,
+                        "{case}: an unrelated edit must not lose the link"
+                    );
+                } else if snapshot == 1 || (snapshot < 4 && case == "unchanged") {
                     assert_eq!(
                         starts,
                         [Snapshot::committed(1).unwrap()],
@@ -9999,7 +10060,7 @@ mod tests {
                 }
                 if snapshot == 1 {
                     summarize(&storage, &scope, &caller, "known target").await;
-                } else if snapshot == 2 {
+                } else if snapshot < 4 {
                     assert!(
                         report
                             .unresolved_imports
@@ -10030,14 +10091,20 @@ mod tests {
             "take(v)",
             &[2],
         ));
-        let (storage, outcome) = ingest_lib_with_server(
-            PACKAGE_ONLY_LIB,
+        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[("lib.rs", &lib)],
             scripted_server(&args, quiescent_signal),
             bounds,
             &artifact,
+            true,
         )
         .await;
         let report = outcome.expect("one unanswered import must not discard the graph");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("lib.rs")]))
+        );
         assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
         assert_eq!(
             serde_json::to_value(report.unresolved_imports).unwrap(),
@@ -10049,13 +10116,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_silent_import_reports_equal_follow_up_reasons_once_per_use() {
+    async fn a_silent_import_reports_only_the_first_follow_up_reason_per_use() {
         let artifact = ArtifactRef::new("github.com/me/two-answers", "main").unwrap();
-        let source = "pub fn anchor() {}\npub struct Foo;\npub struct Other;\nmod named {\n    use super::Foo;\n    fn builds() {\n        let _made = Foo;\n    }\n}\n";
+        let source = "pub fn anchor() {}\npub struct Foo;\npub struct Other;\npub struct Third;\nmod named {\n    use super::Foo;\n    fn builds() {\n        let _made = Foo;\n    }\n}\n";
         let mut args = vec![
             "0".to_owned(),
             "--extra-definitions".to_owned(),
-            r#"{"let _made":["Other"]}"#.to_owned(),
+            r#"{"let _made":["Other","Third"]}"#.to_owned(),
         ];
         args.extend(crate::testing::hold(
             "textDocument/definition",

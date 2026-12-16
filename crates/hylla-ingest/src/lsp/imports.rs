@@ -127,6 +127,88 @@ pub struct ImportEdges {
     gap_sources: HashSet<NodeId>,
 }
 
+/// Only the enclosing scopes can change the binding of an unchanged use.
+/// Piece numbers and offsets can move when an unrelated sibling grows.
+struct Enclosing<'a> {
+    parents: HashMap<&'a NodeId, &'a NodeId>,
+    text: HashMap<&'a NodeId, Option<String>>,
+}
+
+impl Enclosing<'_> {
+    fn agrees(&self, other: &Self, source: &NodeId) -> bool {
+        let mut child = source;
+        while let Some(&parent) = self.parents.get(child) {
+            if other.parents.get(child) != Some(&parent)
+                || !matches!(self.text.get(parent), Some(Some(_)))
+                || self.text.get(parent) != other.text.get(parent)
+            {
+                return false;
+            }
+            child = parent;
+        }
+        child != source && !other.parents.contains_key(child)
+    }
+}
+
+fn enclosing_text<'a>(
+    sources: &HashSet<NodeId>,
+    edges: &'a [Edge],
+    node: impl Fn(&NodeId) -> Option<&'a Node>,
+) -> Enclosing<'a> {
+    let parents: HashMap<_, _> = edges
+        .iter()
+        .filter(|e| e.edge_family == hylla_model::EdgeFamily::Contains && e.span.is_some())
+        .map(|e| (&e.to, &e.from))
+        .collect();
+    let mut scopes: HashMap<_, Vec<_>> = HashMap::new();
+    for source in sources {
+        let mut child = source;
+        while let Some(&parent) = parents.get(child) {
+            if scopes.contains_key(parent) {
+                break;
+            }
+            scopes.insert(parent, Vec::new());
+            child = parent;
+        }
+    }
+    for (&id, &parent) in &parents {
+        let Some(pieces) = scopes.get_mut(parent) else {
+            continue;
+        };
+        let Some(piece) = node(id) else { continue };
+        if matches!(
+            piece.core.kind.as_str().rsplit('.').next(),
+            Some(
+                "interstitial"
+                    | "use_declaration"
+                    | "extern_crate_declaration"
+                    | "import_declaration"
+                    | "namespace_import"
+            )
+        ) {
+            pieces.push((
+                piece.core.locator.as_ref().map(|l| l.start_byte),
+                piece.core.content.as_deref(),
+            ));
+        }
+    }
+    let text = scopes
+        .into_iter()
+        .map(|(id, mut pieces)| {
+            pieces.sort_unstable_by_key(|p| p.0);
+            let text = pieces
+                .into_iter()
+                .try_fold(String::new(), |mut text, (offset, part)| {
+                    offset?;
+                    text.extend(part?.chars().filter(|c| !c.is_whitespace()));
+                    Some(text)
+                });
+            (id, text)
+        })
+        .collect();
+    Enclosing { parents, text }
+}
+
 impl ImportEdges {
     /// Keep known targets beside new answers when a lookup did not finish.
     pub(crate) fn retain_known(
@@ -134,6 +216,7 @@ impl ImportEdges {
         prior: &HashMap<NodeId, Node>,
         prior_edges: &[Edge],
         nodes: &[Node],
+        edges: &[Edge],
         version: Snapshot,
     ) {
         use crate::ask_again::{FilteredPass, prior_edges_of};
@@ -142,6 +225,8 @@ impl ImportEdges {
             return;
         }
         let current: HashMap<_, _> = nodes.iter().map(|node| (&node.core.id, node)).collect();
+        let base = enclosing_text(&self.gap_sources, prior_edges, |id| prior.get(id));
+        let candidate = enclosing_text(&self.gap_sources, edges, |id| current.get(id).copied());
         // Both prior sets are visible at the request base. During replay the
         // candidate may already have closed those versions at its own snapshot.
         self.gap_sources.retain(|id| {
@@ -157,7 +242,10 @@ impl ImportEdges {
                             .as_ref()
                             .zip(now.core.locator.as_ref())
                             .is_some_and(|(a, b)| {
-                                a.file_path == b.file_path && a.region_hash == b.region_hash
+                                a.file_path == b.file_path
+                                    && a.region_hash == b.region_hash
+                                    && (a.file_raw_hash == b.file_raw_hash
+                                        || base.agrees(&candidate, id))
                             })
                 })
         });
@@ -686,9 +774,8 @@ fn definitions(
             let at = match answer {
                 Reached::Location(at) => at,
                 Reached::Gap(reason) => {
-                    let row = unresolved(Some(reason.to_owned()));
-                    if !stayed[before..].contains(&row) {
-                        stayed.push(row);
+                    if stayed.len() == before {
+                        stayed.push(unresolved(Some(reason.to_owned())));
                     }
                     continue;
                 }

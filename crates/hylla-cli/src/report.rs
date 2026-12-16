@@ -231,20 +231,34 @@ impl Report {
                     ));
                 }
                 if !r.ingest.unresolved_imports.is_empty() {
-                    let imports: Vec<_> = r
-                        .ingest
-                        .unresolved_imports
-                        .iter()
-                        .map(|gap| {
-                            let why = gap.reason.as_deref().unwrap_or("no target found");
-                            format!("{}:{} `{}` ({why})", gap.path, gap.line, gap.name)
+                    use std::collections::{BTreeMap, BTreeSet};
+                    let imports = &r.ingest.unresolved_imports;
+                    let mut files = BTreeMap::new();
+                    for gap in imports {
+                        let (count, reasons) = files
+                            .entry(&gap.path)
+                            .or_insert_with(|| (0usize, BTreeSet::new()));
+                        *count += 1;
+                        reasons.insert(gap.reason.as_deref().unwrap_or("no target found"));
+                    }
+                    let remaining = files.len().saturating_sub(10);
+                    let shown: Vec<_> = files
+                        .into_iter()
+                        .take(10)
+                        .map(|(path, (count, reasons))| {
+                            let why = reasons.into_iter().collect::<Vec<_>>().join("; ");
+                            format!("{path}: {count} ({why})")
                         })
                         .collect();
                     line.push_str(&format!(
                         "; WARNING: {} incomplete import(s): {}",
                         imports.len(),
-                        imports.join(", ")
+                        shown.join(", ")
                     ));
+                    if remaining > 0 {
+                        line.push_str(&format!(" and {remaining} more files"));
+                    }
+                    line.push_str(" (see --json for all uses)");
                 }
                 // A re-export with no edge is summarised without what it exposes.
                 if !r.ingest.re_export_gaps.is_empty() {
@@ -1691,22 +1705,24 @@ mod tests {
         };
         let line = ingest_report(IngestRunReport {
             ingest: hylla_ingest::IngestReport {
-                unresolved_imports: vec![
+                unresolved_imports: std::iter::repeat_n(
                     gap("a.rs", Some("No answer before the deadline.")),
-                    gap("b.rs", None),
-                ],
+                    1000,
+                )
+                .chain((0..11).map(|i| gap(&format!("b{i:02}.rs"), None)))
+                .collect(),
                 ..Default::default()
             },
             doi_bind_error: None,
             artifact: stored_under(),
         })
         .human();
-        assert!(line.contains("WARNING: 2 incomplete import(s)"), "{line}");
-        assert!(
-            line.contains("a.rs:4 `take` (No answer before the deadline.)"),
-            "{line}"
-        );
-        assert!(line.contains("b.rs:4 `take` (no target found)"), "{line}");
+        assert!(line.contains("WARNING: 1011 incomplete import(s)"));
+        assert!(line.contains("a.rs: 1000 (No answer before the deadline.)"));
+        assert!(line.contains("b08.rs: 1 (no target found)"));
+        assert!(!line.contains("b09.rs"));
+        assert!(line.contains("and 2 more files"));
+        assert!(line.contains("--json"));
     }
 
     /// A re-export left unlinked reaches the human line by file and line.
