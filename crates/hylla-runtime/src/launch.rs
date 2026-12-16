@@ -2890,18 +2890,31 @@ async fn saved_start<W: SignalWatch>(
     }
     // Only Unix supplies a lock identity. Elsewhere the saved start stays unmarked.
     let host = if cfg!(unix) && record.agent.host.is_none() {
-        let host = AgentHost::claim(hosts.as_std_path()).map_err(|err| {
-            stop(
-                LaunchStep::Host,
-                RecordState::LeftAsFound,
-                LaunchFault::HostClaim(err),
-            )
-        })?;
-        context
+        let host = match AgentHost::claim(hosts.as_std_path()) {
+            Ok(host) => host,
+            Err(err) => {
+                return Err(unclaimed_stop(
+                    context.settings,
+                    &short_id,
+                    LaunchStep::Host,
+                    LaunchFault::HostClaim(err),
+                )
+                .await);
+            }
+        };
+        if let Err(err) = context
             .settings
             .agent_record_bind_host(&short_id, &host)
             .await
-            .map_err(|err| as_found(LaunchFault::BindSavedHost(Box::new(err))))?;
+        {
+            return Err(unclaimed_stop(
+                context.settings,
+                &short_id,
+                LaunchStep::Record,
+                LaunchFault::BindSavedHost(Box::new(err)),
+            )
+            .await);
+        }
         Some(Arc::new(host))
     } else {
         // The host that prepared a terminal handoff keeps its own claim.
@@ -2984,6 +2997,26 @@ async fn taken_over_start<W: SignalWatch>(
         call: &saved.call,
     };
     draw_start(context, watch, prompt, line, &drawing).await
+}
+
+/// A failed claim has no authority over a starting record another launch has bound.
+async fn unclaimed_stop(
+    settings: &SettingsDb,
+    id: &ShortId,
+    step: LaunchStep,
+    fault: LaunchFault,
+) -> LaunchError {
+    let record = match settings.agent_record_remove_unclaimed_start(id).await {
+        Ok(true) => RecordState::Removed,
+        Ok(false) => RecordState::LeftAsFound,
+        Err(err) => {
+            tracing::warn!(short_id = %id, error = %err, "could not release the unclaimed start");
+            RecordState::NotRemoved {
+                short_id: id.clone(),
+            }
+        }
+    };
+    stop(step, record, fault)
 }
 
 /// Removes the starting record `short_id` and the run `folder`, when there is one, and gives
@@ -6100,6 +6133,24 @@ mod tests {
         std::fs::write(&program, script).expect("the stand-in");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in's mode");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_failed_saved_host_claim_releases_the_name() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let id = f.save("coder", "ana").await;
+        stand_in(&f.bin, "codex");
+        let hosts = f.dirs.agent_hosts().path;
+        std::fs::create_dir_all(hosts.parent().unwrap()).unwrap();
+        std::fs::write(hosts, b"not a directory").unwrap();
+        let err = launch_agent(f.ask(saved_ana(), None), quiet())
+            .await
+            .unwrap_err();
+        assert!(matches!(err.source, LaunchFault::HostClaim(_)), "{err}");
+        assert_eq!(err.record, RecordState::Removed);
+        assert!(f.record(&id).await.is_none());
     }
 
     /// A saved start keeps its short id and owns the lock named by its record until exit.
