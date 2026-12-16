@@ -1908,17 +1908,31 @@ impl SqliteStorage {
         ))
     }
 
+    fn checked_node_read(
+        &self,
+        q: &NodeQuery,
+        projection: &'static str,
+    ) -> Result<KeysetRead, SqliteError> {
+        let read = node_keyset_read(self.layout(), q, projection);
+        if read.pinned_file.is_some() {
+            self.refuse_on_lean("the pinned file read")?;
+        }
+        Ok(read)
+    }
+
     /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
     pub(crate) fn nodes_chunked(
         &self,
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
-        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = node_keyset_read(layout, &q, NODE_COLUMNS);
+        let read = match self.checked_node_read(&q, NODE_COLUMNS) {
+            Ok(read) => read,
+            Err(error) => return refused_stream(error),
+        };
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1941,11 +1955,13 @@ impl SqliteStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
-        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = node_keyset_read(layout, &q, NODE_ID_COLUMN);
+        let read = match self.checked_node_read(&q, NODE_ID_COLUMN) {
+            Ok(read) => read,
+            Err(error) => return refused_stream(error),
+        };
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1971,8 +1987,10 @@ impl SqliteStorage {
         q: NodeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<GraphNodeRow, SqliteError>> {
-        let layout = self.layout();
-        let read = node_keyset_read(layout, &q, GRAPH_NODE_COLUMNS);
+        let read = match self.checked_node_read(&q, GRAPH_NODE_COLUMNS) {
+            Ok(read) => read,
+            Err(error) => return refused_stream(error),
+        };
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -2042,9 +2060,8 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
-        let layout = self.layout();
         refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
-        let read = node_keyset_read(layout, &q, NODE_COLUMNS);
+        let read = self.checked_node_read(&q, NODE_COLUMNS)?;
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         self.keyset_page(
             read,
