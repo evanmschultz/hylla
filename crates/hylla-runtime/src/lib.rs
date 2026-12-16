@@ -34,6 +34,10 @@ pub use agent_start::{
     board_admission, draw_agent,
 };
 
+/// Audit retention: the core's pass that prunes `audit.db` by the declared window, at start and
+/// once a day.
+pub mod audit_retention;
+
 /// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
 pub mod board_connection;
 pub use board_connection::{
