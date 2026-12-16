@@ -489,15 +489,9 @@ impl HyllaServer {
         };
         let (result, limited) = match meaning {
             Some(meaning) => {
-                let answer = hylla_search::mixed_search(
-                    self.storage(),
-                    &self.query_embedder(),
-                    query,
-                    meaning,
-                    &blend,
-                    admit,
-                )
-                .await?;
+                let answer =
+                    hylla_search::mixed_search(self.storage(), self, query, meaning, &blend, admit)
+                        .await?;
                 (answer.result, answer.limited)
             }
             None => (

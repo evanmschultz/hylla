@@ -3,7 +3,7 @@
 //! whose literal can never match before any corpus exists.
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use hylla_settings::SettingsDb;
 use serde_json::json;
@@ -17,7 +17,7 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
     );
     let dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut cmd = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
     cmd.current_dir(repo)
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)

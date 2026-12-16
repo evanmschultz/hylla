@@ -36,6 +36,65 @@ fn ingest(data: &Path, repo: &Path, artifact: &str, profile: &str) -> Output {
         .expect("run hylla ingest")
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
+    let env = crate::serve_embed::env();
+    crate::serve_embed::declare_content_embedding(&env.data_dir, "http://127.0.0.1:1/v1");
+    let ingest_mode = |mode| {
+        hylla(&env.data_dir)
+            .current_dir(&env.data_dir)
+            .env("SHELL", "/usr/bin/false")
+            .env_remove(crate::serve_embed::KEY_VAR)
+            .args(["ingest", "repo"])
+            .arg(&env.repo)
+            .args([
+                "--allow-dirty",
+                "--mode",
+                mode,
+                "--type",
+                "docs",
+                "--prompt-profile",
+                "default",
+                "--artifact-id",
+                ARTIFACT,
+            ])
+            .output()
+            .expect("run ingest")
+    };
+    let has_nodes = || async {
+        let db = env.data_dir.join("hylla.db");
+        if !db.exists() {
+            return false;
+        }
+        let store = hylla_storage_sqlite::SqliteStorage::open_read_only(db)
+            .await
+            .expect("open fixture corpus");
+        !store
+            .nodes_page(Default::default(), 1.try_into().unwrap(), None)
+            .await
+            .expect("read corpus nodes")
+            .items
+            .is_empty()
+    };
+    let refused = ingest_mode("embeddings");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(
+        !has_nodes().await,
+        "key refusal left corpus nodes: {stderr}"
+    );
+    assert!(stderr.contains(crate::serve_embed::KEY_VAR), "{stderr}");
+
+    let structural = ingest_mode("structural");
+    assert!(
+        structural.status.success(),
+        "{}",
+        String::from_utf8_lossy(&structural.stderr)
+    );
+    assert!(has_nodes().await, "structural ingest must publish nodes");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_install_ingests_under_the_shipped_default_with_no_serve() {
     let dir = tempfile::tempdir().expect("tempdir");

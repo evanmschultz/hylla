@@ -7,7 +7,7 @@
 //! package's binaries.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hylla_model::{ArtifactRef, NodeId, Scope};
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
     // unsummarized, because unsummarized nodes are the work the agent under
     // test exists to drain. An enrichment route here would consume the chain
     // before the agent ever saw it.
-    let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let ingest = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config_path)
         .args([
             "ingest",
@@ -100,7 +100,7 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
 fn run_agent(mcp_config: &Path, task: &Value) -> std::process::Output {
     let agent =
         hylla_test_support::build_scripted_enrichment_agent(Path::new(env!("CARGO_BIN_EXE_hylla")));
-    Command::new(agent)
+    settings_rows::command_without_login_shell(agent)
         .args(["--mcp-config", mcp_config.to_str().unwrap()])
         .arg(task.to_string())
         .stdout(Stdio::piped())

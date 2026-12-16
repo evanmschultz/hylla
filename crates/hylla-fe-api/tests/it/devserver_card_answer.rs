@@ -9,7 +9,7 @@ mod card_run;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use card_run::{
@@ -75,7 +75,7 @@ fn post(addr: SocketAddr, target: &str, body: &Value) -> (u16, Value) {
 fn start_devserver(data: Option<&Path>) -> (ServerGuard, SocketAddr) {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("literal addr");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_devserver"));
+    let mut command = crate::devserver_command();
     if let Some(data) = data {
         command.env("HYLLA_DATA_DIR", data);
     }

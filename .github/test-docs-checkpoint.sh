@@ -3,6 +3,17 @@ set -eu
 scripts=$(cd "$(dirname "$0")" && pwd)
 state=$(mktemp -d)
 trap 'rm -rf "$state"' EXIT
+(
+    cd "$state"
+    mkdir -p target/doc/{search.index/nested,trait.impl}
+    printf abc > target/doc/search.index/a
+    printf de > target/doc/search.index/nested/b
+    touch target/doc/trait.impl/keep
+    report=$(bash "$scripts/clear-docs-search.sh")
+    [[ $report == *'5 bytes, 2 files'* && ! -e target/doc/search.index && -f target/doc/trait.impl/keep ]]
+    report=$(bash "$scripts/clear-docs-search.sh")
+    [[ $report == *'absent'* ]]
+)
 export DOC_REPORT_DIR=$state GITHUB_STEP_SUMMARY=$state/summary
 mkfifo "$state/input" "$state/output"
 bash "$scripts/cargo-fingerprints.sh" docs sh -c 'while IFS= read -r line; do printf "%s\n" "$line"; done; exit 37' < "$state/input" > "$state/output" &
