@@ -206,16 +206,59 @@ pub struct SubgraphDto {
     pub truncation: NavTruncationDto,
 }
 
+/// Missing call coverage in the language of this question.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CallsNotAnsweredDto {
+    /// The snapshot does not establish coverage.
+    Unknown {
+        /// Why there are no counts.
+        reason: String,
+    },
+    /// Known gaps for this language.
+    Gaps {
+        /// Functions with missing answers.
+        functions: usize,
+        /// Nameless functions never queried.
+        unnamed: usize,
+        /// Up to ten affected declarations, the queried one first.
+        examples: Vec<super::ingest::CallGapExampleDto>,
+    },
+}
+
+impl From<hylla_ingest::pipeline::CallsNotAnswered> for CallsNotAnsweredDto {
+    fn from(note: hylla_ingest::pipeline::CallsNotAnswered) -> Self {
+        use hylla_ingest::pipeline::CallsNotAnswered;
+        match note {
+            CallsNotAnswered::Unknown(reason) => Self::Unknown {
+                reason: reason.into(),
+            },
+            CallsNotAnswered::Gaps {
+                functions,
+                unnamed,
+                examples,
+            } => Self::Gaps {
+                functions,
+                unnamed,
+                examples: examples
+                    .into_iter()
+                    .map(|(node_id, reason)| super::ingest::CallGapExampleDto { node_id, reason })
+                    .collect(),
+            },
+        }
+    }
+}
+
 /// `hylla_graph_nav` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GraphNavOutput {
     /// The neighbourhood: nodes, edges, tunnels, and what was cut.
     #[serde(flatten)]
     pub subgraph: SubgraphDto,
-    /// Coverage includes calls from declared functions only. True when incoming
-    /// or outgoing calls may be missing, even for an empty result. See also truncation.
+    /// Coverage includes calls from declared functions only. Missing answers in
+    /// the start language can hide incoming or outgoing calls even on an empty walk.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub callers_may_be_incomplete: Option<bool>,
+    pub calls_not_answered: Option<CallsNotAnsweredDto>,
     /// The snapshot the walk read.
     pub read_at: i64,
     /// The node limit the walk ran with, and where it came from.
@@ -337,21 +380,22 @@ impl HyllaServer {
             return Err(hylla_storage::StorageError::NodeNotFound { scope, id: start }.into());
         }
         let subgraph = project_subgraph(self.scope(), &walk)?;
-        let callers_may_be_incomplete = if reads_callers {
-            Some(
-                hylla_ingest::pipeline::callers_may_be_incomplete(
-                    self.storage(),
+        let calls_not_answered = if reads_callers {
+            self.call_coverage
+                .calls_not_answered(
                     &bounded.artifact_ref,
                     bounded.at,
+                    &start,
+                    |kind, language| visible(self.scope(), kind, Some(language)),
                 )
-                .await,
-            )
+                .await
+                .map(Into::into)
         } else {
             None
         };
         Ok(GraphNavOutput {
             subgraph,
-            callers_may_be_incomplete,
+            calls_not_answered,
             read_at: read_at(bounded.at),
             max_nodes: max_nodes_value,
         })
@@ -795,13 +839,13 @@ mod tests {
         params.direction = NavDirection::In;
         let incoming = server.run_graph_nav(params).await.expect("in");
         // Without a matching receipt even an empty list cannot rule out calls.
-        for (case, start, direction, kind, count, warning) in [
-            ("incoming", &hub, In, "calls", 1, Some(true)),
-            ("no callers", &a, In, "calls", 0, Some(true)),
-            ("outgoing", &hub, Out, "calls", 1, Some(true)),
-            ("no callees", &callee, Out, "calls", 0, Some(true)),
-            ("importers", &hub, In, "imports", 1, None),
-            ("imports", &b, Out, "imports", 1, None),
+        for (case, start, direction, kind, count) in [
+            ("incoming", &hub, In, "calls", 1),
+            ("no callers", &a, In, "calls", 0),
+            ("outgoing", &hub, Out, "calls", 1),
+            ("no callees", &callee, Out, "calls", 0),
+            ("importers", &hub, In, "imports", 1),
+            ("imports", &b, Out, "imports", 1),
         ] {
             let mut query = nav_params(start.core.id.as_str(), &artifact, 1);
             query.direction = direction;
@@ -809,11 +853,15 @@ mod tests {
             let answer = server.run_graph_nav(query).await.expect(case);
             assert_eq!(answer.subgraph.edges.len(), count, "{case}");
             let wire = serde_json::to_value(answer).unwrap();
-            assert_eq!(
-                wire.get("callers_may_be_incomplete"),
-                warning.map(serde_json::Value::Bool).as_ref(),
-                "{case}"
-            );
+            assert!(wire.get("callers_may_be_incomplete").is_none(), "{case}");
+            if kind == "calls" {
+                let warning = &wire["calls_not_answered"];
+                let reason = warning["reason"].as_str().expect(case);
+                assert!(reason.contains("snapshot"), "{case}: {reason}");
+                assert_eq!(warning, &serde_json::json!({"reason": reason}), "{case}");
+            } else {
+                assert!(wire.get("calls_not_answered").is_none(), "{case}");
+            }
         }
         let mut names: Vec<_> = incoming
             .subgraph
@@ -852,6 +900,116 @@ mod tests {
             (cut.max_nodes.value, cut.max_nodes.source),
             (2.0, crate::query_settings::ValueSource::Query)
         );
+    }
+
+    #[tokio::test]
+    async fn hylla_graph_nav_scopes_calls_not_answered_to_the_walk_language() {
+        use hylla_storage::{
+            INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest, IngestFinalize,
+        };
+        use hylla_test_support::fixtures::make_changeset;
+        use serde_json::json;
+
+        let artifact = artifact();
+        let candidate = Snapshot::committed(1).unwrap();
+        let located = |name: &str, path: &str| {
+            let mut node = make_located_node(&artifact, name, candidate.value(), REGION_HEX);
+            node.core.locator.as_mut().unwrap().file_path = path.to_owned().into();
+            node
+        };
+        let rust = located("rust_target", "target.rs");
+        let ts = located("ts_target", "target.ts");
+        let go = located("go_target", "target.go");
+        // An unanswered caller can be outside the neighbourhood it affects.
+        let rust_caller = located("rust_caller", "caller.rs");
+        let ts_caller = located("ts_caller", "caller.ts");
+        let rs_id = rust_caller.core.id.to_string();
+        let ts_id = ts_caller.core.id.to_string();
+        let payload_version = INGEST_RECEIPT_PAYLOAD_VERSION;
+        // Exercise JSON traversal as well as the SQLite read. Only the final
+        // few percent are padding; the rest are unrelated file gaps.
+        let files: Vec<_> = (0..100_000)
+            .map(|i| format!("src/{i:06}/{}.rs", "x".repeat(64)))
+            .collect();
+        let mut receipt_seed = serde_json::to_vec(&json!({
+            "version": payload_version,
+            "kind": "ingest_report_seed",
+            "payload": {
+                "unserved_languages": [],
+                "servers_without_ready_signal": [{"language": "go", "command": "gopls"}],
+                "call_hierarchy_gaps": [
+                    {"node_id": rs_id, "path": "caller.rs", "reason": "no answer"},
+                    {"node_id": ts_id, "path": "caller.ts", "reason": "timed out"}
+                ],
+                "call_gap_kinds": {(rs_id.as_str()): "code.Function", (ts_id.as_str()): "code.Function"},
+                "unnamed_calls": [],
+                "gap_files": files
+            }
+        }))
+        .unwrap();
+        receipt_seed.resize(8_300_000, b' ');
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request_digest = IngestDigest::new("a".repeat(64)).unwrap();
+        storage
+            .apply_ingest_candidate(IngestCandidateApply {
+                artifact: artifact.clone(),
+                expected_base: None,
+                expected_mutation_epoch: 0,
+                candidate,
+                publication_mapping: None,
+                request_digest: request_digest.clone(),
+                write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+                changes: make_changeset(
+                    Scope::Artifact(artifact.clone()),
+                    vec![rust.clone(), ts.clone(), go.clone(), rust_caller, ts_caller],
+                ),
+                embeddings: Vec::new(),
+                payload_version,
+                receipt_seed,
+            })
+            .await
+            .expect("apply candidate");
+        storage
+            .finalize_ingest_candidate(IngestFinalize {
+                artifact: artifact.clone(),
+                candidate,
+                publication_mapping: None,
+                request_digest,
+                payload_version,
+                result_receipt: b"{}".to_vec(),
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("publish candidate");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        for (case, target, gap) in [
+            ("cold Rust", &rust, Some((&rs_id, "no answer"))),
+            ("second Rust", &rust, Some((&rs_id, "no answer"))),
+            ("TypeScript", &ts, Some((&ts_id, "timed out"))),
+            ("complete Go", &go, None),
+        ] {
+            let mut query = nav_params(target.core.id.as_str(), &artifact, 1);
+            query.direction = NavDirection::In;
+            query.edge_kinds = vec!["calls".into()];
+            let started = std::time::Instant::now();
+            let Json(answer) = server
+                .hylla_graph_nav_tool(Parameters(query))
+                .await
+                .expect(case);
+            let wire = serde_json::to_value(answer).unwrap();
+            let elapsed = started.elapsed();
+            eprintln!("graph_nav {case}, 8,300,000-byte seed: {elapsed:?}");
+            let expected = gap.map(|(id, reason)| {
+                json!({
+                    "functions": 1,
+                    "examples": [{"node_id": id, "reason": reason}],
+                    "unnamed": 0
+                })
+            });
+            assert_eq!(wire.get("calls_not_answered"), expected.as_ref(), "{case}");
+        }
     }
 
     /// No pin reads latest; a bound spawn with no pin reads at its own ceiling,

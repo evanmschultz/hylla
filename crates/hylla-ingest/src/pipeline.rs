@@ -87,7 +87,8 @@ use crate::walker::{self, WalkError, WalkedFile};
 mod checkpoint_digest;
 mod checkpoint_receipt;
 
-pub use checkpoint_receipt::callers_may_be_incomplete;
+mod call_coverage;
+pub use call_coverage::{CallCoverage, CallsNotAnswered};
 
 use checkpoint_digest::{EmbeddingRequest, RequestDigestInput, request_digest, write_digest};
 use checkpoint_receipt::{
@@ -2571,6 +2572,7 @@ where
         let mut implements_gaps = Vec::new();
         let mut declared_body_gaps = Vec::new();
         let mut call_hierarchy_gaps = Vec::new();
+        let mut call_gap_kinds = BTreeMap::new();
         let mut unnamed_units = Vec::new();
         let mut unnamed_implementations = Vec::new();
         let mut re_export_gaps = Vec::new();
@@ -2695,6 +2697,7 @@ where
                     let id = &node.core.id;
                     let reason = calls.missed.get(id);
                     if reason.is_some() || calls.unplaced.binary_search(id).is_ok() {
+                        call_gap_kinds.insert(id.to_string(), node.core.kind.to_string());
                         call_hierarchy_gaps.push(crate::report::CallHierarchyGap {
                             node_id: id.to_string(),
                             path: crate::ask_again::file_of(node).map(ToString::to_string),
@@ -2812,6 +2815,11 @@ where
         // Before the carry-over keeps unchanged rows out of `cs.nodes`, so each
         // gap's declaration is still there to place. An absent server, or one
         // that may still be loading, cannot establish which files are complete.
+        let unnamed_calls = Some(call_coverage::unnamed(
+            &cs.nodes,
+            &unnamed_units,
+            &content_splits,
+        ));
         let gap_files = if can_record_gap_files(
             lease.is_some(),
             servers_without_ready_signal.is_empty(),
@@ -3185,7 +3193,8 @@ where
             implements_gaps,
             declared_body_gaps,
             call_hierarchy_gaps,
-            unnamed_call_units: Some(unnamed_units.len()),
+            call_gap_kinds,
+            unnamed_calls,
             re_export_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
@@ -9030,7 +9039,24 @@ mod tests {
             Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
         );
         let at = SnapshotPredicate::At(Snapshot::committed(1).unwrap());
-        assert!(callers_may_be_incomplete(&storage, &artifact, at).await);
+        let start = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("bound.ts")
+            .segment("Marker")
+            .build();
+        let note = CallCoverage::new(Arc::new(storage))
+            .calls_not_answered(&artifact, at, &start, |_, _| true)
+            .await;
+        assert!(
+            matches!(
+                note,
+                Some(CallsNotAnswered::Gaps {
+                    unnamed: 1,
+                    functions: 0,
+                    ..
+                })
+            ),
+            "{note:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -10645,11 +10671,26 @@ mod tests {
                 "snapshot {snapshot}"
             );
             let at = SnapshotPredicate::At(Snapshot::committed(snapshot).unwrap());
-            assert_eq!(
-                callers_may_be_incomplete(&storage, &artifact, at).await,
-                silent,
-                "snapshot {snapshot}"
-            );
+            let start = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("lib.rs")
+                .segment("caller")
+                .build();
+            let note = CallCoverage::new(Arc::new(storage.clone()))
+                .calls_not_answered(&artifact, at, &start, |_, _| true)
+                .await;
+            if silent {
+                let Some(CallsNotAnswered::Gaps {
+                    functions: 2,
+                    examples,
+                    ..
+                }) = note
+                else {
+                    panic!("snapshot {snapshot}: {note:?}")
+                };
+                assert_eq!(examples[0].0, start.as_str());
+            } else {
+                assert!(note.is_none(), "snapshot {snapshot}: {note:?}");
+            }
             let edges = call_edges(&storage, &artifact).await;
             if expected {
                 assert_eq!(

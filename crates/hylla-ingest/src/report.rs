@@ -1321,7 +1321,7 @@ pub struct CallHierarchyGap {
 
 impl CallHierarchyGap {
     /// Older receipts only identify the declaration, not its source file.
-    fn location_and_reason(&self) -> (&str, &str) {
+    pub(crate) fn location_and_reason(&self) -> (&str, &str) {
         (
             self.path.as_deref().unwrap_or(&self.node_id),
             self.reason.as_deref().unwrap_or("no callable placed"),
