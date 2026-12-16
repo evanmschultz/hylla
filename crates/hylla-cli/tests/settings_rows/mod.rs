@@ -12,9 +12,16 @@ use std::process::{Command, Output};
 /// issue a request.
 pub const UNREACHABLE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
 
+/// Keep the fixture's environment intact except for the operator's login shell.
+pub fn command_without_login_shell(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    command.env_remove("SHELL");
+    command
+}
+
 /// Child commands must not inherit the operator's Hylla paths or declarations.
 pub fn fixture_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(executable);
+    let mut command = command_without_login_shell(executable);
     for (key, _) in std::env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"HYLLA_") {
             command.env_remove(key);

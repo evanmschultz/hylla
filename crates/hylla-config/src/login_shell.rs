@@ -23,7 +23,6 @@ pub const PRINT_ENV: &str = "/usr/bin/env -0";
 
 /// How long a shell may take to answer. Startup files that wait on something must not hang
 /// whoever asked. A caller that bounds a longer wait adds it in.
-#[cfg(unix)]
 pub const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The places looked, as a refusal names them.
@@ -34,10 +33,24 @@ const LOOKED_IN_BOTH: &str =
 const LOOKED_IN_UNREAD_SHELL: &str =
     "this process's environment, and a new terminal's environment could not be read";
 #[cfg(unix)]
+const LOOKED_IN_SHELL_TIMED_OUT: &str =
+    "this process's environment, and a new terminal did not answer within 10 seconds";
+#[cfg(unix)]
+const LOOKED_IN_SHELL_NOT_STARTED: &str =
+    "this process's environment, and the login shell could not be started";
+#[cfg(unix)]
 const LOOKED_IN_NO_SHELL: &str =
     "this process's environment, and no login shell is known here (`SHELL` is unset)";
 #[cfg(not(unix))]
 const LOOKED_IN_BOTH: &str = "this process's environment";
+/// The terminal worker did not deliver an answer.
+pub const LOOKED_IN_WORKER_FAILED: &str =
+    "this process's environment, and the terminal read worker did not finish";
+/// The first terminal read exceeded the caller's wait bound.
+pub const LOOKED_IN_WORKER_TIMED_OUT: &str =
+    "this process's environment, and the terminal read worker did not answer in time";
+/// The place looked when no terminal may be asked.
+pub const LOOKED_IN_THIS_PROCESS: &str = "this process's environment";
 
 /// `shell`, started the way a macOS terminal starts it and told to run `body` between the
 /// markers.
@@ -56,6 +69,21 @@ pub fn terminal_shell(shell: &str, body: &str) -> Command {
              /usr/bin/printf '\\000%s\\000' HYLLA-ENV-END"
         ),
     ]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: `setsid` is async-signal-safe and changes only the child about to start. In a
+        // session of its own the shell has no terminal, so it can never take a terminal's
+        // foreground group from whoever holds it.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     cmd
 }
 
@@ -87,17 +115,38 @@ fn between_markers(cmd: &mut Command) -> Option<Vec<u8>> {
     between_markers_with(cmd, None)
 }
 
+/// Why a command's output was not read.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unanswered {
+    /// It could not be started.
+    NotStarted,
+    /// It did not answer within [`CAPTURE_TIMEOUT`] and was ended.
+    TimedOut,
+    /// It answered without both markers.
+    Unreadable,
+}
+
+/// As [`between_markers_with`], saying why nothing was read.
+#[cfg(unix)]
+fn markers_outcome(
+    cmd: &mut Command,
+    fork_lock: Option<&std::sync::Mutex<()>>,
+) -> Result<Vec<u8>, Unanswered> {
+    let out = capture_outcome(cmd, Some(ENV_END), fork_lock)?;
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let start = find(&out, ENV_BEGIN).ok_or(Unanswered::Unreadable)? + ENV_BEGIN.len();
+    let len = find(&out[start..], ENV_END).ok_or(Unanswered::Unreadable)?;
+    Ok(out[start..start + len].to_vec())
+}
+
 /// As [`between_markers`], holding `fork_lock` across the start when given.
 #[cfg(unix)]
 fn between_markers_with(
     cmd: &mut Command,
     fork_lock: Option<&std::sync::Mutex<()>>,
 ) -> Option<Vec<u8>> {
-    let out = capture_with(cmd, Some(ENV_END), fork_lock)?;
-    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
-    let start = find(&out, ENV_BEGIN)? + ENV_BEGIN.len();
-    let len = find(&out[start..], ENV_END)?;
-    Some(out[start..start + len].to_vec())
+    markers_outcome(cmd, fork_lock).ok()
 }
 
 /// The environment `cmd` prints between the markers.
@@ -193,9 +242,19 @@ fn capture_with(
     until: Option<&'static [u8]>,
     fork_lock: Option<&std::sync::Mutex<()>>,
 ) -> Option<Vec<u8>> {
-    use std::io::Read;
+    capture_outcome(cmd, until, fork_lock).ok()
+}
+
+/// As [`capture_with`], saying why nothing was read.
+#[cfg(unix)]
+fn capture_outcome(
+    cmd: &mut Command,
+    until: Option<&'static [u8]>,
+    fork_lock: Option<&std::sync::Mutex<()>>,
+) -> Result<Vec<u8>, Unanswered> {
     use std::process::Stdio;
-    use std::sync::{PoisonError, mpsc};
+    use std::sync::PoisonError;
+    use std::time::{Duration, Instant};
 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -204,51 +263,79 @@ fn capture_with(
         let _held = fork_lock.map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
         cmd.spawn()
     };
-    let mut child = spawned.ok()?;
-    let Some(mut stdout) = child.stdout.take() else {
+    let mut child = spawned.map_err(|_| Unanswered::NotStarted)?;
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    let result = child
+        .stdout
+        .take()
+        .ok_or(Unanswered::NotStarted)
+        .and_then(|stdout| read_until(stdout, until, deadline));
+    if result.is_ok() && until.is_none() {
+        // EOF need not mean the child exited: it may have closed its output early.
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match child.try_wait() {
+                Ok(Some(_)) => return result,
+                Ok(None) => std::thread::sleep(left.min(Duration::from_millis(10))),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    end(&mut child);
+                    return Err(Unanswered::Unreadable);
+                }
+            }
+        }
         end(&mut child);
-        return None;
+        return Err(Unanswered::TimedOut);
+    }
+    // End only our shell. Its startup jobs may survive (release child 1aa2b4ed-1805-4e11-886c-65c48f37ad1e).
+    end(&mut child);
+    result
+}
+
+#[cfg(unix)]
+fn read_until(
+    mut stdout: std::process::ChildStdout,
+    until: Option<&[u8]>,
+    deadline: std::time::Instant,
+) -> Result<Vec<u8>, Unanswered> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::fd::AsRawFd;
+
+    let mut pipe = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
     };
-    let (tx, rx) = mpsc::channel();
-    let reader = std::thread::Builder::new()
-        .name("hylla-shell-env".into())
-        .spawn(move || {
-            let mut buf = Vec::with_capacity(8 * 1024);
-            let mut chunk = [0u8; 8 * 1024];
-            loop {
-                match stdout.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-                if until.is_some_and(|end| buf.windows(end.len()).any(|w| w == end)) {
-                    break;
+    let mut buf = Vec::with_capacity(8 * 1024);
+    let mut chunk = [0u8; 8 * 1024];
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        let millis = i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
+        // SAFETY: poll has one writable entry and stdout owns its fd for this call.
+        match unsafe { libc::poll(&raw mut pipe, 1, millis) } {
+            0 => continue,
+            -1 if Error::last_os_error().kind() == ErrorKind::Interrupted => continue,
+            -1 => return Err(Unanswered::Unreadable),
+            _ => {}
+        }
+        // No competing reader can consume the bytes between poll and this read.
+        match stdout.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(n) => {
+                let old_len = buf.len();
+                buf.extend_from_slice(&chunk[..n]);
+                if until.is_some_and(|marker| {
+                    marker.is_empty() || {
+                        let start = old_len.saturating_sub(marker.len() - 1);
+                        buf[start..].windows(marker.len()).any(|w| w == marker)
+                    }
+                }) {
+                    return Ok(buf);
                 }
             }
-            // WHY: the receiver is gone only after a timeout, when nobody wants the bytes.
-            let _ = tx.send(buf);
-        });
-    if reader.is_err() {
-        end(&mut child);
-        return None;
-    }
-    match rx.recv_timeout(CAPTURE_TIMEOUT) {
-        Ok(bytes) => {
-            if until.is_some() {
-                // The shell may still be running its logout files; what was asked is read.
-                end(&mut child);
-            } else {
-                // WHY: the child closed its output; a failed reap leaves nothing to act on.
-                let _ = child.wait();
-            }
-            Some(bytes)
-        }
-        Err(_) => {
-            end(&mut child);
-            None
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Unanswered::Unreadable),
         }
     }
+    Err(Unanswered::TimedOut)
 }
 
 /// `env -0` output as a map; `None` when it holds no variable.
@@ -285,6 +372,41 @@ fn present(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
+/// What a new terminal said of one variable.
+#[derive(Clone, PartialEq, Eq)]
+pub enum TerminalAnswer {
+    /// The terminal was read and holds the variable, not blank.
+    Value(String),
+    /// The terminal was read and lacks the variable or holds it blank. `looked_in` names both
+    /// places looked.
+    Absent {
+        /// Where it looked, as a refusal names it.
+        looked_in: &'static str,
+    },
+    /// The terminal was not read: `looked_in` says why. Asking again may read it.
+    Unread {
+        /// Where it looked and why the terminal could not be read.
+        looked_in: &'static str,
+    },
+}
+
+impl std::fmt::Debug for TerminalAnswer {
+    /// Never the value.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Value(_) => f.write_str("Value(..)"),
+            Self::Absent { looked_in } => f
+                .debug_struct("Absent")
+                .field("looked_in", looked_in)
+                .finish(),
+            Self::Unread { looked_in } => f
+                .debug_struct("Unread")
+                .field("looked_in", looked_in)
+                .finish(),
+        }
+    }
+}
+
 /// Declared variables read from this process's environment, else a new terminal's.
 #[derive(Debug, Clone, Default)]
 pub struct EnvThenLoginShell {
@@ -305,6 +427,68 @@ impl EnvThenLoginShell {
     pub fn shell(shell: impl Into<String>) -> Self {
         Self {
             shell: Some(shell.into()),
+        }
+    }
+
+    /// Where a refusal says it looked when no terminal can be asked here, found without starting
+    /// anything: no shell was given and `SHELL` names none. `None` when one can be asked.
+    #[must_use]
+    pub fn no_terminal(&self) -> Option<&'static str> {
+        #[cfg(unix)]
+        {
+            (self.shell.is_none() && account_shell().is_none()).then_some(LOOKED_IN_NO_SHELL)
+        }
+        #[cfg(not(unix))]
+        {
+            // WHY: no terminal environment can be read off unix, so the shell goes unused.
+            let _ = &self.shell;
+            Some(LOOKED_IN_BOTH)
+        }
+    }
+
+    /// What a new terminal holds for `name`, whatever this process holds. It starts a shell
+    /// each time and may block on it for up to [`CAPTURE_TIMEOUT`].
+    #[must_use]
+    pub fn ask_terminal(
+        &self,
+        name: &EnvVarName,
+        fork_lock: &std::sync::Mutex<()>,
+    ) -> TerminalAnswer {
+        #[cfg(unix)]
+        {
+            let Some(shell) = self.shell.clone().or_else(account_shell) else {
+                return TerminalAnswer::Unread {
+                    looked_in: LOOKED_IN_NO_SHELL,
+                };
+            };
+            let Some(body) = print_only(&[name.as_str()]) else {
+                return TerminalAnswer::Unread {
+                    looked_in: LOOKED_IN_UNREAD_SHELL,
+                };
+            };
+            let unread = |looked_in| TerminalAnswer::Unread { looked_in };
+            match markers_outcome(&mut terminal_shell(&shell, &body), Some(fork_lock)) {
+                Err(Unanswered::NotStarted) => unread(LOOKED_IN_SHELL_NOT_STARTED),
+                Err(Unanswered::TimedOut) => unread(LOOKED_IN_SHELL_TIMED_OUT),
+                Err(Unanswered::Unreadable) => unread(LOOKED_IN_UNREAD_SHELL),
+                Ok(printed) => match env0_pairs(&printed)
+                    .remove(name.as_str())
+                    .and_then(|value| present(&value))
+                {
+                    Some(value) => TerminalAnswer::Value(value),
+                    None => TerminalAnswer::Absent {
+                        looked_in: LOOKED_IN_BOTH,
+                    },
+                },
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            // WHY: no terminal environment can be read off unix, so the shell goes unused.
+            let _ = (&self.shell, name);
+            TerminalAnswer::Absent {
+                looked_in: LOOKED_IN_BOTH,
+            }
         }
     }
 
@@ -637,6 +821,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_terminal_key_shell_waits_for_the_hosts_fork_lock() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        static LOCK: Mutex<()> = Mutex::new(());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let started = dir.path().join("started");
+        let shell = path_shell(dir.path(), &format!(": > '{}'", started.display()));
+        let held = LOCK.lock().expect("hold the host lock");
+        let (ready, asking) = mpsc::sync_channel(0);
+        let (done, answered) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let name = EnvVarName::parse("embed", "LS_LOCK_TEST".to_owned()).unwrap();
+            ready.send(()).unwrap();
+            let _ = EnvThenLoginShell::shell(shell).ask_terminal(&name, &LOCK);
+            done.send(()).unwrap();
+        });
+        asking.recv_timeout(CAPTURE_TIMEOUT).expect("worker ready");
+        let waited = matches!(
+            answered.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        let started_while_locked = started.exists();
+        drop(held);
+        worker.join().expect("key reader");
+        assert!(
+            waited && !started_while_locked,
+            "shell started while host held its fork lock"
+        );
+        assert!(started.exists(), "shell starts after release");
+    }
+
     /// It fails when the fork lock is held past the shell's start, while its answer is read.
     #[test]
     fn the_fork_lock_is_free_while_the_shell_answers() {
@@ -912,6 +1129,138 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("could not be read"), "{err}");
+    }
+
+    /// A terminal asked for one variable says whether it holds it, and when it could not be read,
+    /// says why, so a caller can ask again. No value reaches the answer's `Debug`.
+    #[test]
+    fn a_terminal_asked_for_one_variable_says_what_it_holds_or_why_it_was_not_read() {
+        const NAME: &str = "LS_ASK_ONE_KEY";
+        let name = EnvVarName::parse("embed", NAME.to_owned()).expect("a name");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exporting = |sub: &str, exports: &[(&str, &str)]| {
+            let at = dir.path().join(sub);
+            std::fs::create_dir(&at).expect("a folder");
+            fake_login_shell(&at, exports).0
+        };
+        let silent = path_shell(dir.path(), "exit 0");
+        let cases = [
+            (
+                "the terminal exports it",
+                exporting("value", &[(NAME, " sk-fake-terminal ")]),
+                TerminalAnswer::Value("sk-fake-terminal".to_owned()),
+            ),
+            (
+                "the terminal holds it blank",
+                exporting("blank", &[(NAME, "  ")]),
+                TerminalAnswer::Absent {
+                    looked_in: LOOKED_IN_BOTH,
+                },
+            ),
+            (
+                "the terminal lacks it",
+                exporting("lacks", &[("LS_ASK_OTHER", "x")]),
+                TerminalAnswer::Absent {
+                    looked_in: LOOKED_IN_BOTH,
+                },
+            ),
+            (
+                "the shell printed nothing readable",
+                silent,
+                TerminalAnswer::Unread {
+                    looked_in: LOOKED_IN_UNREAD_SHELL,
+                },
+            ),
+            (
+                "the shell could not start",
+                dir.path().join("no-such-shell").display().to_string(),
+                TerminalAnswer::Unread {
+                    looked_in: LOOKED_IN_SHELL_NOT_STARTED,
+                },
+            ),
+        ];
+        for (case, shell, want) in cases {
+            let got =
+                EnvThenLoginShell::shell(shell).ask_terminal(&name, &std::sync::Mutex::new(()));
+            assert_eq!(got, want, "{case}");
+            assert!(!format!("{got:?}").contains("sk-fake"), "{case}: {got:?}");
+        }
+    }
+
+    /// A terminal that cannot be asked is known without starting anything: none was given and
+    /// `SHELL` names none.
+    #[test]
+    fn no_terminal_is_known_when_no_shell_is_named() {
+        let _env = crate::lock_env();
+        let _shell = crate::RestoreVar::unset("SHELL");
+        assert_eq!(
+            EnvThenLoginShell::login_shell().no_terminal(),
+            Some(LOOKED_IN_NO_SHELL)
+        );
+        assert_eq!(EnvThenLoginShell::shell("/bin/sh").no_terminal(), None);
+        let _named = crate::RestoreVar::set("SHELL", "/bin/sh");
+        assert_eq!(EnvThenLoginShell::login_shell().no_terminal(), None);
+    }
+
+    #[test]
+    fn terminal_timeout_releases_stdout_held_by_a_background_job() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let witness = dir.path().join("job");
+        let shell = path_shell(
+            dir.path(),
+            r#"/usr/bin/perl -e 'alarm 30; open my $f, ">", "job" or die; flock $f, 2 or die;
+                $SIG{PIPE} = "IGNORE"; until (-e "returned") { select undef, undef, undef, 0.02 }
+                my $n = syswrite STDOUT, "x";
+                syswrite $f, (!defined($n) && $!{EPIPE} ? "broken pipe" : "reader still open")' &
+                wait"#,
+        );
+        let mut cmd = terminal_shell(&shell, ":");
+        cmd.env_clear().current_dir(dir.path());
+        let (send, done) = std::sync::mpsc::channel();
+        let capture = std::thread::spawn(move || send.send(capture_outcome(&mut cmd, None, None)));
+        let outcome = done.recv_timeout(CAPTURE_TIMEOUT + Duration::from_secs(5));
+        std::fs::write(dir.path().join("returned"), b"").expect("release the writer");
+        let outcome = outcome.expect("capture returned before the writer exited");
+        capture.join().expect("capture thread").expect("sent");
+        let file = std::fs::File::open(&witness).expect("job started");
+        file.lock_shared().expect("bounded writer finished");
+        assert_eq!(outcome, Err(Unanswered::TimedOut));
+        assert_eq!(std::fs::read_to_string(witness).unwrap(), "broken pipe");
+    }
+
+    /// A shell that did not answer in time is named with the bound it outlived.
+    #[test]
+    fn a_terminal_that_did_not_answer_names_the_bound() {
+        let bound = format!("within {} seconds", CAPTURE_TIMEOUT.as_secs());
+        assert!(LOOKED_IN_SHELL_TIMED_OUT.ends_with(&bound), "{bound}");
+    }
+
+    /// The shell child leads a session of its own, so it can never take the terminal's
+    /// foreground group: its process group is its own, not this test's.
+    #[test]
+    fn the_shell_child_leads_its_own_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ids = dir.path().join("ids");
+        let shell = path_shell(
+            dir.path(),
+            &format!(
+                "echo \"$$ $(/bin/ps -o pgid= -p $$)\" > '{}'",
+                ids.display()
+            ),
+        );
+        let name = EnvVarName::parse("embed", "LS_SESSION_KEY".to_owned()).expect("a name");
+
+        let _ = EnvThenLoginShell::shell(shell).ask_terminal(&name, &std::sync::Mutex::new(()));
+
+        let recorded = std::fs::read_to_string(&ids).expect("the shell ran");
+        let mut parts = recorded.split_whitespace();
+        let (pid, group) = (parts.next(), parts.next());
+        assert!(pid.is_some() && pid == group, "pid and group: {recorded}");
+        // SAFETY: `getpgrp` reads this process's own group and cannot fail.
+        let ours = unsafe { libc::getpgrp() }.to_string();
+        assert_ne!(group, Some(ours.as_str()), "{recorded}");
     }
 
     /// With no shell given and `SHELL` unset, nothing is guessed: the failure says no login shell

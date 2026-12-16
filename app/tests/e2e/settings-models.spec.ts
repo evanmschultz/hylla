@@ -298,6 +298,7 @@ class RealBackend {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
+          SHELL: undefined,
           HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
           // The devserver refuses to start without a COMPLETE embedding route:
           // every leaf is declared because each absent one is its own typed

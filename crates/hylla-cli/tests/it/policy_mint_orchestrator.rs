@@ -10,7 +10,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -303,7 +303,7 @@ impl Fixture {
     }
 
     fn mint_with(&self, mint: &Mint<'_>) -> std::process::Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+        let mut command = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
         command
             .env("HYLLA_DATA_DIR", self.data_dir())
             .args(["policy", "mint", "--ceiling"])
@@ -343,7 +343,7 @@ impl Fixture {
             assert_eq!(*presence, "keep", "the shipped ceiling keeps {tool}");
             *presence = json!("drop");
         }
-        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", self.data_dir())
             .args(["settings", "set", &format!("lagom.policy.{NAME}")])
             .arg(document.to_string())
@@ -496,7 +496,7 @@ async fn the_mint_probes_its_server_in_the_session_workspace() {
     let fixture = Fixture::new().await;
     settings_rows::declare_corpus(&fixture.data_dir(), "hylla.sqlite3");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", fixture.data_dir())
         .args(["policy", "mint", "--ceiling", CEILING])
         .args(["--artifact-id", ARTIFACT, "--branch", BRANCH])
@@ -706,7 +706,8 @@ impl Proxied {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str().expect("string value")))
             .collect();
-        let mut child = Command::new(entry["command"].as_str().expect("command"))
+        let program = entry["command"].as_str().expect("command");
+        let mut child = settings_rows::command_without_login_shell(program)
             .args(args)
             .envs(declared)
             .env("PATH", no_path.path())

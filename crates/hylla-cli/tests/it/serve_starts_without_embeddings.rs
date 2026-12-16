@@ -114,6 +114,34 @@ fn with_the_key_variable_absent_the_board_works_and_the_notice_names_it() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unread_login_shell_reports_embeddings_off_and_refuses_ingest_by_name() {
+    let env = serve_embed::env();
+    serve_embed::declare_content_embedding(&env.data_dir, "http://127.0.0.1:1/v1");
+    // This stand-in exits without printing a reply; it reads no startup files.
+    let served = serve_embed::serve_with_env(
+        &env.data_dir,
+        None,
+        &[("SHELL", "/usr/bin/false")],
+        &[(
+            "hylla_ingest",
+            serve_embed::ingest_args(&env, "github.com/hylla-io/unread-terminal", "embeddings"),
+        )],
+    );
+    assert!(
+        served.stderr.contains("hylla serve: embeddings are off")
+            && served.stderr.contains(KEY_VAR),
+        "{}",
+        served.stderr
+    );
+    serve_embed::assert_refusal_reason(
+        "hylla_ingest",
+        &served.responses[0],
+        "api-key-env-var-unset",
+    );
+}
+
 /// With every embedding resolving, nothing is said: the notice is about what
 /// is off, never noise.
 #[test]

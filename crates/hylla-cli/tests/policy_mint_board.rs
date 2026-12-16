@@ -7,7 +7,7 @@
 //! from the board; what it hears is the channel event on the gate's stdout.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -146,7 +146,7 @@ impl Fixture {
 
     /// `hylla policy mint` with `args` after the subcommand, run as `program`.
     fn mint_as(&self, program: &Path, args: &[&str]) -> std::process::Output {
-        Command::new(program)
+        settings_rows::command_without_login_shell(program)
             .env("HYLLA_DATA_DIR", self.data_dir())
             .args(["policy", "mint"])
             .args(args)
@@ -557,7 +557,8 @@ impl Gated {
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().expect("string value").to_owned()))
             .collect();
-        let mut child = Command::new(entry["command"].as_str().expect("command"))
+        let program = entry["command"].as_str().expect("command");
+        let mut child = settings_rows::command_without_login_shell(program)
             .args(strings(&entry["args"]))
             .envs(declared)
             .env("PATH", no_path.path())
@@ -1239,7 +1240,8 @@ async fn a_changed_name_at_launch_is_refused_by_the_gate() {
     let last = args.last_mut().expect("args");
     assert_eq!(last, "builder-kg");
     *last = "orch".to_owned();
-    let out = Command::new(entry["command"].as_str().expect("command"))
+    let program = entry["command"].as_str().expect("command");
+    let out = settings_rows::command_without_login_shell(program)
         .args(&args)
         .env("HYLLA_DATA_DIR", fixture.data_dir())
         .stdin(Stdio::null())

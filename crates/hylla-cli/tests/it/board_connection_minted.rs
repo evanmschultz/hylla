@@ -6,7 +6,7 @@
 //! helpers are private to that file.
 
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
@@ -409,7 +409,8 @@ impl Gated {
             .iter()
             .map(|(k, v)| (k.clone(), v.as_str().expect("string value").to_owned()))
             .collect();
-        let mut child = Command::new(entry["command"].as_str().expect("command"))
+        let program = entry["command"].as_str().expect("command");
+        let mut child = settings_rows::command_without_login_shell(program)
             .args(strings(&entry["args"]))
             .envs(declared)
             .env("PATH", no_path.path())

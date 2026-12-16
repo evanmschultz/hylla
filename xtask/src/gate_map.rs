@@ -7485,7 +7485,7 @@ GATE_FLAKES=/owned/flakes
             assert_eq!(
                 stdout.lines().next().unwrap(),
                 format!(
-                    "nextest archive --locked --all-features {expected} --archive-file {}/nextest-archive.tar.zst",
+                    "nextest archive --timings --locked --all-features {expected} --archive-file {}/nextest-archive.tar.zst",
                     temp.path().display()
                 ),
                 "SAVE_CACHE={save}, packages={packages}"

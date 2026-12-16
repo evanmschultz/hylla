@@ -894,7 +894,7 @@ mod tests {
             Ok(&self.eligibility)
         }
 
-        fn prefilter_embedding(&self) -> Result<PrefilterEmbedding<'_>, Infallible> {
+        async fn prefilter_embedding(&self) -> Result<PrefilterEmbedding<'_>, Infallible> {
             Ok(PrefilterEmbedding {
                 embedder: &NamedEmbedder,
                 model: EMBED_MODEL,
