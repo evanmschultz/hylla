@@ -1236,6 +1236,10 @@ impl Storage for Faulty {
         self.inner.dep_drift(r).await
     }
 
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.inner.latest_open_snapshot(scope).await
+    }
+
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         self.inner.graph_head(scope).await
     }
