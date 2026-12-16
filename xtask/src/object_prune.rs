@@ -142,7 +142,7 @@ pub fn unit_of(name: &str) -> Option<(&str, &str)> {
 /// Scans `profile`'s `.fingerprint/`, `build/` and `deps/` and groups their entries by unit
 /// hash. `max_age` and `now` decide which units [`Plan::stale`] names. Nothing is changed.
 pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
-    plan_with_fingerprint_reads(profile, max_age, now, true)
+    plan_with_fingerprint_reads(profile, max_age, now, true, || Ok(())).expect("unlimited plan")
 }
 
 pub(super) fn plan_with_fingerprint_reads(
@@ -150,7 +150,8 @@ pub(super) fn plan_with_fingerprint_reads(
     max_age: Duration,
     now: SystemTime,
     count_reads: bool,
-) -> Plan {
+    checkpoint: impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Plan> {
     let mut out = Plan {
         max_age,
         now,
@@ -191,38 +192,55 @@ pub(super) fn plan_with_fingerprint_reads(
             }
         };
         for child in children {
-            match child {
+            let progress = checkpoint().and_then(|()| match child {
                 Ok(c) => add_entry(
                     &mut units,
                     &mut out,
                     c.path(),
                     !count_reads && folder == ".fingerprint",
+                    &checkpoint,
                 ),
-                Err(e) => out.errors.push(failed("read", &dir, e)),
+                Err(e) => {
+                    out.errors.push(failed("read", &dir, e));
+                    Ok(())
+                }
+            });
+            if let Err(stop) = progress {
+                // Do not turn a scan error already observed into a time-bound skip.
+                if out.errors.is_empty() {
+                    return Err(stop);
+                }
+                return Ok(out);
             }
         }
     }
     out.units = units.into_values().collect();
-    out
+    Ok(out)
 }
 
 /// Adds one folder entry to the unit its name's hash names. A symlink is skipped; a name with no
 /// hash is only counted.
-fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf, fingerprint: bool) {
+fn add_entry(
+    units: &mut BTreeMap<String, Unit>,
+    out: &mut Plan,
+    path: PathBuf,
+    fingerprint: bool,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) => {
             out.errors.push(failed("read", &path, e));
-            return;
+            return Ok(());
         }
     };
     if meta.file_type().is_symlink() {
         out.skipped.push(path);
-        return;
+        return Ok(());
     }
     let Some((name, hash)) = path.file_name().and_then(OsStr::to_str).and_then(unit_of) else {
         out.no_hash += 1;
-        return;
+        return Ok(());
     };
     let unit = units.entry(hash.to_owned()).or_insert_with(|| Unit {
         hash: hash.to_owned(),
@@ -233,7 +251,7 @@ fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf, 
         written: SystemTime::UNIX_EPOCH,
         unreadable: false,
     });
-    match scan_entry(&path, &meta) {
+    match scan_entry(&path, &meta, checkpoint) {
         Ok(scan) => {
             unit.bytes += scan.bytes;
             // A dry trim reads fingerprints without using the built output.
@@ -247,11 +265,13 @@ fn add_entry(units: &mut BTreeMap<String, Unit>, out: &mut Plan, path: PathBuf, 
             out.skipped.extend(scan.links);
         }
         Err(e) => {
+            let io = e.downcast::<std::io::Error>()?;
             unit.unreadable = true;
-            out.errors.push(failed("read", &path, e));
+            out.errors.push(failed("read", &path, io));
         }
     }
     unit.entries.push(path);
+    Ok(())
 }
 
 /// What one entry holds.
@@ -268,7 +288,11 @@ struct Scan {
 /// Sizes the entry `path` and finds its latest use, walking a folder without following a
 /// symlink. Only files' times count: listing a folder, as this walk does, moves the folder's own
 /// access time, so folder times would make every dry run look like a use.
-fn scan_entry(path: &Path, meta: &fs::Metadata) -> std::io::Result<Scan> {
+fn scan_entry(
+    path: &Path,
+    meta: &fs::Metadata,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Scan> {
     let mut scan = Scan {
         bytes: 0,
         newest: SystemTime::UNIX_EPOCH,
@@ -283,8 +307,10 @@ fn scan_entry(path: &Path, meta: &fs::Metadata) -> std::io::Result<Scan> {
     }
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        checkpoint()?;
         for child in fs::read_dir(&dir)? {
             let child = child?.path();
+            checkpoint()?;
             let m = fs::symlink_metadata(&child)?;
             let kind = m.file_type();
             if kind.is_symlink() {
