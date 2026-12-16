@@ -284,11 +284,13 @@ async fn execute(
         scope: scope.clone(),
         snapshot,
         after: None,
-        // Every page re-runs the whole match, so a wide page keeps the drain linear.
+        // Stable ties in the final blend depend on this ranking block size.
         page_rows: std::num::NonZeroU32::new(4096),
     };
 
-    let drained = drain(storage, base).await?;
+    let drained = hylla_search::keyword::all_candidates(storage, base)
+        .await
+        .context("keyword search")?;
     let total_drained = drained.len();
 
     // Recency origin for the activation decay: the PIN when one was named, and
@@ -340,30 +342,6 @@ async fn execute(
         snapshot: args.snapshot,
         limited: None,
     })
-}
-
-/// Follows the adapter's own `next_cursor` to exhaustion.
-///
-/// The loop terminates on the adapter's contract: a truncated page carries a
-/// cursor strictly past the rows it returned, and the final page carries none.
-/// A page that reports a cursor while returning nothing would otherwise spin,
-/// so it ends the drain.
-async fn drain(storage: &dyn Storage, base: SearchQuery) -> anyhow::Result<Vec<SearchHit>> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let mut query = base.clone();
-        query.after = after;
-        let page = hylla_search::search(storage, query)
-            .await
-            .context("keyword search")?;
-        let returned = page.items.len();
-        out.extend(page.items);
-        match page.next_cursor {
-            Some(cursor) if returned > 0 => after = Some(cursor),
-            _ => return Ok(out),
-        }
-    }
 }
 
 /// Runs the shared ranking pipeline over the WHOLE drained set.
@@ -624,11 +602,28 @@ mod tests {
             "nothing was dropped, so nothing to report"
         );
 
+        let before = storage.reader_vm_step_count();
+        let all = storage
+            .search(SearchQuery {
+                query: "drainword".into(),
+                page_rows: std::num::NonZeroU32::new(4099),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(all.items.len(), 4099);
+        let one_pass = storage.reader_vm_step_count() - before;
+        let before = storage.reader_vm_step_count();
         let mut limited = args("drainword");
         limited.limit = Some(5);
         let cut = execute(&storage, &weights(), limited)
             .await
             .expect("limited");
+        let steps = storage.reader_vm_step_count() - before;
+        assert!(
+            steps < one_pass + one_pass / 2,
+            "{steps} steps vs {one_pass} for one match"
+        );
         assert_eq!(cut.hits.len(), 5);
         assert_eq!(cut.total_drained, 4099, "the drain still saw every hit");
         assert!(
