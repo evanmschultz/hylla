@@ -1760,6 +1760,22 @@ impl SqliteStorage {
         ))
     }
 
+    /// A graph reader cannot initialize an unstamped file or migrate a corpus.
+    ///
+    /// # Errors
+    /// Returns the typed schema refusal for an unsupported stamp, or the
+    /// underlying read error. Does not prepare tables or change the file.
+    pub async fn check_graph_reader_schema(&self) -> Result<(), SqliteError> {
+        if self.schema_version().await? == 0 {
+            return Err(SqliteError::SchemaTooOld {
+                kind: "corpus",
+                found: 0,
+                supported: schema::CORPUS_SCHEMA_VERSION,
+            });
+        }
+        Ok(())
+    }
+
     /// The role this store was opened in.
     #[must_use]
     pub fn role(&self) -> StoreRole {
@@ -2006,6 +2022,30 @@ impl Storage for SqliteStorage {
         r: &ArtifactRef,
     ) -> Result<Option<IngestCheckpoint>, StorageError> {
         SqliteStorage::ingest_checkpoint(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        let artifact = r.clone();
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare_cached(
+                    "SELECT candidate_snapshot, payload_version FROM ingest_checkpoints
+                     WHERE artifact_id = ?1 AND branch = ?2 AND state = 'applied'",
+                )?;
+                let mut rows =
+                    statement.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+                let Some(row) = rows.next()? else {
+                    return Ok(false);
+                };
+                ingest_checkpoint::require_readable_payload_version(
+                    &artifact,
+                    row.get(0)?,
+                    row.get(1)?,
+                )?;
+                Ok(true)
+            })
             .await
             .map_err(StorageError::from)
     }
@@ -2746,6 +2786,12 @@ impl Storage for SqliteStorage {
 
     async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
         Ok(Vec::new())
+    }
+
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        SqliteStorage::latest_open_snapshot(self, scope)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {

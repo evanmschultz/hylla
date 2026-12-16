@@ -237,6 +237,12 @@ pub struct SeededRunDir {
     keep: bool,
 }
 
+impl AsRef<RunDir> for SeededRunDir {
+    fn as_ref(&self) -> &RunDir {
+        &self.inner
+    }
+}
+
 impl SeededRunDir {
     /// Run identifier this layout was seeded for.
     pub fn run_id(&self) -> &str {

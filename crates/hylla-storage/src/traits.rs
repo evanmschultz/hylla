@@ -2043,6 +2043,15 @@ pub trait Storage: Send + Sync {
         Err(StorageError::IngestCheckpointUnsupported)
     }
 
+    /// Whether unpublished ingest rows can affect the open vector index.
+    /// Stores retaining older receipts should read the state without decoding them.
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        Ok(self
+            .ingest_checkpoint(r)
+            .await?
+            .is_some_and(|row| row.state == IngestCheckpointState::Applied))
+    }
+
     /// Reads the durable artifact-scoped mutation epoch used to pin ingest
     /// planning against every ordinary graph/vector/working/head mutation.
     ///
@@ -3633,9 +3642,15 @@ pub trait Storage: Send + Sync {
     /// current manifest/lockfile surface (a vuln cross-surface JOIN).
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError>;
 
-    /// Cheap O(1) [`GraphHead`] live-head marker for `scope` (or the whole
-    /// store when `None`): open node/edge counts + max open `snapshot_start`,
-    /// computed by a single aggregate query, NOT by draining `nodes`/`edges`.
+    /// The greatest open node or edge start in `scope`, with the same empty
+    /// table value as [`GraphHead::max_snapshot`]. Readers that need no counts
+    /// can seek directly to each table's newest open row.
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        Ok(self.graph_head(Some(scope.clone())).await?.max_snapshot)
+    }
+
+    /// [`GraphHead`] live-head marker for `scope` (or the whole store when
+    /// `None`): open node/edge counts and maximum open `snapshot_start`.
     /// Backs the FE live-growth poll (F1) — refetch this cheaply, refetch
     /// `graph_view` only when it moves, catching writes from ANY process
     /// sharing the db (which a process-lifetime `ingest_status` cannot).

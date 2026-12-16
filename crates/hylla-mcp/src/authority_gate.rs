@@ -72,6 +72,64 @@ pub struct BoundedRead {
     /// the pin (AC3) then carried as metadata — the R read tools (B3) do NOT
     /// consume it to narrow their rows; a later diff/range tool (B4/B5) may.
     pub window: Option<SnapshotBounds>,
+    /// HEAD when the call or its ceiling already needed it. Never reused across calls.
+    pub(crate) latest: Option<Snapshot>,
+}
+
+/// The graph gate sends the launch tuple on every call. It identifies the
+/// connection; only the artifact's published snapshot selects the read point.
+pub(crate) async fn resolve_published_graph(
+    artifact_id: &str,
+    branch: &str,
+    pin: Option<&str>,
+    range: Option<&str>,
+    binding: Option<&AuthorityBinding>,
+    storage: &dyn Storage,
+) -> Result<BoundedRead, McpError> {
+    let mismatch = || McpError::AuthorityMissing {
+        detail: "published graph requires the exact concrete launch tuple".into(),
+    };
+    let launch = binding.ok_or_else(mismatch)?;
+    let VersionPin::Snapshot(snapshot) = launch.version_pin else {
+        return Err(mismatch());
+    };
+    if snapshot.value() <= 0
+        || !snapshot.is_committed()
+        || launch.version_range.is_some()
+        || launch.identity.is_some()
+        || range.is_some()
+        || pin != Some(format!("snapshot:{}", snapshot.value()).as_str())
+    {
+        return Err(mismatch());
+    }
+    if artifact_id != launch.artifact.artifact_id.as_str() {
+        return Err(McpError::ArtifactOutOfScope {
+            artifact_id: artifact_id.into(),
+        });
+    }
+    if branch != launch.artifact.branch.as_str() {
+        return Err(McpError::BranchMismatch {
+            requested: branch.into(),
+            pinned: launch.artifact.branch.to_string(),
+        });
+    }
+    // graph_head includes rows applied by an ingest that has not published yet.
+    let published = storage
+        .get_artifact(&launch.artifact)
+        .await
+        .map_err(map_storage_err)?
+        .latest_version;
+    if published.value() <= 0 || !published.is_committed() {
+        return Err(McpError::AuthorityMissing {
+            detail: "graph has no published committed snapshot".into(),
+        });
+    }
+    Ok(BoundedRead {
+        artifact_ref: launch.artifact.clone(),
+        at: SnapshotPredicate::At(published),
+        window: None,
+        latest: None,
+    })
 }
 
 /// Resolves loose call-authority args + the server [`AuthorityBinding`] into a
@@ -148,6 +206,7 @@ pub async fn resolve_bounded_read(
 
     // AC2: the pin → the concrete read point (and the range's own ceiling).
     let at_snap = resolve_pin(&call.version_pin, &call.artifact, storage).await?;
+    let mut latest = matches!(call.version_pin, VersionPin::Latest).then_some(at_snap);
 
     // AC3: range → snapshot bounds; a resolved upper past the pin is fail-loud,
     // NEVER clamped down to the pin.
@@ -170,7 +229,14 @@ pub async fn resolve_bounded_read(
     // AC4 ceiling half: the call pin must sit at/under the binding's resolved
     // ceiling — a bound spawn can never read past its pin.
     if let Some(b) = binding {
-        let ceiling = resolve_pin(&b.version_pin, &b.artifact, storage).await?;
+        let ceiling = if b.version_pin == call.version_pin {
+            at_snap
+        } else {
+            resolve_pin(&b.version_pin, &b.artifact, storage).await?
+        };
+        if matches!(b.version_pin, VersionPin::Latest) {
+            latest = Some(ceiling);
+        }
         if at_snap > ceiling {
             return Err(McpError::SnapshotBoundExceeded {
                 requested: at_snap.value(),
@@ -183,6 +249,7 @@ pub async fn resolve_bounded_read(
         artifact_ref: call.artifact,
         at: SnapshotPredicate::At(at_snap),
         window,
+        latest,
     })
 }
 
@@ -273,7 +340,7 @@ async fn resolve_pin(
 }
 
 /// The artifact's current committed HEAD snapshot (`@LATEST`), read once via
-/// [`Storage::graph_head`] so the resolved value is a snapshot-in-time (AC5). A
+/// [`Storage::latest_open_snapshot`] so the pin is a snapshot in time. A
 /// working-band head collapses to its committed BASE (`committed(band)`) — the
 /// pin is a committed ceiling, never a mid-session working seq.
 async fn head_committed(
@@ -281,10 +348,10 @@ async fn head_committed(
     storage: &dyn Storage,
 ) -> Result<Snapshot, McpError> {
     let head = storage
-        .graph_head(Some(Scope::Artifact(artifact.clone())))
+        .latest_open_snapshot(&Scope::Artifact(artifact.clone()))
         .await
         .map_err(map_storage_err)?;
-    let snap = Snapshot::new(head.max_snapshot);
+    let snap = Snapshot::new(head);
     if snap.is_working() {
         Snapshot::committed(snap.band()).map_err(|e| McpError::AuthorityMissing {
             detail: format!("@LATEST committed-base overflow: {e}"),
@@ -665,6 +732,95 @@ mod tests {
             version_pin: pin,
             version_range: None,
             identity: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_reader_follows_publication_but_not_pending_rows_or_caller_pins() {
+        use crate::tools::search::ToolError;
+        use crate::{HyllaServer, ScopeBinding};
+        use std::sync::Arc;
+
+        async fn read(server: &HyllaServer) -> Result<BoundedRead, ToolError> {
+            server
+                .resolve_authority(
+                    artifact().artifact_id.to_string(),
+                    "main".into(),
+                    Some("snapshot:1000000"),
+                    None,
+                )
+                .await
+        }
+
+        let db = Arc::new(seeded(1).await);
+        let launch = Snapshot::committed(1).unwrap();
+        let binding = bound_to(VersionPin::Snapshot(launch));
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let fixed = HyllaServer::new(scope.clone(), db.clone());
+        let graph = HyllaServer::new(scope.for_published_graph().unwrap(), db.clone());
+        let art = artifact();
+        let id = art.artifact_id.as_str();
+        let mut meta = hylla_storage::ArtifactMeta {
+            display_name: "fixture".into(),
+            latest_version: launch,
+            split_label: None,
+            structural_only: false,
+        };
+        db.upsert_artifact(&artifact(), &meta).await.unwrap();
+        let candidate = Snapshot::committed(2).unwrap();
+        crate::testing::apply_pending_candidate(
+            &db,
+            &art,
+            vec![make_node(&art, "fn_2", candidate.value())],
+            vec![],
+        )
+        .await;
+        let first = read(&graph).await.unwrap();
+        assert_eq!(first.at, at(1));
+        assert!(matches!(
+            graph.reads_head(id.into(), "main".into(), &first).await,
+            Err(ToolError::PendingIngest)
+        ));
+        assert!(matches!(
+            graph.ensure_same_publication(&first).await,
+            Err(ToolError::PendingIngest)
+        ));
+
+        db.abandon_ingest_candidate(&art, candidate).await.unwrap();
+        meta.latest_version = candidate;
+        db.upsert_artifact(&artifact(), &meta).await.unwrap();
+        assert_eq!(read(&graph).await.unwrap().at, at(2));
+        assert_eq!(read(&fixed).await.unwrap().at, at(1));
+        fixed.ensure_same_publication(&first).await.unwrap();
+        assert!(matches!(
+            graph.ensure_same_publication(&first).await,
+            Err(ToolError::StalePublication)
+        ));
+        for (name, branch, pin, range) in [
+            ("other", "main", Some("snapshot:1000000"), None),
+            (id, "dev", Some("snapshot:1000000"), None),
+            (id, "main", Some("@LATEST"), None),
+            (id, "main", Some("snapshot:2000000"), None),
+            (id, "main", None, None),
+            (
+                id,
+                "main",
+                Some("snapshot:1000000"),
+                Some("snapshot:1000000.."),
+            ),
+        ] {
+            assert!(
+                graph
+                    .resolve_authority(name.into(), branch.into(), pin, range)
+                    .await
+                    .is_err(),
+                "{name} {branch} {pin:?} {range:?}"
+            );
+        }
+        for invalid in [Snapshot::new(0), Snapshot::working(2, 1).unwrap()] {
+            meta.latest_version = invalid;
+            db.upsert_artifact(&artifact(), &meta).await.unwrap();
+            assert!(read(&graph).await.is_err(), "{invalid:?}");
         }
     }
 
