@@ -972,6 +972,10 @@ impl Storage for StorageAdapter {
             .await
     }
 
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.0.latest_open_snapshot(scope).await
+    }
+
     async fn graph_head(
         &self,
         scope: Option<Scope>,
