@@ -648,6 +648,7 @@ mod tests {
             },
             version: hylla_model::SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         node.core.locator = Some(hylla_model::Locator {
             file_path: path.into(),
