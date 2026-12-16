@@ -104,9 +104,6 @@ impl Plan {
             (true, false) if self.nested_unknown > 0 => Some(
                 "warning: nested build output present but no nested units recognized; unknown entries kept",
             ),
-            (false, true) if self.no_hash > self.nested_unknown => Some(
-                "warning: legacy build output present but no legacy units recognized; unknown entries kept",
-            ),
             _ => None,
         }
     }

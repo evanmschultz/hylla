@@ -310,7 +310,7 @@ fn a_unit_with_a_recently_read_library_is_kept() {
 }
 
 #[test]
-fn recognized_units_do_not_mask_an_unrecognized_layout() {
+fn only_unrecognized_nested_output_warns_beside_recognized_units() {
     for unknown_nested in [true, false] {
         let t = tempfile::tempdir().unwrap();
         let now = SystemTime::now();
@@ -320,16 +320,21 @@ fn recognized_units_do_not_mask_an_unrecognized_layout() {
             unit(t.path(), B, now, HOUR);
         } else {
             file(&nested.join("fingerprint/lib-example.json"), 8, now, HOUR);
-            file(&t.path().join("deps/unrecognized"), 8, now, HOUR);
+            fs::create_dir_all(t.path().join("deps/rmetaXXXXXX")).unwrap();
         }
         let report = lines(&plan(t.path(), 24 * HOUR, now), 24);
-        let layout = if unknown_nested { "nested" } else { "legacy" };
-        assert!(
-            report
-                .iter()
-                .any(|line| line.starts_with("warning:") && line.contains(layout)),
-            "{report:?}"
-        );
+        let warnings: Vec<_> = report
+            .iter()
+            .filter(|line| line.starts_with("warning:"))
+            .collect();
+        if unknown_nested {
+            assert!(
+                warnings.iter().any(|line| line.contains("nested")),
+                "{report:?}"
+            );
+        } else {
+            assert!(warnings.is_empty(), "{report:?}");
+        }
     }
 }
 
