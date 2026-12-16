@@ -82,6 +82,26 @@ fn consume(
     Ok(file)
 }
 
+fn handover(
+    claim: Result<std::fs::File>,
+    policy: Policy<'_>,
+    mut output: impl std::io::Write,
+) -> Result<Option<std::fs::File>> {
+    match claim {
+        Err(e)
+            if matches!(policy, Policy::Prune(_))
+                && matches!(
+                    e.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+        {
+            writeln!(output, "prune skipped: the lane is busy")?;
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Policy<'a> {
     Trim,
@@ -210,7 +230,7 @@ fn run_checked(
         .write_all(&id)?;
     let hash = hash.wait_with_output()?;
     anyhow::ensure!(hash.status.success(), "cannot hash cleanup request");
-    let held_lane = consume(
+    let claim = consume(
         &lock,
         std::str::from_utf8(&hash.stdout)?.trim(),
         main,
@@ -220,7 +240,10 @@ fn run_checked(
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs())
         },
-    )?;
+    );
+    let Some(held_lane) = handover(claim, policy, std::io::stdout())? else {
+        return Ok(0);
+    };
     guarded_policy_since(main, root, &targets, policy, started, || {
         use std::os::unix::fs::MetadataExt as _;
         let current = std::fs::symlink_metadata(checked_lock()?)?;
@@ -489,10 +512,7 @@ fn scoped_prune_timed(
     let checkpoint = || remaining().map(|_| ());
     let check = |folder: &Path, locked| -> Result<Open> {
         let verdict = probe(folder, locked, remaining()?);
-        anyhow::ensure!(
-            clock.elapsed() < PRUNE_BOUND,
-            "lsof could not tell: scoped prune time bound reached during lsof"
-        );
+        checkpoint()?;
         Ok(verdict)
     };
     match prune_before_deadline(base, check, checkpoint, &mut output) {
@@ -679,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn both_lsof_probes_get_the_remaining_worker_time_and_fail_if_it_runs_out() {
+    fn both_lsof_probes_get_the_remaining_worker_time_and_skip_if_it_runs_out() {
         use std::cell::Cell;
         use std::time::Duration;
         struct Clock(Cell<u64>);
@@ -693,10 +713,20 @@ mod tests {
             for folder in ["debug/deps", "debug/build", "debug/.fingerprint"] {
                 std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
             }
+            let artifact = tmp.path().join("debug/deps/libtest-0000000000000001.rlib");
+            let old = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
+            std::fs::File::create(&artifact)
+                .unwrap()
+                .set_times(
+                    std::fs::FileTimes::new()
+                        .set_modified(old)
+                        .set_accessed(old),
+                )
+                .unwrap();
             let clock = Clock(Cell::new(17));
             let mut calls = Vec::new();
             let mut output = Vec::new();
-            let err = scoped_prune_timed(
+            scoped_prune_timed(
                 tmp.path(),
                 |_, locked, left| {
                     calls.push((locked, left.as_secs()));
@@ -711,14 +741,11 @@ mod tests {
                 &clock,
                 &mut output,
             )
-            .unwrap_err();
+            .unwrap();
             let expected = [(false, 28), (true, 3)];
             assert_eq!(calls, &expected[..if expire_while_locked { 2 } else { 1 }]);
-            assert_eq!(
-                err.to_string(),
-                "lsof could not tell: scoped prune time bound reached during lsof"
-            );
-            assert!(output.is_empty());
+            assert_eq!(output, b"prune skipped: time bound reached\n");
+            assert!(artifact.is_file());
         }
     }
 
@@ -931,6 +958,35 @@ mod tests {
                 },
                 "{tail:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_busy_lane_skips_only_prune_without_consuming_the_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join("lane.lock");
+        let args = ["lane", "base", "object-prune", "base"].map(str::to_owned);
+        let record = serde_json::to_string(&("fresh", 10, tmp.path(), &args)).unwrap();
+        let request = format!("free\n{record}");
+        std::fs::write(&lock, &request).unwrap();
+        let held = std::fs::File::open(&lock).unwrap();
+        held.try_lock().unwrap();
+        for policy in [
+            Policy::Trim,
+            Policy::Empty,
+            Policy::Prune(Path::new("lane")),
+        ] {
+            let mut output = Vec::new();
+            let claim = consume(&lock, "fresh", tmp.path(), &args, || Ok(11));
+            let result = handover(claim, policy, &mut output);
+            if matches!(policy, Policy::Prune(_)) {
+                assert!(result.unwrap().is_none());
+                assert_eq!(output, b"prune skipped: the lane is busy\n");
+            } else {
+                assert!(result.is_err());
+                assert!(output.is_empty());
+            }
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), request);
         }
     }
 
