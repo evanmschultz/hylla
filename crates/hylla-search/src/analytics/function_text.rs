@@ -6,6 +6,98 @@ use hylla_storage::Storage;
 
 use crate::SearchError;
 
+/// Most functions fit in one reply without hitting client display limits.
+const PAGE_BYTES: usize = 32 * 1024;
+
+/// A position in the source of one node at a resolved snapshot.
+pub struct SourcePosition<'a> {
+    id: &'a str,
+    snapshot: hylla_model::Snapshot,
+    offset: usize,
+}
+
+impl<'a> SourcePosition<'a> {
+    /// Resolve a continuation only after the caller has checked the scope and pin.
+    ///
+    /// # Errors
+    /// Rejects another node, a future snapshot, working history or a bad offset.
+    pub fn resolve(
+        id: &'a str,
+        ceiling: hylla_model::Snapshot,
+        cursor: Option<&str>,
+    ) -> Result<Self, SearchError> {
+        let Some(cursor) = cursor else {
+            return Ok(Self {
+                id,
+                snapshot: ceiling,
+                offset: 0,
+            });
+        };
+        let invalid = || {
+            SearchError::IncompleteSource(
+                "invalid cursor for this node or snapshot; restart without the cursor".into(),
+            )
+        };
+        let mut parts = cursor.splitn(3, ':');
+        let snapshot = hylla_model::Snapshot::new(
+            parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?,
+        );
+        let offset = parts
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(invalid)?;
+        if parts.next() != Some(id)
+            || offset == 0
+            || snapshot.value() <= 0
+            || !snapshot.is_committed()
+            || snapshot.value() > ceiling.value()
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            id,
+            snapshot,
+            offset,
+        })
+    }
+
+    /// The read predicate to use for the node and all of its pieces.
+    pub fn at(&self) -> SnapshotPredicate {
+        SnapshotPredicate::At(self.snapshot)
+    }
+
+    /// Keep the source unchanged, breaking only an overlong line inside the line.
+    ///
+    /// # Errors
+    /// Refuses an offset outside the text or inside a UTF-8 character.
+    pub fn page(
+        &self,
+        content: &mut Option<String>,
+    ) -> Result<(usize, usize, Option<String>), SearchError> {
+        let text = content.as_deref().unwrap_or_default();
+        let total = text.len();
+        let rest = text
+            .get(self.offset..)
+            .filter(|s| self.offset == 0 || !s.is_empty())
+            .ok_or_else(|| SearchError::IncompleteSource("cursor outside node text".into()))?;
+        let cut = if rest.len() > PAGE_BYTES {
+            let boundary = rest.floor_char_boundary(PAGE_BYTES);
+            rest[..boundary].rfind('\n').map_or(boundary, |i| i + 1)
+        } else {
+            rest.len()
+        };
+        let end = self.offset + cut;
+        let next = (end < total).then(|| format!("{}:{end}:{}", self.snapshot.value(), self.id));
+        if self.offset != 0 || end != total {
+            *content = Some(rest[..cut].to_owned());
+        }
+        Ok((total, total - end, next))
+    }
+}
+
 fn piece_id(id: &str) -> Option<(&str, u32)> {
     let (base, digits) = id.rsplit_once('_')?;
     let ordinal = digits.parse::<u32>().ok()?;

@@ -38,6 +38,9 @@ pub struct NodeFullParams {
     /// never exceed the pin (AC3).
     #[serde(default)]
     pub version_range: Option<String>,
+    /// Resume the same node at the snapshot of the preceding page.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// A locator's byte/line span, wire-shaped.
@@ -74,6 +77,14 @@ pub struct NodeFullOutput {
     pub locator: Option<LocatorDto>,
     /// Stored text or a function's source assembled from its pinned file pieces.
     pub content: Option<String>,
+    /// Number of UTF-8 bytes in the complete text.
+    pub total_bytes: usize,
+    /// Bytes after this page.
+    pub remaining_bytes: usize,
+    /// More source follows this page.
+    pub truncated: bool,
+    /// Pass back as `cursor` with the same id to read the next page.
+    pub next_cursor: Option<String>,
     /// The snapshot this row became current at.
     pub snapshot_start: i64,
     /// The snapshot this row stopped being current at, or `None` if it is
@@ -122,7 +133,7 @@ impl HyllaServer {
         // Authority mandatory: the node + its window are read AS OF the resolved
         // pin (`bounded.at`) within the bound artifact scope — a HEAD `get_node`
         // would ignore the pin and leak a later-band or working-band row.
-        let bounded = self
+        let mut bounded = self
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
@@ -132,6 +143,12 @@ impl HyllaServer {
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
+        let position = hylla_search::analytics::function_text::SourcePosition::resolve(
+            id.as_str(),
+            hylla_model::Snapshot::new(super::link::read_at(bounded.at)),
+            params.cursor.as_deref(),
+        )?;
+        bounded.at = position.at();
 
         let mut node = match read_node_at(self.storage(), &scope, &id, bounded.at).await {
             Err(missing @ ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
@@ -160,7 +177,12 @@ impl HyllaServer {
         if node.core.id != id && pieces.is_empty() {
             return Err(hylla_storage::StorageError::NodeNotFound { scope, id }.into());
         }
+        let (total_bytes, remaining_bytes, next_cursor) = position.page(&mut node.core.content)?;
         Ok(NodeFullOutput {
+            total_bytes,
+            remaining_bytes,
+            truncated: next_cursor.is_some(),
+            next_cursor,
             piece_count: pieces.len().max(1),
             read_at: super::link::read_at(bounded.at),
             id: node.core.id.to_string(),
@@ -216,6 +238,10 @@ mod tests {
         let out = NodeFullOutput {
             read_at: 4,
             piece_count: 1,
+            total_bytes: 0,
+            remaining_bytes: 0,
+            truncated: false,
+            next_cursor: None,
             id: "n".to_owned(),
             kind: "code.Function".to_owned(),
             name: "f".to_owned(),
@@ -252,6 +278,7 @@ mod tests {
     /// Full-authority `node_full` params pinned to `pin`.
     fn params_at(id: &str, artifact: &ArtifactRef, pin: &str) -> NodeFullParams {
         NodeFullParams {
+            cursor: None,
             id: id.into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),

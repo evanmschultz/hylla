@@ -30,6 +30,51 @@ async fn split_function_text_is_whole_by_plain_or_piece_id() {
     }
 }
 
+#[tokio::test]
+async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
+    let first_line = "pub fn lighthouse() {\n";
+    let expected = format!("{first_line}    // {}\n}}", "é".repeat(18000));
+    let (graph, id) = published_function(&expected).await;
+    let first = serde_json::to_value(graph.run_node_full(detail(&id)).await.unwrap()).unwrap();
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["content"], first_line);
+    assert_eq!(first["total_bytes"], expected.len());
+    assert_eq!(first["remaining_bytes"], expected.len() - first_line.len());
+    graph
+        .storage()
+        .advance_artifact_latest_version(&artifact(), Snapshot::committed(2).unwrap())
+        .await
+        .unwrap();
+    let resume = |node: &str, page: &serde_json::Value| {
+        let artifact = artifact();
+        serde_json::from_value(serde_json::json!({
+            "id": node, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
+            "version_pin": "snapshot:1000000", "cursor":page["next_cursor"]
+        }))
+        .unwrap()
+    };
+    let wrong = graph
+        .run_node_full(resume("other", &first))
+        .await
+        .unwrap_err();
+    assert!(wrong.to_string().contains("node"), "{wrong}");
+    let second =
+        serde_json::to_value(graph.run_node_full(resume(&id, &first)).await.unwrap()).unwrap();
+    assert_eq!(second["read_at"], 1_000_000);
+    let middle = second["content"].as_str().unwrap();
+    assert_eq!(middle.len(), 32767);
+    let last =
+        serde_json::to_value(graph.run_node_full(resume(&id, &second)).await.unwrap()).unwrap();
+    assert_eq!(last["read_at"], 1_000_000);
+    assert_eq!(last["remaining_bytes"], 0);
+    assert_eq!(last["truncated"], false);
+    assert!(last["next_cursor"].is_null());
+    assert_eq!(
+        format!("{first_line}{middle}{}", last["content"].as_str().unwrap()),
+        expected
+    );
+}
+
 fn detail(id: &str) -> crate::tools::read::NodeFullParams {
     let artifact = artifact();
     serde_json::from_value(serde_json::json!({
