@@ -1361,12 +1361,13 @@ HEREDOC_MARK = re.compile("\x02HD(\\d+)\x02")
 _DELIM_END = frozenset(" \t\n;|&<>()")
 
 
-def _cut_heredocs(text: str, bodies: dict) -> str:
+def _cut_heredocs(text: str, bodies: dict, comments: list | None = None) -> str:
     """`text` with every here-document body taken out, its delimiter word replaced by a numbered
     mark, and the body kept in `bodies`. Bash reads a body from the lines after its operator, so a
     body line is input to the command that holds the operator, never a command of this line. The
     operator is read wherever the shell reads it, inside `$(...)` too, even when double quotes
-    surround the substitution; inside quotes it is text."""
+    surround the substitution; inside quotes it is text. With `comments`, each comment outside a
+    body is taken out too and kept there."""
     out, pending, stack = [], [], []
     i, n, quote, depth = 0, len(text), "", 0
     while i < n:
@@ -1402,6 +1403,12 @@ def _cut_heredocs(text: str, bodies: dict) -> str:
             # A here-STRING: its word stays on the line, where it is read like any other.
             out.append("<<<")
             i += 3
+            continue
+        if comments is not None and c == "#" and (not out or out[-1][-1:] in _DELIM_END):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            comments.append(text[i:end])
+            i = end
             continue
         if c in "'\"":
             quote = c
@@ -1463,6 +1470,16 @@ def _cut_heredocs(text: str, bodies: dict) -> str:
         out.append(c)
         i += 1
     return "".join(out)
+
+
+def readings(command: str) -> tuple[str, ...]:
+    """The texts a guard judges for one command, each of which may refuse it. The splitter knows no
+    comments, so a quote in one hides the lines after it: when a comment holds a character the
+    splitter acts on, the command without its comments and here-document bodies is judged too."""
+    comments: list[str] = []
+    bare = _cut_heredocs(command, {}, comments)
+    misleading = any(set(c) & set("'\"`\\$()<") for c in comments)
+    return (command, bare) if misleading else (command,)
 
 
 def _body_substitutions(body: str) -> list[str]:

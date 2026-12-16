@@ -90,8 +90,8 @@ import subprocess
 import sys
 
 from shell_words import (SUBST, _has_unquoted_paren, _mask_substitutions, _prerender,
-                         _redirection_span, paren_tokens, Paren, shell_script, split_segments,
-                         split_tokens)
+                         _redirection_span, paren_tokens, Paren, readings, shell_script,
+                         split_segments, split_tokens)
 # A here-document's body is input, not commands.
 from shell_words import HEREDOC_MARK, _body_substitutions, _cut_heredocs
 
@@ -650,6 +650,10 @@ def _analyze(command: str, line: str, live: Live, depth: int):
 
 def refusal(command: str, rows=None) -> str | None:
     """Why `command` is refused, or None. `rows` stands in for the process table."""
+    return next(filter(None, (_judge(text, rows) for text in readings(command))), None)
+
+
+def _judge(command: str, rows) -> str | None:
     said = SIGNAL_WORD.search(normalise(command))
     # Read before the process table, so a line with neither costs no `ps`.
     built = _built_program(command, lone_ok=not said)
