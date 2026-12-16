@@ -3,7 +3,7 @@
 //! edges, while a language declared as needing none ingests with no server.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 const ARTIFACT_ID: &str = "github.com/hylla-io/requires-server-fixture";
 
@@ -12,7 +12,7 @@ const SEEDED_SERVER_LANGUAGES: [&str; 6] =
     ["go", "javascript", "python", "rust", "tsx", "typescript"];
 
 fn hylla(data_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hylla"))
+    crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HOME", data_dir.with_file_name("home"))
         .env("HYLLA_DATA_DIR", data_dir)
         .args(args)
@@ -59,7 +59,8 @@ fn ingest(data_dir: &Path, repo: &Path, json: bool) -> Output {
     );
     let dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command =
+        crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
     command
         .current_dir(repo)
         .env("HOME", data_dir.with_file_name("home"))

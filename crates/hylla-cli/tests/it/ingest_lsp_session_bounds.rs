@@ -3,7 +3,6 @@
 //! bound that fires against a server that never answers, not a compiled one.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use hylla_settings::{LspServer, LspSessionBounds, SettingsDb, shipped_lsp_session_bounds};
@@ -56,7 +55,7 @@ async fn declared_initialize_timeout_is_the_bound_that_fires() {
     );
 
     let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .current_dir(&repo)
         .env("HOME", root.path().join("home"))
         .env("HYLLA_DATA_DIR", &data_dir)

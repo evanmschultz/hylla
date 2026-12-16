@@ -57,7 +57,7 @@ async fn typescript_ingest_readies_the_shipped_tsc_server() {
         )
     );
 
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .current_dir(&repo)
         .env("HOME", root.path().join("home"))
         .env("HYLLA_DATA_DIR", &data_dir)
