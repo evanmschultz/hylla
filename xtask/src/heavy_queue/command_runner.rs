@@ -1356,6 +1356,22 @@ fn lsof_holders_within(path: &Path, own: i32, bound: Duration) -> HoldersRead {
     Reading::start(cmd, bound)?.holders(own)
 }
 
+/// The scoped prune's directory probe. After Cargo locks are held the worker excludes only itself.
+pub fn scoped_lsof_output(
+    path: &Path,
+    locked: bool,
+    bound: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(LSOF);
+    cmd.arg("-t");
+    if locked {
+        cmd.args(["-a", "-p"])
+            .arg(format!("^{}", std::process::id()));
+    }
+    cmd.arg("+D").arg(path);
+    Reading::start(cmd, bound)?.output(u64::MAX, u64::MAX)
+}
+
 /// One reading's program, started, with the time it may take. It runs with a cleared
 /// environment and stdin null, in a process group of its own that it leads, so what it starts
 /// ends with it; this process reads its stdout and its stderr. It reads only the pid and command
@@ -1400,14 +1416,33 @@ impl Reading {
     /// when no process has the file open; any other end says it was not read, with the first line
     /// of its stderr. Output past [`HOLDERS_OUTPUT_MAX`] is not read: its reader stops, so the
     /// program ends by SIGPIPE or at the bound.
-    fn holders(mut self, own: i32) -> HoldersRead {
+    fn holders(self, own: i32) -> HoldersRead {
+        let program = self.program.clone();
+        let out = self.output(HOLDERS_OUTPUT_MAX, HOLDERS_ERROR_MAX)?;
+        match out.status.code() {
+            Some(0) => {}
+            Some(1) if out.stdout.is_empty() && out.stderr.is_empty() => {}
+            Some(code) => {
+                let line = first_line(&out.stderr);
+                return Err(if line.is_empty() {
+                    format!("{program} exit {code}")
+                } else {
+                    format!("{program} exit {code}: {line}")
+                });
+            }
+            None => return Err(format!("{program} ended with {}", out.status)),
+        }
+        Ok(parse_holders(&String::from_utf8_lossy(&out.stdout), own))
+    }
+
+    fn output(mut self, stdout_max: u64, stderr_max: u64) -> Result<std::process::Output, String> {
         let (Some(stdout), Some(stderr)) = (self.child.stdout.take(), self.child.stderr.take())
         else {
             end_reading(self.child);
             return Err(format!("{} gave no output pipe", self.program));
         };
-        let reads = read_pipe(stdout, HOLDERS_OUTPUT_MAX)
-            .and_then(|out| Ok((out, read_pipe(stderr, HOLDERS_ERROR_MAX)?)));
+        let reads =
+            read_pipe(stdout, stdout_max).and_then(|out| Ok((out, read_pipe(stderr, stderr_max)?)));
         let (out, err) = match reads {
             Ok(reads) => reads,
             Err(e) => {
@@ -1444,21 +1479,11 @@ impl Reading {
                 }
             }
         };
-        let program = &self.program;
-        match status.code() {
-            Some(0) => {}
-            Some(1) if text.is_empty() && errors.is_empty() => {}
-            Some(code) => {
-                let line = first_line(&errors);
-                return Err(if line.is_empty() {
-                    format!("{program} exit {code}")
-                } else {
-                    format!("{program} exit {code}: {line}")
-                });
-            }
-            None => return Err(format!("{program} ended with {status}")),
-        }
-        Ok(parse_holders(&String::from_utf8_lossy(&text), own))
+        Ok(std::process::Output {
+            status,
+            stdout: text,
+            stderr: errors,
+        })
     }
 
     /// What `read` answers by the deadline: the bytes its pipe held, or why it was not read.

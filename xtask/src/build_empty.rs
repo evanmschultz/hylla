@@ -1151,15 +1151,15 @@ pub struct Lsof;
 impl Lsof {
     /// During prune the worker itself holds the Cargo locks. Keep every other PID
     /// in the directory search; warnings still mean the search was incomplete.
-    pub(super) fn other_processes(&self, folder: &Path) -> Open {
-        let exclude = format!("^{}", std::process::id());
-        match Command::new(LSOF)
-            .args(["-t", "-a", "-p", &exclude, "+D"])
-            .arg(folder)
-            .output()
-        {
+    pub(super) fn scoped_check(
+        &self,
+        folder: &Path,
+        locked: bool,
+        left: std::time::Duration,
+    ) -> Open {
+        match xtask::heavy_queue::command_runner::scoped_lsof_output(folder, locked, left) {
             Ok(out) => read_lsof(out.status, &out.stdout, &out.stderr),
-            Err(e) => Open::Unknown(format!("could not run {LSOF}: {e}")),
+            Err(why) => Open::Unknown(why),
         }
     }
 }
