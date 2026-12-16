@@ -1093,7 +1093,7 @@ mod tests {
                 .tempdir()
                 .expect("root");
             let socket = dir.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
-            let host = kept(&socket, Box::new(CoreHost::spawn_gated));
+            let host = kept(&socket, no_pieces());
             let mut asks = asks(&host, &socket);
             let home = dir.path().to_str().expect("utf8").to_owned();
             asks.account = Arc::new(move || {
