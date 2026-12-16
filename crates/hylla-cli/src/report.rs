@@ -216,59 +216,31 @@ impl Report {
                     ));
                 }
                 // No edge from these is no evidence they call nothing.
-                if !r.ingest.call_hierarchy_gaps.is_empty() {
-                    let gaps = &r.ingest.call_hierarchy_gaps;
-                    let mut files = std::collections::BTreeMap::new();
-                    for gap in gaps {
-                        let (path, reason) = gap.location_and_reason();
-                        let (count, reasons) = files
-                            .entry(path)
-                            .or_insert_with(|| (0usize, std::collections::BTreeSet::new()));
-                        *count += 1;
-                        reasons.insert(reason);
+                use hylla_ingest::report::GapSummary;
+                for (summary, label, detail) in [
+                    (
+                        GapSummary::calls(&r.ingest.call_hierarchy_gaps),
+                        "call hierarchy gap(s)",
+                        "all declarations; ingest of a new commit asks again",
+                    ),
+                    (
+                        GapSummary::imports(&r.ingest.unresolved_imports),
+                        "incomplete import(s)",
+                        "all uses",
+                    ),
+                ] {
+                    if summary.total == 0 {
+                        continue;
                     }
-                    let more = files.len().saturating_sub(10);
-                    line.push_str(&format!("; WARNING: {} call hierarchy gap(s)", gaps.len()));
-                    for (path, (count, reasons)) in files.into_iter().take(10) {
-                        let why = reasons.into_iter().collect::<Vec<_>>().join("; ");
-                        line.push_str(&format!("; {path}: {count} ({why})"));
+                    line.push_str(&format!("; WARNING: {} {label}", summary.total));
+                    for (path, file) in summary.files {
+                        let why = file.reasons.into_iter().collect::<Vec<_>>().join("; ");
+                        line.push_str(&format!("; {path}: {} ({why})", file.count));
                     }
-                    if more > 0 {
-                        line.push_str(&format!(" and {more} more files"));
+                    if summary.more_files > 0 {
+                        line.push_str(&format!(" and {} more files", summary.more_files));
                     }
-                    line.push_str(
-                        " (see --json for all declarations; ingest of a new commit asks again)",
-                    );
-                }
-                if !r.ingest.unresolved_imports.is_empty() {
-                    use std::collections::{BTreeMap, BTreeSet};
-                    let imports = &r.ingest.unresolved_imports;
-                    let mut files = BTreeMap::new();
-                    for gap in imports {
-                        let (count, reasons) = files
-                            .entry(&gap.path)
-                            .or_insert_with(|| (0usize, BTreeSet::new()));
-                        *count += 1;
-                        reasons.insert(gap.reason.as_deref().unwrap_or("no target found"));
-                    }
-                    let remaining = files.len().saturating_sub(10);
-                    let shown: Vec<_> = files
-                        .into_iter()
-                        .take(10)
-                        .map(|(path, (count, reasons))| {
-                            let why = reasons.into_iter().collect::<Vec<_>>().join("; ");
-                            format!("{path}: {count} ({why})")
-                        })
-                        .collect();
-                    line.push_str(&format!(
-                        "; WARNING: {} incomplete import(s): {}",
-                        imports.len(),
-                        shown.join(", ")
-                    ));
-                    if remaining > 0 {
-                        line.push_str(&format!(" and {remaining} more files"));
-                    }
-                    line.push_str(" (see --json for all uses)");
+                    line.push_str(&format!(" (see --json for {detail})"));
                 }
                 // A re-export with no edge is summarised without what it exposes.
                 if !r.ingest.re_export_gaps.is_empty() {
