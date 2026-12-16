@@ -246,6 +246,39 @@ fn declared_budget() -> OpenLockBudget {
     OpenLockBudget::from_declared(&declared).expect("budget")
 }
 
+/// A file is visible to the host before its creator finishes migration. Keep
+/// the first step's write lock until the plain open spends its statement retries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_open_waits_for_a_rival_migration_on_a_new_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+    let holder = Connection::open(path.as_std_path()).expect("create file");
+    holder
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("reserve writer");
+    let budget = declared_budget();
+    let (created, existing, plain) = tokio::join!(
+        SettingsDb::open_with_lock_budget(&path, budget),
+        SettingsDb::open_existing_with_lock_budget(&path, budget),
+        async {
+            let result = SettingsDb::open(&path).await;
+            drop(holder);
+            result
+        },
+    );
+    assert!(matches!(
+        plain,
+        Err(SettingsError::LockRetryExhausted {
+            attempts: 8,
+            primary_code: 5
+        })
+    ));
+    let db = created.expect("open after release");
+    let other = existing.expect("open existing after release");
+    db.seed_default_terminal_sessions().await.expect("seed");
+    assert!(other.terminal_sessions().await.expect("read").is_some());
+}
+
 /// Two production opens started together on one fresh file both succeed and leave it current,
 /// round after round, under the shipped budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

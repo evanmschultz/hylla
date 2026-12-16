@@ -234,6 +234,69 @@ impl SettingsDb {
             .await
     }
 
+    /// Binds a saved starting record to the host that will run it. Never replaces a claim.
+    ///
+    /// # Errors
+    /// Returns an error when the record is absent, no longer starting or already claimed,
+    /// when the host cannot supply a lock identity, or when the store write fails.
+    pub async fn agent_record_bind_host(
+        &self,
+        short_id: &ShortId,
+        host: &crate::AgentHost,
+    ) -> Result<(), SettingsError> {
+        let mark = host.mark().ok_or(SettingsError::InvalidAgentRecord {
+            field: "host",
+            reason: "no lock identity",
+        })?;
+        let sql = "UPDATE agent_records SET host = ?2, host_lock = ?3, host_boot = ?4 \
+                   WHERE short_id = ?1 AND state = ?5 AND holds_name = 1 \
+                   AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL RETURNING short_id";
+        let params = vec![
+            Value::Text(short_id.as_str().to_owned()),
+            Value::Text(mark.id),
+            Value::Text(mark.lock.to_string()),
+            mark.boot.map_or(Value::Null, Value::Text),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+        ];
+        self.agent_record_guarded(short_id, sql.to_owned(), params, "bound to a host", |_| {
+            Ok(())
+        })
+        .await
+    }
+
+    /// Releases a failed saved start only while no host has claimed it. A concurrent winner
+    /// keeps its starting record, name and terminal.
+    ///
+    /// # Errors
+    /// Returns a store error if the guarded write cannot complete.
+    pub async fn agent_record_remove_unclaimed_start(
+        &self,
+        id: &ShortId,
+    ) -> Result<bool, SettingsError> {
+        let sql = "DELETE FROM agent_records WHERE short_id = ?1 AND state = ?2 AND holds_name = 1 \
+                   AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL RETURNING short_id";
+        let params = vec![
+            Value::Text(id.as_str().to_owned()),
+            Value::Text(AgentState::Starting.as_str().to_owned()),
+        ];
+        match self
+            .agent_record_guarded(
+                id,
+                sql.to_owned(),
+                params,
+                "removed as an unclaimed start",
+                |_| Ok(()),
+            )
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(
+                SettingsError::AgentRecordNotFound { .. } | SettingsError::AgentStateRefused { .. },
+            ) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Marks a starting agent living.
     ///
     /// # Errors
@@ -1572,6 +1635,36 @@ mod tests {
             .await
             .expect_err("the removed start's id stays given");
         assert_taken(&err, "short_id");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_losing_bind_cannot_remove_the_winners_starting_record() {
+        let (db, type_id) = db_with_type().await;
+        let saved = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+        db.agent_record_save(&saved).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let winner = crate::AgentHost::claim(root.path()).unwrap();
+        let loser = crate::AgentHost::claim(root.path()).unwrap();
+        db.agent_record_bind_host(&saved.short_id, &winner)
+            .await
+            .unwrap();
+        let before = db.agent_record_get(&saved.short_id).await.unwrap().unwrap();
+        assert_eq!(before.agent.host, winner.mark());
+        assert!(
+            db.agent_record_bind_host(&saved.short_id, &loser)
+                .await
+                .is_err()
+        );
+        assert!(
+            !db.agent_record_remove_unclaimed_start(&saved.short_id)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db.agent_record_get(&saved.short_id).await.unwrap(),
+            Some(before)
+        );
     }
 
     /// A failed start's removal deletes only the record it names: another
