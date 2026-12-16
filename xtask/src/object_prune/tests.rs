@@ -162,6 +162,9 @@ fn entries_with_no_hash_are_counted_and_kept() {
     let t = tempfile::tempdir().unwrap();
     let now = SystemTime::now();
     let old = 100 * HOUR;
+    let warning = "warning: build output present but no units recognized; unknown entries kept";
+    let warns = |p: &Plan| lines(p, 1).iter().any(|line| line == warning);
+    assert!(!warns(&plan(t.path(), HOUR, now)));
     file(&t.path().join("deps/hylla-build"), 50, now, old);
     file(&t.path().join(".fingerprint/stray/x"), 50, now, old);
     file(&t.path().join("build/plain.txt"), 50, now, old);
@@ -173,6 +176,9 @@ fn entries_with_no_hash_are_counted_and_kept() {
     assert!(t.path().join("build/plain.txt").exists());
     let l = lines(&p, 1);
     assert!(l.contains(&"object files: kept 3 entries with no unit hash".to_owned()));
+    assert!(warns(&p), "{l:?}");
+    unit(t.path(), A, now, old);
+    assert!(!warns(&plan(t.path(), HOUR, now)));
 }
 
 #[cfg(unix)]

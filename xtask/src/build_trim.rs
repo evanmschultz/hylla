@@ -549,6 +549,9 @@ pub fn output_lines(
         ));
     }
     let s = &plan.scan;
+    if let Some(warning) = s.unrecognized_output_warning() {
+        out.push(format!("{warning} ({label})"));
+    }
     for m in &s.missing {
         out.push(format!("build output: {label}: no {m} folder"));
     }

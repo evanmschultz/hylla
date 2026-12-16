@@ -93,6 +93,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(super) fn unrecognized_output_warning(&self) -> Option<&'static str> {
+        (self.units.is_empty() && self.no_hash > 0)
+            .then_some("warning: build output present but no units recognized; unknown entries kept")
+    }
+
     /// The units a delete removes.
     pub fn stale(&self) -> impl Iterator<Item = &Unit> {
         self.units
@@ -434,6 +439,9 @@ pub fn lines(plan: &Plan, hours: u64) -> Vec<String> {
             "object files: stale {name}-{hash} {} GiB",
             gib(*bytes)
         ));
+    }
+    if let Some(warning) = plan.unrecognized_output_warning() {
+        out.push(warning.to_owned());
     }
     if plan.no_hash > 0 {
         let n = plan.no_hash;

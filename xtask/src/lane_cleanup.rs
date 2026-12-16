@@ -600,6 +600,9 @@ fn prune_before_deadline(
     if let Some(error) = plan.errors.first() {
         bail!("incomplete prune scan; nothing removed: {error}");
     }
+    if let Some(warning) = plan.unrecognized_output_warning() {
+        writeln!(output, "{warning} ({})", profile.display())?;
+    }
     let mut newest = None;
     for dir in &profiles {
         newest = newest.max(newest_profile_write(dir, &checkpoint)?);
