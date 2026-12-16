@@ -598,81 +598,142 @@ async fn agree(work: &WorkGraph, vectors: &BoardVectors, settings: &SettingsDb) 
     waiting
 }
 
-/// Comments off and on, before and after the board's pieces hold vectors, and
-/// after a card's text changes so its vector is no longer the text's, on both
-/// board-file formats.
-#[tokio::test]
-async fn every_search_by_meaning_answers_as_the_whole_board_read_does_legacy() {
-    every_search_by_meaning_answers_as_the_whole_board_read_does_on(BoardFormat::Legacy).await;
+struct ParityBoard {
+    work: WorkGraph,
+    settings: SettingsDb,
+    server: std::sync::Arc<BagOfWordsServer>,
+    _board_dir: tempfile::TempDir,
+    _files: tempfile::TempDir,
 }
 
-#[tokio::test]
-async fn every_search_by_meaning_answers_as_the_whole_board_read_does_compact() {
-    every_search_by_meaning_answers_as_the_whole_board_read_does_on(BoardFormat::Compact).await;
+impl ParityBoard {
+    async fn new(format: BoardFormat) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("files");
+        let (work, settings) = seeded(&dir, &files, format).await;
+        Self {
+            work,
+            settings,
+            server: spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES),
+            _board_dir: dir,
+            _files: files,
+        }
+    }
+
+    async fn index(&self, cutoff: f64, comments: bool) -> BoardVectors {
+        vectors(&self.work, &self.server, 64, cutoff)
+            .await
+            .embedding_comments(comments)
+    }
+
+    async fn store_cards(&self, index: &BoardVectors) {
+        assert!(store_pieces(&self.work, index, |id| !is_comment(id)).await > 0);
+    }
+
+    async fn store_comments(&self, index: &BoardVectors) {
+        assert!(store_pieces(&self.work, index, is_comment).await > 0);
+    }
+
+    async fn populated(&self) -> BoardVectors {
+        self.store_cards(&self.index(KEEP_ALL, false).await).await;
+        let on = self.index(KEEP_ALL, true).await;
+        self.store_comments(&on).await;
+        on
+    }
+
+    async fn edit_card(&self) -> WorkNode {
+        let a = self
+            .work
+            .node(&self.work.id_for(WorkNodeKind::Card, "a").expect("id"))
+            .await
+            .expect("card");
+        hylla_work::Board::new(&self.work, &self.settings)
+            .edit(
+                &a,
+                &orch(),
+                None,
+                Some("a garden of tomatoes now".to_owned()),
+                &limits(),
+            )
+            .await
+            .expect("edit");
+        a
+    }
+
+    async fn parity(&self, index: &BoardVectors) -> usize {
+        agree(&self.work, index, &self.settings).await
+    }
 }
 
-async fn every_search_by_meaning_answers_as_the_whole_board_read_does_on(format: BoardFormat) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let files = tempfile::tempdir().expect("files");
-    let (work, settings) = seeded(&dir, &files, format).await;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let off = vectors(&work, &fixture, 64, KEEP_ALL).await;
-    assert!(
-        agree(&work, &off, &settings).await > 0,
-        "nothing holds a vector yet"
-    );
-    assert!(store_pieces(&work, &off, |id| !is_comment(id)).await > 0);
+async fn cards_wait_then_are_stored(format: BoardFormat) {
+    let b = ParityBoard::new(format).await;
+    let off = b.index(KEEP_ALL, false).await;
+    assert!(b.parity(&off).await > 0, "nothing holds a vector yet");
+    b.store_cards(&off).await;
     assert_eq!(
-        agree(&work, &off, &settings).await,
+        b.parity(&off).await,
         0,
         "every piece holds a vector or was refused"
     );
-    let on = vectors(&work, &fixture, 64, KEEP_ALL)
-        .await
-        .embedding_comments(true);
-    assert!(agree(&work, &on, &settings).await > 0, "the comments wait");
-    assert!(store_pieces(&work, &on, is_comment).await > 0);
-    assert_eq!(
-        agree(&work, &on, &settings).await,
-        0,
-        "the comments, stored"
-    );
-    let above = vectors(&work, &fixture, 64, 0.5).await;
-    agree(&work, &above, &settings).await;
-    // The card's new text has no vector: it waits until one is stored.
-    let a = work
-        .node(&work.id_for(WorkNodeKind::Card, "a").expect("id"))
-        .await
-        .expect("card");
-    hylla_work::Board::new(&work, &settings)
-        .edit(
-            &a,
-            &orch(),
-            None,
-            Some("a garden of tomatoes now".to_owned()),
-            &limits(),
-        )
-        .await
-        .expect("edit");
-    assert!(agree(&work, &on, &settings).await > 0, "the new text waits");
-    assert_eq!(store_pieces(&work, &on, |id| *id == a.id).await, 1);
-    assert_eq!(
-        agree(&work, &on, &settings).await,
-        0,
-        "the new text, stored"
-    );
+}
 
-    // An old board's vector for each board-change line, the move's among them,
-    // sitting on a query, would put its card first on the page if it scored.
-    let pull = vector_of(&fixture, "garden tomatoes").await;
+async fn comments_wait_then_are_stored(format: BoardFormat) {
+    let b = ParityBoard::new(format).await;
+    b.store_cards(&b.index(KEEP_ALL, false).await).await;
+    let on = b.index(KEEP_ALL, true).await;
+    assert!(b.parity(&on).await > 0, "the comments wait");
+    b.store_comments(&on).await;
+    assert_eq!(b.parity(&on).await, 0, "the comments, stored");
+    b.parity(&b.index(0.5, false).await).await;
+}
+
+async fn edited_text_waits_then_is_stored(format: BoardFormat) {
+    let b = ParityBoard::new(format).await;
+    let on = b.populated().await;
+    let a = b.edit_card().await;
+    assert!(b.parity(&on).await > 0, "the new text waits");
+    assert_eq!(store_pieces(&b.work, &on, |id| *id == a.id).await, 1);
+    assert_eq!(b.parity(&on).await, 0, "the new text, stored");
+}
+
+async fn change_line_vectors_never_count(format: BoardFormat) {
+    let b = ParityBoard::new(format).await;
+    let on = b.populated().await;
+    let a = b.edit_card().await;
+    assert_eq!(store_pieces(&b.work, &on, |id| *id == a.id).await, 1);
+    // A change line on the query vector would rank first if it scored.
+    let pull = vector_of(&b.server, "garden tomatoes").await;
     let lines = store_change_line_vectors(&on, &pull).await;
     assert!(!lines.is_empty(), "the board's change lines");
-    assert_eq!(agree(&work, &on, &settings).await, 0, "a line never waits");
-    let on_above = vectors(&work, &fixture, 64, 0.5)
-        .await
-        .embedding_comments(true);
-    agree(&work, &on_above, &settings).await;
+    assert_eq!(b.parity(&on).await, 0, "a line never waits");
+    b.parity(&b.index(0.5, true).await).await;
 }
+
+macro_rules! parity_format {
+    ($module:ident, $format:expr) => {
+        mod $module {
+            use super::BoardFormat;
+            #[tokio::test]
+            async fn cards_wait_then_are_stored() {
+                super::cards_wait_then_are_stored($format).await;
+            }
+            #[tokio::test]
+            async fn comments_wait_then_are_stored() {
+                super::comments_wait_then_are_stored($format).await;
+            }
+            #[tokio::test]
+            async fn edited_text_waits_then_is_stored() {
+                super::edited_text_waits_then_is_stored($format).await;
+            }
+            #[tokio::test]
+            async fn change_line_vectors_never_count() {
+                super::change_line_vectors_never_count($format).await;
+            }
+        }
+    };
+}
+parity_format!(parity_legacy, BoardFormat::Legacy);
+parity_format!(parity_compact, BoardFormat::Compact);
 
 /// A row word with an accent the index removes. The keyword part of a mixed
 /// search ranks from the index's word list on a Compact file, and the whole
