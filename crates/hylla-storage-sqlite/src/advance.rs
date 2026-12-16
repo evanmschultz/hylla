@@ -1171,13 +1171,38 @@ fn validate_and_plan_edge_close(
         ));
     }
 
-    // Mint-only (F-D3s-1a-2 ruling 1): an edge close targets a
-    // WORKING open row only. A committed matched row — INCLUDING a legacy band-0
-    // (`1..SCALE-1`) value, which the shared `is_gdd_working_band` single-source
-    // treats as committed, NEVER working — is `apply`/`promote`'s job; closing it
-    // through the working-band leg (probe P1 / the B0-CLOSE shape) is a LOUD
-    // zero-write `CommittedClose`, making the mint-only contract TRUE.
-    if !is_gdd_working_band(Snapshot::new(open_start)) {
+    // A carry closes its source exactly at its successor's start. An explicit
+    // EdgeOpen must leave a gap after every prior window (the forward guard).
+    let mut origin = Snapshot::new(open_start);
+    let band = origin.band();
+    if is_gdd_working_band(origin) {
+        let mut history = tx.prepare(
+            "SELECT snapshot_start, snapshot_end FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND snapshot_start < ?8 ORDER BY snapshot_start DESC",
+        )?;
+        let mut prior = history.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            c.from.as_str(),
+            c.to.as_str(),
+            c.edge_family.as_str(),
+            relation_kind,
+            open_start,
+        ))?;
+        while let Some(row) = prior.next()? {
+            if row.get::<_, Option<i64>>(1)? != Some(origin.value()) {
+                break;
+            }
+            origin = Snapshot::new(row.get(0)?);
+            if !is_gdd_working_band(origin) || origin.band() != band {
+                break;
+            }
+        }
+    }
+    if !is_gdd_working_band(origin) {
         return Err(edge_conflict(
             &c.scope,
             &c.from,
@@ -1185,7 +1210,7 @@ fn validate_and_plan_edge_close(
             c.edge_family,
             c.relation_kind.as_deref(),
             WorkingEdgeConflict::CommittedClose {
-                snapshot: open_start,
+                snapshot: origin.value(),
             },
         ));
     }

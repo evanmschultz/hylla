@@ -15988,6 +15988,120 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn tools_gdd_remove_edge_carried_committed_row_typed_reject() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let peer = NodeIdBuilder::new(&artifact)
+            .segment("unchanged-peer")
+            .build();
+        seed_committed_node(&server, &scope, &peer, "code.Function").await;
+        let remove = GraphEditRemoveEdgeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            from: id.to_string(),
+            to: peer.to_string(),
+            edge_family: "depends_on".into(),
+            relation_kind: Some("calls".into()),
+        };
+        server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: remove.repo_path.clone(),
+                corpus: remove.corpus,
+                artifact_id: remove.artifact_id.clone(),
+                branch: remove.branch.clone(),
+                from: remove.from.clone(),
+                to: remove.to.clone(),
+                edge_family: remove.edge_family.clone(),
+                relation_kind: remove.relation_kind.clone(),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect("add link incident to the file-backed node");
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the link with the file");
+
+        let query = EdgeQuery {
+            scope: Some(scope),
+            from: Some(id.clone()),
+            to: Some(peer),
+            ..Default::default()
+        };
+        let original = server
+            .storage()
+            .edges(query.clone())
+            .next()
+            .await
+            .unwrap()
+            .expect("read the original link");
+        assert!(!original.version.snapshot_start.is_working());
+
+        let edit = |text: &str| {
+            params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: text.into(),
+                },
+            )
+        };
+        server
+            .run_graph_edit(edit("func a() { return 1 }"))
+            .await
+            .expect("edit the file-backed endpoint");
+        let carried = server
+            .storage()
+            .edges(query.clone())
+            .next()
+            .await
+            .unwrap()
+            .expect("read the carried link");
+        assert!(carried.version.snapshot_start.is_working());
+
+        let err = server
+            .run_remove_edge(remove)
+            .await
+            .expect_err("a carry does not make a committed link removable");
+        assert!(
+            matches!(
+                err,
+                GddToolError::WorkingEdge { ref conflict, .. }
+                    if matches!(**conflict, WorkingEdgeConflict::CommittedClose { .. })
+            ),
+            "got {err}"
+        );
+
+        server
+            .run_graph_edit(edit("func a() { return }"))
+            .await
+            .expect("revert to the committed file bytes");
+        let surviving = server
+            .storage()
+            .edges(query)
+            .next()
+            .await
+            .unwrap()
+            .expect("the original link survives the file revert");
+        assert_eq!(
+            surviving,
+            Edge {
+                version: surviving.version,
+                ..original
+            }
+        );
+        assert!(matches!(
+            server
+                .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+                .await,
+            Err(GddToolError::NoOpSession { .. })
+        ));
+    }
+
     /// AC5 + F: `update_metadata` on a LOCATOR-LESS node advances in place under
     /// the content-fingerprint CAS (never a region_hash unwrap panic); a SECOND
     /// update succeeds at the bumped seq (in-place, no new history row).
