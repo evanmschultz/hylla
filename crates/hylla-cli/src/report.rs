@@ -217,18 +217,33 @@ impl Report {
                 }
                 // No edge from these is no evidence they call nothing.
                 if !r.ingest.call_hierarchy_gaps.is_empty() {
-                    let unplaced: Vec<&str> = r
-                        .ingest
-                        .call_hierarchy_gaps
-                        .iter()
-                        .map(|g| g.node_id.as_str())
-                        .collect();
-                    line.push_str(&format!(
-                        "; NO calls asked for {} declaration(s) the language server placed no \
-                         callable at: {}",
-                        unplaced.len(),
-                        unplaced.join(", ")
-                    ));
+                    let mut unplaced = Vec::new();
+                    let mut unanswered = Vec::new();
+                    for gap in &r.ingest.call_hierarchy_gaps {
+                        let location = match &gap.path {
+                            Some(path) => format!("{path}: {}", gap.node_id),
+                            None => gap.node_id.clone(),
+                        };
+                        match &gap.reason {
+                            Some(reason) => unanswered.push(format!("{location} ({reason})")),
+                            None => unplaced.push(location),
+                        }
+                    }
+                    if !unplaced.is_empty() {
+                        line.push_str(&format!(
+                            "; NO calls asked for {} declaration(s) the language server placed no \
+                             callable at: {}",
+                            unplaced.len(),
+                            unplaced.join(", ")
+                        ));
+                    }
+                    if !unanswered.is_empty() {
+                        line.push_str(&format!(
+                            "; WARNING: incomplete calls for {} declaration(s): {}",
+                            unanswered.len(),
+                            unanswered.join(", ")
+                        ));
+                    }
                 }
                 if !r.ingest.unresolved_imports.is_empty() {
                     use std::collections::{BTreeMap, BTreeSet};
@@ -1679,6 +1694,8 @@ mod tests {
         let report = ingest_report(crate::cmd::ingest::IngestRunReport {
             ingest: hylla_ingest::IngestReport {
                 call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                    reason: None,
+                    path: None,
                     node_id: "x@main::src/lib.rs/windows_only".to_string(),
                 }],
                 ..Default::default()

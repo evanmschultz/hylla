@@ -1305,14 +1305,18 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
-/// One callable declaration its language server, while ready, placed no
-/// call-hierarchy item at: rust-analyzer does this for code
-/// its build configuration leaves out. It carries no `calls` edge, which is
-/// not evidence that it calls nothing.
+/// A declaration whose calls may be incomplete. A server that places no
+/// callable and one that never answers give different evidence.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CallHierarchyGap {
     /// The declaration's node id.
     pub node_id: String,
+    /// Why an answer is missing. Absent when the server placed no callable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Root-relative source file, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Why a re-exporting statement has no edge to what it exposes.
@@ -1422,9 +1426,8 @@ pub struct IngestReport {
     /// rather than read as a complete graph. Sorted by node id.
     #[serde(default)]
     pub declared_body_gaps: Vec<DeclaredBodyGap>,
-    /// Callable declarations a ready server placed no call-hierarchy item at,
-    /// sorted by node id: they carry no `calls` edge, which a reader must not
-    /// take for calling nothing. Older wire reports deserialize as none.
+    /// Declarations with incomplete call hierarchy answers, sorted by node id.
+    /// Missing edges are not evidence that a declaration calls nothing.
     #[serde(default)]
     pub call_hierarchy_gaps: Vec<CallHierarchyGap>,
     /// Re-exporting statements left with no edge to what they expose, and
@@ -2115,6 +2118,8 @@ mod tests {
                 reason: DeclaredBodyGapReason::ServerPlacedNowhere,
             }],
             call_hierarchy_gaps: vec![CallHierarchyGap {
+                reason: None,
+                path: None,
                 node_id: "example/foo@main::src/lib.rs/windows_only".to_string(),
             }],
             re_export_gaps: vec![ReExportGap {

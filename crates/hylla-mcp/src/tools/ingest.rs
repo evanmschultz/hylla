@@ -1685,6 +1685,17 @@ impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
     }
 }
 
+/// One call hierarchy lookup that did not get an answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnansweredCallDto {
+    /// The declaration's node id.
+    pub node_id: String,
+    /// Root-relative source file, if recorded.
+    pub path: Option<String>,
+    /// Why the answer is missing.
+    pub reason: String,
+}
+
 /// Keep a large set of missing answers from crowding out the ingest receipt.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct UnresolvedImportsDto {
@@ -1917,11 +1928,13 @@ pub struct IngestOutput {
     /// their body. Each is summarised from nothing, and so is every container
     /// above it. Empty means every such declaration was linked.
     pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
-    /// Node ids of callable declarations the language server placed no
-    /// call-hierarchy item at, even asked again once it was ready. They carry
-    /// no `calls` edge, which is no evidence they call nothing. Empty means
-    /// every callable was asked for its calls.
+    /// First ten node ids with incomplete calls, including declarations the
+    /// server placed no callable at. Missing edges do not mean no calls.
     pub call_hierarchy_gaps: Vec<String>,
+    /// All call hierarchy gaps, including those not shown.
+    pub call_hierarchy_gaps_total: usize,
+    /// Up to ten unanswered lookups, even if unplaced declarations fill the preview.
+    pub unanswered_calls: Vec<UnansweredCallDto>,
     /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
@@ -2056,10 +2069,24 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(DeclaredBodyGapDto::from)
                 .collect(),
+            call_hierarchy_gaps_total: r.call_hierarchy_gaps.len(),
             call_hierarchy_gaps: r
                 .call_hierarchy_gaps
+                .iter()
+                .take(10)
+                .map(|gap| gap.node_id.clone())
+                .collect(),
+            unanswered_calls: r
+                .call_hierarchy_gaps
                 .into_iter()
-                .map(|gap| gap.node_id)
+                .filter_map(|gap| {
+                    Some(UnansweredCallDto {
+                        reason: gap.reason?,
+                        path: gap.path,
+                        node_id: gap.node_id,
+                    })
+                })
+                .take(10)
                 .collect(),
             unresolved_imports: r.unresolved_imports.into(),
             re_export_gaps: r
@@ -3790,9 +3817,11 @@ mod tests {
     /// A declaration the server placed no callable at is named on the wire,
     /// so its missing `calls` edges are never read as calling nothing.
     #[test]
-    fn ingest_output_names_every_call_hierarchy_gap_on_the_wire() {
+    fn ingest_output_names_a_call_hierarchy_gap_on_the_wire() {
         let report = hylla_ingest::IngestReport {
             call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
+                reason: None,
+                path: None,
                 node_id: "a".to_owned(),
             }],
             ..Default::default()
@@ -3800,6 +3829,26 @@ mod tests {
         let out: IngestOutput = report.into();
         let json = serde_json::to_value(&out).expect("serialize");
         assert_eq!(json["call_hierarchy_gaps"], serde_json::json!(["a"]));
+    }
+
+    #[test]
+    fn ingest_output_bounds_unanswered_calls_on_the_wire() {
+        let report = hylla_ingest::IngestReport {
+            call_hierarchy_gaps: (0..24_000)
+                .map(|i| hylla_ingest::CallHierarchyGap {
+                    node_id: format!("caller{i}"),
+                    path: Some(format!("src/{i}.rs")),
+                    reason: Some("No answer".to_owned()),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(IngestOutput::from(report)).unwrap();
+        assert_eq!(wire["call_hierarchy_gaps_total"], 24_000);
+        assert_eq!(wire["call_hierarchy_gaps"].as_array().unwrap().len(), 10);
+        assert_eq!(wire["unanswered_calls"].as_array().unwrap().len(), 10);
+        assert_eq!(wire["unanswered_calls"][0]["path"], "src/0.rs");
+        assert_eq!(wire["unanswered_calls"][0]["reason"], "No answer");
     }
 
     /// A re-export left with no edge to what it exposes is named on the wire

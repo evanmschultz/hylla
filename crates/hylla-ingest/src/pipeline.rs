@@ -2655,7 +2655,7 @@ where
             let folded = folded?;
             trace.check()?;
             let lsp_passes::Folded {
-                calls,
+                mut calls,
                 mut imports,
                 implements,
                 re_exports,
@@ -2669,6 +2669,7 @@ where
                      their server places a call item at, were not queried"
                 );
             }
+            calls.retain_known(&prior_nodes, &prior_edges, &cs.nodes, &cs.edges, version);
             unnamed_units = calls.unnamed_units;
             // Warn, not info: each is a unit with no `calls` edge that may well
             // call something.
@@ -2685,8 +2686,22 @@ where
                 .iter()
                 .map(|id| crate::report::CallHierarchyGap {
                     node_id: id.to_string(),
+                    path: None,
+                    reason: None,
                 })
                 .collect();
+            if !calls.missed.is_empty() {
+                for node in &cs.nodes {
+                    if let Some(reason) = calls.missed.get(&node.core.id) {
+                        call_hierarchy_gaps.push(crate::report::CallHierarchyGap {
+                            node_id: node.core.id.to_string(),
+                            path: crate::ask_again::file_of(node).map(ToString::to_string),
+                            reason: Some((*reason).to_owned()),
+                        });
+                    }
+                }
+                call_hierarchy_gaps.sort_unstable();
+            }
             let mut external = calls.external;
             for node in &mut cs.nodes {
                 if let Some(called) = external.remove(&node.core.id) {
@@ -10319,54 +10334,96 @@ mod tests {
         outcome.expect("a signalled server's answer counts once its signal holds");
     }
 
-    /// A loaded server that stops answering a call-hierarchy request refuses
-    /// the ingest by the declared query deadline, naming the request and the
-    /// file; the silence is never read as "calls nothing".
+    /// Silence is not evidence of an empty call list. Publish with a gap
+    /// (Ashoka's contract, board comment 1fcb7156-abad-4218-ae86-b0eb5bf8d9e1).
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_unanswered_call_hierarchy_request_refuses_by_the_declared_query_deadline() {
+    async fn an_unanswered_call_hierarchy_request_publishes_a_named_gap() {
         let artifact = ArtifactRef::new("github.com/me/silent", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.call_timeout = std::time::Duration::from_millis(200);
         bounds.query_deadline = std::time::Duration::from_millis(300);
-        let (storage, outcome) = ingest_with_loading_server(
+        let lib = format!("{LOADING_LIB}\npub trait Marker {{}}\n");
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, "callHierarchy/outgoingCalls"),
             bounds,
             &artifact,
+            true,
         )
         .await;
-        let error = outcome.expect_err("the server never answers outgoingCalls");
-
-        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
-            panic!("expected a call-edge time-bound refusal, got {error:?}");
-        };
-        assert_eq!(
-            (timed.path.as_str(), timed.request.as_str()),
-            ("lib.rs", "`callHierarchy/outgoingCalls`")
-        );
-        assert_eq!(
-            (timed.bound, timed.after),
-            ("query_deadline_ms", std::time::Duration::from_millis(300))
-        );
-        // The remedy names where the bound is declared, and the per-attempt
-        // wait beside it: raising only the deadline re-asks a request the
-        // server is still answering.
-        let told = error.to_string();
-        for setting in [
-            "lsp.session_bounds.query_deadline_ms = 300 ms",
-            "lsp.session_bounds.call_timeout_ms = 200 ms",
-        ] {
-            assert!(
-                told.contains(setting),
-                "the refusal does not name {setting}: {told}"
+        let report = outcome.expect("a silent outgoing call must not discard the graph");
+        assert_eq!(report.call_hierarchy_gaps.len(), 2);
+        for gap in report.call_hierarchy_gaps {
+            assert_eq!(gap.path.as_deref(), Some("lib.rs"));
+            assert_eq!(
+                gap.reason.as_deref(),
+                Some("The language server did not answer before the deadline.")
             );
         }
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "a refused ingest published the artifact"
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("lib.rs")]))
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_call_keeps_an_unchanged_call_until_a_complete_answer() {
+        let dir = TempDir::new().unwrap();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/retain-call", "main").unwrap();
+        let storage = embedding_store().await;
+        let (_ws, workspace) = workspace_base();
+        let (_blobs, blob_dir) = blob_store();
+        for (snapshot, silent, changed, expected) in [
+            (1, false, false, true),
+            (2, true, false, true),
+            (3, true, true, false),
+            (4, false, true, true),
+        ] {
+            let source = if changed {
+                LOADING_LIB.replace("    callee()", "    1 + callee()")
+            } else {
+                LOADING_LIB.to_owned()
+            };
+            std::fs::write(root.join("lib.rs"), source).unwrap();
+            let mute = if silent {
+                "callHierarchy/outgoingCalls"
+            } else {
+                ""
+            };
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.call_timeout = std::time::Duration::from_millis(300);
+            bounds.query_deadline = bounds.call_timeout;
+            let servers = loading_server(std::time::Duration::ZERO, mute)
+                .in_workspace_root(workspace.clone())
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO));
+            let report =
+                embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                    .with_language_servers(servers)
+                    .ingest(
+                        &root,
+                        artifact.clone(),
+                        Snapshot::committed(snapshot).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            assert_eq!(
+                report.call_hierarchy_gaps.is_empty(),
+                !silent,
+                "snapshot {snapshot}"
+            );
+            let edges = call_edges(&storage, &artifact).await;
+            if expected {
+                assert_eq!(
+                    edges,
+                    [("caller".to_owned(), "callee".to_owned())],
+                    "snapshot {snapshot}"
+                );
+            } else {
+                assert!(edges.is_empty(), "snapshot {snapshot}: {edges:?}");
+            }
+        }
     }
 
     /// A server that withdraws its ready signal in the middle of the call pass

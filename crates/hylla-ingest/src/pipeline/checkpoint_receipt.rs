@@ -695,6 +695,8 @@ mod tests {
         };
         let call = |node: &Node| CallHierarchyGap {
             node_id: node.core.id.to_string(),
+            path: None,
+            reason: None,
         };
         let declared = |node: &Node| DeclaredBodyGap {
             node_id: node.core.id.to_string(),
