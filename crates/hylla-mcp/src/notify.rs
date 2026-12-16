@@ -445,7 +445,7 @@ fn sanitized(e: &reqwest::Error) -> String {
 /// `Title`/`Click` as headers, `Authorization: Bearer` for a token
 /// (<https://docs.ntfy.sh/publish>). The body carries the one-line title, so
 /// UTF-8 needs no RFC 2047 header encoding.
-#[deprecated(note = "ntfy is deprecated (DL-549): Apple push replaces it")]
+#[deprecated(note = "ntfy is deprecated: Apple push replaces it")]
 async fn send_ntfy(
     sink: &NtfySink,
     timeouts: Timeouts,
