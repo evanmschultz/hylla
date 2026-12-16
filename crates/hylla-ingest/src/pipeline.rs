@@ -2683,22 +2683,15 @@ where
                      no calls edge"
                 );
             }
-            call_hierarchy_gaps = calls
-                .unplaced
-                .iter()
-                .map(|id| crate::report::CallHierarchyGap {
-                    node_id: id.to_string(),
-                    path: None,
-                    reason: None,
-                })
-                .collect();
-            if !calls.missed.is_empty() {
+            if !calls.missed.is_empty() || !calls.unplaced.is_empty() {
                 for node in &cs.nodes {
-                    if let Some(reason) = calls.missed.get(&node.core.id) {
+                    let id = &node.core.id;
+                    let reason = calls.missed.get(id);
+                    if reason.is_some() || calls.unplaced.binary_search(id).is_ok() {
                         call_hierarchy_gaps.push(crate::report::CallHierarchyGap {
-                            node_id: node.core.id.to_string(),
+                            node_id: id.to_string(),
                             path: crate::ask_again::file_of(node).map(ToString::to_string),
-                            reason: Some((*reason).to_owned()),
+                            reason: reason.map(|text| (*text).to_owned()),
                         });
                     }
                 }
@@ -10377,8 +10370,9 @@ mod tests {
         ] {
             let dir = TempDir::new().unwrap();
             let root = utf8_root(&dir);
-            let lib = "mod a;\nmod b;\nmod facade;\nmod other;\nuse facade::run;\npub fn caller() {\n    run();\n}\n";
-            let implementation = "pub fn run() {}\npub struct Other;\n";
+            // Readiness needs a cross-file probe even when the facade is gone.
+            let lib = "mod a;\nmod b;\nmod facade;\nmod other;\nuse a::anchor;\npub fn probe() { anchor(); }\nuse facade::run;\npub fn caller() {\n    run();\n}\n";
+            let implementation = "pub fn run() {}\npub struct Other;\npub fn anchor() {}\n";
             for (path, source) in [
                 ("lib.rs", lib),
                 ("a.rs", implementation),
@@ -10428,6 +10422,8 @@ mod tests {
                 };
                 args.extend(crate::testing::calls(&[("lib.rs#caller", run)]));
                 args.extend(resolves(&[
+                    ("anchor();", "a.rs#anchor"),
+                    ("use a::anchor", "a.rs#anchor"),
                     ("use facade::run", run),
                     ("run();", run),
                     ("crate::a::run", "a.rs#run"),

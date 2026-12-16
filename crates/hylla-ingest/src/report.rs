@@ -1319,6 +1319,16 @@ pub struct CallHierarchyGap {
     pub path: Option<String>,
 }
 
+impl CallHierarchyGap {
+    /// Older receipts only identify the declaration, not its source file.
+    pub fn location_and_reason(&self) -> (&str, &str) {
+        (
+            self.path.as_deref().unwrap_or(&self.node_id),
+            self.reason.as_deref().unwrap_or("no callable placed"),
+        )
+    }
+}
+
 /// Why a re-exporting statement has no edge to what it exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

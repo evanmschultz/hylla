@@ -1689,20 +1689,9 @@ impl From<hylla_ingest::DeclaredBodyGap> for DeclaredBodyGapDto {
     }
 }
 
-/// One call hierarchy lookup that did not get an answer.
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct UnansweredCallDto {
-    /// The declaration's node id.
-    pub node_id: String,
-    /// Root-relative source file, if recorded.
-    pub path: Option<String>,
-    /// Why the answer is missing.
-    pub reason: String,
-}
-
 /// Keep a large set of missing answers from crowding out the ingest receipt.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct UnresolvedImportsDto {
+pub struct GapSummaryDto {
     /// All unresolved uses, including those in files not shown.
     pub total: usize,
     /// Uses per reason across every file.
@@ -1715,16 +1704,26 @@ pub struct UnresolvedImportsDto {
     pub details: String,
 }
 
-impl From<Vec<hylla_ingest::lsp::imports::UnresolvedImport>> for UnresolvedImportsDto {
+impl From<Vec<hylla_ingest::lsp::imports::UnresolvedImport>> for GapSummaryDto {
     fn from(gaps: Vec<hylla_ingest::lsp::imports::UnresolvedImport>) -> Self {
+        Self::summarize(gaps.into_iter().map(|gap| {
+            (
+                gap.path.into_string(),
+                gap.reason.unwrap_or_else(|| "no target found".to_owned()),
+            )
+        }))
+    }
+}
+
+impl GapSummaryDto {
+    fn summarize(gaps: impl ExactSizeIterator<Item = (String, String)>) -> Self {
         use std::collections::BTreeMap;
         let total = gaps.len();
         let mut by_reason = BTreeMap::new();
         let mut files = BTreeMap::new();
-        for gap in gaps {
-            let reason = gap.reason.unwrap_or_else(|| "no target found".to_owned());
+        for (path, reason) in gaps {
             *by_reason.entry(reason).or_insert(0) += 1;
-            *files.entry(gap.path.into_string()).or_insert(0) += 1;
+            *files.entry(path).or_insert(0) += 1;
         }
         Self {
             total,
@@ -1932,18 +1931,13 @@ pub struct IngestOutput {
     /// their body. Each is summarised from nothing, and so is every container
     /// above it. Empty means every such declaration was linked.
     pub declared_body_gaps: Vec<DeclaredBodyGapDto>,
-    /// First ten node ids with incomplete calls, including declarations the
-    /// server placed no callable at. Missing edges do not mean no calls.
-    pub call_hierarchy_gaps: Vec<String>,
-    /// All call hierarchy gaps, including those not shown.
-    pub call_hierarchy_gaps_total: usize,
-    /// Up to ten unanswered lookups, even if unplaced declarations fill the preview.
-    pub unanswered_calls: Vec<UnansweredCallDto>,
+    /// Missing call answers by reason and file. Ingest of a new commit asks again.
+    pub call_hierarchy_gaps: GapSummaryDto,
     /// Re-exporting statements (`pub use`, `export … from`, `from m import`)
     /// left with no edge to what they expose. Empty means every one was linked.
     pub re_export_gaps: Vec<ReExportGapDto>,
     /// Imports with no target or an incomplete answer.
-    pub unresolved_imports: UnresolvedImportsDto,
+    pub unresolved_imports: GapSummaryDto,
     /// The skip list applied and every file it kept out of the walk.
     pub skip_list: SkipListDto,
     /// The declared character size units were split at; every ingest has one.
@@ -2073,25 +2067,12 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .into_iter()
                 .map(DeclaredBodyGapDto::from)
                 .collect(),
-            call_hierarchy_gaps_total: r.call_hierarchy_gaps.len(),
-            call_hierarchy_gaps: r
-                .call_hierarchy_gaps
-                .iter()
-                .take(10)
-                .map(|gap| gap.node_id.clone())
-                .collect(),
-            unanswered_calls: r
-                .call_hierarchy_gaps
-                .into_iter()
-                .filter_map(|gap| {
-                    Some(UnansweredCallDto {
-                        reason: gap.reason?,
-                        path: gap.path,
-                        node_id: gap.node_id,
-                    })
-                })
-                .take(10)
-                .collect(),
+            call_hierarchy_gaps: GapSummaryDto::summarize(r.call_hierarchy_gaps.iter().map(
+                |gap| {
+                    let (path, reason) = gap.location_and_reason();
+                    (path.to_owned(), reason.to_owned())
+                },
+            )),
             unresolved_imports: r.unresolved_imports.into(),
             re_export_gaps: r
                 .re_export_gaps
@@ -3818,41 +3799,37 @@ mod tests {
         );
     }
 
-    /// A declaration the server placed no callable at is named on the wire,
-    /// so its missing `calls` edges are never read as calling nothing.
     #[test]
-    fn ingest_output_names_a_call_hierarchy_gap_on_the_wire() {
-        let report = hylla_ingest::IngestReport {
-            call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
-                reason: None,
-                path: None,
-                node_id: "a".to_owned(),
-            }],
-            ..Default::default()
-        };
-        let out: IngestOutput = report.into();
-        let json = serde_json::to_value(&out).expect("serialize");
-        assert_eq!(json["call_hierarchy_gaps"], serde_json::json!(["a"]));
-    }
-
-    #[test]
-    fn ingest_output_bounds_unanswered_calls_on_the_wire() {
+    fn ingest_output_bounds_call_hierarchy_files_but_counts_every_reason_on_the_wire() {
         let report = hylla_ingest::IngestReport {
             call_hierarchy_gaps: (0..24_000)
+                .rev()
                 .map(|i| hylla_ingest::CallHierarchyGap {
                     node_id: format!("caller{i}"),
-                    path: Some(format!("src/{i}.rs")),
-                    reason: Some("No answer".to_owned()),
+                    path: Some(format!("src/{:02}.rs", i % 12)),
+                    reason: (i % 12 == 11).then(|| "No answer before the deadline.".to_owned()),
                 })
                 .collect(),
             ..Default::default()
         };
         let wire = serde_json::to_value(IngestOutput::from(report)).unwrap();
-        assert_eq!(wire["call_hierarchy_gaps_total"], 24_000);
-        assert_eq!(wire["call_hierarchy_gaps"].as_array().unwrap().len(), 10);
-        assert_eq!(wire["unanswered_calls"].as_array().unwrap().len(), 10);
-        assert_eq!(wire["unanswered_calls"][0]["path"], "src/0.rs");
-        assert_eq!(wire["unanswered_calls"][0]["reason"], "No answer");
+        let files: std::collections::BTreeMap<_, _> =
+            (0..10).map(|i| (format!("src/{i:02}.rs"), 2000)).collect();
+        assert_eq!(
+            wire["call_hierarchy_gaps"],
+            serde_json::json!({
+                "total": 24_000,
+                "by_reason": {
+                    "no callable placed": 22_000,
+                    "No answer before the deadline.": 2000,
+                },
+                "files": files,
+                "more_files": 2,
+                "details": "The full list is in the gap rows.",
+            })
+        );
+        assert!(wire.get("call_hierarchy_gaps_total").is_none());
+        assert!(wire.get("unanswered_calls").is_none());
     }
 
     /// A re-export left with no edge to what it exposes is named on the wire

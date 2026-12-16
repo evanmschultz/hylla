@@ -90,8 +90,18 @@ impl CallEdges {
                 calls.dedup();
             }
         }
+        let redirected = crate::ask_again::changed_re_export_targets(prior_edges, |id| {
+            let Some((old, now)) = prior.get(id).zip(current.get(id)) else {
+                return true;
+            };
+            !matches!((&old.core.locator, &now.core.locator), (Some(a), Some(b))
+                if a.file_path == b.file_path && a.file_raw_hash == b.file_raw_hash)
+        });
         for edge in prior_edges_of(FilteredPass::Calls, prior_edges) {
-            if sources.contains(&edge.from) && current.contains_key(&edge.to) {
+            if sources.contains(&edge.from)
+                && current.contains_key(&edge.to)
+                && !redirected.contains(&edge.to)
+            {
                 self.edges.push(calls_edge(
                     edge.from.clone(),
                     edge.to.clone(),
