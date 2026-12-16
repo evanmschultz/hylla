@@ -64,6 +64,6 @@ you go: a new concept name gets its glossary entry; a sharpened term is updated 
 the developer rejects a candidate for a reason a later scan would need, offer to record it as a
 ruling card through orch, so no scan proposes it again. Skip reasons that are passing ("not now")
 or obvious. To compare interfaces, use design it twice in codebase-design. Each agreed piece
-becomes its own card with an owner, and orch2 gives it its queue row.
+becomes its own card with an owner, and the orch that owns the queue gives it its queue row.
 
 Adapted from "improve-codebase-architecture" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.

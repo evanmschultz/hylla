@@ -2,7 +2,7 @@
 //! checkout seeds the checkout it serves: a front-end lane runs main's prebuilt devserver, whose
 //! compiled-in manifest dir is a build checkout that no longer exists.
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Runs the devserver until it exits. A run that would serve binds a free port, so an ignored flag
@@ -12,7 +12,7 @@ fn run(args: &[&str], data: &std::path::Path) -> Output {
         .and_then(|l| l.local_addr())
         .expect("a free loopback port")
         .port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devserver"))
+    let mut child = crate::devserver_command()
         .args(args)
         .env("HYLLA_FE_API_ADDR", format!("127.0.0.1:{port}"))
         .env("HYLLA_DATA_DIR", data)
