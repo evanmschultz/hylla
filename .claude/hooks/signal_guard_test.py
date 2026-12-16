@@ -266,6 +266,7 @@ ALLOWED = [
     "# don't wait, it's slow: `rg`\nls -la",
     "echo 'a # b' && rg '#kill 4101' .",
     "a=(kill 4101)",
+    "a+=(four five)",
     "cat > f <<'EOF'\n# don't\necho hi\nEOF\nls",
     "pkill node",
     "pkill -f 'cargo nextest'",

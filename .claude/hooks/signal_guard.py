@@ -370,7 +370,7 @@ def _command(tokens: list[str], start: int):
     i, fed = start, False
     while i < len(tokens):
         t = tokens[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or t in KEYWORDS:
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", t) or t in KEYWORDS:
             i += 1
             continue
         span = _redirection_span(tokens, i)
@@ -407,7 +407,7 @@ def _hands_off(tokens: list[str]) -> str | None:
     i = 0
     while i < len(tokens):
         t = tokens[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or t in KEYWORDS:
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*\+?=", t) or t in KEYWORDS:
             i += 1
             continue
         span = _redirection_span(tokens, i)

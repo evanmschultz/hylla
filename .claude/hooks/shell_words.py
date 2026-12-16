@@ -1407,7 +1407,8 @@ def _cut_heredocs(text: str, bodies: dict, comments: list | None = None) -> str:
             out.append("<<<")
             i += 3
             continue
-        if comments is not None and c == "#" and (not out or out[-1][-1:] in _DELIM_END):
+        starts_word = not out or out[-1][-1:] in _DELIM_END or (backtick and out[-1] == "`")
+        if comments is not None and c == "#" and starts_word:
             ends = [text.find(stop, i) for stop in ("\n`" if backtick else "\n")]
             end = min((at for at in ends if at >= 0), default=n)
             comments.append((i, end))
