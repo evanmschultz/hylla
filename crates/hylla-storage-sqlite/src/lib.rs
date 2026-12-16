@@ -2026,6 +2026,21 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        let artifact = r.clone();
+        self.conn
+            .with_read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM ingest_checkpoints
+                     WHERE artifact_id = ?1 AND branch = ?2 AND state = 'applied')",
+                    (artifact.artifact_id.as_str(), artifact.branch.as_str()),
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
         SqliteStorage::artifact_mutation_epoch(self, r)
             .await

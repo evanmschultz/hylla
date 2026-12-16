@@ -10,7 +10,8 @@ async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
     enum Case {
         Unchanged,
         Deletion,
-        Working,
+        Accept,
+        Drop,
     }
 
     let artifact = artifact();
@@ -33,7 +34,7 @@ async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
         .expect("vector-only query")
     };
 
-    for case in [Case::Unchanged, Case::Deletion, Case::Working] {
+    for case in [Case::Unchanged, Case::Deletion, Case::Accept, Case::Drop] {
         let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage
             .configure_embedding_dim(crate::testing::dimension())
@@ -123,7 +124,7 @@ async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
                 assert_eq!(head().await.unwrap().max_snapshot, first.value());
                 second
             }
-            Case::Working => {
+            Case::Accept | Case::Drop => {
                 let seed = make_located_node(&artifact, "wip.rs", first.value(), REGION_HEX);
                 storage
                     .apply(ChangeSet {
@@ -144,8 +145,33 @@ async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
                     })
                     .await
                     .unwrap();
-                assert!(head().await.unwrap().max_snapshot > first.value());
-                first
+                for error in [
+                    graph.run_search(search()).await.unwrap_err(),
+                    graph.run_query(query()).await.unwrap_err(),
+                ] {
+                    assert!(error.to_string().contains("an edit of this graph is open; search by keyword, or ask again when it is accepted or dropped"), "{error}");
+                }
+                let keyword = graph
+                    .run_search(params_at("greet", &artifact, &pin))
+                    .await
+                    .unwrap();
+                assert!(keyword.items.iter().any(|hit| hit.name == "greet"));
+                if matches!(case, Case::Accept) {
+                    storage
+                        .promote_working(hylla_storage::PromoteWorking {
+                            artifact: artifact.clone(),
+                            band: 1,
+                            version: None,
+                            label: None,
+                            git_hash: None,
+                        })
+                        .await
+                        .unwrap();
+                    second
+                } else {
+                    storage.abandon_working_band(&artifact).await.unwrap();
+                    first
+                }
             }
         };
         let hits = graph

@@ -3651,6 +3651,40 @@ mod tests {
         assert_eq!(applied.checkpoint.candidate_snapshot, c2);
     }
 
+    #[tokio::test]
+    async fn vector_guard_reads_checkpoint_state_without_decoding_the_receipt() {
+        for (state, receipt, pending) in
+            [("finalized", Some(vec![9]), false), ("applied", None, true)]
+        {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            assert!(
+                !Storage::ingest_is_applied(&storage, &artifact())
+                    .await
+                    .unwrap()
+            );
+            insert_row(
+                &storage,
+                state,
+                i64::from(INGEST_RECEIPT_PAYLOAD_VERSION) + 1,
+                vec![1],
+                receipt,
+            )
+            .await;
+            assert_eq!(
+                Storage::ingest_is_applied(&storage, &artifact())
+                    .await
+                    .unwrap(),
+                pending,
+                "{state}"
+            );
+            assert!(matches!(
+                Storage::ingest_checkpoint(&storage, &artifact()).await,
+                Err(StorageError::IngestPayloadVersionUnsupported { .. })
+            ));
+        }
+    }
+
     /// The in-flight half of the same upgrade: no silent resume, no silent drop.
     #[tokio::test]
     async fn superseded_applied_checkpoint_still_fails_loud() {

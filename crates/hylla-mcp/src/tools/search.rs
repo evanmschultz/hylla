@@ -100,6 +100,11 @@ pub(crate) enum ToolError {
     /// Open vector rows can include an ingest the publisher has not released.
     #[error("an ingest is being stored; search by keyword, or ask again later")]
     PendingIngest,
+    /// The vector index joins open rows, including unaccepted edits.
+    #[error(
+        "an edit of this graph is open; search by keyword, or ask again when it is accepted or dropped"
+    )]
+    OpenEdit,
     /// A `hylla_search` request whose `mode` and `k` do not form a search,
     /// named so the caller can fix it.
     #[error("hylla_search refused: {reason}")]
@@ -277,11 +282,18 @@ impl HyllaServer {
             // A manual abandon between checks escapes detection (card b50884b1-c771-46c5-8a6c-09dbecdd4fd7).
             if self
                 .storage()
-                .ingest_checkpoint(&bounded.artifact_ref)
+                .ingest_is_applied(&bounded.artifact_ref)
                 .await?
-                .is_some_and(|row| row.state == hylla_storage::IngestCheckpointState::Applied)
             {
                 return Err(ToolError::PendingIngest);
+            }
+            if self
+                .storage()
+                .working_band_state(&bounded.artifact_ref)
+                .await?
+                .is_some()
+            {
+                return Err(ToolError::OpenEdit);
             }
             // Finalization between these reads must be visible to the publication check.
             let meta = self.storage().get_artifact(&bounded.artifact_ref).await?;

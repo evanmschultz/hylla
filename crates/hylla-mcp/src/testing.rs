@@ -576,6 +576,10 @@ impl Storage for Faulty {
         self.inner.ingest_checkpoint(r).await
     }
 
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        self.inner.ingest_is_applied(r).await
+    }
+
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
         self.inner.artifact_mutation_epoch(r).await
     }

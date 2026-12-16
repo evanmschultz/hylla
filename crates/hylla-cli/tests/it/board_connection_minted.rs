@@ -359,8 +359,7 @@ async fn saved_graph_entry_exposes_only_reads() {
     )
     .unwrap();
     let ingest = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .env("HYLLA_DATA_DIR", fixture.data_dir())
+        let output = settings_rows::hylla(&fixture.data_dir())
             .args([
                 "ingest",
                 "repo",
