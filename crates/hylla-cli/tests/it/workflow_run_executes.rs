@@ -114,7 +114,10 @@ impl Sandbox {
 
     /// Runs the SHIPPED binary on the pinned data root with `--json`.
     fn run_workflow(&self, capability: &str) -> Output {
-        self.run_workflow_with(capability, Command::new(env!("CARGO_BIN_EXE_hylla")))
+        self.run_workflow_with(
+            capability,
+            crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla")),
+        )
     }
 
     /// As [`Self::run_workflow`], over a caller-prepared command (an environment
@@ -641,7 +644,7 @@ async fn a_declared_credential_variable_that_is_unset_refuses_naming_it() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env_remove(KEY_VAR);
     let output = sandbox.run_workflow_with(&minted.token, command);
 
@@ -785,7 +788,7 @@ async fn a_run_completes_with_no_lagom_anywhere_on_path() {
 
     let empty = sandbox.dir.path().join("empty-path");
     std::fs::create_dir_all(&empty).expect("create the empty PATH dir");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env("PATH", &empty);
     let json = report(&sandbox.run_workflow_with(&minted.token, command));
     assert_eq!(json["status"], "completed", "{json}");
@@ -905,7 +908,7 @@ async fn the_host_placeholder_serves_through_the_running_binary_with_nothing_on_
                 .expect("mint the grant the run is admitted under")
                 .token;
             drop(audit);
-            let mut scrubbed = Command::new(env!("CARGO_BIN_EXE_hylla"));
+            let mut scrubbed = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
             scrubbed.env("PATH", empty);
             sandbox.run_workflow_with(&token, scrubbed)
         }
@@ -1101,7 +1104,7 @@ async fn a_declared_api_key_is_read_at_spawn_and_reaches_the_agent_but_nothing_i
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env(KEY_VAR, KEY_VALUE);
     let output = sandbox.run_workflow_with(&minted.token, command);
     let json = report(&output);
@@ -1175,8 +1178,10 @@ async fn the_declared_upstream_probe_bound_fires_on_an_upstream_that_never_answe
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command =
-        sandbox.workflow_command(&minted.token, Command::new(env!("CARGO_BIN_EXE_hylla")));
+    let mut command = sandbox.workflow_command(
+        &minted.token,
+        crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla")),
+    );
     command
         .env("HYLLA_WORKFLOW__RUN__UPSTREAM_PROBE_MS", DECLARED_PROBE_MS)
         .stdout(std::process::Stdio::piped())
@@ -1388,7 +1393,7 @@ async fn run_recording_the_key(value: Option<&str>) -> (serde_json::Value, Strin
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env_remove(KEY);
     if let Some(value) = value {
         command.env(KEY, value);
@@ -1598,7 +1603,7 @@ async fn a_step_agent_without_the_embedding_key_uses_its_card_through_its_server
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env_remove(KEY);
     let json = report(&sandbox.run_workflow_with(&minted.token, command));
     assert_eq!(json["status"], "completed", "{json}");
@@ -1669,7 +1674,7 @@ async fn an_upstream_that_exits_early_is_reported_with_its_own_stderr() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     let output = sandbox.run_workflow_with(&minted.token, command);
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
     assert!(!output.status.success(), "the probe must fail: {stderr}");
@@ -1716,7 +1721,7 @@ async fn the_probe_hands_the_upstream_its_declared_variables_and_only_those() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command
         .env(DECLARED, "declared-value-6b21")
         .env(UNDECLARED, "undeclared-value-6b21");
@@ -1761,7 +1766,7 @@ async fn an_unset_declared_upstream_variable_refuses_naming_it() {
     drop(settings);
     let minted = mint(&sandbox).await;
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command = crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
     command.env_remove(DECLARED);
     let output = sandbox.run_workflow_with(&minted.token, command);
 
@@ -1812,8 +1817,10 @@ async fn every_upstream_the_run_starts_runs_under_the_data_dir_not_the_cwd() {
     let minted = mint(&sandbox).await;
 
     let cwd = tempfile::tempdir().expect("cwd tempdir");
-    let mut command =
-        sandbox.workflow_command(&minted.token, Command::new(env!("CARGO_BIN_EXE_hylla")));
+    let mut command = sandbox.workflow_command(
+        &minted.token,
+        crate::settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla")),
+    );
     command.current_dir(cwd.path());
     let json = report(&command.output().expect("spawn the hylla binary"));
     assert_eq!(

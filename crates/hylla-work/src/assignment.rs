@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::address::address;
 use crate::queue::{
     Cause, QueueEventSource, QueueOffer, QueueRules, QueueWait, QueueWrite, sees_blocker,
+    undeclared_state,
 };
 use crate::sight::Place;
 use crate::{
@@ -536,10 +537,7 @@ impl WorkGraph {
             .queue
             .state(&set.state)
             .ok_or_else(|| WorkError::BadAssignment {
-                reason: format!(
-                    "state {:?} is not one the board's queue declares",
-                    set.state
-                ),
+                reason: undeclared_state(rules.queue, &set.state),
             })?
             .means;
         let own = self.assignment_id(&set.card, set.duty.as_deref())?;

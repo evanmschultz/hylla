@@ -7,7 +7,6 @@
 //! process exits, so nothing here is satisfied by a handler's return value.
 
 use std::path::Path;
-use std::process::Command;
 
 use hylla_audit::AuditDb;
 use hylla_config::{Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
@@ -178,7 +177,7 @@ async fn workflow_run_projects_one_run_node_and_its_cards_into_work_db() {
 
     // No config file: the data dir comes from the environment variable under test, and every
     // route's ceiling and floor from settings.db.
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .args([
             "--json",

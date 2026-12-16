@@ -10,7 +10,8 @@ use hylla_settings::{LspServer, SettingsDb, kept_edit_warning};
 
 /// `hylla` with `data` as the only declared location.
 fn hylla(data: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut command =
+        crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
     command.env("HYLLA_DATA_DIR", data);
     command
 }

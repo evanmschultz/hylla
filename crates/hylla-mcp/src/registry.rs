@@ -2402,6 +2402,40 @@ mod tests {
         );
     }
 
+    /// An agent reporting its start learns where the state's word comes from, and the
+    /// `state` description names no word the setting could change.
+    #[test]
+    fn assignment_report_state_says_where_its_words_come_from() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "hylla_assignment_report")
+            .expect("routed");
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        // The doc comment's line breaks stay in the schema; a reader reflows them.
+        let state = schema["properties"]["state"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for said in [
+            "`board.queue` setting declares",
+            "a start with the state it declares as active",
+            "the refusal lists them",
+        ] {
+            assert!(state.contains(said), "{said}: {state}");
+        }
+        let shipped = hylla_settings::shipped_board_queue().expect("the seed");
+        for word in state.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            assert!(
+                shipped.state(word).is_none(),
+                "names the declared word {word:?}: {state}"
+            );
+        }
+    }
+
     /// What the description of `hylla_assignment_set` hands to its parameters still
     /// reaches the agent, and the rules no session may miss stay in the description
     /// itself, since a client can show one and not the other.
