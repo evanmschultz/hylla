@@ -573,6 +573,24 @@ impl Root {
         name: &str,
         start_folder: &Path,
     ) -> ShortId {
+        self.living_record_with_mark(
+            name,
+            start_folder,
+            AgentHostMark {
+                id: "1-2-3".to_owned(),
+                lock: HostLockIdentity { dev: 1, ino: 2 },
+                boot: Some("00000000-0000-4000-8000-000000000000".to_owned()),
+            },
+        )
+        .await
+    }
+
+    async fn living_record_with_mark(
+        &self,
+        name: &str,
+        start_folder: &Path,
+        mark: AgentHostMark,
+    ) -> ShortId {
         let settings = self.settings();
         let old = ShortId::parse("aaaaaa").expect("a short id");
         settings
@@ -585,13 +603,7 @@ impl Root {
                 hylla_made_start_folder: false,
                 working_folder: None,
                 started_at: std::time::SystemTime::now().into(),
-                // A host of a boot no boot of this machine reads, with no folder under the agent
-                // hosts folder, so its lock is not held.
-                host: Some(AgentHostMark {
-                    id: "1-2-3".to_owned(),
-                    lock: HostLockIdentity { dev: 1, ino: 2 },
-                    boot: Some("00000000-0000-4000-8000-000000000000".to_owned()),
-                }),
+                host: Some(mark),
             })
             .await
             .expect("the record of an earlier boot");
@@ -600,6 +612,90 @@ impl Root {
             .await
             .expect("living");
         old
+    }
+}
+
+/// A remount can change the device number. The boot, held lock and inode guards apply
+/// to both launch forms, including after the startup pass has marked the holder lost.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn both_launch_forms_check_the_lock_after_a_remount() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Earlier,
+        Lost,
+        ThisBoot,
+        Held,
+        OtherInode,
+        ReplacedFile,
+    }
+    for args in [
+        &["launch", "builder", "--name=ana"][..],
+        &["launch", "--saved=ana"][..],
+    ] {
+        for case in [
+            Case::Earlier,
+            Case::Lost,
+            Case::ThisBoot,
+            Case::Held,
+            Case::OtherInode,
+            Case::ReplacedFile,
+        ] {
+            let root = Root::new().await;
+            root.recording_stand_in();
+            let hosts = root.dirs().agent_hosts().path;
+            let host = hylla_settings::AgentHost::claim(hosts.as_std_path()).unwrap();
+            let mut mark = host.mark().unwrap();
+            assert!(mark.boot.is_some());
+            if case != Case::ThisBoot {
+                mark.boot = Some("00000000-0000-4000-8000-000000000000".into());
+            }
+            mark.lock.dev ^= 1;
+            if case == Case::OtherInode {
+                mark.lock.ino ^= 1;
+            }
+            let old = root
+                .living_record_with_mark("ana", &root.start(), mark)
+                .await;
+            if case == Case::ReplacedFile {
+                let lock = hosts.join(format!("host-{}/lock", host.id()));
+                let replacement = lock.with_extension("replacement");
+                std::fs::write(&replacement, []).expect("create a distinct file");
+                std::fs::rename(replacement, lock).expect("replace the published lock");
+            }
+            let _held = (case == Case::Held).then_some(host);
+            if case == Case::Lost {
+                let pass = root
+                    .settings()
+                    .agent_records_lost_pass(hosts.as_std_path(), None)
+                    .await
+                    .unwrap();
+                assert_eq!(pass.marked_lost.as_slice(), std::slice::from_ref(&old));
+            }
+            let launched = root.run(args);
+            let allowed = matches!(case, Case::Earlier | Case::Lost);
+            assert_eq!(
+                launched.status.success(),
+                allowed,
+                "{args:?} {case:?}: {}",
+                stderr_of(&launched)
+            );
+            let (given, records) = root.records().await;
+            if allowed {
+                assert_eq!(given, 2);
+                assert!(
+                    records
+                        .iter()
+                        .any(|r| r.agent.short_id == old && r.state == AgentState::Ended)
+                );
+                assert_eq!(root.written("name"), "ana");
+            } else {
+                assert_eq!(given, 1);
+                assert!(records[0].holds_name);
+                assert_eq!(records[0].state, AgentState::Living);
+                assert!(!root.out().join("args").exists());
+            }
+        }
     }
 }
 
@@ -858,6 +954,35 @@ async fn a_name_another_agent_holds_stops_loudly_and_leaves_the_prompt_file() {
         "only the held record: {kept:?}"
     );
     assert_eq!(kept[0].agent.name, "ana");
+}
+
+/// The board can stop after saving a starting record but before running the saved command.
+/// A new launcher can still run that same record after the lost pass.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_start_after_restart_claims_the_board_record() {
+    let root = Root::new().await;
+    root.recording_stand_in();
+    root.draw("ana", &root.start()).await;
+    let (_, before) = root.records().await;
+    let [starting] = before.as_slice() else {
+        panic!("{before:?}")
+    };
+    assert_eq!(starting.state, AgentState::Starting);
+    assert!(starting.agent.host.is_none());
+    root.settings()
+        .agent_records_lost_pass(root.dirs().agent_hosts().path.as_std_path(), None)
+        .await
+        .expect("restart pass");
+    let launched = root.run(&["launch", "--saved=ana"]);
+    assert!(launched.status.success(), "{}", stderr_of(&launched));
+    let ended = root.the_one_ended_record().await;
+    assert_eq!(ended.agent.short_id, starting.agent.short_id);
+    assert_eq!(root.written("name"), "ana");
+    assert!(
+        ended.agent.host.and_then(|mark| mark.boot).is_some(),
+        "the saved launch must record its boot"
+    );
 }
 
 /// With no `claude` on the search path, the launch stops at the program search before
