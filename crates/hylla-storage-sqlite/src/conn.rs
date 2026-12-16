@@ -109,7 +109,7 @@ pub(crate) struct Conn {
     /// A query-only connection to the same file, which reads take once the
     /// store declared its contention. `None` for an in-memory store, whose
     /// database a second connection could not see.
-    reader: Option<hylla_sqlite::Conn>,
+    reader: Option<FileReader>,
     /// The file this store opened, or [`IN_MEMORY`], for contention errors.
     database: Arc<str>,
     /// The DECLARED policy, shared by every clone because the busy timeout it
@@ -125,6 +125,12 @@ pub(crate) struct Conn {
     /// The apply's cache when one is set in place of this machine's, as a
     /// test sets it; `None` reads this machine's at the first apply.
     apply_cache_kib: Option<Option<i64>>,
+}
+
+#[derive(Clone)]
+struct FileReader {
+    seam: hylla_sqlite::Conn,
+    heads: Arc<std::sync::Mutex<crate::reads::ScopedHeads>>,
 }
 
 /// The VM steps of the read statements that report them: what a read cost
@@ -208,7 +214,10 @@ impl Conn {
     ) -> Self {
         Self {
             seam,
-            reader,
+            reader: reader.map(|seam| FileReader {
+                seam,
+                heads: Arc::default(),
+            }),
             database,
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
@@ -275,20 +284,28 @@ impl Conn {
     /// declared, so its own reads and writes can meet on the file lock only
     /// when they may wait for each other; otherwise the write connection.
     fn read_seam(&self) -> &hylla_sqlite::Conn {
-        match (&self.reader, self.reads_apart.get()) {
-            (Some(reader), Some(())) => reader,
-            _ => &self.seam,
-        }
+        self.active_reader()
+            .map_or(&self.seam, |reader| &reader.seam)
+    }
+
+    fn active_reader(&self) -> Option<&FileReader> {
+        self.reads_apart.get()?;
+        self.reader.as_ref()
+    }
+
+    /// Once active, the query-only reader remains the read seam for this handle.
+    pub(crate) fn scoped_heads(&self) -> Option<Arc<std::sync::Mutex<crate::reads::ScopedHeads>>> {
+        self.active_reader().map(|reader| Arc::clone(&reader.heads))
     }
 
     /// A file-change token from the persistent reader. The writer cannot see
     /// its own commits through `data_version`, so an unsplit store has no token.
     pub(crate) async fn data_version(&self) -> Result<Option<i64>, SqliteError> {
-        let (Some(reader), Some(())) = (&self.reader, self.reads_apart.get()) else {
+        let Some(reader) = self.active_reader() else {
             return Ok(None);
         };
         Self::run_on(
-            reader,
+            &reader.seam,
             self.contention.get(),
             &self.database,
             &self.retry_counters,
@@ -496,7 +513,7 @@ impl Conn {
         self.with_conn(map).await?;
         if let Some(reader) = &self.reader {
             Self::run_on(
-                reader,
+                &reader.seam,
                 self.contention.get(),
                 &self.database,
                 &self.retry_counters,
@@ -531,6 +548,7 @@ impl Conn {
             .await?;
         if let Some(reader) = &self.reader {
             reader
+                .seam
                 .with_conn(move |conn| Ok::<_, SqliteError>(conn.busy_timeout(wait)?))
                 .await?;
             // Reads move only once the reader waits as declared.

@@ -40,7 +40,7 @@ use hylla_storage::{
     NodeLabelRow, WorkReceiptRow, WorkingBandState,
 };
 
-use crate::conn::Conn;
+use crate::conn::{Conn, ReadSteps};
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
@@ -50,10 +50,46 @@ use crate::window::{
 };
 use crate::{SqliteError, SqliteStorage, StoreRole, scope_columns};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct EdgeRead {
     layout: Layout,
     role: StoreRole,
+}
+
+/// One generation on one physical, query-only connection. Oldest scopes leave first.
+#[derive(Default)]
+pub(crate) struct ScopedHeads {
+    version: Option<i64>,
+    entries: std::collections::VecDeque<(Scope, EdgeRead, GraphHead)>,
+}
+
+impl ScopedHeads {
+    fn get_or_read(
+        &mut self,
+        version: i64,
+        scope: &Scope,
+        read: EdgeRead,
+        count: impl FnOnce() -> Result<GraphHead, SqliteError>,
+    ) -> Result<GraphHead, SqliteError> {
+        const MAX_ENTRIES: usize = 32;
+        if self.version != Some(version) {
+            self.entries.clear();
+            self.version = Some(version);
+        }
+        if let Some((_, _, head)) = self
+            .entries
+            .iter()
+            .find(|(s, r, _)| s == scope && *r == read)
+        {
+            return Ok(*head);
+        }
+        let head = count()?;
+        if self.entries.len() == MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((scope.clone(), read, head));
+        Ok(head)
+    }
 }
 
 impl EdgeRead {
@@ -554,21 +590,37 @@ impl SqliteStorage {
         // would pair one table's pre-write count with the other's post-write
         // count.
         let read = EdgeRead::from(self);
+        let steps = self.conn.read_steps();
+        let heads = self.conn.scoped_heads();
         self.conn
             .with_read(move |conn| {
-                let (node_count, node_max) = head_count_max(conn, read, "nodes", scope.as_ref())?;
-                let (edge_count, edge_max) = head_count_max(conn, read, "edges", scope.as_ref())?;
-                Ok(GraphHead {
-                    node_count,
-                    edge_count,
-                    max_snapshot: node_max.max(edge_max),
-                })
+                let count = || {
+                    let (node_count, node_max) =
+                        head_count_max(conn, read, "nodes", scope.as_ref(), Some(&steps))?;
+                    let (edge_count, edge_max) =
+                        head_count_max(conn, read, "edges", scope.as_ref(), Some(&steps))?;
+                    Ok(GraphHead {
+                        node_count,
+                        edge_count,
+                        max_snapshot: node_max.max(edge_max),
+                    })
+                };
+                let (Some(heads), Some(scope)) = (&heads, &scope) else {
+                    return count();
+                };
+                // The token must not be newer than the counts it protects.
+                let version = conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))?;
+                heads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_read(version, scope, read, count)
             })
             .await
     }
 
-    /// One statement keeps both maxima on the same side of a publication.
+    /// An upper bound on visible rows' starts: an open link can have a closed endpoint.
     pub(crate) async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, SqliteError> {
+        self.refuse_on_lean("the latest open snapshot")?;
         let (kind, artifact, branch) = scope_columns(scope);
         let params = [kind.to_string(), artifact.to_string(), branch.to_string()];
         let open = crate::window::open(self.layout(), "");
@@ -738,6 +790,7 @@ fn head_count_max(
     read: EdgeRead,
     table: &str,
     scope: Option<&Scope>,
+    steps: Option<&ReadSteps>,
 ) -> Result<(u64, i64), SqliteError> {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
@@ -772,6 +825,10 @@ fn head_count_max(
     #[allow(clippy::cast_sign_loss)]
     let count = count as u64;
     let max: i64 = row.get(1)?;
+    drop(rows);
+    if let Some(steps) = steps {
+        steps.add(&stmt);
+    }
     Ok((count, max))
 }
 
@@ -11572,6 +11629,80 @@ mod tests {
         assert_eq!(after, steady, "steady state repeats the same marker");
     }
 
+    #[tokio::test]
+    async fn graph_head_does_no_aggregate_work_on_unchanged_file_polls() {
+        let dir = tempfile::tempdir().expect("temporary corpus directory");
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local_waiting(&path).await;
+        storage.ensure_schema().await.expect("create corpus schema");
+        let independent = SqliteStorage::open_local_waiting(&path).await;
+
+        // Declared contention routes every poll to this handle's one persistent reader.
+        let query_only: bool = storage
+            .conn
+            .with_read(|conn| Ok(conn.pragma_query_value(None, "query_only", |row| row.get(0))?))
+            .await
+            .expect("read connection mode");
+        assert!(query_only, "polls must not use the writer connection");
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = ArtifactRef::new(artifact.artifact_id.as_str(), "other").unwrap();
+        let mut off_scope = make_changeset(
+            Scope::Artifact(other.clone()),
+            vec![make_node(&other, "a", 9), make_node(&other, "b", 9)],
+        );
+        off_scope.edges.push(edge_between(&other, "a", "b", 9));
+        apply(&storage, off_scope).await;
+
+        let mut seed = make_changeset(
+            scope.clone(),
+            vec![make_node(&artifact, "a", 1), make_node(&artifact, "b", 1)],
+        );
+        seed.edges.push(edge_between(&artifact, "a", "b", 1));
+        let local = make_changeset(scope.clone(), vec![make_node(&artifact, "c", 2)]);
+        let mut external = make_changeset(scope.clone(), vec![]);
+        external.edges.push(edge_between(&artifact, "a", "c", 3));
+
+        let poll = || async {
+            let before = storage.reader_vm_step_count();
+            let head = hylla_storage::Storage::graph_head(&storage, Some(scope.clone()))
+                .await
+                .expect("scoped graph head");
+            (head, storage.reader_vm_step_count() - before)
+        };
+        let mut unchanged_steps = [0; 3];
+        for ((label, writer, changes, (node_count, edge_count, max_snapshot)), steady) in [
+            ("cold read", &storage, seed, (2, 1, 1)),
+            ("own writer commit", &storage, local, (3, 1, 2)),
+            ("independent commit", &independent, external, (3, 2, 3)),
+        ]
+        .into_iter()
+        .zip(&mut unchanged_steps)
+        {
+            apply(writer, changes).await;
+            let expected = GraphHead {
+                node_count,
+                edge_count,
+                max_snapshot,
+            };
+            let (head, steps) = poll().await;
+            assert_eq!(head, expected, "{label}");
+            assert!(steps > 0, "{label}: expected real aggregate VM steps");
+
+            for _ in 0..3 {
+                let (same_head, steps) = poll().await;
+                assert_eq!(same_head, head, "unchanged poll after {label}");
+                *steady += steps;
+            }
+        }
+        assert_eq!(
+            unchanged_steps,
+            [0, 0, 0],
+            "unchanged polls must run no graph head aggregates (cold, own writer, independent)"
+        );
+    }
+
     /// A CLOSED history row (a re-ingested identity's prior window) never
     /// inflates the count — `graph_head` aggregates the OPEN window only,
     /// distinguishing it from a blunt whole-table scan and locking that a poll
@@ -12879,7 +13010,7 @@ mod tests {
         storage.conn.with_read(move |conn| {
             let (kind, artifact_id, branch) = scope_columns(&scope);
             let expected = (u64::try_from(EDGES).expect("positive fixture edge count"), 1);
-            let nodes = head_count_max(conn, read, "nodes", Some(&scope))?;
+            let nodes = head_count_max(conn, read, "nodes", Some(&scope), None)?;
             assert_eq!(nodes, (u64::try_from(NODES).expect("positive fixture node count"), 1));
             let unbound: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM edges WHERE from_row IS NULL OR to_row IS NULL",
@@ -12893,7 +13024,7 @@ mod tests {
                     [kind, artifact_id, branch], |row| Ok((u64::try_from(row.get::<_, i64>(0)?).expect("COUNT cannot be negative"), row.get(1)?)),
                 )?)
             };
-            let after = || head_count_max(conn, read, "edges", Some(&scope));
+            let after = || head_count_max(conn, read, "edges", Some(&scope), None);
             assert_eq!(before()?, expected);
             assert_eq!(after()?, expected);
             println!("HEAD_COUNT_MAX_BENCH scoped nodes={NODES} edges={EDGES} max=1 unbound={unbound} warmups=1/variant");
@@ -12902,7 +13033,7 @@ mod tests {
                 let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
                 for index in order {
                     let start = std::time::Instant::now();
-                    let node_result = head_count_max(conn, read, "nodes", Some(&scope))?;
+                    let node_result = head_count_max(conn, read, "nodes", Some(&scope), None)?;
                     let result = if index == 0 { before()? } else { after()? };
                     ms[index] = start.elapsed().as_secs_f64() * 1000.0;
                     assert_eq!(node_result, nodes);
@@ -12913,6 +13044,26 @@ mod tests {
             }
             Ok(())
         }).await.expect("measure scoped head");
+        let reader = SqliteStorage::open_local_waiting(&dir.path().join("bench.db")).await;
+        let scope = Scope::Artifact(artifact());
+        for poll in 0..7 {
+            let before = reader.reader_vm_step_count();
+            let start = std::time::Instant::now();
+            let head = hylla_storage::Storage::graph_head(&reader, Some(scope.clone()))
+                .await
+                .expect("public poll");
+            let elapsed = start.elapsed();
+            let steps = reader.reader_vm_step_count() - before;
+            assert_eq!(
+                (head.node_count, head.edge_count, head.max_snapshot),
+                (NODES as u64, EDGES as u64, 1)
+            );
+            assert_eq!(steps > 0, poll == 0);
+            println!(
+                "HEAD_CACHE_BENCH poll={poll} ms={:.3} aggregate_steps={steps}",
+                elapsed.as_secs_f64() * 1000.0
+            );
+        }
     }
 
     /// One scope with edges to successive neighbours. Only the graph payload benchmark

@@ -1870,10 +1870,10 @@ impl SqliteStorage {
         self.reader_payload_rows.load(Ordering::Relaxed)
     }
 
-    /// SQLite VM steps run by the stream, keyword and card-place reads, so a
-    /// read's cost counts the edges, index entries and matches it walked, not
-    /// only the rows it returned. Clones share a saturating count; independent
-    /// opens do not.
+    /// SQLite VM steps run by the instrumented reads, including graph head
+    /// aggregates. The count includes the edges, index entries and matches a
+    /// read walked, not only the rows it returned. Clones share a saturating
+    /// count; independent opens do not.
     #[must_use]
     pub fn reader_vm_step_count(&self) -> u64 {
         self.conn.read_steps().count()
