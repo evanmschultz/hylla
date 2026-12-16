@@ -185,7 +185,32 @@ async fn edge_is_live_only_while_both_endpoint_rows_are_live() {
         .await
         .unwrap();
     assert!(page.items.is_empty());
+    let groups = store
+        .edge_counts(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::At(Snapshot::new(3))),
+            ..q.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].label, "imports");
+    assert_eq!(groups[0].confidence_tier, ConfidenceTier::Extracted);
+    assert_eq!(groups[0].edges, 1);
     assert!(store.edge_counts(q).await.unwrap().is_empty());
+    let dst = id_of(&a, "dst");
+    let incoming = |at| {
+        store.edge_ends_into_at(
+            &scope,
+            std::slice::from_ref(&dst),
+            "imports",
+            Snapshot::new(at),
+        )
+    };
+    assert_eq!(
+        incoming(3).await.unwrap(),
+        vec![(dst.clone(), id_of(&a, "src"))]
+    );
+    assert!(incoming(4).await.unwrap().is_empty());
     let head = store.graph_head(Some(scope)).await.unwrap();
     assert_eq!(
         (head.node_count, head.edge_count, head.max_snapshot),
