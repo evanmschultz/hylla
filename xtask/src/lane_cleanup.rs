@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::build_empty::{self, Lsof, Open, OpenCheck as _};
 use crate::build_trim;
@@ -70,7 +70,8 @@ fn consume(
         .split_once('\n')
         .ok_or_else(|| anyhow::anyhow!("no cleanup request"))?;
     let (issued_digest, issued, issued_main, issued_args): (String, u64, String, Vec<String>) =
-        serde_json::from_str(record)?;
+        serde_json::from_str(record)
+            .with_context(|| format!("invalid cleanup request JSON in {}", lock.display()))?;
     anyhow::ensure!(
         digest == issued_digest
             && main.to_str() == Some(issued_main.as_str())
@@ -116,10 +117,11 @@ fn fresh_volume(
     root: &Path,
     run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<bool> {
-    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))?;
+    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))
+        .context("run hylla-build fresh-root")?;
     anyhow::ensure!(
         out.status.success(),
-        "fresh-root failed: {}",
+        "hylla-build fresh-root failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
     let name = std::str::from_utf8(&out.stdout)?
@@ -200,13 +202,18 @@ fn run_checked(
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
-        let verdict = verify(&mut verifier(main, lane, base, command, &targets))?;
+        let verdict = verify(&mut verifier(main, lane, base, command, &targets))
+            .context("run lane check-cleanup-request-scope")?;
         if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
-            return Err(Refused(String::from_utf8_lossy(&verdict.stderr).trim().into()).into());
+            return Err(Refused(format!(
+                "lane check-cleanup-request-scope: {}",
+                String::from_utf8_lossy(&verdict.stderr).trim()
+            ))
+            .into());
         }
         anyhow::ensure!(
             verdict.status.success(),
-            "cleanup scope check failed: {}",
+            "lane check-cleanup-request-scope failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
         Ok(PathBuf::from(
@@ -216,6 +223,11 @@ fn run_checked(
         ))
     };
     let lock = checked_lock()?;
+    check_single_build_root(
+        Path::new(lane),
+        base,
+        std::env::var_os("CARGO_BUILD_BUILD_DIR").as_deref(),
+    )?;
     let mut id = [0; 32];
     std::io::stdin().read_exact(&mut id)?;
     use std::io::Write as _;
@@ -318,6 +330,59 @@ fn guarded_policy_since(
     Ok(0)
 }
 
+/// Cleanup locks only the verified base; it never follows a configured intermediate root.
+/// This checks the environment and lane-local files below, not ancestor or Cargo home config
+/// files or additional includes. A relative setting is refused rather than resolved for deletion.
+fn check_single_build_root(
+    lane: &Path,
+    base: &Path,
+    env_build_dir: Option<&std::ffi::OsStr>,
+) -> Result<()> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if let Some(dir) = env_build_dir {
+        anyhow::ensure!(
+            Path::new(dir) == base,
+            Refused("CARGO_BUILD_BUILD_DIR must be the verified build folder".into())
+        );
+    }
+    for relative in [
+        ".cargo/config",
+        ".cargo/config.toml",
+        ".hylla/cargo-build.toml",
+    ] {
+        let path = lane.join(relative);
+        let file = match std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.with_context(|| format!("read {}", path.display()))?,
+        };
+        anyhow::ensure!(
+            file.metadata()?.is_file(),
+            "not a config file: {}",
+            path.display()
+        );
+        let mut text = String::new();
+        file.take(65537).read_to_string(&mut text)?;
+        anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
+        let config: toml::Table =
+            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        if let Some(value) = config.get("build").and_then(|build| build.get("build-dir")) {
+            anyhow::ensure!(
+                value.as_str().is_some_and(|s| Path::new(s) == base),
+                Refused(format!(
+                    "{}: build-dir must be the verified build folder",
+                    path.display()
+                ))
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
 fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf]) -> Result<()> {
     anyhow::ensure!(
@@ -385,7 +450,8 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(base.join(build_empty::OWNER_MARKER))?;
     anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
-    let owner: Owner = serde_json::from_reader(marker)?;
+    let owner: Owner = serde_json::from_reader(marker)
+        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
     anyhow::ensure!(
         owner.worktree.as_os_str() == lane.as_os_str(),
         Refused("build folder belongs to another lane".into())
@@ -591,6 +657,9 @@ fn prune_before_deadline(
     }
     if let Some(error) = plan.errors.first() {
         bail!("incomplete prune scan; nothing removed: {error}");
+    }
+    if let Some(warning) = plan.unrecognized_output_warning() {
+        writeln!(output, "{warning} ({})", profile.display())?;
     }
     let mut newest = None;
     for dir in &profiles {
@@ -881,6 +950,75 @@ mod tests {
     }
 
     #[test]
+    fn a_symlinked_cargo_config_is_not_treated_as_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("target");
+        let config = tmp.path().join(".cargo/config.toml");
+        let valid = tmp.path().join("valid.toml");
+        std::fs::create_dir(tmp.path().join(".cargo")).unwrap();
+        std::fs::write(&valid, "").unwrap();
+        std::os::unix::fs::symlink(valid, &config).unwrap();
+        let err = check_single_build_root(tmp.path(), &base, None).unwrap_err();
+        assert!(
+            err.to_string().contains(config.to_str().unwrap()),
+            "{err:#}"
+        );
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .and_then(|e| e.raw_os_error()),
+            Some(libc::ELOOP)
+        );
+    }
+
+    #[test]
+    fn separate_build_directory_in_the_environment_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().join("target");
+        check_single_build_root(t.path(), &base, Some(base.as_os_str())).unwrap();
+        let other = t.path().join("elsewhere");
+        let err = check_single_build_root(t.path(), &base, Some(other.as_os_str())).unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("CARGO_BUILD_BUILD_DIR"),
+            "{err}"
+        );
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn scoped_worker_refuses_a_separate_lane_build_directory() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let lane = root.join("wt-example");
+        let base = root.join("hylla-build-wt-example");
+        std::fs::create_dir_all(lane.join(".hylla")).unwrap();
+        std::fs::write(
+            lane.join(".hylla/cargo-build.toml"),
+            "[build]\nbuild-dir = 'separate'\n",
+        )
+        .unwrap();
+        let args = [
+            lane.to_str().unwrap(),
+            base.to_str().unwrap(),
+            "object-prune",
+            base.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        let verdict = run_checked(&root, &args, Some(root.clone().into_os_string()), |_| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"checked-lock\n".to_vec(),
+                stderr: vec![],
+            })
+        });
+        let err = verdict.unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("build-dir"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
     fn all_scoped_policies_consider_the_verified_fresh_volume() {
         use std::os::unix::process::ExitStatusExt as _;
         for root in ["/Volumes/Theseus", "/Volumes/other"] {
@@ -909,8 +1047,8 @@ mod tests {
                 });
                 if root == "/Volumes/Theseus" {
                     assert_eq!(
-                        verdict.unwrap_err().to_string(),
-                        "reached installed verifier"
+                        format!("{:#}", verdict.unwrap_err()),
+                        "run lane check-cleanup-request-scope: reached installed verifier"
                     );
                 } else {
                     assert_eq!(verdict.unwrap(), 77);
@@ -1055,6 +1193,17 @@ mod tests {
             assert!(result.is_err(), "{case}");
             assert!(output.is_empty(), "{case}");
         }
+    }
+
+    #[test]
+    fn malformed_request_names_the_lock_and_the_parse_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join("request.lock");
+        std::fs::write(&lock, "free\n").unwrap();
+        let err = consume(&lock, "digest", tmp.path(), &[], || Ok(11)).unwrap_err();
+        let diagnostic = format!("{err:#}");
+        assert!(diagnostic.contains(lock.to_str().unwrap()), "{diagnostic}");
+        assert!(diagnostic.contains("EOF"), "{diagnostic}");
     }
 
     #[test]
