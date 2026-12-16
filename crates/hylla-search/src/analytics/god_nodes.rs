@@ -656,12 +656,16 @@ mod tests {
 
         let alive = node(&artifact, "alive.rs", "alive");
         let gone = node(&artifact, "gone.rs", "gone");
+        let kept = node(&artifact, "kept.rs", "kept");
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
-                nodes: vec![alive.clone(), gone.clone()],
-                edges: vec![edge(scope.clone(), &alive, &gone)],
+                nodes: vec![alive.clone(), gone.clone(), kept.clone()],
+                edges: vec![
+                    edge(scope.clone(), &alive, &gone),
+                    edge(scope.clone(), &alive, &kept),
+                ],
             })
             .await
             .expect("apply band 1");
@@ -695,8 +699,11 @@ mod tests {
             "include_all must not rank an id with no open node row at the pin"
         );
         assert!(
-            all.page.items.iter().any(|r| r.id == alive.core.id),
-            "the surviving endpoint still ranks, degree intact"
+            all.page
+                .items
+                .iter()
+                .any(|r| r.id == alive.core.id && r.degree() == 1),
+            "under ruling 2, only the link to the still-live endpoint contributes degree"
         );
 
         // The empty string is the kind the absent-node placeholder carried, so

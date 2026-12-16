@@ -527,16 +527,21 @@ mod tests {
             .await
             .expect("close apply");
 
+        // Ruling 2 hides retired members' links at HEAD. History still exposes the edge window.
         let mut open_edge_sources = Vec::new();
         let mut edges = storage.edges(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::AtOrBefore(
+                Snapshot::committed(3).unwrap(),
+            )),
             kinds: vec![EXPRESSES_EDGE_KIND.into()],
             to: Some(concept.core.id.clone()),
             ..Default::default()
         });
         while let Some(edge) = edges.next().await {
             let edge = edge.expect("edge row");
-            assert!(edge.version.is_open(), "the expresses edges stay open");
-            open_edge_sources.push(edge.from);
+            if edge.version.is_open() {
+                open_edge_sources.push(edge.from);
+            }
         }
         assert!(
             open_edge_sources.contains(&gone.core.id),

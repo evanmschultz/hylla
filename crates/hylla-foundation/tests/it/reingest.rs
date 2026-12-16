@@ -172,6 +172,117 @@ async fn reingest_rebinds_the_call_to_the_successor_callee() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reingest_keeps_concept_membership_at_head_and_the_original_pin() {
+    use hylla_model::{
+        ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+        SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
+    };
+    use hylla_search::analytics::get_concept_group_bounded;
+
+    let world = rust_fixture();
+    world.ingest_ok().await;
+    let original = world.head().await;
+    let member = unit(&world.nodes().await, CALLEE_FILE, "area_sum")
+        .core
+        .id
+        .clone();
+    let store = world.storage().await;
+    let concept_id = NodeIdBuilder::new(&corpus_concept_namespace())
+        .segment("area")
+        .build();
+    let concept = Node {
+        core: NodeCore {
+            id: concept_id.clone(),
+            scope: Scope::Corpus,
+            kind: "concept.Concept".into(),
+            name: "area".into(),
+            content: Some("Calculating the area of shapes".into()),
+            locator: None,
+            veracity: None,
+            embedding_rejected: false,
+            external_calls: vec![],
+            split_label: None,
+            structural_only: false,
+        },
+        version: SnapshotWindow::open(Snapshot::committed(20).unwrap()),
+        enrichment: None,
+    };
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: vec![],
+            nodes: vec![concept],
+            edges: vec![],
+        })
+        .await
+        .unwrap();
+    let link = Edge {
+        from: member.clone(),
+        to: concept_id.clone(),
+        scope: scope(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("expresses".into()),
+        algo_provenance: "human-curated".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(original),
+    };
+    store
+        .apply(ChangeSet {
+            scope: scope(),
+            evict_file_paths: vec![],
+            nodes: vec![],
+            edges: vec![link],
+        })
+        .await
+        .unwrap();
+    let read_members = |at| get_concept_group_bounded(&store, Some(scope()), at);
+    let before = read_members(None).await.unwrap();
+    assert_eq!(
+        before
+            .iter()
+            .find(|g| g.concept_id == concept_id)
+            .unwrap()
+            .members,
+        [member.clone()]
+    );
+
+    let mut files = world.git.files(BRANCH);
+    let body = files.get_mut(CALLEE_FILE).unwrap();
+    let text = std::str::from_utf8(body).unwrap();
+    let changed = text.replace(
+        "sides.iter().map(|side| side * side).sum()",
+        "sides.iter().map(|side| side * side * 2.0).sum()",
+    );
+    assert_ne!(text, changed);
+    *body = changed.into_bytes();
+    world
+        .git
+        .commit(BRANCH, None, files, "change concept member body");
+    world.git.checkout(BRANCH);
+    world.ingest_ok().await;
+
+    let rows = store.node_windows(&scope(), &member).await.unwrap();
+    let [old, new] = rows.as_slice() else {
+        panic!("expected two member generations: {rows:?}")
+    };
+    assert_ne!(old.uuid, new.uuid);
+    assert_eq!(old.end.as_ref().unwrap().snapshot, new.start.snapshot);
+    assert!(new.end.is_none());
+    for at in [Some(SnapshotPredicate::At(original)), None] {
+        let groups = read_members(at).await.unwrap();
+        let group = groups.iter().find(|g| g.concept_id == concept_id).unwrap();
+        assert_eq!(
+            group.members.as_slice(),
+            std::slice::from_ref(&member),
+            "membership at {at:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reingest_closes_deleted_caller_edges_and_preserves_history() {
     let world = rust_fixture();
     world.ingest_ok().await;
