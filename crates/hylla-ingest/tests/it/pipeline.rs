@@ -372,8 +372,8 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         "callee UUID changes at snapshot two"
     );
     // A full restatement writes every row again. An update writes a new row
-    // only where a summary is at stake, and the caller holds none: it keeps
-    // its row and its call.
+    // only where a summary is at stake. The caller keeps its row, but its
+    // call needs a new generation because the callee got a new row.
     let full = matches!(route, RetainedCallerRoute::Full);
     let mut restated = vec![(&callee_id, &old_callee, &new_callee)];
     if full {
@@ -408,17 +408,21 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .iter()
         .find(|edge| edge.uuid == old_edge_uuid)
         .expect("old call generation");
-    if full {
-        assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
-        let replacement = calls
-            .iter()
-            .find(|edge| edge.start.snapshot == s2 && edge.end.is_none())
-            .expect("replacement call generation");
-        assert_ne!(replacement.uuid, old_edge_uuid);
-    } else {
-        assert!(old.end.is_none(), "the kept caller's call stays open");
-        assert_eq!(calls.len(), 1, "no second call generation: {calls:?}");
-    }
+    assert_eq!(calls.len(), 2, "one call generation per callee row");
+    assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
+    let replacement = calls
+        .iter()
+        .find(|edge| edge.start.snapshot == s2 && edge.end.is_none())
+        .expect("replacement call generation");
+    assert_ne!(replacement.uuid, old_edge_uuid);
+    assert_eq!(
+        storage
+            .edge_endpoint_rows(&replacement.uuid)
+            .await
+            .unwrap()
+            .unwrap(),
+        (Some(new_caller.clone()), Some(new_callee.clone()))
+    );
     for endpoint in [&caller_id, &callee_id] {
         let windows = storage
             .node_windows(&scope, endpoint)
@@ -1345,11 +1349,10 @@ fn retarget_setup_link(repo: &TempDir) {
     .expect("edit setup.md");
 }
 
-/// A re-ingest after one link changed writes that doc's edges only: every
-/// other doc's `links-to` edge keeps the window it opened at the first
-/// ingest, and every other file is kept whole.
+/// Edges into and out of the changed heading get new rows. Links between
+/// unchanged endpoints keep their original windows.
 #[tokio::test]
-async fn a_changed_link_rewrites_only_its_doc_s_edges() {
+async fn a_changed_link_rewrites_only_incident_edges() {
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = embedding_pipeline(storage.clone(), blobs);
@@ -1370,16 +1373,25 @@ async fn a_changed_link_rewrites_only_its_doc_s_edges() {
     let one = Snapshot::committed(1).unwrap().value();
     let two = Snapshot::committed(2).unwrap().value();
     let edges = open_link_edges(&storage, &scope).await;
-    let rewritten: Vec<&(String, String)> = edges
-        .iter()
-        .filter(|(_, at)| **at != one)
-        .map(|(edge, _)| edge)
-        .collect();
-    assert!(
-        rewritten
-            .iter()
-            .all(|(from, _)| from.starts_with("docs/setup.md")),
-        "a doc whose links did not change was rewritten: {rewritten:#?}"
+    for ((from, to), at) in &edges {
+        let changed = "docs/setup.md#Install:1";
+        assert_eq!(
+            *at,
+            if from == changed || to == changed {
+                two
+            } else {
+                one
+            },
+            "{from} -> {to}"
+        );
+    }
+    assert_eq!(
+        edges.get(&(
+            "README.md#Project:3".into(),
+            "docs/setup.md#Install:1".into()
+        )),
+        Some(&two),
+        "the kept source links to the replacement heading"
     );
     assert_eq!(
         edges.get(&(

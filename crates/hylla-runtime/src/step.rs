@@ -290,7 +290,7 @@ async fn read_step_routes(
 /// [`RuntimeError::Config`] naming a refused NAME or a variable the environment does not hold;
 /// [`RuntimeError::UpstreamRunBinding`] for a route naming a flag the run binds;
 /// [`RuntimeError::HostUpstreamNotServe`] for a `{hylla}` upstream not starting with `serve`.
-fn declared_upstream(
+async fn declared_upstream(
     row: &AgentRouteRow,
     serve: &RunServe,
 ) -> Result<UpstreamCommand, RuntimeError> {
@@ -299,7 +299,7 @@ fn declared_upstream(
         serve.upstream_program(&row.agent_type, &row.upstream_command, &row.upstream_args)?;
     // A process environment, never a file, so the secrets ride it by value.
     let mut server_env = serve.server_env();
-    server_env.extend(serve.server_secrets());
+    server_env.extend(serve.server_secrets().await);
     let mut env = row
         .upstream_env_names
         .iter()
@@ -352,11 +352,10 @@ pub async fn probe_route_inputs(
     serve: &RunServe,
     run_root: &str,
 ) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
-    let upstreams = declared_routes(db, definition)
-        .await?
-        .into_iter()
-        .map(|(kind, row)| Ok((kind, declared_upstream(&row, serve)?)))
-        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    let mut upstreams = Vec::new();
+    for (kind, row) in declared_routes(db, definition).await? {
+        upstreams.push((kind, declared_upstream(&row, serve).await?));
+    }
     let mut inputs = HashMap::new();
     if upstreams.is_empty() {
         return Ok(inputs);
@@ -578,8 +577,8 @@ mod tests {
 
     /// The probe and the drive start the route's upstream themselves; each gets the run's root
     /// in its environment and the run's profile on its argv, like every agent's server.
-    #[test]
-    fn the_hylla_side_upstream_carries_the_run_binding() {
+    #[tokio::test]
+    async fn the_hylla_side_upstream_carries_the_run_binding() {
         let row = AgentRouteRow {
             agent_type: "enrichment".into(),
             kind: "claude".into(),
@@ -599,7 +598,7 @@ mod tests {
             Some(ProfileName::parse("math-books").expect("profile")),
             hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
         );
-        let upstream = declared_upstream(&row, &serve).expect("bound");
+        let upstream = declared_upstream(&row, &serve).await.expect("bound");
         assert_eq!(upstream.command, "/opt/hylla/bin/hylla");
         assert_eq!(
             upstream.env,
@@ -609,6 +608,16 @@ mod tests {
             )]
         );
         assert_eq!(upstream.args, ["serve", "--prompt-profile", "math-books"]);
+        let mut driver = RouteDriver {
+            upstream,
+            ceiling: Duration::from_secs(1),
+            run_root: "/scratch".into(),
+        };
+        driver
+            .upstream
+            .env
+            .push(("FX_KEY".into(), "fixture-only".into()));
+        assert!(!format!("{driver:?}").contains("fixture-only"));
     }
 
     /// A pipeline holding one route step, then, when `with_agent_of_type`, an `agent_of_type`

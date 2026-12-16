@@ -3293,9 +3293,9 @@ mod tests {
 
         assert_eq!(r.veracity_writes, 1, "reinstate lands");
         assert!(r.forward_blocked.is_empty(), "converges, never blocks");
-        // Window split: veracity leg closes the band-2 row; structural adds a
-        // new reinstates edge + reuses the existing notice ⇒ no structural close.
-        assert_eq!(r.veracity_windows_closed, 1);
+        // Veracity closes the paper and its prior retracts edge. The structural
+        // write reuses the notice and adds the reinstates edge without a close.
+        assert_eq!(r.veracity_windows_closed, 2);
         assert_eq!(r.structural_windows_closed, 0);
         assert_eq!(r.notices_minted, 0, "notice reused");
         assert_eq!(r.edges_minted, 1, "reinstates edge minted");

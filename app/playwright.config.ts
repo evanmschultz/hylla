@@ -499,8 +499,9 @@ export default defineConfig({
       // refusal. Declared only when offset, leaving the pinned tier untouched.
       // A listing never starts this server and pins no binary, so its
       // command only names one.
+      // The fixture must never read embedding keys from the developer's login shell.
       command:
-        `${JSON.stringify(listing ? DEVSERVER.name : pinnedBinary(DEVSERVER))} ` +
+        `env -u SHELL ${JSON.stringify(listing ? DEVSERVER.name : pinnedBinary(DEVSERVER))} ` +
         // The fixture dir is named: a prebuilt devserver was compiled in another
         // checkout, and its built-in path is that checkout's, not this one's.
         `--seed-fixture --seed-fixture-dir fixtures/e2e-seed ` +

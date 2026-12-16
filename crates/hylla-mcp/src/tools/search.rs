@@ -752,18 +752,13 @@ impl HyllaServer {
     }
 }
 
-impl HyllaServer {
-    /// The server's declared embedding route as the core's query embedder, or
-    /// why this server has none.
-    pub(crate) fn query_embedder<'s>(
-        &'s self,
-    ) -> hylla_search::ModelRoute<
-        impl Fn(String) -> hylla_search::ModelCall<'s, hylla_llm::LlmError> + Sync + 's,
-    > {
+impl hylla_search::QueryEmbedder for HyllaServer {
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, hylla_search::EmbedFailure> {
         hylla_search::ModelRoute::new(
             self.content_embedding()
+                .await
                 .map(|runtime| {
-                    move |text: String| -> hylla_search::ModelCall<'s, hylla_llm::LlmError> {
+                    move |text: String| -> hylla_search::ModelCall<'_, hylla_llm::LlmError> {
                         let embedder = runtime.embedder();
                         Box::pin(async move { embedder.embed(&[text.as_str()]).await })
                     }
@@ -772,8 +767,12 @@ impl HyllaServer {
                     format!("this server cannot embed: {}", unavailable.0.explain())
                 }),
         )
+        .embed_query(text)
+        .await
     }
+}
 
+impl HyllaServer {
     async fn run_search(&self, params: SearchParams) -> Result<SearchOutput, ToolError> {
         let plan = plan(params.mode.as_ref(), params.k)?;
         // FIRST, ahead of authority resolution and of the query embed: both cost
@@ -830,11 +829,10 @@ impl HyllaServer {
                     snapshot: Some(bounded.at),
                     ..Default::default()
                 };
-                let embedder = self.query_embedder();
                 if let hylla_search::SearchPlan::Mixed(k) = plan {
                     let answer = hylla_search::mixed_page(
                         self.storage(),
-                        &embedder,
+                        self,
                         hylla_search::MixedRequest {
                             scope: artifact_scope,
                             query,
@@ -856,7 +854,7 @@ impl HyllaServer {
                 } else {
                     let answer = hylla_search::meaning_search(
                         self.storage(),
-                        &embedder,
+                        self,
                         query,
                         k,
                         vector_mode,
@@ -1781,6 +1779,7 @@ mod tests {
             Err(hylla_ingest::ContentRuntimeError::ApiKeyEnvVarUnset {
                 algo: hylla_ingest::EMBED_CONTENT_ALGO.to_owned(),
                 var: ABSENT_KEY.to_owned(),
+                looked_in: hylla_config::login_shell::LOOKED_IN_THIS_PROCESS,
             })
         };
         // (case, the server's embedding route, the kind, a word the cause must hold)
@@ -1972,7 +1971,7 @@ mod tests {
 
         let artifact = artifact();
         let (server, storage, blobs) = ingested_server(&artifact).await;
-        let published = server.content_embedding().unwrap();
+        let published = server.content_embedding().await.unwrap();
         let width = published.dimension();
         // The model's second reply holds the search between its two HEAD checks.
         let writer = std::sync::Mutex::new(Some((

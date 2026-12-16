@@ -11,7 +11,7 @@
 //! turned into a request the person approves in the app
 //! ([`crate::tools::settings_request`]), which runs the setter against a copy
 //! of `settings.db` and applies the result only on their yes, refusing it if
-//! the row changed after the request.
+//! the row moved since it was asked.
 
 use hylla_settings::{InvalidPhoneLink, PhoneLink, PhoneLinkError, PhoneLinkTuning};
 use rmcp::handler::server::wrapper::{Json, Parameters};

@@ -382,7 +382,8 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::UnparseableRequestExtra { .. }
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
                 | hylla_llm::LlmError::RequestExtraCollision { .. }
-                | hylla_llm::LlmError::RequestExtraHoldsApiKey,
+                | hylla_llm::LlmError::RequestExtraHoldsApiKey
+                | hylla_llm::LlmError::ApiKeyUnavailable { .. },
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
             // Conversation state belongs to the server, not the MCP request.
             // Free-form reasons can quote argument content, so expose correlation
@@ -1239,7 +1240,7 @@ impl HyllaServer {
     ) -> Result<SubmitConceptsOutput, ConceptToolError> {
         // Before anything: the prefilter that runs after the concepts land
         // embeds them, so refusing there would leave the write half done.
-        self.content_embedding()?;
+        self.content_embedding().await?;
         // C1-class (SOL): a `Wm` corpus-metadata WRITE MUST funnel the SAME
         // authority gate every bounded read does — a bare `ArtifactRef::new` from
         // params let an artifact-A-bound spawn pass artifact B here and mint corpus
@@ -1872,10 +1873,10 @@ impl hylla_concept::handlers::ConceptHost for ServerConceptHost<'_> {
         Ok(self.0.eligibility()?)
     }
 
-    fn prefilter_embedding(
+    async fn prefilter_embedding(
         &self,
     ) -> Result<hylla_concept::handlers::PrefilterEmbedding<'_>, ConceptToolError> {
-        let runtime = self.0.content_embedding()?;
+        let runtime = self.0.content_embedding().await?;
         let fallback = match runtime.fallback() {
             hylla_ingest::embedding::ContentFallback::Split => hylla_llm::FallbackPolicy::Split,
             hylla_ingest::embedding::ContentFallback::Reject => hylla_llm::FallbackPolicy::Reject,

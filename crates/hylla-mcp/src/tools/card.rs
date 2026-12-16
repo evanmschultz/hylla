@@ -2421,7 +2421,9 @@ pub struct AssignmentReportParams {
     /// `version` from `hylla_board_next`; one that is not there is refused as
     /// `drift`.
     pub version: String,
-    /// A state the `board.queue` setting declares.
+    /// A state the `board.queue` setting declares. Report a start with the state it
+    /// declares as active: the queue's line handing the work over names it. A state the
+    /// setting does not declare is refused, and the refusal lists them.
     pub state: String,
     /// Why, required for a state that stops the work.
     #[serde(default)]

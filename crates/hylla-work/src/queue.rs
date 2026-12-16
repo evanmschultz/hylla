@@ -128,6 +128,48 @@ impl QueueRules<'_> {
     }
 }
 
+/// The refusal of `state`, a word `queue` does not declare. It lists every word the
+/// queue declares, with what each means to it, so the sender can send one.
+pub(crate) fn undeclared_state(queue: &BoardQueue, state: &str) -> String {
+    let declared: Vec<String> = queue
+        .states
+        .iter()
+        .map(|s| format!("{:?} ({})", s.name, means_word(s.means)))
+        .collect();
+    let listed = match declared.split_last() {
+        None => "none".to_owned(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    };
+    format!("state {state:?} is not one the board's queue declares; it declares {listed}")
+}
+
+/// How a handover line asks for the start: with the first state `queue` declares as
+/// active, which [`BoardQueue::check`] requires.
+fn start_ask(queue: &BoardQueue) -> String {
+    queue
+        .states
+        .iter()
+        .find(|s| s.means == QueueStateMeans::Active)
+        .map_or_else(
+            || ", then hylla_assignment_report when you start".to_owned(),
+            |start| {
+                format!(
+                    ", then hylla_assignment_report with the state {:?} when you start",
+                    start.name
+                )
+            },
+        )
+}
+
+/// What `means` is called in the queue's setting: its stored spelling.
+fn means_word(means: QueueStateMeans) -> String {
+    serde_json::to_value(means)
+        .ok()
+        .and_then(|word| word.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{means:?}"))
+}
+
 /// [`QueueRules::moves_into_fault`] for `queue` over `columns`.
 pub(crate) fn moves_into_fault(queue: &BoardQueue, columns: &BoardColumns) -> Option<String> {
     let into = queue.moves_into.as_deref()?;
@@ -1240,12 +1282,9 @@ impl<'a> QueueWrite<'a> {
             .is_some_and(|state| state.means == QueueStateMeans::Active);
         // Started work cannot be reported as started again, so its line says so.
         let (lead, report_start) = if started {
-            ("Work already started, now for", "")
+            ("Work already started, now for", String::new())
         } else {
-            (
-                "Next work for",
-                ", then hylla_assignment_report when you start",
-            )
+            ("Next work for", start_ask(self.rules.queue))
         };
         // A session pinned to one card reaches no queue tool, and its line
         // cannot know that, so it says what such a session does instead. It tells
@@ -2393,7 +2432,7 @@ impl WorkGraph {
             .queue
             .state(state)
             .ok_or_else(|| WorkError::BadAssignment {
-                reason: format!("state {state:?} is not one the board's queue declares"),
+                reason: undeclared_state(rules.queue, state),
             })?;
         if declared.means == QueueStateMeans::Held && note.is_none() {
             return Err(WorkError::BadAssignment {

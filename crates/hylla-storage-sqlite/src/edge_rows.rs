@@ -112,6 +112,54 @@ pub(crate) const RELINK_PROMOTED_ENDPOINTS: [PerLayout; 2] = [
     relink_promoted_endpoint!("to_row", "to_id"),
 ];
 
+/// A connection-local plan, empty between writes. Both ends can change at
+/// different snapshots in one batch, or at the same snapshot in one step.
+pub(crate) const CREATE_COPY_PLAN: &str = "CREATE TEMP TABLE IF NOT EXISTS incident_copy_plan (
+    edge INTEGER NOT NULL, start INTEGER NOT NULL, from_row TEXT, to_row TEXT,
+    PRIMARY KEY(edge, start)) WITHOUT ROWID";
+
+pub(crate) const PLAN_COPIES: &str = "WITH replacements AS MATERIALIZED (
+    SELECT old.uuid AS prior, new.uuid AS successor, new.snapshot_start AS start
+    FROM json_each(?1) input CROSS JOIN nodes new CROSS JOIN nodes old
+    WHERE new.scope_kind=?2 AND new.artifact_id=?3 AND new.branch=?4
+      AND new.node_id=json_extract(input.value,'$[0]') AND new.snapshot_start=json_extract(input.value,'$[1]')
+      AND old.scope_kind=new.scope_kind AND old.artifact_id=new.artifact_id AND old.branch=new.branch
+      AND old.node_id=new.node_id AND old.snapshot_end=new.snapshot_start
+), incident AS (
+    SELECT e.rowid AS edge, r.start, r.successor AS f, NULL AS t FROM replacements r CROSS JOIN edges e
+    WHERE e.from_row=r.prior AND e.snapshot_end IS NULL
+    UNION ALL
+    SELECT e.rowid, r.start, NULL, r.successor FROM replacements r CROSS JOIN edges e
+    WHERE e.to_row=r.prior AND e.snapshot_end IS NULL
+) INSERT INTO incident_copy_plan SELECT edge, start, max(f), max(t) FROM incident GROUP BY edge, start";
+
+/// An edge starting at or after the replacement has no history on the old
+/// endpoint. Bind it in place without changing its start.
+pub(crate) const REBIND_AT_START: &str = "UPDATE edges SET
+    from_row=coalesce(p.f,edges.from_row), to_row=coalesce(p.t,edges.to_row)
+    FROM (SELECT p.edge, max(p.from_row) AS f, max(p.to_row) AS t FROM incident_copy_plan p
+          JOIN edges e ON e.rowid=p.edge WHERE e.snapshot_start>=p.start GROUP BY p.edge) p
+    WHERE edges.rowid=p.edge";
+
+pub(crate) const REMOVE_REBOUND: &str = "DELETE FROM incident_copy_plan AS p WHERE EXISTS
+    (SELECT 1 FROM edges e WHERE e.rowid=p.edge AND e.snapshot_start>=p.start)";
+
+pub(crate) const INSERT_COPIES: &str = "WITH generations AS (
+    SELECT edge, start, lead(start) OVER chain AS end,
+           max(from_row) OVER chain AS f, max(to_row) OVER chain AS t
+    FROM incident_copy_plan WINDOW chain AS (PARTITION BY edge ORDER BY start)
+) INSERT INTO edges(scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
+    algo_provenance, confidence, confidence_tier, veracity, snapshot_start, snapshot_end,
+    span_ordinal, span_start, span_end, from_row, to_row)
+    SELECT e.scope_kind,e.artifact_id,e.branch,e.from_id,e.to_id,e.edge_family,e.relation_kind,
+           e.algo_provenance,e.confidence,e.confidence_tier,e.veracity,g.start,g.end,
+           e.span_ordinal,e.span_start,e.span_end,coalesce(g.f,e.from_row),coalesce(g.t,e.to_row)
+    FROM generations g JOIN edges e ON e.rowid=g.edge";
+
+pub(crate) const CLOSE_COPY_SOURCES: &str = "UPDATE edges SET snapshot_end=p.start
+    FROM (SELECT edge,min(start) AS start FROM incident_copy_plan GROUP BY edge) p
+    WHERE edges.rowid=p.edge";
+
 /// Count each remaining incident edge once, even if both endpoints will be deleted.
 pub(crate) const COUNT_RESIDUE_INCIDENT_EDGES: PerLayout = per_layout!(|w| concat!(
     "SELECT COUNT(DISTINCT e.uuid) FROM nodes n JOIN edges e
@@ -168,6 +216,14 @@ pub(crate) fn cached_edge_sql(role: crate::StoreRole, full: bool) -> &'static st
         (Work, true) => &WORK_FULL,
     }
 }
+
+/// Closes every open edge row of artifact `?2` on branch `?3` at `?1`.
+/// `artifact`'s `delete_artifact` runs it uncached; the count is unused.
+pub(crate) const CLOSE_OPEN_OF_ARTIFACT_SQL: PerLayout = per_layout!(|w| concat!(
+    "UPDATE edges SET snapshot_end = ?1
+             WHERE scope_kind = 'artifact' AND artifact_id = ?2 AND branch = ?3 AND ",
+    w::open!()
+));
 
 /// Closes the open window of an edge incident to an evicted node, at the
 /// batch's close point. `apply`'s `close_incident_edges` runs it cached and

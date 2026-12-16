@@ -92,7 +92,7 @@ from functools import lru_cache
 
 # The resolver every Bash hook shares, so a name bound to a program is read as
 # that program here exactly as every other hook reads it.
-from shell_words import bound_expansion
+from shell_words import bound_expansion, readings
 
 # Command lines nested inside command lines: `$(...)`, `sh -c`, heredoc scripts.
 # Each level re-reads its text, so an unbounded depth would make the scan quadratic.
@@ -212,7 +212,7 @@ NAME_SEP = re.compile(
 )
 VALUE_END = re.compile(r"[\s\"'`;|&<>(){}\[\],]")
 # --api-key value, --token=value.
-FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
+FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|(?:\\\n|\s)+)[\"']?(?P<body>[^\s\"'`;|&<>()]+)")
 
 # The run service's client names each run by a public label, `heavy run --key <label>`, which its
 # log prints. Only a label the client itself reads is one: after the `--`, quoted or not, stands the
@@ -224,7 +224,7 @@ RUN_LABEL = re.compile(
     r"(?<![\w./-])(?:/[\w.-]+){1,12}/heavy-bin/heavy" + _GAP + r"run" + _GAP
     + r"(?:" + _WORD + _GAP + r"){0,24}?(?P<flag>--key)(?:=|" + _GAP + r")"
     + r"(?P<quote>['\"]?)(?P<label>(?=[a-z0-9-]{1,24}(?![a-z0-9-]))[a-z][a-z-]*[0-9]*[a-z-]*)"
-    + r"(?P=quote)"
+    + r"(?P=quote)(?=[\s;&|)]|$)"
 )
 
 SECRET_WORDS = {
@@ -1507,16 +1507,15 @@ def argv_span(words: list[str]) -> tuple[int | None, int | None]:
 def printers(command: str, depth: int = 0, captured: bool = False) -> list[Finding]:
     """`captured` is set for a command substitution's body: its stdout becomes a value.
 
-    At the top level the command is read twice: as written, and with every name
-    it binds to a literal substituted, because `P=pgrep; $P -fl x` runs pgrep and
-    the subagent gate allows a command word spelled that way.
+    At the top level each reading of the command is judged twice: as written, and
+    with every name it binds to a literal substituted, because `P=pgrep; $P -fl x`
+    runs pgrep and the subagent gate allows a command word spelled that way.
     """
     try:
-        found = _printers(command, depth, captured, False, None)
-        expanded = bound_expansion(command) if depth == 0 else None
-        if expanded:
-            found += _printers(expanded, depth, captured, False, None)
-        return found
+        if depth:
+            return _printers(command, depth, captured, False, None)
+        texts = (t for text in readings(command) for t in (text, bound_expansion(text)) if t)
+        return [f for text in texts for f in _printers(text, depth, captured, False, None)]
     except TooComplex as e:
         return [Finding("command-too-complex", f"{e}, past what this guard reads", COMPLEX_FIX)]
 

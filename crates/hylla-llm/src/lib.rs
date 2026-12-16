@@ -45,4 +45,4 @@ pub use guard::{EmbedOutcome, GuardConfig, guard_embed};
 pub use openai_compat::{Completion, DeclaredWidth, OpenAiCompat, Usage};
 pub use prompts::{PromptError, Template};
 pub use token_counter::{CL100K_BASE, TokenCounter};
-pub use traits::{AnalogyJudge, ChatModel, ConceptCard, Embedder, LlmError, Verdict};
+pub use traits::{AnalogyJudge, ApiKeyLater, ChatModel, ConceptCard, Embedder, LlmError, Verdict};
