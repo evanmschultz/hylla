@@ -12618,7 +12618,7 @@ mod tests {
             .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let filled = std::time::Instant::now();
-        large_view_of(&storage, NODES, EDGES_PER_NODE).await;
+        large_view_of(&storage, NODES, NODES * EDGES_PER_NODE, true).await;
         println!("GRAPH_READ_BENCH fill={:?}", filled.elapsed());
         let scope = Scope::Artifact(artifact());
         let node_q = NodeQuery {
@@ -12727,11 +12727,63 @@ mod tests {
         );
     }
 
-    /// One scope of `nodes` rows written straight into the tables, cloned from
-    /// one real row so every clone decodes, each with a body of about 1 KB and
-    /// every other one enriched, and `edges_per_node` edges out of each node
-    /// to the nodes after it.
-    async fn large_view_of(storage: &SqliteStorage, nodes: i64, edges_per_node: i64) {
+    /// Compare both scoped HEAD aggregates, excluding fixture setup and connection dispatch.
+    #[tokio::test]
+    #[ignore = "local measurement on a temporary million-node corpus"]
+    async fn measure_corpus_head_count_max_3a() {
+        const NODES: i64 = 1_000_000;
+        const EDGES: i64 = 1_270_000;
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let storage = SqliteStorage::open_local_as(dir.path().join("bench.db"), StoreRole::Corpus)
+            .await
+            .expect("open corpus fixture");
+        storage.ensure_schema().await.expect("schema");
+        large_view_of(&storage, NODES, EDGES, false).await;
+        let read = EdgeRead::from(&storage);
+        let scope = Scope::Artifact(artifact());
+        storage.conn.with_read(move |conn| {
+            let (kind, artifact_id, branch) = scope_columns(&scope);
+            let expected = (u64::try_from(EDGES).expect("positive fixture edge count"), 1);
+            let nodes = head_count_max(conn, read, "nodes", Some(&scope))?;
+            assert_eq!(nodes, (u64::try_from(NODES).expect("positive fixture node count"), 1));
+            let unbound: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM edges WHERE from_row IS NULL OR to_row IS NULL",
+                (), |row| row.get(0),
+            )?;
+            assert_eq!(unbound, 0, "an unbound end would bypass the endpoint lookup");
+            // Scoped NullOpen SQL from 18a4579c5^, before corpus endpoint visibility.
+            let before = || -> Result<(u64, i64), SqliteError> {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0) FROM edges WHERE snapshot_end IS NULL AND scope_kind = ? AND artifact_id = ? AND branch = ?",
+                    [kind, artifact_id, branch], |row| Ok((u64::try_from(row.get::<_, i64>(0)?).expect("COUNT cannot be negative"), row.get(1)?)),
+                )?)
+            };
+            let after = || head_count_max(conn, read, "edges", Some(&scope));
+            assert_eq!(before()?, expected);
+            assert_eq!(after()?, expected);
+            println!("HEAD_COUNT_MAX_BENCH scoped nodes={NODES} edges={EDGES} max=1 unbound={unbound} warmups=1/variant");
+            for round in 0..6 {
+                let mut ms = [0.0; 2];
+                let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+                for index in order {
+                    let start = std::time::Instant::now();
+                    let node_result = head_count_max(conn, read, "nodes", Some(&scope))?;
+                    let result = if index == 0 { before()? } else { after()? };
+                    ms[index] = start.elapsed().as_secs_f64() * 1000.0;
+                    assert_eq!(node_result, nodes);
+                    assert_eq!(result, expected);
+                }
+                println!("HEAD_COUNT_MAX_BENCH round={} first={} before_ms={:.3} after_ms={:.3} ratio={:.3}",
+                    round + 1, if order[0] == 0 { "before" } else { "after" }, ms[0], ms[1], ms[1]/ms[0]);
+            }
+            Ok(())
+        }).await.expect("measure scoped head");
+    }
+
+    /// One scope with edges to successive neighbours. Only the graph payload benchmark
+    /// needs generated 1 KB bodies; the aggregate benchmark keeps seed-sized rows.
+    async fn large_view_of(storage: &SqliteStorage, nodes: i64, edges: i64, large_bodies: bool) {
+        let edges_per_node = (edges + nodes - 1) / nodes;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let mut seed = make_many_nodes(&artifact, 2, 1);
@@ -12787,7 +12839,11 @@ mod tests {
                 .join(", ")
         };
         let node_id = "node_id || printf('%06d', n.i)";
-        let content = "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))";
+        let content = if large_bodies {
+            "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))"
+        } else {
+            "content"
+        };
         let enrichment = "CASE WHEN n.i % 2 = 0 THEN enrichment_json END";
         let from_row = fixture_node_uuid("n.i");
         storage
@@ -12818,7 +12874,8 @@ mod tests {
             .conn
             .execute(
                 &format!(
-                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n, temp.k",
+                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n, temp.k
+                     WHERE n.i + (k.j - 1) * {nodes} < {edges}",
                     edge_columns.join(", "),
                     pick(
                         &edge_columns,
