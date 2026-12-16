@@ -7431,6 +7431,7 @@ mod tests {
                 "embedded",
                 "unserved_languages",
                 "servers_without_ready_signal",
+                "unresolved_imports",
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",
