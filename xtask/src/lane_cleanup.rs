@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::build_empty::{self, Lsof, Open, OpenCheck as _};
 use crate::build_trim;
@@ -70,7 +70,8 @@ fn consume(
         .split_once('\n')
         .ok_or_else(|| anyhow::anyhow!("no cleanup request"))?;
     let (issued_digest, issued, issued_main, issued_args): (String, u64, String, Vec<String>) =
-        serde_json::from_str(record)?;
+        serde_json::from_str(record)
+            .with_context(|| format!("invalid cleanup request JSON in {}", lock.display()))?;
     anyhow::ensure!(
         digest == issued_digest
             && main.to_str() == Some(issued_main.as_str())
@@ -116,10 +117,11 @@ fn fresh_volume(
     root: &Path,
     run: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<bool> {
-    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))?;
+    let out = run(std::process::Command::new("hylla-build").arg("fresh-root"))
+        .context("run hylla-build fresh-root")?;
     anyhow::ensure!(
         out.status.success(),
-        "fresh-root failed: {}",
+        "hylla-build fresh-root failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
     let name = std::str::from_utf8(&out.stdout)?
@@ -200,13 +202,18 @@ fn run_checked(
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
-        let verdict = verify(&mut verifier(main, lane, base, command, &targets))?;
+        let verdict = verify(&mut verifier(main, lane, base, command, &targets))
+            .context("run lane check-cleanup-request-scope")?;
         if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
-            return Err(Refused(String::from_utf8_lossy(&verdict.stderr).trim().into()).into());
+            return Err(Refused(format!(
+                "lane check-cleanup-request-scope: {}",
+                String::from_utf8_lossy(&verdict.stderr).trim()
+            ))
+            .into());
         }
         anyhow::ensure!(
             verdict.status.success(),
-            "cleanup scope check failed: {}",
+            "lane check-cleanup-request-scope failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
         Ok(PathBuf::from(
@@ -385,7 +392,8 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(base.join(build_empty::OWNER_MARKER))?;
     anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
-    let owner: Owner = serde_json::from_reader(marker)?;
+    let owner: Owner = serde_json::from_reader(marker)
+        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
     anyhow::ensure!(
         owner.worktree.as_os_str() == lane.as_os_str(),
         Refused("build folder belongs to another lane".into())
@@ -909,8 +917,8 @@ mod tests {
                 });
                 if root == "/Volumes/Theseus" {
                     assert_eq!(
-                        verdict.unwrap_err().to_string(),
-                        "reached installed verifier"
+                        format!("{:#}", verdict.unwrap_err()),
+                        "run lane check-cleanup-request-scope: reached installed verifier"
                     );
                 } else {
                     assert_eq!(verdict.unwrap(), 77);
@@ -1055,6 +1063,17 @@ mod tests {
             assert!(result.is_err(), "{case}");
             assert!(output.is_empty(), "{case}");
         }
+    }
+
+    #[test]
+    fn malformed_request_names_the_lock_and_the_parse_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join("request.lock");
+        std::fs::write(&lock, "free\n").unwrap();
+        let err = consume(&lock, "digest", tmp.path(), &[], || Ok(11)).unwrap_err();
+        let diagnostic = format!("{err:#}");
+        assert!(diagnostic.contains(lock.to_str().unwrap()), "{diagnostic}");
+        assert!(diagnostic.contains("EOF"), "{diagnostic}");
     }
 
     #[test]
