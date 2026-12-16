@@ -949,6 +949,9 @@ pub enum LaunchFault {
     /// The new agent's name and short id were not drawn and saved.
     #[error("{}", chained(.0))]
     Draw(Box<AgentStartError>),
+    /// The saved starting record could not be bound to this host.
+    #[error("the saved agent record could not be bound to this host: {}", chained(.0))]
+    BindSavedHost(Box<SettingsError>),
     /// The saved record could not be read.
     #[error("the saved agent record could not be read: {}", chained(.0))]
     ReadSaved(Box<SettingsError>),
@@ -2887,6 +2890,38 @@ async fn saved_start<W: SignalWatch>(
         let step = LaunchStep::Program;
         return Err(signalled(context.settings, &short_id, None, step, signal).await);
     }
+    // Only Unix supplies a lock identity. Elsewhere the saved start stays unmarked.
+    let host = if cfg!(unix) && record.agent.host.is_none() {
+        let host = match AgentHost::claim(hosts.as_std_path()) {
+            Ok(host) => host,
+            Err(err) => {
+                return Err(unclaimed_stop(
+                    context.settings,
+                    &short_id,
+                    LaunchStep::Host,
+                    LaunchFault::HostClaim(err),
+                )
+                .await);
+            }
+        };
+        if let Err(err) = context
+            .settings
+            .agent_record_bind_host(&short_id, &host)
+            .await
+        {
+            return Err(unclaimed_stop(
+                context.settings,
+                &short_id,
+                LaunchStep::Record,
+                LaunchFault::BindSavedHost(Box::new(err)),
+            )
+            .await);
+        }
+        Some(Arc::new(host))
+    } else {
+        // The host that prepared a terminal handoff keeps its own claim.
+        None
+    };
     if let Err(fault) = keep_call(context.settings, &short_id, &call, &line).await {
         let step = LaunchStep::Record;
         return Err(undone(context.settings, &short_id, None, step, fault).await);
@@ -2912,7 +2947,7 @@ async fn saved_start<W: SignalWatch>(
         working_folder: agent.working_folder.map(String::from),
         prompt,
         uses_board_config: line.uses_board_config,
-        host: None,
+        host,
         call,
         took_over: None,
     })
@@ -2964,6 +2999,26 @@ async fn taken_over_start<W: SignalWatch>(
         call: &saved.call,
     };
     draw_start(context, watch, prompt, line, &drawing).await
+}
+
+/// A failed claim has no authority over a starting record another launch has bound.
+async fn unclaimed_stop(
+    settings: &SettingsDb,
+    id: &ShortId,
+    step: LaunchStep,
+    fault: LaunchFault,
+) -> LaunchError {
+    let record = match settings.agent_record_remove_unclaimed_start(id).await {
+        Ok(true) => RecordState::Removed,
+        Ok(false) => RecordState::LeftAsFound,
+        Err(err) => {
+            tracing::warn!(short_id = %id, error = %err, "could not release the unclaimed start");
+            RecordState::NotRemoved {
+                short_id: id.clone(),
+            }
+        }
+    };
+    stop(step, record, fault)
 }
 
 /// Removes the starting record `short_id` and the run `folder`, when there is one, and gives
@@ -6084,6 +6139,71 @@ mod tests {
         std::fs::write(&program, script).expect("the stand-in");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in's mode");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_failed_saved_host_claim_releases_the_name() {
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let id = f.save("coder", "ana").await;
+        stand_in(&f.bin, "codex");
+        let hosts = f.dirs.agent_hosts().path;
+        std::fs::create_dir_all(hosts.parent().unwrap()).unwrap();
+        std::fs::write(hosts, b"not a directory").unwrap();
+        let err = launch_agent(f.ask(saved_ana(), None), quiet())
+            .await
+            .unwrap_err();
+        assert!(matches!(err.source, LaunchFault::HostClaim(_)), "{err}");
+        assert_eq!(err.record, RecordState::Removed);
+        assert!(f.record(&id).await.is_none());
+    }
+
+    /// A saved start keeps its short id and owns the lock named by its record until exit.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_hostless_saved_start_holds_its_recorded_host_until_exit() {
+        use std::os::unix::fs::MetadataExt;
+
+        let f = fixture().await;
+        f.add_type("coder", "codex", "{type}{n}").await;
+        let id = f.save("coder", "ana").await;
+        let gate = f.temp.path().join("gate");
+        waiting_stand_in(&f.bin, "codex", &gate);
+        let launch = launch_agent(f.ask(saved_ana(), None), quiet());
+        let observe = async {
+            let living = reaches(&f, &id, AgentState::Living).await;
+            let mark = f.record(&id).await.and_then(|record| record.agent.host);
+            let lock = mark.as_ref().map(|mark| {
+                let path = f
+                    .dirs
+                    .agent_hosts()
+                    .path
+                    .join(format!("host-{}/lock", mark.id));
+                std::fs::File::open(path)
+            });
+            let held = lock.as_ref().is_some_and(|file| {
+                file.as_ref().is_ok_and(|lock| {
+                    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                })
+            });
+            std::fs::write(&gate, b"").expect("release the stand-in");
+            (living, mark, lock, held)
+        };
+        let (result, (living, mark, lock, held)) = tokio::join!(launch, observe);
+        let launched = result.expect("saved start");
+        assert_eq!(launched.short_id, id);
+        assert!(living, "the same record became living");
+        let mark = mark.expect("the living saved record names its host");
+        assert!(mark.boot.is_some(), "the host kept its boot id");
+        let lock = lock
+            .expect("the lock named by the host")
+            .expect("open lock");
+        let meta = lock.metadata().expect("the lock identity");
+        assert_eq!((mark.lock.dev, mark.lock.ino), (meta.dev(), meta.ino()));
+        assert!(held, "the child owner held the lock");
+        lock.try_lock()
+            .expect("the owner released the lock on exit");
     }
 
     /// A launch whose future is dropped after its program started still marks the record ended
