@@ -92,17 +92,19 @@ pub(crate) struct ReceiptSeed {
     #[serde(default)]
     pub(crate) kept_against: Option<Declaration>,
     /// Files to ask again for unresolved imports, re-exports, call-hierarchy
-    /// gaps (including unnamed call units), or declared-body gaps. `None`
-    /// means ask every file: the input was a directory, a server was absent
-    /// or lacked a ready signal, a language was unserved, or a declaration
+    /// gaps (including unnamed call units), unnamed implementation declarations,
+    /// or declared-body gaps. `None` means ask every file: the input was a
+    /// directory, a server was absent or lacked a ready signal, a language was
+    /// unserved or had a language-wide implementation gap, or a declaration
     /// could not be placed. Older seeds have no record either.
     #[serde(default)]
     pub(crate) gap_files: Option<BTreeSet<Utf8PathBuf>>,
 }
 
 /// The files holding the gaps one ingest's language-server passes left.
-/// Imports and re-exports name their file; unnamed call units, call-hierarchy
-/// gaps and declared-body gaps are placed by their node ID. `None` when a
+/// The caller excludes language-wide implementation gaps before collecting files.
+/// Imports and re-exports name their file; unnamed call units, unnamed implementation
+/// declarations, call-hierarchy gaps and declared-body gaps use their node ID. `None` when a
 /// declaration is not among `nodes` or has no locator: a set missing one
 /// file would keep that gap's file from being asked again.
 pub(crate) fn gap_files(
@@ -112,6 +114,7 @@ pub(crate) fn gap_files(
     call_hierarchy_gaps: &[CallHierarchyGap],
     declared_body_gaps: &[DeclaredBodyGap],
     unnamed_units: &[hylla_model::NodeId],
+    unnamed_implementations: &[hylla_model::NodeId],
 ) -> Option<BTreeSet<Utf8PathBuf>> {
     let mut files: BTreeSet<Utf8PathBuf> = unresolved_imports
         .iter()
@@ -126,7 +129,12 @@ pub(crate) fn gap_files(
         .iter()
         .map(|gap| gap.node_id.as_str())
         .chain(declared_body_gaps.iter().map(|gap| gap.node_id.as_str()))
-        .chain(unnamed_units.iter().map(|id| id.as_str()))
+        .chain(
+            unnamed_units
+                .iter()
+                .chain(unnamed_implementations)
+                .map(|id| id.as_str()),
+        )
         .collect();
     let mut placed: HashSet<&str> = HashSet::new();
     for node in nodes {
@@ -751,14 +759,27 @@ mod tests {
         ];
         for (case, imports, re_exports, calls, bodies, expected) in cases {
             assert_eq!(
-                gap_files(&nodes, &imports, &re_exports, &calls, &bodies, &[]),
+                gap_files(&nodes, &imports, &re_exports, &calls, &bodies, &[], &[]),
                 expected,
                 "{case}"
             );
         }
+        assert_eq!(
+            gap_files(
+                &nodes,
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                std::slice::from_ref(&body.core.id)
+            ),
+            files(&["src/bodies.rs"]),
+            "unnamed implementation declaration"
+        );
         let absent = located("absent", "src/absent.rs");
         assert_eq!(
-            gap_files(&nodes, &[], &[], &[], &[declared(&absent)], &[]),
+            gap_files(&nodes, &[], &[], &[], &[declared(&absent)], &[], &[]),
             None,
             "a declaration not among the nodes"
         );

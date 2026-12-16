@@ -2560,6 +2560,7 @@ where
         let mut declared_body_gaps = Vec::new();
         let mut call_hierarchy_gaps = Vec::new();
         let mut unnamed_units = Vec::new();
+        let mut unnamed_implementations = Vec::new();
         let mut re_export_gaps = Vec::new();
         let mut unresolved_imports = Vec::new();
         if let Some(lease) = lease.as_mut() {
@@ -2744,6 +2745,7 @@ where
                 );
             }
             implements_gaps = implements.gaps();
+            unnamed_implementations = implements.unnamed_declarations;
             cs.edges.extend(implements.edges);
 
             if !re_exports.external.is_empty() {
@@ -2794,6 +2796,7 @@ where
             servers_without_ready_signal.is_empty(),
             unserved_languages.is_empty(),
             source.is_committed_tree(),
+            implements_gaps.is_empty(),
         ) {
             checkpoint_receipt::gap_files(
                 &cs.nodes,
@@ -2802,6 +2805,7 @@ where
                 &call_hierarchy_gaps,
                 &declared_body_gaps,
                 &unnamed_units,
+                &unnamed_implementations,
             )
         } else {
             None
@@ -4142,8 +4146,9 @@ fn can_record_gap_files(
     servers_have_signals: bool,
     all_languages_served: bool,
     whole_tree: bool,
+    implements_complete: bool,
 ) -> bool {
-    has_lease && servers_have_signals && all_languages_served && whole_tree
+    has_lease && servers_have_signals && all_languages_served && whole_tree && implements_complete
 }
 
 /// Walked languages that lost cross-file edges to a missing server, with their
@@ -8950,7 +8955,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_call_hierarchy_gap_stores_its_declarations_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-call", "main").unwrap();
-        let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
+        let lib = format!(
+            "{LOADING_LIB}\npub trait Marker {{}}\npub fn hidden () -> i32 {{\n    2\n}}\n"
+        );
         let (storage, outcome) = ingest_fixture_with_server(
             &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, ""),
@@ -8975,7 +8982,7 @@ mod tests {
         let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
             .with_language_requirements(shipped_requirements());
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("bound.ts", "let l1 = () => 2;\n")],
+            &[("bound.ts", "interface Marker {}\nlet l1 = () => 2;\n")],
             servers,
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
@@ -9011,15 +9018,24 @@ mod tests {
 
     #[test]
     fn recording_gap_files_requires_complete_coverage() {
-        for (case, lease, signals, served, tree, expected) in [
-            ("complete", true, true, true, true, true),
-            ("no server lease", false, true, true, true, false),
-            ("no ready signal", true, false, true, true, false),
-            ("unserved language", true, true, false, true, false),
-            ("directory", true, true, true, false, false),
+        for (case, lease, signals, served, tree, implements, expected) in [
+            ("complete", true, true, true, true, true, true),
+            ("no server lease", false, true, true, true, true, false),
+            ("no ready signal", true, false, true, true, true, false),
+            ("unserved language", true, true, false, true, true, false),
+            ("directory", true, true, true, false, true, false),
+            (
+                "language-wide implements gap",
+                true,
+                true,
+                true,
+                true,
+                false,
+                false,
+            ),
         ] {
             assert_eq!(
-                can_record_gap_files(lease, signals, served, tree),
+                can_record_gap_files(lease, signals, served, tree, implements),
                 expected,
                 "{case}"
             );
@@ -9707,8 +9723,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unresolved_import_stores_its_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
+        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
