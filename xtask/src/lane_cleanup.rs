@@ -82,9 +82,10 @@ fn consume(
     Ok(file)
 }
 
-fn handover(
+fn cleanup_lock(
     claim: Result<std::fs::File>,
     policy: Policy<'_>,
+    resource: &str,
     mut output: impl std::io::Write,
 ) -> Result<Option<std::fs::File>> {
     match claim {
@@ -95,7 +96,7 @@ fn handover(
                     Some(std::fs::TryLockError::WouldBlock)
                 ) =>
         {
-            writeln!(output, "prune skipped: the lane is busy")?;
+            writeln!(output, "prune skipped: the {resource} is busy")?;
             Ok(None)
         }
         other => other.map(Some),
@@ -241,22 +242,30 @@ fn run_checked(
                 .as_secs())
         },
     );
-    let Some(held_lane) = handover(claim, policy, std::io::stdout())? else {
+    let Some(held_lane) = cleanup_lock(claim, policy, "lane", std::io::stdout())? else {
         return Ok(0);
     };
-    guarded_policy_since(main, root, &targets, policy, started, || {
-        use std::os::unix::fs::MetadataExt as _;
-        let current = std::fs::symlink_metadata(checked_lock()?)?;
-        if fresh && !matches!(policy, Policy::Prune(_)) {
-            check_fresh_targets(root, base, Path::new(lane), &targets)?;
-        }
-        let held = held_lane.metadata()?;
-        anyhow::ensure!(
-            (current.dev(), current.ino()) == (held.dev(), held.ino()),
-            "lane lock changed"
-        );
-        Ok(())
-    })
+    guarded_policy_since(
+        main,
+        root,
+        &targets,
+        policy,
+        started,
+        std::io::stdout(),
+        || {
+            use std::os::unix::fs::MetadataExt as _;
+            let current = std::fs::symlink_metadata(checked_lock()?)?;
+            if fresh && !matches!(policy, Policy::Prune(_)) {
+                check_fresh_targets(root, base, Path::new(lane), &targets)?;
+            }
+            let held = held_lane.metadata()?;
+            anyhow::ensure!(
+                (current.dev(), current.ino()) == (held.dev(), held.ino()),
+                "lane lock changed"
+            );
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -273,6 +282,7 @@ pub(super) fn guarded_policy(
         targets,
         policy,
         std::time::Instant::now(),
+        std::io::stdout(),
         verify,
     )
 }
@@ -283,9 +293,12 @@ fn guarded_policy_since(
     targets: &[PathBuf],
     policy: Policy,
     started: std::time::Instant,
+    output: impl std::io::Write,
     verify: impl FnOnce() -> Result<()>,
 ) -> Result<i32> {
-    let _volume = hold_volume(root)?;
+    let Some(_volume) = cleanup_lock(hold_volume(root), policy, "volume", output)? else {
+        return Ok(0);
+    };
     verify()?;
     match policy {
         Policy::Empty => return build_empty::scoped(root, targets),
@@ -962,6 +975,38 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_volume_skips_only_prune_before_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let target = root.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let artifact = target.join("keep");
+        std::fs::write(&artifact, b"untouched").unwrap();
+        let held = std::fs::File::open(root).unwrap();
+        held.try_lock().unwrap();
+        for policy in [Policy::Trim, Policy::Empty, Policy::Prune(root)] {
+            let mut output = Vec::new();
+            let result = guarded_policy_since(
+                root,
+                root,
+                std::slice::from_ref(&target),
+                policy,
+                std::time::Instant::now(),
+                &mut output,
+                || panic!("cleanup started while volume lock was held"),
+            );
+            if matches!(policy, Policy::Prune(_)) {
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(output, b"prune skipped: the volume is busy\n");
+            } else {
+                assert!(result.is_err());
+                assert!(output.is_empty());
+            }
+            assert_eq!(std::fs::read(&artifact).unwrap(), b"untouched");
+        }
+    }
+
+    #[test]
     fn a_busy_lane_skips_only_prune_without_consuming_the_request() {
         let tmp = tempfile::tempdir().unwrap();
         let lock = tmp.path().join("lane.lock");
@@ -978,7 +1023,7 @@ mod tests {
         ] {
             let mut output = Vec::new();
             let claim = consume(&lock, "fresh", tmp.path(), &args, || Ok(11));
-            let result = handover(claim, policy, &mut output);
+            let result = cleanup_lock(claim, policy, "lane", &mut output);
             if matches!(policy, Policy::Prune(_)) {
                 assert!(result.unwrap().is_none());
                 assert_eq!(output, b"prune skipped: the lane is busy\n");
@@ -987,6 +1032,28 @@ mod tests {
                 assert!(output.is_empty());
             }
             assert_eq!(std::fs::read_to_string(&lock).unwrap(), request);
+        }
+    }
+
+    #[test]
+    fn prune_never_skips_a_missing_stale_or_foreign_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = ["lane", "base", "object-prune", "base"].map(str::to_owned);
+        for (case, issue, now) in [
+            ("missing", None, 11),
+            ("stale", Some("expected"), 310),
+            ("foreign", Some("other"), 11),
+        ] {
+            let lock = tmp.path().join(case);
+            if let Some(digest) = issue {
+                let record = serde_json::to_string(&(digest, 10, tmp.path(), &args)).unwrap();
+                std::fs::write(&lock, format!("free\n{record}")).unwrap();
+            }
+            let claim = consume(&lock, "expected", tmp.path(), &args, || Ok(now));
+            let mut output = Vec::new();
+            let result = cleanup_lock(claim, Policy::Prune(tmp.path()), "lane", &mut output);
+            assert!(result.is_err(), "{case}");
+            assert!(output.is_empty(), "{case}");
         }
     }
 
