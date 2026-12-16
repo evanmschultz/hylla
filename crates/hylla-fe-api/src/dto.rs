@@ -183,6 +183,9 @@ pub enum FeError {
     /// saving or dropping the edits.
     #[error(transparent)]
     EditSessionOpen(hylla_ingest::EditSessionOpen),
+    /// An unpublished ingest conflicts with the new request.
+    #[error("{0}")]
+    InterruptedConflict(String),
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
@@ -883,6 +886,8 @@ pub struct IngestSummary {
     /// and a missing edge is invisible in the rendered graph. Empty means
     /// every queried server declared a signal.
     pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
+    /// Imported uses without a complete answer, including the first missing reason.
+    pub unresolved_imports: Vec<hylla_ingest::lsp::imports::UnresolvedImport>,
     /// The ignore patterns this call declared.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.
