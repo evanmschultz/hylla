@@ -950,6 +950,27 @@ mod tests {
     }
 
     #[test]
+    fn a_symlinked_cargo_config_is_not_treated_as_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("target");
+        let config = tmp.path().join(".cargo/config.toml");
+        let valid = tmp.path().join("valid.toml");
+        std::fs::create_dir(tmp.path().join(".cargo")).unwrap();
+        std::fs::write(&valid, "").unwrap();
+        std::os::unix::fs::symlink(valid, &config).unwrap();
+        let err = check_single_build_root(tmp.path(), &base, None).unwrap_err();
+        assert!(
+            err.to_string().contains(config.to_str().unwrap()),
+            "{err:#}"
+        );
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .and_then(|e| e.raw_os_error()),
+            Some(libc::ELOOP)
+        );
+    }
+
+    #[test]
     fn separate_build_directory_in_the_environment_is_refused() {
         let t = tempfile::tempdir().unwrap();
         let base = t.path().join("target");

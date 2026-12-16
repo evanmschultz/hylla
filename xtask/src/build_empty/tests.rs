@@ -1120,13 +1120,25 @@ fn really_refuses_a_symlink_that_leads_out_and_leaves_the_outside_intact() {
 #[cfg(target_os = "macos")]
 #[test]
 fn empty_refuses_a_build_only_profile_while_a_child_holds_its_lock() {
+    assert_child_held_profile_is_refused("debug");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn empty_refuses_a_direct_profile_while_a_child_holds_its_lock() {
+    assert_child_held_profile_is_refused("");
+}
+
+#[cfg(target_os = "macos")]
+fn assert_child_held_profile_is_refused(relative_profile: &str) {
     use std::process::{Command, Stdio};
     let (_tmp, base, place) = real_volume();
     let lane = base.join("vol/hylla-build-wt-r");
-    let artifact = lane.join("debug/build/example/0123456789abcdef/out/example");
+    let profile = lane.join(relative_profile);
+    let artifact = profile.join("build/example/0123456789abcdef/out/example");
     put(&lane.join(OWNER_MARKER), "{}");
     put(&artifact, "live");
-    let lock = fs::File::create(lane.join("debug/.cargo-lock")).unwrap();
+    let lock = fs::File::create(profile.join(".cargo-lock")).unwrap();
     lock.try_lock_shared().unwrap();
     // Only the child retains the locked descriptor after spawn; EOF releases it.
     let mut child = Command::new("/bin/sh")
