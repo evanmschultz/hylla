@@ -672,8 +672,7 @@ jobs:
         # Main's lint selection owns the whole-workspace check; PRs check reached packages.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && ((github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.lint == 'true')) }}
         runs-on: ubuntu-24.04
-        # PR stopgap (b5e222a5): restore 60 minutes when docs finishes under 30 minutes for a low-level crate change.
-        timeout-minutes: ${{ github.event_name == 'push' && 155 || 90 }}
+        timeout-minutes: ${{ github.event_name == 'push' && 155 || 60 }}
         permissions:
             contents: read
         steps:
@@ -738,7 +737,7 @@ jobs:
 
             - name: Rustdoc
               id: rustdoc
-              timeout-minutes: 80
+              timeout-minutes: ${{ github.event_name == 'push' && 80 || 50 }}
               env:
                   PACKAGES: ${{ github.event_name == 'push' && '--workspace' || needs.changes.outputs.test_packages }}
                   CARGO_BUILD_JOBS: '2'

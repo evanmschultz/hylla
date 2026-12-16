@@ -269,6 +269,7 @@ fn linux_cache_writers_and_readers_share_setup_even_when_package_scope_differs()
             .collect();
         let allowed: &[&str] = match job {
             "docs" => &[
+                "timeout-minutes: ${{ github.event_name == 'push' && 80 || 50 }}",
                 "PACKAGES: ${{ github.event_name == 'push' && '--workspace' || needs.changes.outputs.test_packages }}",
             ],
             "lint" => &[
