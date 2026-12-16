@@ -84,6 +84,48 @@ async fn reingest_with(world: &Foundation, path: &str, edit: impl Fn(&str) -> St
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn value_and_macro_uses_reach_their_definitions() {
+    require_server("rust");
+    let mut tree = files();
+    tree.insert(
+        "src/lib.rs".to_owned(),
+        b"fn handler() {}\nfn get(_: fn()) {}\npub fn router() { get(handler); }\n\
+          fn helper() -> u32 { 1 }\nmod tests {\n    use super::helper;\n    #[test]\n    fn check() { assert_eq!(helper(), 1); }\n}\n"
+            .to_vec(),
+    );
+    let world = Foundation::with_files(tree);
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let links = same_file(&world.edges().await);
+    for (source, target) in [("router", "handler"), ("check", "helper")] {
+        assert!(
+            links.contains(&(
+                declared(&nodes, "function_item", source),
+                declared(&nodes, "function_item", target),
+                "references".to_owned(),
+            )),
+            "missing {source} → {target}: {links:?}"
+        );
+    }
+}
+
+fn expected_links(nodes: &[Node], builds_target: NodeId) -> BTreeSet<(NodeId, NodeId, String)> {
+    [
+        ("builds", builds_target),
+        ("make", declared(nodes, "struct_item", "Foo")),
+        ("counts", declared(nodes, "const_item", "LIMIT")),
+    ]
+    .map(|(source, target)| {
+        (
+            declared(nodes, "function_item", source),
+            target,
+            "references".to_owned(),
+        )
+    })
+    .into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_same_file_import_in_an_inline_test_module_is_a_references_edge() {
     require_server("rust");
     let world = Foundation::with_files(files());
@@ -92,12 +134,8 @@ async fn a_same_file_import_in_an_inline_test_module_is_a_references_edge() {
     let edges = world.edges().await;
     assert_eq!(
         same_file(&edges),
-        BTreeSet::from([(
-            declared(&nodes, "function_item", "builds"),
-            declared(&nodes, "struct_item", "Foo"),
-            "references".to_owned(),
-        )]),
-        "only the named import's use is an edge. Edges present: {:?}; uses left unresolved: {:?}",
+        expected_links(&nodes, declared(&nodes, "struct_item", "Foo")),
+        "Edges present: {:?}; uses left unresolved: {:?}",
         relations_summary(&edges),
         report.ingest.unresolved_imports
     );
@@ -114,7 +152,7 @@ async fn a_same_file_import_edge_is_kept_by_a_re_ingest_and_replaced_when_its_us
         .into_iter()
         .filter(|e| e.algo_provenance.as_str() == PROVENANCE)
         .collect();
-    assert_eq!(before.len(), 1, "precondition: one same-file edge");
+    assert_eq!(before.len(), 3, "named, direct and glob uses");
 
     reingest_with(&world, "README.md", |t| {
         t.replace("One crate.", "One small crate.")
@@ -137,14 +175,9 @@ async fn a_same_file_import_edge_is_kept_by_a_re_ingest_and_replaced_when_its_us
     })
     .await;
     let nodes = world.nodes().await;
-    let builds = declared(&nodes, "function_item", "builds");
     assert_eq!(
         same_file(&world.edges().await),
-        BTreeSet::from([(
-            builds,
-            declared(&nodes, "function_item", "make"),
-            "references".to_owned(),
-        )]),
+        expected_links(&nodes, declared(&nodes, "function_item", "make")),
         "the edge to `Foo` is closed and the new use is an edge"
     );
 }

@@ -9770,7 +9770,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/bounded-imports", "main").unwrap();
         let source = format!(
             "use std::mem::take;\npub fn caller(v: &mut Vec<i32>) {{\n{}}}\n",
-            "    take(v);\n".repeat(12)
+            // Separate scopes keep the lookups independent across batches.
+            "    { take(v); }\n".repeat(12)
         );
         let mut args = vec!["0".to_owned()];
         args.extend(crate::testing::hold(

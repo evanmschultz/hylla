@@ -1,7 +1,8 @@
 //! `imports` edges from each language server's go-to-definition.
 //!
-//! Every use of an imported name the parser resolved definitely is put to the
-//! server, and the definition it names decides the target. A definition in
+//! The server decides the target of each imported name, module binding or
+//! undecided use. Only definite imports need a target to count as resolved.
+//! A definition in
 //! the file holding the use (`use super::Foo;` in an inline `mod tests`) is
 //! a `references` edge from the using unit to the declared unit instead, under
 //! [`LSP_SAME_FILE_REFERENCES_PROVENANCE`]: the file holds both, so no
@@ -345,7 +346,9 @@ struct Query {
     document: Arc<Document>,
     line: u32,
     character: u32,
-    /// The imported name used there.
+    /// Other uses sharing this lookup still own their edges and gaps.
+    others: Vec<(NodeId, u32)>,
+    imported: bool,
     name: String,
     /// The macro call whose arguments hold the use, unique across the plan.
     group: Option<usize>,
@@ -401,8 +404,8 @@ pub(crate) struct ImportsPlan {
     index: BTreeMap<Utf8PathBuf, FileIndex>,
 }
 
-/// Plans the pass: every definite use of an imported name in a file of a
-/// `served` language, attributed to the innermost unit holding it.
+/// Plans definition lookups in `served` languages. Each use belongs to its
+/// innermost unit even when several units share the same binding.
 ///
 /// # Errors
 /// [`ImportEdgeError`] when a file cannot be read or a node classified.
@@ -480,8 +483,7 @@ pub(crate) fn plan(
             .sort_by_key(|u| (u.start, std::cmp::Reverse(u.end)));
     }
 
-    // Every definite use of an imported name, attributed to the innermost unit
-    // holding it: the position whose definition the server decides.
+    // Only a file served by this session can supply a lookup position.
     let owner: BTreeMap<&Utf8Path, &str> = language_files
         .iter()
         .flat_map(|(language, files)| {
@@ -507,26 +509,72 @@ pub(crate) fn plan(
         }
         // Each macro call of the file, by its index, as the group of its uses.
         let mut calls: HashMap<usize, usize> = HashMap::new();
+        let declared = plan.declared.get(path);
+        let items: HashSet<_> = scopes
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| scope.kind == bage::facts::ScopeKind::Module)
+            .flat_map(|(index, scope)| scope.bindings.iter().map(move |b| (index, b)))
+            .filter(|(_, binding)| {
+                declared.is_some_and(|set| set.contains(&(binding.start_byte as u64)))
+            })
+            .map(|(index, binding)| (index, binding.name.as_str()))
+            .collect();
+        let mut seen: HashMap<_, usize> = HashMap::new();
         for occurrence in &scopes.occurrences {
-            if occurrence.resolution != Resolution::ImportedName {
-                continue;
-            }
-            let Ok(byte) = u64::try_from(occurrence.start_byte) else {
-                continue;
+            let byte = occurrence.start_byte as u64;
+            let call = in_macro_call(&file.macro_calls, occurrence.start_byte);
+            let imported = occurrence.resolution == Resolution::ImportedName;
+            let binding = match occurrence.resolution {
+                Resolution::ImportedName => None,
+                _ if call.is_some() || declared.is_some_and(|set| set.contains(&byte)) => continue,
+                // A macro invocation names a macro, not a value. `!=` is not an invocation.
+                _ if !file.macro_calls.is_empty()
+                    && entry.document.text()[occurrence.end_byte..]
+                        .trim_start()
+                        .strip_prefix('!')
+                        .is_some_and(|rest| rest.trim_start().starts_with(['(', '[', '{'])) =>
+                {
+                    continue;
+                }
+                Resolution::LocalBinding { scope } => {
+                    if !items.contains(&(scope, occurrence.name.as_str())) {
+                        continue;
+                    }
+                    Some(scope)
+                }
+                Resolution::Undecidable => None,
             };
             let Ok((line, character)) = entry.document.position_at(occurrence.start_byte) else {
                 continue;
             };
+            let from = innermost(&entry.units, byte)
+                .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
+            // Only a resolved binding can share its answer across use scopes.
+            let key = (
+                binding,
+                binding.unwrap_or(occurrence.scope),
+                imported,
+                &occurrence.name,
+                call,
+            );
+            if let Some(&index) = seen.get(&key) {
+                plan.queries[index].others.push((from, line));
+                continue;
+            }
+            seen.insert(key, plan.queries.len());
             plan.queries.push(Query {
-                from: innermost(&entry.units, byte)
-                    .map_or_else(|| entry.file_id.clone(), |u| u.id.clone()),
+                from,
+                others: Vec::new(),
+                imported,
                 from_file: entry.file_id.clone(),
                 path: path.clone(),
                 document: Arc::clone(&entry.document),
                 line,
                 character,
                 name: occurrence.name.clone(),
-                group: in_macro_call(&file.macro_calls, occurrence.start_byte).map(|call| {
+                group: call.map(|call| {
                     *calls.entry(call).or_insert_with(|| {
                         groups += 1;
                         groups
@@ -756,27 +804,18 @@ fn definitions(
     let mut stayed = Vec::new();
     for (query, answers) in plan.queries.iter().zip(answers) {
         let absolute = root.join(&query.path);
-        let unresolved = |reason| {
-            (
-                query.from.clone(),
-                UnresolvedImport {
-                    path: query.path.clone(),
-                    line: query.line + 1,
-                    name: query.name.clone(),
-                    language: scope.language().to_owned(),
-                    reason,
-                },
-            )
+        let uses = || {
+            std::iter::once((&query.from, query.line))
+                .chain(query.others.iter().map(|(id, line)| (id, *line)))
         };
-        let before = stayed.len();
-        let mut resolved = false;
+        let mut reason = None;
+        // A completed lookup with no answer is a diagnostic only for an import.
+        let mut resolved = !query.imported;
         for answer in answers {
             let at = match answer {
                 Reached::Location(at) => at,
-                Reached::Gap(reason) => {
-                    if stayed.len() == before {
-                        stayed.push(unresolved(Some(reason.to_owned())));
-                    }
+                Reached::Gap(why) => {
+                    reason.get_or_insert(why);
                     continue;
                 }
             };
@@ -790,16 +829,27 @@ fn definitions(
                             .get(&query.path)
                             .is_some_and(|names| names.contains(&(byte as u64)))
                     });
-            found.push(Definition {
-                from: query.from.clone(),
+            found.extend(uses().map(|(from, _)| Definition {
+                from: from.clone(),
                 from_file: query.from_file.clone(),
-                path: at.path,
+                path: at.path.clone(),
                 line: at.start_line,
                 character: at.start_char,
-            });
+            }));
         }
-        if !resolved && stayed.len() == before {
-            stayed.push(unresolved(None));
+        if reason.is_some() || !resolved {
+            stayed.extend(uses().map(|(from, line)| {
+                (
+                    from.clone(),
+                    UnresolvedImport {
+                        path: query.path.clone(),
+                        line: line + 1,
+                        name: query.name.clone(),
+                        language: scope.language().to_owned(),
+                        reason: reason.map(str::to_owned),
+                    },
+                )
+            }));
         }
     }
     Ok((found, stayed))
@@ -1152,6 +1202,8 @@ mod tests {
         (0..10u32)
             .map(|n| Query {
                 from: unit(&format!("u{n}"), 0, 1, 1).id,
+                others: Vec::new(),
+                imported: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -1354,6 +1406,8 @@ mod tests {
         (0..n)
             .map(|line| Query {
                 from: unit(&format!("u{line}"), 0, 1, 1).id,
+                others: Vec::new(),
+                imported: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -1712,12 +1766,10 @@ mod tests {
         }
     }
 
-    /// A value use of a name imported by `use super::Foo;` in an inline module
-    /// is asked about. The parser reads no occurrence in a type position, and
-    /// reads a name only a glob brings in as a binding of its own file, so
-    /// neither is asked: no edge comes of them.
+    /// Links 1 (fd7f0279-27bc-4dc8-acd9-a91bc092e8ae): a glob and a named
+    /// import both expose values. Type positions are not value occurrences.
     #[tokio::test]
-    async fn a_named_import_in_an_inline_module_is_asked_and_a_glob_member_is_not() {
+    async fn named_and_glob_values_are_asked_but_type_positions_are_not() {
         let src = "pub struct Foo;\npub const LIMIT: u32 = 3;\n\nmod named {\n    \
                    use super::Foo;\n\n    fn typed() {\n        let _t: Foo;\n    }\n\n    \
                    fn valued() {\n        let _v = Foo;\n    }\n}\n\nmod glob {\n    \
@@ -1769,7 +1821,10 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             asked,
-            [("Foo".to_owned(), "valued".to_owned())],
+            [
+                ("Foo".to_owned(), "valued".to_owned()),
+                ("LIMIT".to_owned(), "counts".to_owned())
+            ],
             "the parser read these occurrences: {occurrences:?}"
         );
     }
