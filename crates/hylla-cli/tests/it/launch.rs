@@ -662,7 +662,7 @@ async fn both_launch_forms_check_the_lock_after_a_remount() {
                     .agent_records_lost_pass(hosts.as_std_path(), None)
                     .await
                     .unwrap();
-                assert_eq!(pass.marked_lost, [old.clone()]);
+                assert_eq!(pass.marked_lost.as_slice(), std::slice::from_ref(&old));
             }
             let launched = root.run(args);
             let allowed = matches!(case, Case::Earlier | Case::Lost);
