@@ -1868,8 +1868,7 @@ mod tests {
     #[test]
     fn cancellation_probe_each_observer_drop_stops_the_worker() {
         for drop_arrived in [true, false] {
-            let (_, probe, worker) =
-                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let (_, probe, worker) = super::cancellation_probe(std::time::Duration::from_secs(10));
             let super::CancellationProbe {
                 arrived,
                 pending,
