@@ -56,6 +56,7 @@ impl CallEdges {
         prior_edges: &[Edge],
         nodes: &[Node],
         edges: &[Edge],
+        re_exports: &[Edge],
         version: Snapshot,
     ) {
         if self.missed.is_empty() || prior.is_empty() {
@@ -90,12 +91,12 @@ impl CallEdges {
                 calls.dedup();
             }
         }
-        let redirected = crate::ask_again::changed_re_export_targets(prior_edges, |id| {
-            let Some((old, now)) = prior.get(id).zip(current.get(id)) else {
-                return true;
-            };
-            !matches!((&old.core.locator, &now.core.locator), (Some(a), Some(b))
-                if a.file_path == b.file_path && a.file_raw_hash == b.file_raw_hash)
+        let exposed: HashSet<_> = re_exports
+            .iter()
+            .map(|edge| (&edge.from, &edge.to))
+            .collect();
+        let redirected = crate::ask_again::changed_re_export_targets(prior_edges, |edge| {
+            !exposed.contains(&(&edge.from, &edge.to))
         });
         for edge in prior_edges_of(FilteredPass::Calls, prior_edges) {
             if sources.contains(&edge.from)

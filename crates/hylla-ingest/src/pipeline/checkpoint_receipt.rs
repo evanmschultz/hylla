@@ -53,6 +53,9 @@ pub(crate) struct ReceiptSeed {
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) call_hierarchy_gaps: Vec<CallHierarchyGap>,
+    /// A missing count in older receipts cannot establish complete coverage.
+    #[serde(default)]
+    pub(crate) unnamed_call_units: Option<usize>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) re_export_gaps: Vec<ReExportGap>,
@@ -164,38 +167,34 @@ pub(crate) fn finalized_base_seed(
 /// A missing outgoing answer anywhere can hide an incoming edge here. Only
 /// the receipt of the exact snapshot can rule that out. Do not materialize
 /// the full ingest report for a neighbourhood read.
-///
-/// # Errors
-/// Returns the storage error if the checkpoint cannot be read.
+/// An unreadable receipt cannot invalidate the graph answer.
 pub async fn callers_may_be_incomplete(
     storage: &dyn hylla_storage::Storage,
     artifact: &hylla_model::ArtifactRef,
     at: hylla_model::SnapshotPredicate,
-) -> Result<bool, hylla_storage::StorageError> {
+) -> bool {
     #[derive(Deserialize)]
     struct Coverage {
+        unnamed_call_units: Option<usize>,
         call_hierarchy_gaps: Vec<serde::de::IgnoredAny>,
         unserved_languages: Vec<serde::de::IgnoredAny>,
         servers_without_ready_signal: Vec<serde::de::IgnoredAny>,
     }
-    let checkpoint = match storage.ingest_checkpoint(artifact).await {
-        Ok(Some(checkpoint)) => checkpoint,
-        Ok(None) | Err(hylla_storage::StorageError::IngestCheckpointUnsupported) => {
-            return Ok(true);
-        }
-        Err(error) => return Err(error),
+    let Ok(Some(checkpoint)) = storage.ingest_checkpoint(artifact).await else {
+        return true;
     };
     if checkpoint.state != IngestCheckpointState::Finalized
         || at != hylla_model::SnapshotPredicate::At(checkpoint.candidate_snapshot)
     {
-        return Ok(true);
+        return true;
     }
     let Ok(coverage) = decode::<Coverage>(SEED_KIND, "seed", &checkpoint.receipt_seed) else {
-        return Ok(true);
+        return true;
     };
-    Ok(!coverage.call_hierarchy_gaps.is_empty()
+    coverage.unnamed_call_units != Some(0)
+        || !coverage.call_hierarchy_gaps.is_empty()
         || !coverage.unserved_languages.is_empty()
-        || !coverage.servers_without_ready_signal.is_empty())
+        || !coverage.servers_without_ready_signal.is_empty()
 }
 
 /// The embedding model a graph's vectors were made with.
@@ -528,6 +527,7 @@ mod tests {
             implements_gaps: Vec::new(),
             declared_body_gaps: Vec::new(),
             call_hierarchy_gaps: Vec::new(),
+            unnamed_call_units: Some(0),
             re_export_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),

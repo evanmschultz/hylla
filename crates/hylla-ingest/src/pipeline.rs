@@ -2671,7 +2671,14 @@ where
                      their server places a call item at, were not queried"
                 );
             }
-            calls.retain_known(&prior_nodes, &prior_edges, &cs.nodes, &cs.edges, version);
+            calls.retain_known(
+                &prior_nodes,
+                &prior_edges,
+                &cs.nodes,
+                &cs.edges,
+                &re_exports.edges,
+                version,
+            );
             unnamed_units = calls.unnamed_units;
             // Warn, not info: each is a unit with no `calls` edge that may well
             // call something.
@@ -3178,6 +3185,7 @@ where
             implements_gaps,
             declared_body_gaps,
             call_hierarchy_gaps,
+            unnamed_call_units: Some(unnamed_units.len()),
             re_export_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
@@ -9021,6 +9029,8 @@ mod tests {
             stored_gap_files(&storage, &artifact).await,
             Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
         );
+        let at = SnapshotPredicate::At(Snapshot::committed(1).unwrap());
+        assert!(callers_may_be_incomplete(&storage, &artifact, at).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -10367,6 +10377,11 @@ mod tests {
             ("redirected", Some("pub use crate::b::run;\n"), false),
             ("deleted", None, false),
             ("unrelated", Some("pub use crate::b::Other;\n"), true),
+            (
+                "comment",
+                Some("// Public API\npub use crate::a::run;\n"),
+                true,
+            ),
         ] {
             let dir = TempDir::new().unwrap();
             let root = utf8_root(&dir);
@@ -10397,7 +10412,11 @@ mod tests {
             for snapshot in [1, 2] {
                 let mut args = vec!["0".to_owned()];
                 if snapshot == 2 {
-                    let file = if retain { "other.rs" } else { "facade.rs" };
+                    let file = if case == "unrelated" {
+                        "other.rs"
+                    } else {
+                        "facade.rs"
+                    };
                     match replacement {
                         Some(text) => std::fs::write(root.join(file), text).unwrap(),
                         None => std::fs::remove_file(root.join(file)).unwrap(),
@@ -10481,6 +10500,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silence_after_call_readiness_publishes_unsent_imports() {
+        let artifact = ArtifactRef::new("github.com/me/silent-after-ready", "main").unwrap();
+        let mut args = vec![
+            "0".to_owned(),
+            "textDocument/prepareCallHierarchy".to_owned(),
+        ];
+        args.extend(resolves(&[("run();", "b.rs#run")]));
+        // Answer warm-up and call readiness, then leave every definition pending.
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "run();",
+            &[1, 1, 1000],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        bounds.ready_deadline = std::time::Duration::from_millis(900);
+        let (_, outcome) = ingest_files_with_server(
+            &[
+                ("lib.rs", "use b::run;\npub fn caller() {\n    run();\n}\n"),
+                ("b.rs", "pub fn run() {}\n"),
+            ],
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("publish after silence");
+        assert_eq!(report.call_hierarchy_gaps.len(), 2);
+        assert_eq!(report.unresolved_imports.len(), 1);
+        let gap = &report.unresolved_imports[0];
+        assert_eq!(gap.path.as_str(), "lib.rs");
+        assert_eq!(
+            gap.reason.as_deref(),
+            Some("This lookup was not sent after two deadlines.")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -10588,9 +10646,7 @@ mod tests {
             );
             let at = SnapshotPredicate::At(Snapshot::committed(snapshot).unwrap());
             assert_eq!(
-                callers_may_be_incomplete(&storage, &artifact, at)
-                    .await
-                    .unwrap(),
+                callers_may_be_incomplete(&storage, &artifact, at).await,
                 silent,
                 "snapshot {snapshot}"
             );

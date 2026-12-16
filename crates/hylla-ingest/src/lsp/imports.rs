@@ -750,8 +750,19 @@ fn definitions(
     // it is. A scope declaring anything has a planned gate; one
     // declaring nothing has no declaration to judge readiness at, and each
     // use its server leaves in the file is reported unresolved below.
+    match ready.wait(scope, client, root, None) {
+        Ok(()) => deadlines.begin_imports(),
+        // A silent repeat probe spends the reserve. A withdrawn ready signal
+        // or a broken connection still stops publication.
+        Err(failure)
+            if deadlines.exhausted()
+                && matches!(
+                    failure.source.as_ref(),
+                    LspError::ReadyProbeDeadline { .. } | LspError::ReadyProbesDeadline { .. }
+                ) => {}
+        Err(failure) => return Err(failure.into()),
+    }
     if !deadlines.exhausted() {
-        ready.wait(scope, client, root, None)?;
         symbols::open_first(
             client,
             root,

@@ -212,8 +212,8 @@ pub struct GraphNavOutput {
     /// The neighbourhood: nodes, edges, tunnels, and what was cut.
     #[serde(flatten)]
     pub subgraph: SubgraphDto,
-    /// True when ingest coverage cannot establish all incoming calls. An
-    /// empty result then does not prove there are no callers. See also truncation.
+    /// Coverage includes calls from declared functions only. True when incoming
+    /// or outgoing calls may be missing, even for an empty result. See also truncation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callers_may_be_incomplete: Option<bool>,
     /// The snapshot the walk read.
@@ -316,9 +316,8 @@ impl HyllaServer {
             )
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        let reads_callers = matches!(params.direction, NavDirection::In | NavDirection::Both)
-            && (params.edge_kinds.is_empty()
-                || params.edge_kinds.iter().any(|kind| kind == "calls"));
+        let reads_callers =
+            params.edge_kinds.is_empty() || params.edge_kinds.iter().any(|kind| kind == "calls");
         let start = parse_node_id(params.start);
         let walk = hylla_search::analytics::neighbourhood(
             self.storage(),
@@ -345,7 +344,7 @@ impl HyllaServer {
                     &bounded.artifact_ref,
                     bounded.at,
                 )
-                .await?,
+                .await,
             )
         } else {
             None
@@ -771,6 +770,8 @@ mod tests {
     /// the node limit's cut is reported rather than silent.
     #[tokio::test]
     async fn hylla_graph_nav_returns_incoming_edges_in_one_call_and_reports_cuts() {
+        use NavDirection::{In, Out};
+
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let hub = node(&artifact, "hub.rs", "code.Function", "hub");
@@ -793,19 +794,25 @@ mod tests {
         let mut params = nav_params(hub.core.id.as_str(), &artifact, 1);
         params.direction = NavDirection::In;
         let incoming = server.run_graph_nav(params).await.expect("in");
-        // Without a matching receipt even an empty list is not proof of no callers.
-        for start in [&hub, &a] {
+        // Without a matching receipt even an empty list cannot rule out calls.
+        for (case, start, direction, kind, count, warning) in [
+            ("incoming", &hub, In, "calls", 1, Some(true)),
+            ("no callers", &a, In, "calls", 0, Some(true)),
+            ("outgoing", &hub, Out, "calls", 1, Some(true)),
+            ("no callees", &callee, Out, "calls", 0, Some(true)),
+            ("importers", &hub, In, "imports", 1, None),
+            ("imports", &b, Out, "imports", 1, None),
+        ] {
             let mut query = nav_params(start.core.id.as_str(), &artifact, 1);
-            query.direction = NavDirection::In;
-            query.edge_kinds = vec!["calls".into()];
-            let answer = server.run_graph_nav(query).await.unwrap();
+            query.direction = direction;
+            query.edge_kinds = vec![kind.into()];
+            let answer = server.run_graph_nav(query).await.expect(case);
+            assert_eq!(answer.subgraph.edges.len(), count, "{case}");
+            let wire = serde_json::to_value(answer).unwrap();
             assert_eq!(
-                answer.subgraph.edges.len(),
-                usize::from(start.core.id == hub.core.id)
-            );
-            assert_eq!(
-                serde_json::to_value(answer).unwrap()["callers_may_be_incomplete"],
-                true
+                wire.get("callers_may_be_incomplete"),
+                warning.map(serde_json::Value::Bool).as_ref(),
+                "{case}"
             );
         }
         let mut names: Vec<_> = incoming

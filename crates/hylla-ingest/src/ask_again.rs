@@ -255,7 +255,7 @@ pub fn files_to_ask(inputs: &AskAgainInputs<'_>) -> FilesToAsk {
             || in_changed_file(current.get(id).copied())
     };
 
-    let forwarded = changed_re_export_targets(prior.edges, changed);
+    let forwarded = changed_re_export_targets(prior.edges, |edge| changed(&edge.from));
 
     let mut ask = changed_files.clone();
     ask.extend(gaps.iter().map(Utf8PathBuf::as_path));
@@ -300,16 +300,14 @@ pub fn files_to_ask(inputs: &AskAgainInputs<'_>) -> FilesToAsk {
 /// declaration, so a changed re-export leaves no prior edge into its file.
 pub(crate) fn changed_re_export_targets(
     edges: &[Edge],
-    changed: impl Fn(&NodeId) -> bool,
+    changed: impl Fn(&Edge) -> bool,
 ) -> HashSet<&NodeId> {
     let mut forwards: HashMap<&NodeId, Vec<&NodeId>> = HashMap::new();
+    let mut next = Vec::new();
     for edge in prior_edges_of(FilteredPass::ReExports, edges) {
         forwards.entry(&edge.from).or_default().push(&edge.to);
-    }
-    let mut next: Vec<&NodeId> = Vec::new();
-    for (from, to) in &forwards {
-        if changed(from) {
-            next.extend(to.iter().copied());
+        if changed(edge) {
+            next.push(&edge.to);
         }
     }
     let mut forwarded: HashSet<&NodeId> = HashSet::new();
