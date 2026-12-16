@@ -428,7 +428,20 @@ pub(crate) fn push_edge_visibility(
 ) {
     // Edges 7a removes the corpus edge window after writers stop closing edges independently.
     push_snapshot_predicate(layout, clauses, params, pred, EDGE_IDENTITY);
-    if role == crate::StoreRole::Work || !matches!(pred, None | Some(SnapshotPredicate::At(_))) {
+    if role == crate::StoreRole::Corpus {
+        push_edge_endpoint_visibility(layout, clauses, params, pred);
+    }
+}
+
+/// Adds the bound endpoint checks for a Corpus edge point read.
+/// The caller supplies the edge's own window predicate separately.
+pub(crate) fn push_edge_endpoint_visibility(
+    layout: Layout,
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+) {
+    if !matches!(pred, None | Some(SnapshotPredicate::At(_))) {
         return;
     }
 

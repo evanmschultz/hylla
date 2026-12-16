@@ -14,6 +14,7 @@
 //! write primitive).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
@@ -31,7 +32,7 @@ use crate::{
     SqliteError, SqliteStorage, StoreRole,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     edge_rows, node_rows, scope_columns,
-    window::{Layout, PerLayout, in_layout, per_layout},
+    window::{Layout, PerLayout, in_layout, per_layout, push_edge_endpoint_visibility},
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -1020,6 +1021,7 @@ impl SqliteStorage {
         cas_gate(
             &tx,
             &cas_scope,
+            role,
             expect,
             &cs_attempt.nodes,
             &cs_attempt.edges,
@@ -3741,7 +3743,7 @@ fn gate_initialize_content(
     Ok(())
 }
 
-/// The live containment children [`cas_gate`] reads for a frontier check.
+/// The live containment frontier query before applying Corpus endpoint visibility.
 pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT to_id, snapshot_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -3749,6 +3751,29 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
                        AND ",
     w::open!()
 ));
+
+fn corpus_live_containment_children_sql(layout: Layout) -> String {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+    push_edge_endpoint_visibility(layout, &mut clauses, &mut params, None);
+    assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
+    format!(
+        "{} AND {}",
+        LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
+        clauses.join(" AND ")
+    )
+}
+
+fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| corpus_live_containment_children_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_live_containment_children_sql(Layout::MaxOpen)),
+    ];
+    match role {
+        StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
 
 /// The compare-and-set predicate, run inside the same
 /// `IMMEDIATE` transaction as the write it gates, dispatching on
@@ -3798,6 +3823,7 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
 fn cas_gate(
     tx: &Connection,
     scope: &LayoutScope<'_>,
+    role: StoreRole,
     expect: &CasExpectation,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
@@ -4020,7 +4046,7 @@ fn cas_gate(
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
-            let mut stmt = tx.prepare_cached(LIVE_CONTAINMENT_CHILDREN_SQL.get(layout))?;
+            let mut stmt = tx.prepare_cached(live_containment_children_sql(layout, role))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, expect.node_id.as_str()))?;
             while let Some(edge_row) = rows.next()? {
@@ -12401,6 +12427,117 @@ mod tests {
         let mut node = parent.clone();
         node.enrichment = Some(enrichment);
         changeset_with(vec![node])
+    }
+
+    #[tokio::test]
+    async fn enrichment_submit_frontier_matches_corpus_head_with_a_closed_endpoint() {
+        use futures::TryStreamExt;
+        use hylla_model::EdgeQuery;
+
+        let storage = vector_store().await;
+        assert_eq!(storage.role, StoreRole::Corpus);
+        let start = Snapshot::committed(1).unwrap();
+        let end = Snapshot::committed(2).unwrap();
+        let (parent, live_child, live_edge) = enrichment_seed(start.value());
+        let mut closed_child = plain_node("esubmit-closed-child", start.value());
+        let closed_edge = Edge {
+            to: closed_child.core.id.clone(),
+            ..live_edge.clone()
+        };
+        let scope = parent.core.scope.clone();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), live_child.clone(), closed_child.clone()],
+                edges: vec![live_edge, closed_edge],
+            })
+            .await
+            .expect("seed both bound containment links");
+        closed_child.version = closed_child.version.close(end).unwrap();
+        let closed_id = closed_child.core.id.clone();
+        storage
+            .apply(changeset_with(vec![closed_child]))
+            .await
+            .expect("close the endpoint without restating the link");
+
+        let history = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(parent.core.id.clone()),
+                to: Some(closed_id),
+                kinds: vec!["contains".into()],
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(end)),
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read stored containment history");
+        assert_eq!(history.len(), 1);
+        assert!(history[0].version.is_open(), "only the endpoint closed");
+
+        let head = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(parent.core.id.clone()),
+                kinds: vec!["contains".into()],
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read HEAD containment");
+        assert_eq!(
+            head.iter().map(|edge| &edge.to).collect::<Vec<_>>(),
+            vec![&live_child.core.id],
+            "HEAD sees only the live child"
+        );
+
+        let summary = submit_enrichment(1, "grounded in the live child");
+        let batch = enrichment_submit_cs(&parent, summary.clone());
+        let correct = enrichment_expectation(&parent, &live_child, None);
+        let mut wrong = correct.clone();
+        let CasIntent::EnrichmentSubmit { children, .. } = &mut wrong.intent else {
+            unreachable!("enrichment expectation must check the child set");
+        };
+        children.clear();
+        let summary_vector = vec![1.0; 8];
+        let err = storage
+            .apply_enrichment_submit(batch.clone(), wrong, summary_vector.clone())
+            .await
+            .expect_err("CAS must reject a frontier missing the live child");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    ref id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if id == &parent.core.id && detail.starts_with("containment child set drifted:")
+            ),
+            "expected containment child set drift, got {err:?}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            None,
+            "the refused submit must not write enrichment"
+        );
+
+        storage
+            .apply_enrichment_submit(batch, correct, summary_vector)
+            .await
+            .expect("CAS must accept the same containment frontier as HEAD");
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            Some(summary)
+        );
     }
 
     /// A frontier refusal stops a submit that closes NOTHING, so the clobber
