@@ -672,8 +672,7 @@ jobs:
         # Main's lint selection owns the whole-workspace check; PRs check reached packages.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && ((github.event_name == 'pull_request' && needs.changes.outputs.test_packages != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.lint == 'true')) }}
         runs-on: ubuntu-24.04
-        # PR stopgap (b5e222a5): restore 60 minutes when docs finishes under 30 minutes for a low-level crate change.
-        timeout-minutes: ${{ github.event_name == 'push' && 155 || 90 }}
+        timeout-minutes: ${{ github.event_name == 'push' && 155 || 60 }}
         permissions:
             contents: read
         steps:
@@ -738,7 +737,7 @@ jobs:
 
             - name: Rustdoc
               id: rustdoc
-              timeout-minutes: 80
+              timeout-minutes: ${{ github.event_name == 'push' && 80 || 50 }}
               env:
                   PACKAGES: ${{ github.event_name == 'push' && '--workspace' || needs.changes.outputs.test_packages }}
                   CARGO_BUILD_JOBS: '2'
@@ -893,7 +892,9 @@ jobs:
             # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
             - name: Trim before the save
               if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
-              run: cargo xtask build-trim target --delete
+              run: |
+                  cargo xtask build-trim target --delete
+                  rm -rf -- target/cargo-timings
 
             # Main only: a pull request reads main's build and never writes one.
             - name: Record the built commit
@@ -1523,20 +1524,8 @@ jobs:
                       exit 0
                   fi
                   log="$RUNNER_TEMP/fingerprint.log"
-                  # A crate's fingerprint entries, by its exact name, in every profile folder.
-                  entries() {
-                      local n=0 dir found
-                      for dir in target/*/.fingerprint; do
-                          [ -d "$dir" ] || continue
-                          # shellcheck disable=SC2010
-                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
-                          n=$((n + found))
-                      done
-                      echo "$n"
-                  }
-                  folders="$(for dir in target/*/.fingerprint; do
-                      [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries after restore"
-                  done)"
+                  entries() { python3 -I .github/count-fingerprint-dirs.py "$@" || printf 'unknown\n'; }
+                  folders="$(entries) fingerprint directories after restore"
                   before=""
                   for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
                   start=$SECONDS
@@ -1557,7 +1546,7 @@ jobs:
                       if [ "$built" != 0 ]; then
                           echo "the build failed: the Tests step builds again and shows the errors"
                       fi
-                      echo "${folders:-no fingerprint folder after restore}"
+                      echo "$folders"
                       # Only the reason's kind is printed, and for a stale file its repository path.
                       BEFORE="$before" AFTER="$after" WS="$GITHUB_WORKSPACE" perl -e '
                           use strict; use warnings;
