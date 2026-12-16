@@ -338,10 +338,7 @@ const NEWEST_VECTOR_SQL: PerLayout = per_layout!(|w| concat!(
 /// Closes every open node, edge and vector row of `r` at the committed
 /// snapshot after the newest one its rows, its head or its mappings name, so
 /// every closed window ends after it starts and after every snapshot a reader
-/// could have pinned. An open edge another scope holds from or to a node of
-/// `r` closes too, at the same kind of point in its own scope: an edge lives
-/// only as long as both its nodes. Runs inside `tx`, before the bookkeeping
-/// row goes.
+/// could have pinned. Other scopes keep their own snapshot histories.
 fn close_open_content(
     tx: &Connection,
     format: BoardFormat,
@@ -372,40 +369,6 @@ fn close_open_content(
         tx.execute(
             crate::embedding_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),
             bound,
-        )?;
-    }
-    close_foreign_incident_edges(tx, format, r)
-}
-
-/// Closes every open edge a scope other than `r`'s holds from or to a node of
-/// `r`, each at the committed snapshot after the newest one its own scope's
-/// rows name, and for an artifact scope its head and mappings too.
-fn close_foreign_incident_edges(
-    tx: &Connection,
-    format: BoardFormat,
-    r: &ArtifactRef,
-) -> Result<(), SqliteError> {
-    let layout = crate::schema::layout_of(format);
-    let key = (r.artifact_id.as_str(), r.branch.as_str());
-    let scopes: Vec<(String, String, String)> = {
-        let mut stmt =
-            tx.prepare(crate::edge_rows::OPEN_FOREIGN_INCIDENT_SCOPES_SQL.get(layout))?;
-        let rows = stmt.query_map(key, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    for (kind, artifact_id, branch) in &scopes {
-        let rows = crate::reads::scope_high_water(tx, kind, artifact_id, branch, format, None)?;
-        let recorded: i64 = if kind == "artifact" {
-            tx.query_row(NEWEST_RECORDED_SQL, (artifact_id, branch), |row| row.get(0))?
-        } else {
-            0
-        };
-        let close_at = Snapshot::new(rows.value().max(recorded))
-            .next_committed()?
-            .value();
-        tx.execute(
-            crate::edge_rows::CLOSE_OPEN_INCIDENT_IN_SCOPE_SQL.get(layout),
-            (close_at, kind, artifact_id, branch, key.0, key.1),
         )?;
     }
     Ok(())
