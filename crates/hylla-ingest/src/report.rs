@@ -1470,9 +1470,8 @@ pub struct IngestReport {
     /// reports deserialize as zero, which is what they wrote.
     #[serde(default)]
     pub carried_summary_vectors: u64,
-    /// Every use of an imported name its language server could not follow out
-    /// of the file using it, in path and line order. Each carries no
-    /// edge and its target is unknown; the ingest went on rather than refuse.
+    /// Imported names with missing answers, in path and line order. A deadline
+    /// can leave one target unknown while other targets still have edges.
     /// Older wire reports deserialize as none.
     #[serde(default)]
     pub unresolved_imports: Vec<crate::lsp::imports::UnresolvedImport>,
@@ -2159,6 +2158,7 @@ mod tests {
                 line: 1,
                 name: "useState".to_string(),
                 language: "tsx".to_string(),
+                reason: None,
             }],
             unchanged: UnchangedReport {
                 files: 1,
