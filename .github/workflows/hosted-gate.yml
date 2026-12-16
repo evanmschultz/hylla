@@ -1524,20 +1524,8 @@ jobs:
                       exit 0
                   fi
                   log="$RUNNER_TEMP/fingerprint.log"
-                  # A crate's fingerprint entries, by its exact name, in every profile folder.
-                  entries() {
-                      local n=0 dir found
-                      for dir in target/*/.fingerprint; do
-                          [ -d "$dir" ] || continue
-                          # shellcheck disable=SC2010
-                          found="$(ls "$dir" | grep -Ec "^$1-[0-9a-f]{16}\$" || true)"
-                          n=$((n + found))
-                      done
-                      echo "$n"
-                  }
-                  folders="$(for dir in target/*/.fingerprint; do
-                      [ -d "$dir" ] && echo "$dir: $(find "$dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') entries after restore"
-                  done)"
+                  entries() { python3 -I .github/count-fingerprint-dirs.py "$@" || printf 'unknown\n'; }
+                  folders="$(entries) fingerprint directories after restore"
                   before=""
                   for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
                   start=$SECONDS
@@ -1558,7 +1546,7 @@ jobs:
                       if [ "$built" != 0 ]; then
                           echo "the build failed: the Tests step builds again and shows the errors"
                       fi
-                      echo "${folders:-no fingerprint folder after restore}"
+                      echo "$folders"
                       # Only the reason's kind is printed, and for a stale file its repository path.
                       BEFORE="$before" AFTER="$after" WS="$GITHUB_WORKSPACE" perl -e '
                           use strict; use warnings;
