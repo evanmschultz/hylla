@@ -50,6 +50,9 @@ hylla-work = { path = "../hylla-work" }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
+# Read the corpus publication for the same UTF-8 checkout that ingest identifies.
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
+camino = { workspace = true }
 # the projection must name broadcast `Lagged` to recover from it, and runs beside the engine.
 # A launch starts its agent's program as a child and takes the terminal's signals while it waits.
 tokio = { workspace = true, features = ["process", "signal"] }
@@ -66,6 +69,7 @@ hylla-sessions = { path = "../hylla-sessions" }
 test-support = []
 
 [dev-dependencies]
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL
 # `SpawnRequest::from_profile` — a test that re-implements the concat instead of calling it is not
 # a lock. `time` builds a `HarnessProfile.updated_at` (no Default, no FromStr route).

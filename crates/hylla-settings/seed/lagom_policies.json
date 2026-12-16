@@ -159,6 +159,41 @@
     }
   },
   {
+    "name": "graph-reader",
+    "note": "A session's separate graph connection reads the project's published graph. It has no board tools or graph edits.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_god_nodes": {
+          "presence": "keep"
+        },
+        "hylla_graph_nav": {
+          "presence": "keep"
+        },
+        "hylla_graph_stats": {
+          "presence": "keep"
+        },
+        "hylla_imports_find": {
+          "presence": "keep"
+        },
+        "hylla_node_full": {
+          "presence": "keep"
+        },
+        "hylla_query": {
+          "presence": "keep"
+        },
+        "hylla_search": {
+          "presence": "keep",
+          "args": { "reinforce": { "pin": false } }
+        },
+        "hylla_shortest_path": {
+          "presence": "keep"
+        }
+      }
+    }
+  },
+  {
     "name": "orchestrator",
     "note": "A hand-launched orch session: the whole board, its queue and its columns, no corpus. It keeps the desktop's terminals and agent launch, but only a session whose board name is held by an agent record of a type naming this limit can use them. Its corpus reads come with the corpus connection. Mint it with --board-channel, --card-scope free and --serve unbound.",
     "policy": {

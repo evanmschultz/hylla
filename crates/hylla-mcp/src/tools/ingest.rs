@@ -454,6 +454,10 @@ impl Storage for StorageAdapter {
         self.0.ingest_checkpoint(r).await
     }
 
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        self.0.ingest_is_applied(r).await
+    }
+
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
         // Forwarded for the same reason; the inner adapter owns the real durable
         // epoch. Inheriting the default (or fabricating a zero) would reopen the

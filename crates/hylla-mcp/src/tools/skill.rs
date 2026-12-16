@@ -350,6 +350,10 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.ingest_checkpoint(r).await
     }
 
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        self.0.ingest_is_applied(r).await
+    }
+
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
         // Opaque monotone counter — carries no band, no row, no content. Nothing to
         // filter, and a fabricated value would reopen the planning race.

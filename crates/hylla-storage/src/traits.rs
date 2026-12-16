@@ -2043,6 +2043,15 @@ pub trait Storage: Send + Sync {
         Err(StorageError::IngestCheckpointUnsupported)
     }
 
+    /// Whether unpublished ingest rows can affect the open vector index.
+    /// Stores retaining older receipts should read the state without decoding them.
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        Ok(self
+            .ingest_checkpoint(r)
+            .await?
+            .is_some_and(|row| row.state == IngestCheckpointState::Applied))
+    }
+
     /// Reads the durable artifact-scoped mutation epoch used to pin ingest
     /// planning against every ordinary graph/vector/working/head mutation.
     ///
