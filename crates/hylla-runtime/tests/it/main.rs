@@ -1,5 +1,6 @@
 mod agent_end;
 mod agent_skill_seeded;
+mod audit_retention;
 mod claude_floor_live;
 mod command_run_folder_holds;
 mod command_run_owner;

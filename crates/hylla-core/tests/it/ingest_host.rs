@@ -513,6 +513,7 @@ fn a_server_with_closed_output_exits_before_the_reap() {
         .expect("start the stand-in");
     let pid = child.id();
     let mut input = child.stdin.take().expect("the server's input");
+    // A concurrent fork could briefly hold the reader (card cb7cc45a-c43a-4bfd-8598-a58c8a767741).
     drop(child.stdout.take().expect("the server's output"));
     let ended = reaped_when_it_ends(child);
     records
@@ -529,8 +530,9 @@ fn a_server_with_closed_output_exits_before_the_reap() {
         .recv_timeout(BOUND)
         .expect("the server exits with its input still open")
         .expect("the server's status");
-    assert!(status.code().is_some() && !status.success(), "{status}");
+    assert_eq!(status.code(), Some(32), "closed reply pipe: {status}");
     let reaped = reap_as_next_daemon(&records);
+    // A reused pid lacks this child's mark (card cb7cc45a-c43a-4bfd-8598-a58c8a767741).
     assert_eq!(reaped.stale, vec![pid], "{reaped:?}");
     assert!(
         reaped.ended.is_empty() && reaped.killed.is_empty(),
