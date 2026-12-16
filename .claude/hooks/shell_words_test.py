@@ -322,6 +322,12 @@ HEREDOCS = [
 TOKENS = [
     ("echo 'a b'", ["echo", "a b"]),
     ("(git push)", ["(", "git", "push", ")"]),
+    # A quoted or escaped paren is data, also beside an unquoted one.
+    ("(rg '(a|b$)')", ["(", "rg", "(a|b$)", ")"]),
+    ("(rg \"f(x)\" '(y)')", ["(", "rg", "f(x)", "(y)", ")"]),
+    ("rg '(a|b$)')", ["rg", "(a|b$)", ")"]),
+    ("(rg \\(a\\))", ["(", "rg", "(a)", ")"]),
+    ("f() { rg '(a)'", ["f", "(", ")", "{", "rg", "(a)"]),
 ]
 
 

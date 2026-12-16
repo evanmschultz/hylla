@@ -7,6 +7,12 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     BEGIN { $active = $ENV{PHASE} eq "archive"; $units = $dirty = $new = 0; $| = 1 }
     # Ignore fingerprints from building xtask itself before its cargo doc step.
     if (/▶ (?:RUSTDOCFLAGS="[^"]*" )?cargo doc\b/) { $active = 1 }
+    if ($ENV{PHASE} eq "docs" && /report saved to/) {
+        my $line = $_ =~ s/\e\[[0-9;]*m//gr;
+        if ($line =~ m{^\s*Timing report saved to ([^\r\n]*/cargo-timings/cargo-timing-[0-9TZ]+-[0-9a-f]+\.html)\s*$}) {
+            $timing_file = $1;
+        }
+    }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
     if (/fingerprint at: /) { ++$units }
@@ -14,20 +20,67 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
         if ($1 eq "dirty") { ++$dirty; $first_dirty //= $2 }
         else { ++$new; $first_new //= $2 }
     }
-    elsif (/:\s+dirty: ([A-Za-z]+)/) { ++$why{$1} }
-    END {
-        open(my $s, ">>", $ENV{GITHUB_STEP_SUMMARY}) or die $!;
+    elsif (/:\s+dirty: ([A-Za-z]+)/) { ++$why{$1}; next }
+    else { next }
+    sub counts {
         my $fresh = $units && $units >= $dirty + $new ? $units - $dirty - $new : "unknown";
-        print $s "### Why cargo rebuilds ($ENV{PHASE})\n\n";
-        print $s "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.\n\n";
-        print $s "First dirty: ", ($first_dirty // "none observed"), "; first new: ", ($first_new // "none observed"), ".\n\n";
+        return "Unit observations: $units; fresh: $fresh; dirty events: $dirty; new events: $new.";
+    }
+    sub checkpoint {
+        my ($name, $line) = @_;
+        return unless $ENV{PHASE} eq "docs" && $ENV{DOC_REPORT_DIR};
+        my $path = "$ENV{DOC_REPORT_DIR}/$name";
+        my $out;
+        open($out, ">", "$path.tmp") && print($out "$line\n") && close($out) && rename("$path.tmp", $path)
+            or warn "Cannot checkpoint $name: $!\n";
+    }
+    checkpoint("counts", counts());
+    END {
+        my $report = "### Why cargo rebuilds ($ENV{PHASE})\n\n";
+        $report .= counts() . "\n\n";
+        $report .= "First dirty: " . ($first_dirty // "none observed") . "; first new: " . ($first_new // "none observed") . ".\n\n";
         my $i = 0;
         for (sort { $why{$b} <=> $why{$a} || $a cmp $b } keys %why) {
-            last if ++$i > 8; print $s "- $_: $why{$_}\n";
+            last if ++$i > 8; $report .= "- $_: $why{$_}\n";
         }
+        print $report;
+        open(my $s, ">>", $ENV{GITHUB_STEP_SUMMARY}) or die $!;
+        print $s $report;
         close($s) or die $!;
+        if (defined $timing_file) {
+            # The pinned Cargo ranks the units by duration in its HTML table.
+            open(my $html, "<", $timing_file) or die "Cannot read Cargo timings: $!";
+            local $/ = "</tr>";
+            my $shown = 0;
+            print "\n### Slowest Cargo units\n";
+            while (my $row = <$html>) {
+                if ($row =~ m{<td>Max concurrency:</td><td>([0-9]+) }) {
+                    print "Peak concurrent units: $1\n";
+                }
+                next unless $row =~ m{<td>[0-9]+\.</td>\s*<td>([^<>\n]+)</td>\s*<td>([0-9.]+s)</td>};
+                print "- $2: $1\n";
+                last if ++$shown == 20;
+            }
+            print "No timed units reported.\n" unless $shown;
+            seek($html, 0, 0) or die "Cannot rewind Cargo timings: $!";
+            local $/;
+            my $page = <$html>;
+            if ($page =~ /^const UNIT_DATA = (\[.*?^\]);/ms) {
+                require JSON::PP;
+                my $units = JSON::PP::decode_json($1);
+                my @timeline = map {
+                    ["$_->{name} v$_->{version}", $_->{target}, $_->{mode}, $_->{start},
+                     0 + sprintf("%.2f", $_->{start} + $_->{duration})]
+                } @$units;
+                my $line = "DOC_TIMELINE=" . JSON::PP::encode_json(\@timeline);
+                checkpoint("timeline", $line);
+                print "$line\n";
+            } else {
+                warn "::warning::Cargo unit timeline unavailable\n";
+            }
+        }
     }'
 status=("${PIPESTATUS[@]}")
-if (( status[1] != 0 )); then printf '::warning::Cargo fingerprint report unavailable\n' >&2; fi
-printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" >> "$GITHUB_STEP_SUMMARY"
+if (( status[1] != 0 )); then printf '::warning::Cargo build diagnostics incomplete; see the error above\n' >&2; fi
+printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" | tee -a "$GITHUB_STEP_SUMMARY"
 exit "${status[0]}"

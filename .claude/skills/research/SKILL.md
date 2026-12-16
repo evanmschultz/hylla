@@ -14,6 +14,8 @@ constitution and your role's limits still apply.
 
 **research: one helper reads; a workflow debates.** This skill is how one helper reads. A research workflow, with independent alternatives and a refuter, has the shape AGENTS.md gives.
 
+**research: library facts and source.** Library and tool facts: the shared rule "distinguish claims, proof and inference" (pinned-version Context7). Library source: AGENTS.md "Where things live".
+
 **research: findings go on the card.** The findings go on the work card as one comment, each claim with its source as a link. A claim that could not be traced is marked unverified. The helper posts the comment itself only when its brief says so. No findings file is added to the repository.
 
 Adapted from "research" in github.com/mattpocock/skills, MIT licence, copyright 2026 Matt Pocock.
