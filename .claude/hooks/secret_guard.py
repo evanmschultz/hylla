@@ -216,14 +216,15 @@ FLAG = re.compile(r"(?<![\w-])--(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)[\"'
 
 # The run service's client names each run by a public label, `heavy run --key <label>`, which its
 # log prints. Only a label the client itself reads is one: after the `--`, quoted or not, stands the
-# command being run. Letters with at most one group of digits: a generated key mixes them throughout.
-_GAP = r"(?:[ \t]|\\\n)+"
-_WORD = r"(?!(?:['\"]*-){2}['\"]*(?:[\s\\]|$))(?:[^\s;&|<>'\"`$()\\]|'[^'\n]*'|\"[^\"\n`$\\]*\")+"
+# command being run. A word the shell could still rewrite into `--` ends the search, as does a
+# comment. Letters with at most one group of digits: a generated key mixes them throughout.
+_GAP = r"(?:\\\n)*[ \t](?:[ \t]|\\\n)*"
+_WORD = r"(?!(?:['\"]*-){2}['\"]*(?:[\s\\]|$))(?:[^\s;&|<>'\"`$()\\{}*?\[\]#~]|'[^'\n]*'|\"[^\"\n`$\\]*\")+"
 RUN_LABEL = re.compile(
     r"(?<![\w./-])(?:/[\w.-]+){1,12}/heavy-bin/heavy" + _GAP + r"run" + _GAP
     + r"(?:" + _WORD + _GAP + r"){0,24}?(?P<flag>--key)(?:=|" + _GAP + r")"
     + r"(?P<quote>['\"]?)(?P<label>(?=[a-z0-9-]{1,24}(?![a-z0-9-]))[a-z][a-z-]*[0-9]*[a-z-]*)"
-    + r"(?P=quote)(?=[\s;&|)]|$)"
+    + r"(?P=quote)"
 )
 
 SECRET_WORDS = {
