@@ -94,6 +94,11 @@ def random_looking(alphabet: str, n: int, suffix: str = "") -> str:
 
 WS_NONCE = random_looking(ALNUM, 22, "==")
 NOT_SECRET = random_looking(ALNUM, 32)
+HEAVY = "/Volumes/Build/heavy-bin/heavy"
+RUN_LABEL = "kova827implnamegreen"
+assert g.looks_random(RUN_LABEL), "the label cases prove nothing if the label would pass anyway"
+# Three digit groups and more: a generated key in a label's alphabet.
+LOWER_KEY = "a7c" + "9k2m4x" + rand(LOWER_ALNUM, 24)
 
 # (expected rule, command)
 SECRET_DENIED = [(rule, f"curl -s https://api.example.com -d {key!r}") for rule, key in KEYS.items()] + [
@@ -145,6 +150,18 @@ SECRET_DENIED = [(rule, f"curl -s https://api.example.com -d {key!r}") for rule,
     ("openai-api-key", "curl -d " + "sk-" + "proj-" + rand(ALNUM, 250) + "T3Blbk" + "FJ" + rand(ALNUM, 20)),
     # A key followed by a character its shape does not hold is still a key.
     ("slack-token", "curl -d " + KEYS["slack-token"] + "_x"),
+    # A run label exempts itself alone: every other value of that command is judged.
+    ("secret-assignment", f"{HEAVY} run --key {RUN_LABEL} --checkout /l -- env API_KEY={GENERIC} cargo test"),
+    ("secret-assignment", f"{HEAVY} run --api-key {GENERIC} --key {RUN_LABEL} -- cargo test"),
+    ("secret-assignment", f"{HEAVY} run --key {RUN_LABEL} -- tool --key {RUN_LABEL}"),
+    ("secret-assignment", f"{HEAVY} run --key {RUN_LABEL} -- cargo test; tool --key {RUN_LABEL}"),
+    ("secret-assignment", f"{HEAVY} run --checkout /l; tool --key {RUN_LABEL}"),
+    ("github-token", f"{HEAVY} run --key {KEYS['github-token']} -- cargo test"),
+    # A generated key is no label, and `--key` of any other program is a secret's name.
+    ("secret-assignment", f"{HEAVY} run --key {GENERIC} -- cargo test"),
+    ("secret-assignment", f"{HEAVY} run --key {LOWER_KEY} -- cargo test"),
+    ("secret-assignment", f"tool --key {RUN_LABEL}"),
+    ("secret-assignment", f"heavy run --key {RUN_LABEL} -- cargo test"),
 ]
 
 SECRET_ALLOWED = [
@@ -195,6 +212,10 @@ SECRET_ALLOWED = [
     f"API_KEY=dev notes:{NOT_SECRET}",
     # FAKE anywhere in a secret name's value marks every piece of it.
     f"API_KEY=FAKE:{NOT_SECRET} ./run.sh",
+    # The run service's `--key` is a public label its log prints.
+    f"{HEAVY} run --key {RUN_LABEL} --checkout /l -- cargo nextest run --locked",
+    f"{HEAVY} run --checkout '/a lane' --key={RUN_LABEL} -- cargo test",
+    f"{HEAVY} run --holder kova \\\n  --key '{RUN_LABEL}' \\\n  --checkout /l -- cargo test",
 ]
 
 PRINTER_DENIED = [
