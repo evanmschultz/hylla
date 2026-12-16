@@ -158,6 +158,9 @@ impl From<ToolError> for rmcp::ErrorData {
                     "refused_param": refusal.param(),
                 })),
             ),
+            ToolError::PendingIngest | ToolError::OpenEdit | ToolError::UnpublishedRows => {
+                rmcp::ErrorData::invalid_params(err.to_string(), None)
+            }
             err @ ToolError::StructuralOnlyArtifact { .. } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "structural-only-artifact" })),

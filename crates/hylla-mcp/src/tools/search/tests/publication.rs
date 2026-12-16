@@ -2,6 +2,29 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+#[test]
+fn published_graph_vector_refusals_keep_the_remedy_on_the_wire() {
+    for (reason, expected) in [
+        (ToolError::PendingIngest, "an ingest is being stored"),
+        (ToolError::OpenEdit, "an edit of this graph is open"),
+        (
+            ToolError::UnpublishedRows,
+            "an orch or the developer must inspect the graph",
+        ),
+    ] {
+        let wire: rmcp::ErrorData = reason.into();
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{expected}"
+        );
+        assert!(
+            wire.message.contains(expected) && wire.message.contains("search by keyword"),
+            "{wire:?}"
+        );
+    }
+}
+
 async fn refusal_for_newer_rows(publish: bool) -> ToolError {
     let artifact = artifact();
     let (_, storage, _blobs) = ingested_server(&artifact).await;
