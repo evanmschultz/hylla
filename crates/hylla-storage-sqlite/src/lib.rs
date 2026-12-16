@@ -2777,6 +2777,12 @@ impl Storage for SqliteStorage {
         Ok(Vec::new())
     }
 
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        SqliteStorage::latest_open_snapshot(self, scope)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         SqliteStorage::graph_head(self, scope)
             .await
