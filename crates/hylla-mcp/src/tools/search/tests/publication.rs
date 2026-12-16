@@ -3,6 +3,51 @@ use pretty_assertions::assert_eq;
 use super::*;
 
 #[tokio::test]
+async fn published_vectors_bound_guard_work_over_closed_history() {
+    let artifact = artifact();
+    let (_, storage, _blobs) = ingested_server(&artifact).await;
+    let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage.clone()));
+    for band in [1, 2] {
+        let snapshot = Snapshot::committed(band).unwrap();
+        let nodes = (0..4096)
+            .map(|i| {
+                node_at(
+                    &artifact,
+                    &format!("history{i}"),
+                    "code.Function",
+                    "history",
+                    snapshot,
+                )
+            })
+            .collect();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                nodes,
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    storage
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(2).unwrap())
+        .await
+        .unwrap();
+    let before = storage.reader_high_water_query_count();
+    let answer = graph
+        .run_search(SearchParams {
+            mode: Some(SearchMode::Vector(VectorMode { k: 4 })),
+            ..params_at("greet", &artifact, "snapshot:1000000")
+        })
+        .await
+        .unwrap();
+    assert!(!answer.items.is_empty());
+    // One indexed statement per table, before and after retrieval.
+    assert_eq!(storage.reader_high_water_query_count() - before, 4);
+}
+
+#[tokio::test]
 async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
     use hylla_storage::{IngestCheckpointState, IngestFinalize};
 
@@ -170,6 +215,7 @@ async fn published_vectors_follow_the_checkpoint_not_the_open_row_maximum() {
                     second
                 } else {
                     storage.abandon_working_band(&artifact).await.unwrap();
+                    assert_eq!(storage.high_water(&scope).await.unwrap(), first);
                     first
                 }
             }

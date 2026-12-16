@@ -2030,12 +2030,21 @@ impl Storage for SqliteStorage {
         let artifact = r.clone();
         self.conn
             .with_read(move |conn| {
-                Ok(conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM ingest_checkpoints
-                     WHERE artifact_id = ?1 AND branch = ?2 AND state = 'applied')",
-                    (artifact.artifact_id.as_str(), artifact.branch.as_str()),
-                    |row| row.get::<_, bool>(0),
-                )?)
+                let mut statement = conn.prepare_cached(
+                    "SELECT candidate_snapshot, payload_version FROM ingest_checkpoints
+                     WHERE artifact_id = ?1 AND branch = ?2 AND state = 'applied'",
+                )?;
+                let mut rows =
+                    statement.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+                let Some(row) = rows.next()? else {
+                    return Ok(false);
+                };
+                ingest_checkpoint::require_readable_payload_version(
+                    &artifact,
+                    row.get(0)?,
+                    row.get(1)?,
+                )?;
+                Ok(true)
             })
             .await
             .map_err(StorageError::from)

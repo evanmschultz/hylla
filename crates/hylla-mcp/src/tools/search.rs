@@ -138,6 +138,9 @@ impl From<ToolError> for rmcp::ErrorData {
     fn from(err: ToolError) -> Self {
         match err {
             ToolError::Scope(inner) => inner.into(),
+            ToolError::Storage(
+                source @ hylla_storage::StorageError::IngestPayloadVersionUnsupported { .. },
+            ) => rmcp::ErrorData::invalid_params(source.to_string(), None),
             ToolError::StalePublication => rmcp::ErrorData::internal_error(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "stale-publication" })),
@@ -279,26 +282,21 @@ impl HyllaServer {
         bounded: &crate::BoundedRead,
     ) -> Result<(), ToolError> {
         if self.scope().published_graph {
-            // A manual abandon between checks escapes detection (card b50884b1-c771-46c5-8a6c-09dbecdd4fd7).
-            if self
-                .storage()
-                .ingest_is_applied(&bounded.artifact_ref)
-                .await?
-            {
-                return Err(ToolError::PendingIngest);
-            }
-            if self
-                .storage()
-                .working_band_state(&bounded.artifact_ref)
-                .await?
-                .is_some()
-            {
-                return Err(ToolError::OpenEdit);
-            }
-            // Finalization between these reads must be visible to the publication check.
-            let meta = self.storage().get_artifact(&bounded.artifact_ref).await?;
+            // An ingest abandoned or an edit opened and dropped between checks can escape (card b50884b1-c771-46c5-8a6c-09dbecdd4fd7).
+            let artifact = &bounded.artifact_ref;
+            let scope = hylla_model::Scope::Artifact(artifact.clone());
+            let high = self.storage().high_water(&scope).await?;
+            let meta = self.storage().get_artifact(artifact).await?;
             if hylla_model::SnapshotPredicate::At(meta.latest_version) != bounded.at {
                 return Err(ToolError::StalePublication);
+            }
+            // A deletion advances only an end; an unchanged publication advances neither.
+            if high.value() > meta.latest_version.value() {
+                return Err(if self.storage().ingest_is_applied(artifact).await? {
+                    ToolError::PendingIngest
+                } else {
+                    ToolError::OpenEdit
+                });
             }
         }
         Ok(())

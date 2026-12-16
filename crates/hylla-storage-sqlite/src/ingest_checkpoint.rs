@@ -1106,7 +1106,7 @@ fn hydrate_checkpoint(
 /// abandon is the remedy this error sends the operator to, and a gate inside
 /// hydration would refuse the remedy itself. Abandon never decodes
 /// `result_receipt`, so an unreadable encoding does not obstruct it.
-fn require_readable_payload_version(
+pub(super) fn require_readable_payload_version(
     artifact: &ArtifactRef,
     candidate_raw: i64,
     payload_version: u32,
@@ -3671,13 +3671,17 @@ mod tests {
                 receipt,
             )
             .await;
-            assert_eq!(
-                Storage::ingest_is_applied(&storage, &artifact())
-                    .await
-                    .unwrap(),
-                pending,
-                "{state}"
-            );
+            let probe = Storage::ingest_is_applied(&storage, &artifact()).await;
+            if pending {
+                let error = probe.unwrap_err();
+                assert!(matches!(
+                    error,
+                    StorageError::IngestPayloadVersionUnsupported { .. }
+                ));
+                assert!(error.to_string().contains("hylla ingest abandon"));
+            } else {
+                assert!(!probe.unwrap());
+            }
             assert!(matches!(
                 Storage::ingest_checkpoint(&storage, &artifact()).await,
                 Err(StorageError::IngestPayloadVersionUnsupported { .. })
