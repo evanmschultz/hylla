@@ -93,6 +93,158 @@ fn an_old_unit_goes_and_a_new_unit_of_the_same_crate_stays() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_build_directory_protects_the_entire_legacy_unit() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    for hash in [A, B] {
+        unit(t.path(), hash, now, 48 * HOUR);
+    }
+    let build = t.path().join(format!("build/foo-{A}"));
+    let original = fs::metadata(&build).unwrap().permissions();
+    fs::set_permissions(&build, fs::Permissions::from_mode(0)).unwrap();
+    let p = plan(t.path(), 24 * HOUR, now);
+    fs::set_permissions(&build, original).unwrap();
+    assert!(
+        p.errors.iter().any(|e| e.contains(build.to_str().unwrap())),
+        "{p:?}"
+    );
+    let done = delete(&p);
+    assert_eq!(done.removed, 1, "{p:?}");
+    assert!(build.join("out/gen.rs").is_file());
+    assert!(
+        t.path()
+            .join(format!(".fingerprint/foo-{A}/lib-foo"))
+            .is_file()
+    );
+    assert!(t.path().join(format!("deps/libfoo-{A}.rlib")).is_file());
+    assert!(!t.path().join(format!("deps/libfoo-{B}.rlib")).exists());
+}
+
+#[test]
+fn a_vanished_nested_unit_is_reported_without_losing_the_rest_of_the_plan() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let lost = t.path().join("build/foo").join(A);
+    fs::create_dir_all(lost.join("fingerprint")).unwrap();
+    fs::create_dir_all(lost.join("out")).unwrap();
+    file(
+        &t.path().join(format!("deps/libbar-{B}.rlib")),
+        10,
+        now,
+        HOUR,
+    );
+    let calls = std::cell::Cell::new(0);
+    let p = plan_with_fingerprint_reads(t.path(), 24 * HOUR, now, true, || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            fs::remove_dir_all(&lost)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        p.errors.iter().any(|e| e.contains(lost.to_str().unwrap())),
+        "{p:?}"
+    );
+    assert!(p.units.iter().any(|unit| unit.hash == B));
+}
+
+#[test]
+fn deleting_the_last_nested_unit_removes_only_an_empty_package_directory() {
+    for keep_sibling in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let package = t.path().join("build/example");
+        let child = package.join(A);
+        for leaf in ["fingerprint/lib-example.json", "out/libexample.rlib"] {
+            file(&child.join(leaf), 4, now, 48 * HOUR);
+        }
+        let sibling = package.join("keep");
+        if keep_sibling {
+            fs::write(&sibling, b"unknown").unwrap();
+        }
+        let removed = delete(&plan(t.path(), 24 * HOUR, now));
+        assert_eq!(removed.removed, 1, "{removed:?}");
+        assert!(removed.errors.is_empty(), "{removed:?}");
+        assert!(!child.exists());
+        if keep_sibling {
+            assert_eq!(fs::read(sibling).unwrap(), b"unknown");
+        } else {
+            assert!(!package.exists(), "empty package left behind");
+            assert!(
+                plan(t.path(), 24 * HOUR, now)
+                    .unrecognized_output_warning()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_layout_prunes_the_old_child_not_its_package() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    unit(t.path(), "0000000000000001", now, HOUR);
+    let pkg = t.path().join("build/foo-0000000000000002");
+    for (hash, age) in [(A, 48 * HOUR), (B, HOUR)] {
+        file(
+            &pkg.join(hash).join("fingerprint/lib-foo.json"),
+            2,
+            now,
+            age,
+        );
+        file(&pkg.join(hash).join("out/libfoo.rlib"), 8, now, age);
+    }
+    let unknown = pkg.join("unrecognized/keep");
+    file(&unknown, 3, now, 48 * HOUR);
+    let p = plan(t.path(), 24 * HOUR, now);
+    let done = delete(&p);
+    assert_eq!(done.removed, 1, "{p:?}");
+    assert!(!pkg.join(A).exists());
+    assert!(pkg.join(B).join("out/libfoo.rlib").is_file());
+    assert!(unknown.is_file());
+    assert!(t.path().join("deps/libfoo-0000000000000001.rlib").is_file());
+    assert_eq!(p.no_hash, 1);
+}
+
+#[test]
+fn scoped_age_ignores_only_reads_of_the_nested_fingerprint() {
+    let now = SystemTime::now();
+    for (recent_leaf, write, scoped_stale) in [
+        ("fingerprint/lib-example", false, true),
+        ("out/example", false, false),
+        ("fingerprint/lib-example", true, false),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let unit = t.path().join("build/example").join(A);
+        for leaf in ["fingerprint/lib-example", "out/example"] {
+            file(&unit.join(leaf), 8, now, 48 * HOUR);
+        }
+        let times = if write {
+            FileTimes::new().set_modified(now)
+        } else {
+            FileTimes::new().set_accessed(now)
+        };
+        fs::File::options()
+            .write(true)
+            .open(unit.join(recent_leaf))
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        let scoped =
+            plan_with_fingerprint_reads(t.path(), 24 * HOUR, now, false, || Ok(())).unwrap();
+        assert_eq!(
+            scoped.stale().count(),
+            usize::from(scoped_stale),
+            "{recent_leaf}, write={write}"
+        );
+        assert_eq!(plan(t.path(), 24 * HOUR, now).stale().count(), 0);
+    }
+}
+
 #[test]
 fn dry_trim_keeps_old_built_output_stale_for_prune() {
     let t = tempfile::tempdir().unwrap();
@@ -158,10 +310,42 @@ fn a_unit_with_a_recently_read_library_is_kept() {
 }
 
 #[test]
+fn only_unrecognized_nested_output_warns_beside_recognized_units() {
+    for unknown_nested in [true, false] {
+        let t = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let nested = t.path().join("build/example").join(A);
+        file(&nested.join("out/artifact"), 8, now, HOUR);
+        if unknown_nested {
+            unit(t.path(), B, now, HOUR);
+        } else {
+            file(&nested.join("fingerprint/lib-example.json"), 8, now, HOUR);
+            fs::create_dir_all(t.path().join("deps/rmetaXXXXXX")).unwrap();
+        }
+        let report = lines(&plan(t.path(), 24 * HOUR, now), 24);
+        let warnings: Vec<_> = report
+            .iter()
+            .filter(|line| line.starts_with("warning:"))
+            .collect();
+        if unknown_nested {
+            assert!(
+                warnings.iter().any(|line| line.contains("nested")),
+                "{report:?}"
+            );
+        } else {
+            assert!(warnings.is_empty(), "{report:?}");
+        }
+    }
+}
+
+#[test]
 fn entries_with_no_hash_are_counted_and_kept() {
     let t = tempfile::tempdir().unwrap();
     let now = SystemTime::now();
     let old = 100 * HOUR;
+    let warning = "warning: build output present but no units recognized; unknown entries kept";
+    let warns = |p: &Plan| lines(p, 1).iter().any(|line| line == warning);
+    assert!(!warns(&plan(t.path(), HOUR, now)));
     file(&t.path().join("deps/hylla-build"), 50, now, old);
     file(&t.path().join(".fingerprint/stray/x"), 50, now, old);
     file(&t.path().join("build/plain.txt"), 50, now, old);
@@ -173,6 +357,9 @@ fn entries_with_no_hash_are_counted_and_kept() {
     assert!(t.path().join("build/plain.txt").exists());
     let l = lines(&p, 1);
     assert!(l.contains(&"object files: kept 3 entries with no unit hash".to_owned()));
+    assert!(warns(&p), "{l:?}");
+    unit(t.path(), A, now, old);
+    assert!(!warns(&plan(t.path(), HOUR, now)));
 }
 
 #[cfg(unix)]
