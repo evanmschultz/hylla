@@ -200,6 +200,7 @@ function GraphBody({
   useGraphPresent(view !== null && status !== "empty" && status !== "error");
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
+  const markUnavailable = React.useCallback(() => setRendererReady(false), []);
   // Back on the map a new canvas mounts, and it says when it is ready.
   React.useEffect(() => {
     if (paneLayout === "flow") setRendererReady(false);
@@ -466,6 +467,7 @@ function GraphBody({
           fold={fold}
           selectedFold={selectedFold}
           onReady={markRendererReady}
+          onUnavailable={markUnavailable}
           sheet={sheetRef}
         />
         {/* A background refetch keeps the canvas, also when it is overdue or

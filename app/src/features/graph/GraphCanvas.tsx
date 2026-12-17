@@ -13,7 +13,9 @@ import { Kbd } from "@/components/ui/kbd";
 import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import type { GraphExclusions } from "@/lib/hylla";
-import { Graph } from "@cosmos.gl/graph";
+import { Graph, type GraphConfig } from "@cosmos.gl/graph";
+import { luma } from "@luma.gl/core";
+import { webgl2Adapter } from "@luma.gl/webgl";
 import {
   useCallback,
   useEffect,
@@ -322,6 +324,7 @@ export interface GraphCanvasProps {
   /** Selected-node fold action; the canvas renders its md+ control only. */
   selectedFold: SelectedFoldControl;
   onReady: () => void;
+  onUnavailable?: () => void;
   /** The fixture preview keeps ancillary panels closed without changing product defaults. */
   inspectionComparison?: boolean;
   /** The node's info box, set while it is mounted: below `md` it covers the
@@ -984,14 +987,42 @@ export function KindsNotDrawn({
   );
 }
 
-export function GraphCanvas({
+export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
+  // A second loss waits for a person, not an endless GPU allocation loop.
+  const [attempt, setAttempt] = useState<0 | 1 | null>(0);
+  const { onUnavailable } = props;
+  const fail = useCallback(
+    (lost: boolean) => {
+      onUnavailable?.();
+      setAttempt((current) => (lost && current === 0 ? 1 : null));
+    },
+    [onUnavailable],
+  );
+  if (attempt === null) {
+    return (
+      <div
+        role="alert"
+        className="flex h-full flex-col items-center justify-center gap-3"
+      >
+        <p>Could not draw the graph.</p>
+        <Button onClick={() => setAttempt(0)}>Retry</Button>
+      </div>
+    );
+  }
+  return <Drawing key={attempt} {...props} onFailure={fail} />;
+}
+
+function Drawing({
+  onFailure,
   graph,
   fold,
   selectedFold,
   onReady,
   inspectionComparison = false,
   sheet,
-}: GraphCanvasProps): React.ReactElement {
+}: GraphCanvasProps & {
+  onFailure: (lost: boolean) => void;
+}): React.ReactElement {
   const comparison =
     inspectionComparison &&
     import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true";
@@ -1438,8 +1469,43 @@ export function GraphCanvas({
       lastPointer.pointerType = event.pointerType;
       lastPointer.buttons = event.buttons;
     };
+    const fail = (lost = false) => {
+      if (!active) return;
+      active = false;
+      projectionReadyRef.current = false;
+      pendingReadyRef.current = null;
+      onFailure(lost);
+    };
+    // Keep both luma pins in step with Cosmos: its renderer consumes this
+    // device directly. The pane, not a page-wide shader log, owns errors.
+    const canvas = document.createElement("canvas");
+    const lost = () => fail(true);
+    canvas.addEventListener("webglcontextlost", lost);
+    const device = luma.createDevice({
+      type: "webgl",
+      adapters: [webgl2Adapter],
+      createCanvasContext: {
+        canvas,
+        autoResize: true,
+        useDevicePixels: window.devicePixelRatio,
+      },
+      debugShaders: "never",
+      onError: () => {
+        // Linking can fail before the browser delivers the loss event.
+        fail(canvas.getContext("webgl2")?.isContextLost());
+        return true;
+      },
+    });
+    const dispose = () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.remove();
+      void device.then(
+        (gpu) => gpu.destroy(),
+        () => undefined,
+      );
+    };
     try {
-      cosmos = new Graph(host, {
+      const config: GraphConfig = {
         ...(background === null ? {} : { backgroundColor: background }),
         ...graphRendererConfig({ total: inputRef.current?.total ?? 0 }),
         focusedPointRingColor: colorsRef.current.ring,
@@ -1524,12 +1590,11 @@ export function GraphCanvas({
           probe.completedAt = performance.now();
           probe.userDriven = true;
         },
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      useGraphStore
-        .getState()
-        .setError(`Failed to initialize graph renderer: ${message}`, true);
+      };
+      cosmos = new Graph(host, config, device);
+    } catch {
+      dispose();
+      fail();
       return;
     }
     if (import.meta.env.DEV) {
@@ -1592,6 +1657,7 @@ export function GraphCanvas({
         const currentInput = inputRef.current;
         if (!currentInput) throw new Error("cosmos projection was unavailable");
         loadProjection(cosmos, currentInput);
+        if (!active) return;
         // The first frame shows the seed cloud framed; the layout's own
         // settle frames the laid-out graph after.
         fitNow(
@@ -1617,12 +1683,8 @@ export function GraphCanvas({
             runLayoutRef.current?.();
           });
         });
-      } catch (error) {
-        if (!active) return;
-        const message = error instanceof Error ? error.message : String(error);
-        useGraphStore
-          .getState()
-          .setError(`Failed to initialize graph renderer: ${message}`, true);
+      } catch {
+        fail();
       }
     })();
 
@@ -1684,10 +1746,14 @@ export function GraphCanvas({
       } finally {
         if (cosmosRef.current === cosmos) cosmosRef.current = null;
         devRendererGenerationRef.current = null;
-        cosmos.destroy();
+        try {
+          cosmos.destroy();
+        } finally {
+          dispose();
+        }
       }
     };
-  }, [cancelCameraProbeFrames, onReady, fitNow, mapHover]);
+  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {

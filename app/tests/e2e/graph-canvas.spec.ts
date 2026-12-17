@@ -198,6 +198,57 @@ async function livePointInvariant(
 // (3 viewport-fill runs) stays parallel — that's the FE1b-proven load.
 test.describe.configure({ mode: "serial" });
 
+test("a failed link offers Retry inside the pane without a shader window", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const gl = WebGL2RenderingContext.prototype;
+    const link = gl.linkProgram;
+    gl.linkProgram = function (program) {
+      const fragment = this.getAttachedShaders(program)?.find(
+        (shader) =>
+          this.getShaderParameter(shader, this.SHADER_TYPE) ===
+          this.FRAGMENT_SHADER,
+      );
+      if (fragment) {
+        gl.linkProgram = link;
+        this.shaderSource(fragment, "invalid fragment");
+        this.compileShader(fragment);
+      }
+      link.call(this, program);
+    };
+  });
+  await page.goto(GRAPH_URL);
+  const alert = page.getByTestId("graph-canvas-root").getByRole("alert");
+  await expect(alert).toContainText("Could not draw the graph");
+  await expect(page.getByText("Copy source", { exact: true })).toHaveCount(0);
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await awaitCosmosReady(page);
+  await expect(alert).toHaveCount(0);
+});
+
+test("a lost graphics context rebuilds the drawing", async ({ page }) => {
+  await page.goto(GRAPH_URL);
+  await awaitCosmosReady(page);
+  const generation = await page.evaluate(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>(
+      '[data-testid="graph-canvas-root"] canvas',
+    );
+    const loss = canvas
+      ?.getContext("webgl2")
+      ?.getExtension("WEBGL_lose_context");
+    if (!loss) throw new Error("WebGL context loss is unavailable");
+    const previous = (window as CosmosWindow).__hyllaCosmos?.rendererGeneration;
+    loss.loseContext();
+    return previous;
+  });
+  await page.waitForFunction((previous) => {
+    const current = (window as CosmosWindow).__hyllaCosmos;
+    return current?.ready && current.rendererGeneration !== previous;
+  }, generation);
+  await expect(page.getByText("Copy source", { exact: true })).toHaveCount(0);
+});
+
 test.describe("graph canvas render + nav (live devserver)", () => {
   test("fills the viewport with zero console errors", async ({
     page,
