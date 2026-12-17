@@ -5011,6 +5011,7 @@ mod tests_conformance {
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
+            position: None,
         }
     }
 

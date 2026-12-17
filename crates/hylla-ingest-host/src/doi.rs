@@ -160,6 +160,7 @@ mod tests {
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("band")),
                 enrichment: None,
+                position: None,
             })
             .collect();
         Storage::apply(
