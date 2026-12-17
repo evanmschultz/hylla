@@ -110,6 +110,7 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  filterByKind,
   foldedLeads,
   hoverLinks,
   LABEL_BUDGET,
@@ -325,6 +326,8 @@ export interface GraphCanvasProps {
   selectedFold: SelectedFoldControl;
   onReady: () => void;
   onUnavailable?: () => void;
+  kind?: string | null;
+  searchFocus?: React.RefObject<((id: string) => boolean) | null>;
   /** The fixture preview keeps ancillary panels closed without changing product defaults. */
   inspectionComparison?: boolean;
   /** The node's info box, set while it is mounted: below `md` it covers the
@@ -1014,6 +1017,8 @@ export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
 
 function Drawing({
   onFailure,
+  kind = null,
+  searchFocus,
   graph,
   fold,
   selectedFold,
@@ -1155,9 +1160,13 @@ function Drawing({
   );
   const colorsRef = useRef(colors);
   colorsRef.current = colors;
-  const input = useMemo(
+  const projection = useMemo(
     () => toCosmos(graph, fold.hidden, selection, colors, pinned),
     [graph, fold.hidden, selection, colors, pinned],
+  );
+  const input = useMemo(
+    () => filterByKind(projection, kind),
+    [projection, kind],
   );
   inputRef.current = input;
 
@@ -2232,6 +2241,14 @@ function Drawing({
     return true;
   }, []);
 
+  useLayoutEffect(() => {
+    if (!searchFocus) return;
+    searchFocus.current = focusNode;
+    return () => {
+      searchFocus.current = null;
+    };
+  }, [searchFocus, focusNode]);
+
   // The store's pick from outside asks the canvas what it draws: while pinned,
   // that is the pinned chain.
   useEffect(() => {
@@ -2984,7 +3001,7 @@ function Drawing({
           ))}
         </fieldset>
       )}
-      {(!comparison || comparisonPanels.search) && (
+      {!searchFocus && (!comparison || comparisonPanels.search) && (
         <InHost part="search">
           <SearchPane focusNode={focusNode} inBar={framed} />
         </InHost>

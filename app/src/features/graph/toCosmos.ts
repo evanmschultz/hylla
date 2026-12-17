@@ -159,6 +159,9 @@ export interface LegendEntry {
  * All typed arrays are index-aligned by point index (0..total-1).
  */
 export interface CosmosInput {
+  /** Each point keeps its index when the reader filters by kind. */
+  readonly pointKinds: Uint32Array;
+  readonly kindNames: readonly string[];
   /** `setPointPositions` payload — flat `[x0,y0,x1,y1,…]`, length `2*total`. */
   readonly pointPositions: Float32Array;
   /** `setPointColors` payload — flat RGBA `[r0,g0,b0,a0,…]`, length `4*total`. */
@@ -212,6 +215,56 @@ export interface CosmosInput {
   /** Edge count per point index. Ranks which points are worth naming when
    * there is room for a handful of labels and not four thousand. */
   readonly pointDegrees: Int32Array;
+}
+
+/** Keep point indices and positions stable, even when no links survive. */
+export function filterByKind(
+  input: CosmosInput,
+  kind: string | null,
+): CosmosInput {
+  if (kind === null) return input;
+  const wanted = input.kindNames.indexOf(kind);
+  const pointSizes = input.pointSizes.slice();
+  const pointColors = input.pointColors.slice();
+  let visibleCount = 0;
+  for (let i = 0; i < input.total; i++) {
+    if (input.pointKinds[i] !== wanted) {
+      pointSizes[i] = 0;
+      pointColors[i * 4 + 3] = 0;
+    } else if (pointSizes[i] > 0) visibleCount++;
+  }
+  const links = new Float32Array(input.links.length);
+  const linkWidths = new Float32Array(input.linkCount);
+  const linkColors = new Float32Array(input.linkColors.length);
+  const linkFoldedEnds = new Map<
+    number,
+    readonly [readonly number[], readonly number[]]
+  >();
+  let count = 0;
+  for (let i = 0; i < input.linkCount; i++) {
+    const from = input.links[i * 2];
+    const to = input.links[i * 2 + 1];
+    if (!pointSizes[from] || !pointSizes[to]) continue;
+    links[count * 2] = from;
+    links[count * 2 + 1] = to;
+    linkWidths[count] = input.linkWidths[i];
+    for (let c = 0; c < 4; c++)
+      linkColors[count * 4 + c] = input.linkColors[i * 4 + c];
+    const ends = input.linkFoldedEnds.get(i);
+    if (ends) linkFoldedEnds.set(count, ends);
+    count++;
+  }
+  return {
+    ...input,
+    pointSizes,
+    pointColors,
+    visibleCount,
+    linkCount: count,
+    linkFoldedEnds,
+    links: links.subarray(0, count * 2),
+    linkColors: linkColors.subarray(0, count * 4),
+    linkWidths: linkWidths.subarray(0, count),
+  };
 }
 
 /** Labels drawn at once. A screenful of names is a wall of text; this is the
@@ -445,14 +498,17 @@ export function toCosmos(
   let i = 0;
   let hiddenCount = 0;
   const kindCounts = new Map<string, number>();
-  const kindAt: string[] = new Array<string>(total);
+  const pointKinds = new Uint32Array(total);
+  const kindIds = new Map<string, number>();
   const enrichedAt: boolean[] = new Array<boolean>(total);
   const pointLabels: string[] = new Array<string>(total);
   const pointDegrees = new Int32Array(total);
   graph.forEachNode((node, attrs) => {
     idToIndex.set(node, i);
     indexToId[i] = node;
-    kindAt[i] = attrs.kind;
+    const kind = kindIds.get(attrs.kind) ?? kindIds.size;
+    if (kind === kindIds.size) kindIds.set(attrs.kind, kind);
+    pointKinds[i] = kind;
     enrichedAt[i] = attrs.enriched;
     pointLabels[i] = nodeName(attrs.label, node);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
@@ -509,6 +565,7 @@ export function toCosmos(
 
   // Colour is a SECOND pass: the palette ranks kinds against each other, so it
   // cannot be assigned before every kind in the scope has been counted.
+  const kindNames = [...kindIds.keys()];
   const palette = kindPalette(kindCounts, colors);
   for (let index = 0; index < total; index += 1) {
     const node = indexToId[index];
@@ -518,10 +575,10 @@ export function toCosmos(
       node === effectiveSelection
         ? colors.primary
         : [
-            ...(palette.get(kindAt[index])?.rgba ?? colors.otherRgba).slice(
-              0,
-              3,
-            ),
+            ...(
+              palette.get(kindNames[pointKinds[index]])?.rgba ??
+              colors.otherRgba
+            ).slice(0, 3),
             enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
           ];
     pointColors[index * 4] = r;
@@ -650,6 +707,8 @@ export function toCosmos(
   const linkWidths = Float32Array.from(linkWidthValues);
 
   const input: CosmosInput = {
+    pointKinds,
+    kindNames,
     pointPositions,
     pointColors,
     pointSizes,

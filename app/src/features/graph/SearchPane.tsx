@@ -136,6 +136,7 @@ export interface SearchPaneProps {
    * shown: the kind filter then offers these and the hits' kinds, never the
    * view's. */
   flowKinds?: readonly string[];
+  onKindChange?: (kind: string | null) => void;
 }
 
 /**
@@ -177,6 +178,7 @@ export function SearchPane({
   focusNode,
   inBar = false,
   flowKinds,
+  onKindChange,
 }: SearchPaneProps): React.ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const view = useGraphStore((s) => s.view);
@@ -279,6 +281,10 @@ export function SearchPane({
     kind === ANY || status === "loading" || kindOptions.includes(kind)
       ? kind
       : ANY;
+
+  useEffect(() => {
+    onKindChange?.(chosenKind === ANY ? null : chosenKind);
+  }, [chosenKind, onKindChange]);
 
   // Debounced re-search on ANY input/facet/scope change. `submit` is stable, so
   // this fires purely on the actual inputs (never a re-subscribe loop). `language`

@@ -17,6 +17,7 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  filterByKind,
   foldedLeads,
   hoverLinks,
   kindPalette,
@@ -32,6 +33,26 @@ import {
   visiblePointIndex,
 } from "./toCosmos";
 import { type HyllaGraph, toGraphology } from "./toGraphology";
+
+it("filters points and both ends of links without losing the original drawing", () => {
+  const graph = toGraphology(
+    view(
+      [{ ...node("a"), kind: "file" }, node("b"), node("c"), node("d")],
+      [edge("a", "b"), edge("b", "c"), edge("c", "a"), edge("c", "d")],
+    ),
+  );
+  const all = toCosmos(graph, new Set(["d"]));
+  const shown = filterByKind(all, "code.function_item");
+  expect(shown.visibleCount).toBe(2);
+  expect(visiblePointIndex(shown, "a")).toBeUndefined();
+  expect(visiblePointIndex(shown, "d")).toBeUndefined();
+  expect(shown.pointColors[3]).toBe(0);
+  expect([...shown.links]).toEqual([1, 2]);
+  expect(shown.linkColors).toEqual(all.linkColors.slice(4, 8));
+  expect(shown.linkWidths).toEqual(all.linkWidths.slice(1, 2));
+  expect(filterByKind(all, null).visibleCount).toBe(3);
+  expect(all.linkCount).toBe(3);
+});
 
 /** A theme as the graph reads it, with every colour it uses set. */
 function themeOf(mode: "light" | "dark") {
