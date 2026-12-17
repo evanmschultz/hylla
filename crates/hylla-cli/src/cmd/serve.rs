@@ -498,6 +498,15 @@ async fn build_parts(
     env: &common::HostEnv,
     args: &ServeArgs,
 ) -> anyhow::Result<(HyllaServer, Option<BoardEmbedStart>)> {
+    let started = std::time::Instant::now();
+    let phase = |phase: &'static str| {
+        tracing::debug!(
+            phase,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "serve startup"
+        );
+    };
+    phase("validate scope and channel");
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
         args.branch.clone(),
@@ -530,12 +539,14 @@ async fn build_parts(
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
+    phase("compose settings and open corpus");
     let common::ServeCorpus {
         storage,
         cascade,
         width,
         unreadable,
     } = common::open_corpus_for_serve(env, scope.published_graph).await?;
+    phase("resolve pins, embedding and search settings");
     // Every location below comes off the same declarations the corpus opened
     // under, so a `storage` row cannot split one serve across two roots.
     let dirs = hylla_config::resolve_data_dirs(&cascade, None)
@@ -582,6 +593,7 @@ async fn build_parts(
     // opened handles onto the same file would drift under WAL and waste an fd,
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
+    phase("open and seed settings");
     let settings = common::open_settings_db(env).await?;
     if scope.published_graph {
         // Query bounds come from settings. No board, edit recovery or worker
@@ -599,10 +611,12 @@ async fn build_parts(
                 .with_vector_search(vector_search.mode)
                 .with_unreadable_declarations(unreadable)
                 .with_settings(settings);
+        phase("published graph ready");
         return Ok((server, None));
     }
     // A fresh install gets our default process as editable rows. The seed never reverts a user's
     // edit, and never resurrects a composite they deleted.
+    phase("seed workflow and harness defaults");
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
@@ -615,6 +629,7 @@ async fn build_parts(
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    phase("review settings");
     let ready = hylla_runtime::settings_ready(&settings)
         .await
         .context("make the settings store ready")?;
@@ -623,6 +638,7 @@ async fn build_parts(
     }
     // An agent record whose host process is gone is marked lost. A failure is logged and never
     // stops the serve.
+    phase("check agent records");
     match settings
         .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
         .await
@@ -633,6 +649,7 @@ async fn build_parts(
     }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
+    phase("load enrichment and notice policies");
     settings
         .seed_default_enrichment_claim_policy()
         .await
@@ -675,7 +692,9 @@ async fn build_parts(
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(&cascade)?;
+    phase("open audit");
     let audit = open_audit_db(&dirs, &cascade).await?;
+    phase("open work graph");
     // Every item an agent writes through this serve stores its writer's id.
     let work = open_work_graph(&dirs, &cascade)
         .await?
@@ -692,6 +711,7 @@ async fn build_parts(
     // finished before any agent reads the board, so the agent that asked is
     // answered. It is tried once: a failure is logged and never stops the
     // serve, because every board read shows the decision from settings.db.
+    phase("reconcile decided settings requests");
     match hylla_work::settings_request::finish_decided(
         &work,
         &settings,
@@ -721,6 +741,7 @@ async fn build_parts(
     // meaning search on this serve says it could not get ready and why; a
     // held lock is another writer at work, which may make it. Keyword search
     // works either way.
+    phase("prepare board search index");
     let board_index_failed =
         match hylla_work::ready_declared_board_search(&work, &settings, Some(&cascade)).await {
             Ok(_) => None,
@@ -739,6 +760,7 @@ async fn build_parts(
     // The desktop's terminals: the service on this data root, under the reply
     // bound the desktop declared for it. Undeclared, the terminal tools refuse
     // by name.
+    phase("bind terminal and board channel");
     let terminal_bounds = settings
         .terminal_sessions()
         .await
@@ -776,6 +798,7 @@ async fn build_parts(
     };
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
+    phase("resolve notices, embeddings and workflow host");
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
     if notify.declares_ntfy() {
@@ -933,6 +956,7 @@ async fn build_parts(
     // process's `gdd_adopted_bands` starts EMPTY, so the first GDD edit against a
     // stranded band is refused (`StaleWorkingBand` → resume|abandon) rather than
     // silently continued (the universal crash-recovery rule).
+    phase("recover GDD edit-session WAL");
     let recovery = server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
@@ -940,6 +964,7 @@ async fn build_parts(
     for kept in &recovery.kept {
         eprintln!("hylla serve: {kept}");
     }
+    phase("server parts ready");
     Ok((server, board_embed))
 }
 
