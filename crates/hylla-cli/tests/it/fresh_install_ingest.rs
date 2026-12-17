@@ -49,7 +49,6 @@ async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
             .args(["ingest", "repo"])
             .arg(&env.repo)
             .args([
-                "--allow-dirty",
                 "--mode",
                 mode,
                 "--type",
