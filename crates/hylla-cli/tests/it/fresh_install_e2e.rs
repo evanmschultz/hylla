@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
@@ -23,7 +23,7 @@ use serde_json::Value;
 /// in), and `cwd`. Panics with full stdout/stderr on a non-zero exit so a
 /// failure is immediately diagnosable.
 fn run_hylla(cwd: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    let mut cmd = crate::settings_rows::command_without_login_shell(env!("CARGO_BIN_EXE_hylla"));
     cmd.current_dir(cwd).args(args);
     for (k, v) in env {
         cmd.env(k, v);

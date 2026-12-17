@@ -1027,7 +1027,7 @@ impl HyllaServer {
         //
         // Before both: a summary always carries a vector, so a server that
         // cannot embed refuses every item before it reads one.
-        let content = self.content_embedding()?;
+        let content = self.content_embedding().await?;
         let bounded = self
             .resolve_authority(params.artifact_id, params.branch, Some("@LATEST"), None)
             .await?;

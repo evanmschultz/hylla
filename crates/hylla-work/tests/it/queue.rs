@@ -7426,7 +7426,7 @@ async fn a_handover_line_names_the_move_to_done_and_the_report() {
     let body = &said[0].body;
     assert!(body.starts_with("Next work for b-an1"), "{body}");
     assert!(
-        body.contains("then hylla_assignment_report when you start"),
+        body.contains("then hylla_assignment_report with the state"),
         "{body}"
     );
     assert!(body.contains(done_words), "{body}");
@@ -8733,4 +8733,124 @@ async fn a_queue_that_hands_out_nothing_on_a_release_moves_no_card_under_a_ticke
     assert!(moved.entered.is_empty());
     stays(&work, &a).await;
     assert!(lines(&work, &a).await.is_empty());
+}
+
+/// The shipped queue with each state under a word the seed does not use, declared in
+/// the seed's order: waiting, active, held, finished.
+fn own_words() -> Given {
+    let mut own = given();
+    for (state, word) in own
+        .queue
+        .states
+        .iter_mut()
+        .zip(["todo", "doing", "stuck", "over"])
+    {
+        state.name = word.to_owned();
+    }
+    own
+}
+
+/// A state the queue does not declare is refused with the states it does declare, read
+/// from the queue's setting, in the same words whichever tool sent it.
+/// Red: refuse it naming only the state sent.
+#[tokio::test]
+async fn an_undeclared_state_is_refused_with_the_declared_ones() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let own = own_words();
+    let on = card(&work, "undeclared-state").await;
+    let row = work
+        .assignment_set(
+            set_of(
+                &on.id,
+                Some("b-an1"),
+                Some(1),
+                "todo".to_owned(),
+                Vec::new(),
+            ),
+            None,
+            own.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+    let want = "state \"running\" is not one the board's queue declares; it declares \
+                \"todo\" (waiting), \"doing\" (active), \"stuck\" (held) and \"over\" \
+                (finished)";
+
+    let set = work
+        .assignment_set(
+            set_of(
+                &on.id,
+                Some("b-an1"),
+                Some(1),
+                "running".to_owned(),
+                Vec::new(),
+            ),
+            Some(row.version),
+            own.rules(),
+            &known(),
+            &limits(),
+        )
+        .await;
+    let set = match set {
+        Err(AssignmentError::Work(WorkError::BadAssignment { reason })) => reason,
+        other => panic!("set: {other:?}"),
+    };
+    let reported = work
+        .assignment_report(
+            "b-an1",
+            &row.id,
+            row.version,
+            "running",
+            None,
+            own.rules(),
+            &limits(),
+        )
+        .await;
+    let reported = match reported {
+        Err(WorkError::BadAssignment { reason }) => reason,
+        other => panic!("report: {other:?}"),
+    };
+    for (tool, said) in [("set", set), ("report", reported)] {
+        assert_eq!(said, want, "{tool}");
+    }
+}
+
+/// The line handing work over names the word the queue declares for a start, read from
+/// the queue's setting.
+/// Red: name only the report, with no state.
+#[tokio::test]
+async fn a_handover_line_names_the_declared_start_state() {
+    for (rules, waiting, start) in [
+        (given(), "queued", "started"),
+        (own_words(), "todo", "doing"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = card(&work, "fresh").await;
+        work.assignment_set(
+            set_of(
+                &on.id,
+                Some("b-an1"),
+                Some(1),
+                waiting.to_owned(),
+                Vec::new(),
+            ),
+            None,
+            rules.rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assigned");
+        let said = lines(&work, &on).await;
+        assert_eq!(said.len(), 1, "{start}: {said:?}");
+        let want = format!(
+            "Call hylla_board_next to read it, then hylla_assignment_report with the state \
+             \"{start}\" when you start."
+        );
+        assert!(said[0].body.contains(&want), "{start}: {}", said[0].body);
+    }
 }

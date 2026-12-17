@@ -613,8 +613,14 @@ Workflow hooks run in a sandboxed JavaScript runtime with fixed limits you canno
 heap, 256 KiB stack, 5,000,000 interrupt ticks, 1 MiB GC threshold, 1,000 ms deadline.
 
 **Audit.** `audit.db` records the tool calls of agents Hylla runs, separately from your corpus and
-settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`. A retention setting is
-planned (below); there is no way to set one today.
+settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`. The setting
+`audit.retention_days` sets the retention window. The core timer reads the `audit` row of
+`settings.db` or uses the shipped value of 7 days; it does not read `HYLLA_AUDIT__RETENTION_DAYS`.
+The timer keeps open runs. For closed runs it counts from the end, and for stored model calls
+it counts from the start. A model call's request and response go sooner: after 7 days, or a
+day before the call itself when the setting is 7 or less (with 1, just before it). The word
+`"forever"` keeps everything.
+The core prunes when it starts and once a day, and writes each pass to `gc_log` in `audit.db`.
 
 The desktop app is a terminal first: launch your orchestrating agent in an in-app terminal at your
 project, and let it use Hylla over MCP. The graph, settings, trust and ingest views sit alongside.
@@ -658,7 +664,6 @@ you know what you will be able to change. Do not store these keys in a row expec
   project only. Opening the project shows what would change in `settings.db` and asks before
   applying. Machine settings and secret values never go in the folder. Corpus and audit databases
   per project, rebuildable from those declarations and your source.
-- **Audit retention**, set by you, default 30 days, "forever" allowed.
 - **Agent launching.** Placeholders you write into `argv` for the run directory, settings and MCP
   config paths; declared tool inventories; separate editor and
   summarizer roles by default; command-based secret sources with a warning when you declare them.

@@ -68,6 +68,19 @@ fn a_failure_the_text_may_cause_is_a_request_failure() {
 }
 
 #[test]
+fn an_unavailable_embedding_key_names_the_missing_key_without_echoing_details() {
+    let class = failure_class(&LlmError::ApiKeyUnavailable {
+        reason: BODY.to_owned(),
+    });
+    assert_eq!(
+        class,
+        ModelFailure::ProviderWide {
+            reason: "the embedding API key is missing".to_owned(),
+        }
+    );
+}
+
+#[test]
 fn a_rate_limit_an_overload_or_a_gateway_says_later_and_a_server_error_stays_provider_wide() {
     for code in [429, 502, 503, 504] {
         let class = failure_class(&status(code));
