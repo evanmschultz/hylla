@@ -10520,7 +10520,11 @@ mod tests {
                     }
                 }
                 if snapshot == 1 || retain {
-                    assert_eq!(targets, [target.clone()], "{case} snapshot {snapshot}");
+                    assert_eq!(
+                        targets.as_slice(),
+                        std::slice::from_ref(&target),
+                        "{case} snapshot {snapshot}"
+                    );
                 } else {
                     assert!(targets.is_empty(), "{case}: {targets:?}");
                 }
