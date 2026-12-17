@@ -23,6 +23,39 @@ use hylla_storage::{
     WorkingBandState, WorkingSetOp,
 };
 
+/// Leave a real candidate applied but unpublished over the fixture's first band.
+pub(crate) async fn apply_pending_candidate(
+    storage: &hylla_storage_sqlite::SqliteStorage,
+    artifact: &ArtifactRef,
+    nodes: Vec<Node>,
+    evict_file_paths: Vec<camino::Utf8PathBuf>,
+) -> IngestCheckpoint {
+    use hylla_storage::{INGEST_RECEIPT_PAYLOAD_VERSION, IngestCheckpointState, IngestDigest};
+    let outcome = storage
+        .apply_ingest_candidate(IngestCandidateApply {
+            artifact: artifact.clone(),
+            expected_base: Some(Snapshot::committed(1).unwrap()),
+            expected_mutation_epoch: storage.artifact_mutation_epoch(artifact).await.unwrap(),
+            candidate: Snapshot::committed(2).unwrap(),
+            publication_mapping: None,
+            request_digest: IngestDigest::new("a".repeat(64)).unwrap(),
+            write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
+            changes: ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths,
+                nodes,
+                edges: vec![],
+            },
+            embeddings: vec![],
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1],
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.checkpoint.state, IngestCheckpointState::Applied);
+    outcome.checkpoint
+}
+
 /// Declared aggregate budget wide enough that a fixture's inputs ride ONE
 /// request — these fixtures assert server wiring, never the partition.
 pub(crate) fn one_request_limits() -> BatchLimits {
@@ -332,6 +365,8 @@ pub(crate) struct Faulty {
     pub(crate) at_high_water: OneShot,
     /// A rival's call, run once as `high_water` next returns, above the caller's new pin.
     pub(crate) after_high_water: OneShot,
+    /// Finalization can race the diagnosis of an unpublished vector index.
+    pub(crate) before_ingest_state: OneShot,
     /// A rival's call, run once as a card facts or column order read next returns.
     pub(crate) after_card_facts: OneShot,
     /// A rival's call, run once before the next receipt table stamp reaches the adapter: on a
@@ -387,6 +422,7 @@ impl Faulty {
             addressed_gate: None,
             at_high_water: std::sync::Mutex::new(None),
             after_high_water: std::sync::Mutex::new(None),
+            before_ingest_state: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             before_receipt_stamp: std::sync::Mutex::new(None),
             refuse_receipt_writes: std::sync::atomic::AtomicBool::new(false),
@@ -541,6 +577,11 @@ impl Storage for Faulty {
         r: &ArtifactRef,
     ) -> Result<Option<IngestCheckpoint>, StorageError> {
         self.inner.ingest_checkpoint(r).await
+    }
+
+    async fn ingest_is_applied(&self, r: &ArtifactRef) -> Result<bool, StorageError> {
+        run_one_shot(&self.before_ingest_state).await;
+        self.inner.ingest_is_applied(r).await
     }
 
     async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
@@ -1193,6 +1234,10 @@ impl Storage for Faulty {
 
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
         self.inner.dep_drift(r).await
+    }
+
+    async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, StorageError> {
+        self.inner.latest_open_snapshot(scope).await
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {

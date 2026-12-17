@@ -258,6 +258,13 @@ pub struct ServeArgs {
     /// resolves to a concrete snapshot at bind time.
     #[arg(long)]
     pub version_pin: Option<VersionPin>,
+    /// Serve only graph reads at the newest published snapshot. Requires a
+    /// concrete launch snapshot and no board or write identity.
+    #[arg(long, conflicts_with_all = [
+        "version_range", "session_id", "shadow_id", "card_id", "agent_id", "prompt_profile",
+        "board_channel"
+    ])]
+    pub published_graph: bool,
     /// Optional fixed version window for diff reads: `<lower>..<upper>` (either
     /// side omissible). Only meaningful alongside the full required tuple.
     #[arg(long)]
@@ -506,8 +513,12 @@ async fn build_parts(
     {
         return Err(McpError::WriteIdentityRequired.into());
     }
-    let pinned = authority.clone();
     let scope = ScopeBinding::unrestricted().with_authority(authority);
+    let scope = if args.published_graph {
+        scope.for_published_graph()?
+    } else {
+        scope
+    };
     let card_pin = CardPin::from_optional_parts(args.card_id.clone(), args.agent_id.clone())
         .context("bind the per-spawn card pin")?;
     if let Some(author) = &args.board_channel {
@@ -524,12 +535,15 @@ async fn build_parts(
         cascade,
         width,
         unreadable,
-    } = common::open_corpus_for_serve(env).await?;
+    } = common::open_corpus_for_serve(env, scope.published_graph).await?;
     // Every location below comes off the same declarations the corpus opened
     // under, so a `storage` row cannot split one serve across two roots.
     let dirs = hylla_config::resolve_data_dirs(&cascade, None)
         .context("resolve hylla data directories")?;
-    if let Some(binding) = &pinned {
+    // A graph launch pin identifies the request, not the snapshot it reads.
+    if !scope.published_graph
+        && let Some(binding) = &scope.authority
+    {
         refuse_a_pin_that_sees_nothing(&storage, binding).await?;
     }
     let unreadable: BTreeMap<String, String> = unreadable
@@ -569,6 +583,24 @@ async fn build_parts(
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
     let settings = common::open_settings_db(env).await?;
+    if scope.published_graph {
+        // Query bounds come from settings. No board, edit recovery or worker
+        // belongs to this connection.
+        log_embedding_sweep_warnings(&[("hylla.db", storage.embedding_sweep_warning())]);
+        for line in embedding_notice(&unreadable, None, None) {
+            eprintln!("{line}");
+        }
+        if let Err(cause) = &content_embedding {
+            eprintln!("hylla serve: {}. {LIMITED_SEARCHES}.", cause.explain());
+        }
+        let server =
+            HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_root, content_embedding)
+                .with_weights(weights)
+                .with_vector_search(vector_search.mode)
+                .with_unreadable_declarations(unreadable)
+                .with_settings(settings);
+        return Ok((server, None));
+    }
     // A fresh install gets our default process as editable rows. The seed never reverts a user's
     // edit, and never resurrects a composite they deleted.
     hylla_workflow::seed_shipped_defaults(&settings)
@@ -1674,6 +1706,7 @@ mod tests {
             agent_id: None,
             prompt_profile: None,
             board_channel: None,
+            published_graph: false,
         };
         let nothing = common::HostEnv::from_pairs(std::iter::empty::<(&str, &str)>());
         let err = run(&nothing, &args)
@@ -1683,6 +1716,107 @@ mod tests {
             .downcast_ref::<McpError>()
             .expect("typed McpError survives the anyhow context");
         assert!(matches!(mcp, McpError::AuthorityMissing { .. }));
+    }
+
+    const GRAPH_FLAGS: [&str; 8] = [
+        "serve",
+        "--published-graph",
+        "--artifact-id",
+        "github.com/me/foo",
+        "--branch",
+        "main",
+        "--version-pin",
+        "snapshot:3000000",
+    ];
+
+    #[tokio::test]
+    async fn published_graph_refuses_unsupported_corpus_stamps_without_writing() {
+        use hylla_storage_sqlite::{SqliteError, schema::CORPUS_SCHEMA_VERSION};
+
+        let args = ServeParser::parse_from(GRAPH_FLAGS).args;
+        for stamp in [CORPUS_SCHEMA_VERSION - 1, CORPUS_SCHEMA_VERSION + 1, 0] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("graph.db");
+            let config = serve_root(
+                dir.path(),
+                path.to_str().unwrap(),
+                serde_json::json!({}),
+                true,
+            )
+            .await;
+            drop(common::open_storage(&config).await.expect("seed corpus"));
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", stamp)
+                .expect("stamp the corpus");
+            let before = std::fs::read(&path).unwrap();
+            let err = build_server(&config, &args)
+                .await
+                .expect_err("unsupported corpus stamp");
+            let refusal = err.downcast_ref::<SqliteError>();
+            let found = match (stamp < CORPUS_SCHEMA_VERSION, refusal) {
+                (true, Some(SqliteError::SchemaTooOld { found, .. }))
+                | (false, Some(SqliteError::SchemaTooNew { found, .. })) => *found,
+                _ => panic!("unexpected refusal for stamp {stamp}: {err:#}"),
+            };
+            assert_eq!(found, stamp);
+            assert!(std::fs::read(&path).unwrap() == before, "stamp {stamp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn published_graph_requires_a_concrete_pin_and_no_other_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let config = serve_root(
+            dir.path(),
+            path.to_str().unwrap(),
+            serde_json::json!({}),
+            true,
+        )
+        .await;
+        let flags = GRAPH_FLAGS;
+        for extra in [
+            "--session-id",
+            "--shadow-id",
+            "--card-id",
+            "--agent-id",
+            "--board-channel",
+            "--prompt-profile",
+        ] {
+            assert!(
+                ServeParser::try_parse_from(flags.into_iter().chain([extra, "agent"])).is_err(),
+                "{extra}"
+            );
+        }
+        for args in [unrestricted_args(), bound_args(None, None)] {
+            let args = ServeArgs {
+                published_graph: true,
+                ..args
+            };
+            let err = build_server(&config, &args).await.expect_err("no snapshot");
+            assert!(format!("{err:#}").contains("--published-graph"));
+        }
+        let args = ServeParser::parse_from(flags).args;
+        assert!(build_parts(&config, &args).await.is_err());
+        assert!(
+            !path.exists(),
+            "a graph reader must not create a missing corpus"
+        );
+        drop(
+            common::open_storage(&config)
+                .await
+                .expect("initialize corpus"),
+        );
+        let (server, worker) = build_parts(&config, &args).await.expect("graph reader");
+        assert!(worker.is_none());
+        assert!(server.scope().published_graph);
+        assert!(server.scope().allows_tool("hylla_query"));
+        assert!(!server.scope().allows_tool("hylla_card_get"));
+        assert_eq!(
+            server.scope().authority.as_ref().unwrap().version_pin,
+            args.version_pin.unwrap()
+        );
     }
 
     /// A version-pin spelling clap can't parse is rejected at ARG-parse time
@@ -1772,6 +1906,7 @@ mod tests {
             agent_id: None,
             prompt_profile: None,
             board_channel: None,
+            published_graph: false,
         }
     }
 
@@ -1787,6 +1922,7 @@ mod tests {
             agent_id: None,
             prompt_profile: None,
             board_channel: None,
+            published_graph: false,
         }
     }
 
