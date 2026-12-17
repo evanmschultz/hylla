@@ -1698,13 +1698,15 @@ fn decided_words(approved: bool) -> &'static str {
 pub enum WorkError {
     /// The whole-search budget expired before publication was admitted.
     #[error(
-        "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
+        "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms{timings}"
     )]
     SearchDeadlineExceeded {
         /// Declared whole-search budget.
         budget_ms: u64,
         /// Boxed so the wide elapsed-time integer does not enlarge every work error.
         elapsed_ms: Box<u128>,
+        /// Timing-only detail when the caller observed the search steps and reader.
+        timings: String,
     },
     /// The declared duration cannot be represented by the host clock.
     #[error("search_deadline_ms budget {budget_ms}ms exceeds the host clock range")]
