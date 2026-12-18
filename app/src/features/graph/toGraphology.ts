@@ -1,10 +1,6 @@
 /**
- * Pure {@link GraphView} → graphology `Graph` builder — the data-model seam
- * between the typed Hylla wire (`hylla_fe_api::GraphView`) and the cosmos.gl
- * renderer. Graphology remains the semantic authority; GraphCanvas projects
- * this model into Cosmos's index-keyed typed arrays. It stays pure and
- * side-effect-free so it unit-tests offline and re-runs idempotently on every
- * `graph_view` refetch.
+ * Graph navigation over two sources: JSON rows become a graphology graph;
+ * compact columns keep their point and edge order for the renderer.
  *
  * WHY a builder (not raw view in the store): folding/selection/enrichment
  * semantics all read NODE ATTRIBUTES, so the wire→attr projection is decided
@@ -17,7 +13,9 @@
  */
 
 import type { EdgeFamily, GraphView } from "@/lib/hylla";
+import type { CompactView, GraphSource } from "@/lib/hylla/compactGraph";
 import Graph from "graphology";
+import { CompactGraphModel } from "./compactModel";
 
 /**
  * Per-node render attributes. A `type` (not `interface`) so it satisfies
@@ -54,8 +52,9 @@ export type GraphMetaAttributes = {
   droppedEdges: number;
 };
 
-/** The fully-typed graphology model this unit produces. */
-export type HyllaGraph = Graph<
+/** Navigation accepts either graph source. Only JSON rows need a mutable graph. */
+export type HyllaGraph = JsonGraph | CompactGraphModel;
+export type JsonGraph = Graph<
   GraphNodeAttributes,
   GraphEdgeAttributes,
   GraphMetaAttributes
@@ -63,7 +62,7 @@ export type HyllaGraph = Graph<
 
 /** Fresh empty directed multigraph — the ONE construction both builders share
  * (multigraph so parallel `contains`+`depends_on` between a pair both survive). */
-function emptyGraph(): HyllaGraph {
+function emptyGraph(): JsonGraph {
   return new Graph<
     GraphNodeAttributes,
     GraphEdgeAttributes,
@@ -76,7 +75,7 @@ function emptyGraph(): HyllaGraph {
 
 /** Project ONE slim wire node → its render attrs. Single-sourced so the sync +
  * chunked builders can NEVER diverge on the attr shape (one edit, both paths). */
-function putNode(graph: HyllaGraph, gn: GraphView["nodes"][number]): void {
+function putNode(graph: JsonGraph, gn: GraphView["nodes"][number]): void {
   graph.addNode(gn.id, {
     label: gn.name,
     kind: gn.kind,
@@ -88,7 +87,7 @@ function putNode(graph: HyllaGraph, gn: GraphView["nodes"][number]): void {
 /** Add ONE wire edge, or report a drop. An endpoint may have been kind-filtered
  * out of `view.nodes`; adding an edge to a missing node throws in graphology, so
  * guard + COUNT (never silent). Returns 1 if dropped, else 0. */
-function putEdge(graph: HyllaGraph, edge: GraphView["edges"][number]): 0 | 1 {
+function putEdge(graph: JsonGraph, edge: GraphView["edges"][number]): 0 | 1 {
   if (!graph.hasNode(edge.from) || !graph.hasNode(edge.to)) return 1;
   graph.addDirectedEdge(edge.from, edge.to, {
     edgeFamily: edge.edge_family,
@@ -108,7 +107,7 @@ function putEdge(graph: HyllaGraph, edge: GraphView["edges"][number]): 0 | 1 {
  * filter reference a node not in `view.nodes`; those are dropped and COUNTED into
  * the `droppedEdges` graph attribute — never silently swallowed.
  */
-export function toGraphology(view: GraphView): HyllaGraph {
+export function toGraphology(view: GraphView): JsonGraph {
   const graph = emptyGraph();
   for (const gn of view.nodes) putNode(graph, gn);
   let droppedEdges = 0;
@@ -160,10 +159,27 @@ function yieldToMain(): Promise<void> {
  * throwaway mount was torn down) so a stale graph is never handed back; an
  * aborted build rejects with the signal's `reason`.
  */
-export async function buildGraphChunked(
+export function buildGraphChunked(
   view: GraphView,
   signal?: AbortSignal,
+): Promise<JsonGraph>;
+export function buildGraphChunked(
+  view: CompactView,
+  signal?: AbortSignal,
+): Promise<CompactGraphModel>;
+export function buildGraphChunked(
+  view: GraphSource,
+  signal?: AbortSignal,
+): Promise<HyllaGraph>;
+export async function buildGraphChunked(
+  view: GraphSource,
+  signal?: AbortSignal,
 ): Promise<HyllaGraph> {
+  if ("compact" in view) {
+    if (signal?.aborted)
+      throw signal.reason ?? new Error("graph build aborted");
+    return new CompactGraphModel(view);
+  }
   const graph = emptyGraph();
   const { nodes, edges } = view;
   for (let i = 0; i < nodes.length; i += BUILD_CHUNK_SIZE) {

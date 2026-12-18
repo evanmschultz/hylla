@@ -572,6 +572,9 @@ struct Round {
 struct CellState {
     completed: Option<(KeyAnswer, std::time::Instant)>,
     active: Option<Arc<Round>>,
+    // A waiter can expire while its terminal is still reading. Only that
+    // worker may repair the refusal, and only until a retry starts.
+    timed_out: Option<Arc<Round>>,
 }
 
 impl KeyCell {
@@ -594,10 +597,22 @@ impl Reading {
             .as_ref()
             .is_some_and(|r| Arc::ptr_eq(r, &self.round))
         {
-            state.active = None;
+            let round = state.active.take();
+            if matches!(answer, Err(LOOKED_IN_WORKER_TIMED_OUT)) {
+                state.timed_out = round;
+            }
             state.completed = Some((answer.clone(), now));
             self.round.answer.send_replace(Some(answer));
             self.cell.changed.notify_all();
+        } else if answer.is_ok()
+            && state
+                .timed_out
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &self.round))
+        {
+            // Keep the original waiters' answer stable. New requests see the key.
+            state.timed_out = None;
+            state.completed = Some((answer, now));
         }
     }
 
@@ -754,6 +769,7 @@ impl KeyReader {
                 deadline: (self.now)() + FIRST_WAIT,
             }),
         };
+        state.timed_out = None;
         state.active = Some(Arc::clone(&reading.round));
         drop(state);
         let worker = Worker {
@@ -2365,6 +2381,36 @@ connect_timeout_ms = 5000
                 .expect("current key available");
             assert_eq!(pending.observe_first().await.unwrap_err().explain(), reason);
         }
+    }
+
+    #[tokio::test]
+    async fn key_round_regression_late_success_recovers_before_retry() {
+        let clock = Arc::new(Mutex::new(std::time::Instant::now()));
+        let now = Arc::clone(&clock);
+        let (send, jobs) = std::sync::mpsc::channel::<KeyJob>();
+        let keys = Arc::new(KeyReader {
+            now: Arc::new(move || *now.lock().expect("clock")),
+            launch: Box::new(move |job| {
+                send.send(job).expect("job queue");
+                Ok(())
+            }),
+            ..state_reader()
+        });
+        const KEY: &str = "CONTENT_RUNTIME_TEST_LATE_SUCCESS";
+        fake_terminal(&keys, None, [TerminalAnswer::Value("late".into())]);
+        let route = resolve_declared_embedder_observing(
+            &keyed_route(KEY, "http://127.0.0.1:1/v1"),
+            BOARD,
+            None,
+            &keys,
+        )
+        .expect("startup route");
+        let pending = PendingContentKey(route.pending_key.expect("key read"));
+        *clock.lock().expect("clock") += FIRST_WAIT;
+        pending.ready().await.expect_err("first wait expired");
+        jobs.try_recv().expect("held read")();
+        pending.ready().await.expect("late key is usable now");
+        assert_eq!(keys.ask(&key_name(KEY)).as_deref(), Ok("late"));
     }
 
     #[tokio::test]

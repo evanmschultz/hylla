@@ -10,7 +10,7 @@ import Graph from "graphology";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NEAR_NAME_CAP, nearNames } from "./GraphCanvas";
 import type { CosmosInput } from "./toCosmos";
-import type { HyllaGraph } from "./toGraphology";
+import type { JsonGraph } from "./toGraphology";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -20,11 +20,11 @@ afterEach(() => {
 /** A hub at the centre of space with `count` named neighbours on a ring
  * around it, every one drawn and in view at the pick zoom. */
 function hub(count: number): {
-  graph: HyllaGraph;
+  graph: JsonGraph;
   input: CosmosInput;
   cosmos: Cosmos;
 } {
-  const graph = new Graph() as unknown as HyllaGraph;
+  const graph: JsonGraph = new Graph();
   const total = count + 1;
   const indexToId: string[] = [];
   const idToIndex = new Map<string, number>();
@@ -47,7 +47,11 @@ function hub(count: number): {
     positions[i * 2 + 1] = i === 0 ? 0 : Math.sin(angle) * 40;
     pointDegrees[i] = i === 0 ? count : 1 + (i % 7);
   }
-  for (let i = 1; i < total; i += 1) graph.addEdge("hub", `n${i}`);
+  for (let i = 1; i < total; i += 1)
+    graph.addEdge("hub", `n${i}`, {
+      edgeFamily: "depends_on",
+      relationKind: "calls",
+    });
   const input = {
     total,
     indexToId,

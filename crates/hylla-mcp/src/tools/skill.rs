@@ -2136,6 +2136,12 @@ mod tests {
             StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
             StorageError::WorkEntryHitsUnsupported { .. } => "work-entry-hits-unsupported",
             StorageError::LeanWritesUnsupported { .. } => "lean-writes-unsupported",
+            StorageError::Backend(message)
+                if message.to_string()
+                    == "visit_graph is not supported by this storage adapter" =>
+            {
+                "visit-graph-unsupported"
+            }
             _ => "some other variant",
         }
     }
@@ -2158,6 +2164,8 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // A desktop visitor must not select its own pin through a skill view.
+        ("visit_graph", Inherited::Refuses("visit-graph-unsupported")),
         // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
         // NO artifact or branch, so the view's pin has nothing to bind it to.
         // The write could not be held inside the pin and the read could not be
@@ -2474,6 +2482,18 @@ mod tests {
              INHERITED_DEFAULTS: decide what its inherited default does through a pinned view \
              before it ships"
         );
+        struct RefusedDrawing;
+        impl hylla_storage::GraphVisitor for RefusedDrawing {
+            fn begin(&self) {
+                panic!("skill opened a desktop graph")
+            }
+            fn node(&self, _: &str, _: &str, _: &str, _: bool) {
+                panic!("skill received a node")
+            }
+            fn edge(&self, _: &str, _: &str, _: hylla_model::EdgeFamily, _: Option<&str>) {
+                panic!("skill received an edge")
+            }
+        }
         let probe = node_at(&artifact, "inherited.rs", 1);
         let doi = "10.5555/inherited";
         let band = Snapshot::committed(1).unwrap();
@@ -2834,6 +2854,18 @@ mod tests {
             (
                 door("node_versions_by_ids_at", node_versions),
                 "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "visit_graph",
+                    view.visit_graph(
+                        &artifact,
+                        Snapshot::committed(2).unwrap(),
+                        std::sync::Arc::new(RefusedDrawing),
+                    )
+                    .await,
+                ),
+                "visit-graph-unsupported",
             ),
             (
                 door("node_labels_by_ids", node_labels),

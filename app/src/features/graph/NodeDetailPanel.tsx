@@ -65,7 +65,7 @@ import {
   type StepList,
   togglePin,
 } from "./stage";
-import { useGraphStore } from "./store";
+import { useGraphStore, viewNames } from "./store";
 import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
 import { useNodeSourceAction } from "./useOpenNodeSource";
 
@@ -317,7 +317,9 @@ export function NodeDetailPanel({
     () =>
       selection === null
         ? undefined
-        : view?.nodes.find((node) => node.id === selection)?.name,
+        : view && "compact" in view
+          ? viewNames(view).get(selection)
+          : view?.nodes.find((node) => node.id === selection)?.name,
     [view, selection],
   );
 

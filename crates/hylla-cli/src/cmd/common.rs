@@ -809,7 +809,12 @@ pub async fn open_corpus_for_serve(
     env: &HostEnv,
     published_graph: bool,
 ) -> anyhow::Result<ServeCorpus> {
+    let started = std::time::Instant::now();
     let (cascade, unreadable) = compose_with_settings(env, Unreadable::LeaveOut).await?;
+    tracing::debug!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "serve startup: settings composed; resolving corpus"
+    );
     let declared = match models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO) {
         Ok(Some(dim)) => Ok(dim),
         Ok(None) => {
