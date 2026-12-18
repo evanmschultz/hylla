@@ -209,6 +209,7 @@ pub async fn land_drift_findings(
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
+            position: None,
         });
 
         if let Some(target) = target_for_package.get(&drift.package) {

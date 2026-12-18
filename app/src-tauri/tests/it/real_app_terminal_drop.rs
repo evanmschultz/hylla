@@ -84,7 +84,7 @@ async fn real_app_types_dropped_paths_into_a_terminal() {
         .map(std::path::PathBuf::from);
     // Outside the system's temporary folders, as a person's own files are: a
     // file there is copied at the drop, never typed where it is.
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     // The terminal's folder, so its project is this one: no git root above it.
     let project = std::fs::canonicalize(data.path()).expect("resolved data dir");
     let out = project.join("cat-out.txt");

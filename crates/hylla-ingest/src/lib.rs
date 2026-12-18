@@ -21,6 +21,7 @@ pub mod lsp {
     //! Language servers a code ingest builds its edges from.
 
     pub mod bodies;
+    mod call_retention;
     pub mod calls;
     pub mod detect;
     pub mod documents;

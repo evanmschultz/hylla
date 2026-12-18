@@ -454,6 +454,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport, artifact: ArtifactRef) -> 
             })
             .collect(),
         unresolved_imports: report.unresolved_imports,
+        call_hierarchy_gaps: report.call_hierarchy_gaps,
         ignore_patterns: report.ignore_patterns,
         files_ignored_by_call: report.files_ignored_by_call,
         not_read: report.not_read,
@@ -2448,6 +2449,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -7289,6 +7291,32 @@ mod tests {
     }
 
     #[test]
+    fn ingest_summary_carries_every_call_gap_and_its_reason() {
+        let report = hylla_ingest::IngestReport {
+            call_hierarchy_gaps: (0..12)
+                .map(|i| hylla_ingest::CallHierarchyGap {
+                    node_id: format!("caller{i}"),
+                    path: Some(format!("{i}.rs")),
+                    reason: (i == 11).then(|| "No answer".to_owned()),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(ingest_summary(report, artifact())).unwrap();
+        let gaps = wire["call_hierarchy_gaps"]
+            .as_array()
+            .expect("call gap rows");
+        assert_eq!(gaps.len(), 12);
+        assert!(gaps[0].get("reason").is_none());
+        assert_eq!(
+            gaps[11],
+            serde_json::json!({
+                "node_id": "caller11", "path": "11.rs", "reason": "No answer"
+            })
+        );
+    }
+
+    #[test]
     fn silent_import_summary_distinguishes_no_answer_from_no_target() {
         use hylla_ingest::lsp::imports::UnresolvedImport;
 
@@ -7431,6 +7459,7 @@ mod tests {
                 "unserved_languages",
                 "servers_without_ready_signal",
                 "unresolved_imports",
+                "call_hierarchy_gaps",
                 "ignore_patterns",
                 "files_ignored_by_call",
                 "not_read",
