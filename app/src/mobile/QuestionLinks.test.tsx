@@ -142,7 +142,11 @@ describe("QuestionLinks", () => {
     expect(view.container.textContent).toBe("");
     await arrive({ kind: "pair", link: "raw-secret" });
     expect(screen.getByRole("alert").textContent).not.toContain("raw-secret");
-    expect(offer).toHaveBeenLastCalledWith(warm);
+    expect(offer).toHaveBeenLastCalledWith(null);
+    await arrive(warm);
+    await arrive({ kind: "cleared" });
+    expect(offer).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("takes the cold preview when event registration fails", async () => {

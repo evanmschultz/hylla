@@ -27,6 +27,7 @@ export type CameraOffer = {
 
 type OpenedLink =
   | CameraOffer
+  | { kind: "cleared" }
   | { kind: "question"; id: string }
   | { kind: "terminal"; id: number; pid: number }
   | { kind: "unknown" };
@@ -42,6 +43,7 @@ function isOpenedLink(v: unknown): v is OpenedLink {
   } | null;
   if (typeof l !== "object" || l === null) return false;
   return (
+    l.kind === "cleared" ||
     l.kind === "unknown" ||
     (l.kind === "pair" &&
       typeof l.handle === "string" &&
@@ -74,7 +76,7 @@ export const OPENING_TERMINAL =
 export function QuestionLinks({
   onPair,
 }: {
-  onPair?: (link: CameraOffer) => void;
+  onPair?: (link: CameraOffer | null) => void;
 } = {}): React.ReactElement | null {
   const [unknown, setUnknown] = React.useState(false);
   const linked = useLinkedQuestion();
@@ -90,11 +92,13 @@ export function QuestionLinks({
         return invoke<unknown>("question_link_take").then(
           (link) => {
             if (!live || link === null) return;
+            if (!isOpenedLink(link) || link.kind !== "pair") onPair?.(null);
             if (!isOpenedLink(link) || link.kind === "unknown") {
               setUnknown(true);
               return;
             }
             setUnknown(false);
+            if (link.kind === "cleared") return;
             if (link.kind === "pair") onPair?.(link);
             else if (link.kind === "terminal")
               requestTerminal(link.id, link.pid);

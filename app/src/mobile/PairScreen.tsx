@@ -33,9 +33,17 @@ const camera: Scanner = {
   openSettings: () => openAppSettings(),
 };
 
+function focusHeading(node: HTMLHeadingElement | null) {
+  node?.focus();
+}
+
 function OfferDetails({ offer }: { offer: CameraOffer }) {
   return (
-    <span className="flex flex-col gap-2 break-all">
+    <h2
+      tabIndex={-1}
+      ref={focusHeading}
+      className="flex flex-col gap-2 break-all"
+    >
       <span>
         Check these addresses and the key fingerprint against your computer.
       </span>
@@ -43,7 +51,7 @@ function OfferDetails({ offer }: { offer: CameraOffer }) {
         <code key={host}>{host}</code>
       ))}
       <code>{offer.fingerprint}</code>
-    </span>
+    </h2>
   );
 }
 
@@ -218,9 +226,7 @@ export function PairScreen({
           className="flex flex-col gap-3"
           aria-label="Pairing link"
         >
-          <div role="status">
-            <OfferDetails offer={cameraOffer} />
-          </div>
+          <OfferDetails offer={cameraOffer} />
           <Button
             type="button"
             size="touch"

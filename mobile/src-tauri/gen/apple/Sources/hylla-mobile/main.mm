@@ -11,6 +11,10 @@ using Deliver = void (*)(const char *, size_t);
 using Connect = void (*)(id, SEL, UIScene *, UISceneSession *, UISceneConnectionOptions *);
 using Open = void (*)(id, SEL, UIScene *, NSSet<UIOpenURLContext *> *);
 
+static void dismissPair();
+static void (*dropPreview)();
+static uint64_t currentOffer;
+
 static bool ownContext(UIOpenURLContext *context, NSString *scheme, Deliver deliver) {
     NSString *actual = context.URL.scheme;
     if (!actual || [actual caseInsensitiveCompare:scheme] != NSOrderedSame) return false;
@@ -18,7 +22,10 @@ static bool ownContext(UIOpenURLContext *context, NSString *scheme, Deliver deli
     if ([context.options.sourceApplication isEqualToString:NSBundle.mainBundle.bundleIdentifier]) return true;
     NSString *text = context.URL.absoluteString;
     NSUInteger length = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    currentOffer = 0;
+    dismissPair();
     if (length && length <= 2331) deliver(text.UTF8String, length);
+    else dropPreview();
     return true;
 }
 
@@ -35,13 +42,9 @@ static void finish(uint64_t identifier, bool approved) {
 }
 
 extern "C" void hylla_expire_pair(uint64_t identifier, uint64_t seconds) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (prompt && showing != identifier) {
-            [prompt dismissViewControllerAnimated:NO completion:nil];
-            finish(showing, false);
-        }
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    // Called synchronously from scene delivery on the main queue.
+    currentOffer = identifier;
+    dispatch_after(dispatch_walltime(nullptr, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (showing == identifier) {
             [prompt dismissViewControllerAnimated:NO completion:nil];
             finish(identifier, false);
@@ -54,7 +57,7 @@ extern "C" void hylla_expire_pair(uint64_t identifier, uint64_t seconds) {
 extern "C" void hylla_prompt_pair(uint64_t identifier, const char *text) {
     NSString *details = [NSString stringWithUTF8String:text];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!answer) return;
+        if (!answer || identifier != currentOffer) return;
         UIViewController *presenter = nil;
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
             if (scene.activationState != UISceneActivationStateForegroundActive ||
@@ -77,7 +80,14 @@ extern "C" void hylla_prompt_pair(uint64_t identifier, const char *text) {
     });
 }
 
-extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver, Decide decide) {
+static void dismissPair() {
+    if (!prompt) return;
+    [prompt dismissViewControllerAnimated:NO completion:nil];
+    finish(showing, false);
+}
+
+extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver, Decide decide,
+                                         void (*background)()) {
     NSString *scheme = [NSString stringWithUTF8String:name];
     Class cls = NSClassFromString(@"TaoSceneDelegate");
     SEL cold = @selector(scene:willConnectToSession:options:);
@@ -90,6 +100,14 @@ extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver, Deci
         return;
     }
     answer = decide;
+    dropPreview = background;
+    // Registered once for the life of the app. Drop even an unshown preview.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+        object:nil queue:nil usingBlock:^(NSNotification *) {
+            currentOffer = 0;
+            background();
+            dismissPair();
+        }];
     Connect originalConnect = (Connect)method_getImplementation(connect);
     Open originalOpen = (Open)method_getImplementation(open);
     IMP onConnect = imp_implementationWithBlock(^(id receiver, UIScene *scene,

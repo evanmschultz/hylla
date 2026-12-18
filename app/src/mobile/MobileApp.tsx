@@ -279,6 +279,7 @@ function PairedPhone({
     <>
       {open && !covered && cameraOffer && (
         <AlreadyLinked
+          key={cameraOffer.handle}
           desktop={desktop}
           dismiss={() => onDismissOffer?.(cameraOffer.handle)}
         />
@@ -447,6 +448,10 @@ function LeftOnDevice({
   );
 }
 
+function focusNotice(node: HTMLHeadingElement | null) {
+  node?.focus();
+}
+
 function AlreadyLinked({
   desktop,
   dismiss,
@@ -456,10 +461,10 @@ function AlreadyLinked({
 }) {
   return (
     <aside className="flex flex-col gap-2 p-4 pt-[calc(var(--safe-top)+1rem)]">
-      <p role="status">
+      <h2 tabIndex={-1} ref={focusNotice}>
         This device is already linked to {desktop.host}. To link it to another
         computer, forget this one in Hylla first.
-      </p>
+      </h2>
       <Button size="touch" variant="outline" onClick={dismiss}>
         Dismiss pairing link
       </Button>
@@ -565,14 +570,10 @@ export function MobileApp({
         return;
       }
     }
-    // A removal an old pairing was told is not the next one's answer, even
-    // from the same computer. Cleared before pairing, never after: a mark
-    // that will not clear stops the pairing here, while nothing is paired,
-    // rather than calling a new pairing removed on the next launch. A mark
-    // left behind with nothing pinned is never read: a launch with no pinned
-    // computer dials nothing and shows only the pair screen.
+    // Scans keep their preflight. An external offer has not yet had native
+    // consent and must not touch the removal mark until the new pin exists.
     try {
-      await clearRemoved();
+      if (typeof link === "string") await clearRemoved();
     } catch (e) {
       console.error("hylla: an old removal could not be cleared:", e);
       setState({
@@ -596,6 +597,12 @@ export function MobileApp({
       if (!isPaired(desktop)) {
         throw new Error(
           `link_pair answered without a pinned desktop: ${JSON.stringify(desktop)}`,
+        );
+      }
+      if (typeof link !== "string") {
+        // The new pin is durable. A stale marker must not send us back to Pair.
+        await clearRemoved().catch(() =>
+          console.warn("Could not clear the previous removal mark."),
         );
       }
       // The computer's owner allowed this phone: that is the check, so the
@@ -702,6 +709,7 @@ export function MobileApp({
         <>
           {state.back && cameraOffer && (
             <AlreadyLinked
+              key={cameraOffer.handle}
               desktop={state.back.desktop}
               dismiss={() => dismissOffer(cameraOffer.handle)}
             />

@@ -12,7 +12,7 @@
 //! one is held until the webview takes it, as well as announced.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use tauri::async_runtime::{channel, Receiver, Sender};
 
 use hylla_remote_link::{camera, handshake::fingerprint, link::PairingLink};
@@ -47,6 +47,8 @@ pub enum OpenedLink {
     Question { id: String },
     /// Open the desktop's terminal session `id`, running shell `pid`.
     Terminal { id: u32, pid: u32 },
+    /// Remove a preview without reporting a malformed link.
+    Cleared,
     /// Not a link this build opens.
     Unknown,
 }
@@ -57,6 +59,7 @@ impl std::fmt::Debug for OpenedLink {
             Self::Pair { .. } => "Pair(<redacted>)",
             Self::Terminal { .. } => "Terminal",
             Self::Question { .. } => "Question",
+            Self::Cleared => "Cleared",
             Self::Unknown => "Unknown",
         })
     }
@@ -128,7 +131,7 @@ const LIFETIME: Duration = Duration::from_secs(600);
 
 struct Offer {
     link: PairingLink,
-    opened: Instant,
+    opened: SystemTime,
     answer: Option<Sender<PairingLink>>,
 }
 
@@ -137,6 +140,14 @@ struct Inbox {
     message: Option<OpenedLink>,
     id: u64,
     offer: Option<Offer>,
+}
+
+impl Inbox {
+    fn clear(&mut self) -> Option<Offer> {
+        let offer = self.offer.take()?;
+        self.message = Some(OpenedLink::Cleared);
+        Some(offer)
+    }
 }
 
 /// The webview can request a prompt, never approve one.
@@ -155,12 +166,10 @@ impl Pending {
         scheme: &str,
         source: Source,
         enabled: bool,
-        now: Instant,
+        now: SystemTime,
     ) -> Option<u64> {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if source == Source::Opened {
-            inbox.offer = None;
-        }
+        inbox.offer = None;
         inbox.message = Some(OpenedLink::Unknown);
         if raw.len() > camera::MAX_QR_BYTES {
             return None;
@@ -188,15 +197,18 @@ impl Pending {
         None
     }
 
-    fn ask(&self, handle: &str, now: Instant) -> Option<(Prompt, Receiver<PairingLink>)> {
+    fn ask(&self, handle: &str, now: SystemTime) -> Option<(Prompt, Receiver<PairingLink>)> {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let id = inbox.id;
         if handle != id.to_string() {
             return None;
         }
         let offer = inbox.offer.as_mut()?;
-        if now.duration_since(offer.opened) >= LIFETIME {
-            inbox.offer = None;
+        if !now
+            .duration_since(offer.opened)
+            .is_ok_and(|age| age < LIFETIME)
+        {
+            inbox.clear();
             return None;
         }
         if offer.answer.is_some() {
@@ -214,26 +226,37 @@ impl Pending {
         Some((Prompt {id, text: format!("{hosts}\n\nKey fingerprint\n{key}\n\nCheck these against your computer before pairing.")}, rx))
     }
 
-    fn decide(&self, id: u64, approved: bool, now: Instant) {
+    #[cfg(any(target_os = "ios", test))]
+    fn background(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear()
+            .is_some()
+    }
+
+    fn decide(&self, id: u64, approved: bool, now: SystemTime) -> bool {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if inbox.id != id {
-            return;
+            return false;
         }
-        let Some(offer) = inbox.offer.take() else {
-            return;
+        let Some(offer) = inbox.clear() else {
+            return false;
         };
-        if matches!(inbox.message, Some(OpenedLink::Pair { .. })) {
-            inbox.message = None;
-        }
-        if approved && now.duration_since(offer.opened) < LIFETIME {
+        if approved
+            && now
+                .duration_since(offer.opened)
+                .is_ok_and(|age| age < LIFETIME)
+        {
             if let Some(answer) = offer.answer {
                 let _ = answer.try_send(offer.link);
             }
         }
+        true
     }
 
     pub(crate) async fn confirm(&self, handle: &str) -> Option<PairingLink> {
-        let (prompt, mut result) = self.ask(handle, Instant::now())?;
+        let (prompt, mut result) = self.ask(handle, SystemTime::now())?;
         #[cfg(target_os = "ios")]
         {
             let text = std::ffi::CString::new(prompt.text).ok()?;
@@ -243,14 +266,14 @@ impl Pending {
         #[cfg(not(target_os = "ios"))]
         {
             drop(prompt.text);
-            self.decide(prompt.id, false, Instant::now());
+            self.decide(prompt.id, false, SystemTime::now());
         }
         result.recv().await
     }
 
     pub(crate) fn dismiss(&self, handle: &str) {
         if let Ok(id) = handle.parse() {
-            self.decide(id, false, Instant::now());
+            self.decide(id, false, SystemTime::now());
         }
     }
 
@@ -282,12 +305,27 @@ pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
             name: *const c_char,
             deliver: extern "C" fn(*const c_char, usize),
             decide: extern "C" fn(u64, bool),
+            background: extern "C" fn(),
         );
+    }
+    extern "C" fn background() {
+        let _ = std::panic::catch_unwind(|| {
+            if let Some(app) = APP.get() {
+                if app.state::<Pending>().background() {
+                    let _ = app.emit(EVENT, ());
+                }
+            }
+        });
     }
     extern "C" fn decide(id: u64, approved: bool) {
         let _ = std::panic::catch_unwind(|| {
             if let Some(app) = APP.get() {
-                app.state::<Pending>().decide(id, approved, Instant::now());
+                if app
+                    .state::<Pending>()
+                    .decide(id, approved, SystemTime::now())
+                {
+                    let _ = app.emit(EVENT, ());
+                }
             }
         });
     }
@@ -310,7 +348,7 @@ pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
     };
     if APP.set(app.clone()).is_ok() {
         // SAFETY: the hook copies the scheme and retains a static function.
-        unsafe { hylla_install_scene_urls(scheme.as_ptr(), deliver, decide) };
+        unsafe { hylla_install_scene_urls(scheme.as_ptr(), deliver, decide, background) };
     }
 }
 
@@ -333,7 +371,7 @@ fn receive<R: Runtime>(app: &tauri::AppHandle<R>, raw: &str, source: Source) {
         &scheme,
         source,
         EXTERNAL_PAIRING_ENABLED,
-        Instant::now(),
+        SystemTime::now(),
     );
     #[cfg(target_os = "ios")]
     if let Some(id) = timer {
@@ -389,7 +427,7 @@ mod tests {
         let link = PairingLink::parse(&http).unwrap();
         let raw = camera::encode(&link, "hylla").unwrap();
         let pending = Pending::default();
-        let now = Instant::now();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
         pending.receive(&raw, "hylla", Source::Opened, EXTERNAL_PAIRING_ENABLED, now);
         assert_eq!(pending.take(), Some(OpenedLink::Unknown));
         for source in [Source::Event, Source::Push] {
@@ -427,6 +465,19 @@ mod tests {
         let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
         pending.decide(prompt.id, true, now + Duration::from_secs(600));
         assert!(answer.try_recv().is_err());
+        assert_eq!(pending.take(), Some(OpenedLink::Cleared));
+        let backgrounded = open();
+        let (prompt, mut answer) = pending.ask(&backgrounded, now).unwrap();
+        assert!(pending.background());
+        assert_eq!(pending.take(), Some(OpenedLink::Cleared));
+        pending.decide(prompt.id, true, now);
+        assert!(answer.try_recv().is_err());
+        assert!(pending.ask(&backgrounded, now).is_none());
+        let stale = open();
+        assert!(pending
+            .ask(&stale, now + Duration::from_secs(86400))
+            .is_none());
+        assert!(pending.ask(&open(), now - Duration::from_secs(1)).is_none());
         let last = open();
         let (prompt, mut answer) = pending.ask(&last, now).unwrap();
         pending.decide(prompt.id, true, now + Duration::from_secs(599));
