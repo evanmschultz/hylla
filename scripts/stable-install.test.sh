@@ -2087,10 +2087,24 @@ t_k_notice_unanswered_closes_when_back() (
 case "${!#}" in
   'Hylla is updating.'*)
     exec /usr/bin/perl -e '$SIG{TERM}=sub { print "closed\n"; exit }; print "started\n"; sleep 20' >> "$root/notices" ;;
+  'Hylla is back.'*)
+    # Hold the result alert open until the live check has looked for the first alert.
+    for ((i=0; i<200; i++)); do
+      test -f "$root/looked" && break
+      sleep 0.02
+    done ;;
 esac
 FAKE
+  # The shell that launched the warning is still alive when lsof runs.
+  eval "$(declare -f lsof | sed '1s/lsof/fixture_lsof/')"
+  lsof() {
+    (want_stop_notice 'Hylla is back.' && want_stop_notice closed) >/dev/null && touch "$CASE/closed-before-live"
+    touch "$CASE/looked"
+    fixture_lsof "$@"
+  }
   run_install
   want_rc "$RC" 0
+  want_here "$CASE/closed-before-live"
   want_stop_notice closed
   want_gone "$CASE/lock-leaked"
 )
@@ -2187,6 +2201,71 @@ t_k_notice_interrupts_long_integrity_check() (
   want_here "$BK/stable-$S1/hylla.db"
   want_gone "$BK/stable-$S1/$COMPLETE_NAME"
   want_old_parts_in_place
+)
+
+# A child still alive after the installer exits could keep the lock. Look for
+# TERM from inside the fake reopen, not after the shell has closed all its fds.
+held_backup_command() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  REAL_SQLITE=$(command -v sqlite3) || fail sqlite3
+  export REAL_SQLITE FAKE_ROOT="$CASE" FAKE_MODE="$1"
+  case "$1" in
+    vacuum) touch "$DATA/hylla.db-journal" ;;
+    index) mkboard "$DATA/hylla.db" || fail board ;;
+  esac
+  cat > "$CASE/sqlite3" <<'FAKE'
+#!/bin/bash
+case "$FAKE_MODE:${0##*/}:${!#}" in
+  vacuum:sqlite3:VACUUM*|index:sqlite3:INSERT*nodes_fts*|rsync:rsync:*)
+    exec /usr/bin/perl -e '
+      sub mark { open my $f, ">", "$ENV{FAKE_ROOT}/$_[0]" or die; }
+      $SIG{TERM}=sub { mark("cancelled"); exit 1 };
+      mark("running"); sleep 8; exit 1' ;;
+  *) exec "$REAL_SQLITE" "$@" ;;
+esac
+FAKE
+  chmod +x "$CASE/sqlite3"
+  if test "$1" = rsync; then ln "$CASE/sqlite3" "$CASE/rsync"; fi
+  PATH="$CASE:$PATH"
+  open() {
+    local i
+    for ((i=0; i<150; i++)); do
+      if test -f "$CASE/cancelled"; then touch "$CASE/stopped-before-exit"; return 0; fi
+      command sleep 0.02
+    done
+    return 1
+  }
+  run_install
+  want_here "$CASE/stopped-before-exit"
+  want_rc "$RC" 3
+  if grep -Eq 'CHECK BROKEN|BACKUP FAILED' "$CASE/install.log"; then fail 'interruption blamed on the backup'; fi
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  want_old_parts_in_place
+)
+
+t_k_held_backup_vacuum() { held_backup_command vacuum; }
+t_k_held_backup_rsync() { held_backup_command rsync; }
+t_k_held_backup_index() { held_backup_command index; }
+
+t_k_notice_unknown_during_read() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  fake_integrity_check slow
+  app_state() {
+    if test -f "$CASE/running" && test -d "$BK/stable-$S1" && ! test -f "$CASE/opened"; then return 2; fi
+    test -f "$CASE/running"
+  }
+  stamp_is "$S1"
+  run_install
+  want_rc "$RC" 3
+  grep -Fq 'could not tell whether the app is open' "$CASE/install.log" || fail 'unknown reported as reopened'
+  want_stop_notice 'could not tell whether the app is open'
+  if grep -E 'app was opened again|Seen at|seen at' "$CASE/install.log" "$CASE/notices"; then fail 'false sighting'; fi
 )
 
 t_k_stage_seconds_end_the_log() (
@@ -2578,8 +2657,10 @@ t_k_app_not_seen_running_holds_the_old_parts_and_removes_nothing() (
   eval "$(declare -f open | sed '1s/open/real_open/')"
   OPEN_FAILS=1
   open() { if test "$OPEN_FAILS" = 1; then return 1; fi; real_open "$@"; }
+  fake_notice
   run_install
   want_rc "$RC" 8
+  want_stop_notice 'The update is installed, but Hylla could not be opened.'
   local app_old=("$CASE"/.hylla-update-*/old) cli_old=("$CASE"/.hylla-cli-update-*/old)
   test "$(<"${app_old[0]}/Contents/MacOS/Hylla")" = old-app || fail 'the old app is not held'
   test "$(<"${cli_old[0]}")" = old-cli || fail 'the old program is not held'

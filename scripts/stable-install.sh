@@ -469,8 +469,14 @@ start_notice() {
 
 stop_notice() {
   local message='The update stopped. Hylla could not be confirmed open.'
-  if test "$OLD_OPEN" = 1; then message='The update did not go through; Hylla is open again as it was.'; fi
-  say "STOPPED: $INSTALL_STAGE${SEEN_AT:+; seen at $SEEN_AT}"
+  if test "$INSTALL_STAGE" = reopen; then
+    message='The update is installed, but Hylla could not be opened.'
+    if test "${reopen_rc:-}" = 6; then message='The update is installed. Please check the install log.'; fi
+  elif test "$OLD_OPEN" = 1; then
+    message='The update did not go through; Hylla is open again as it was.'
+  fi
+  if test -n "$UNKNOWN_AT"; then message+=" At $UNKNOWN_AT the installer could not tell whether the app is open."; fi
+  say "STOPPED: $INSTALL_STAGE${SEEN_AT:+; seen at $SEEN_AT}${UNKNOWN_AT:+; state unknown at $UNKNOWN_AT}"
   finish_notice "$message${SEEN_AT:+ Seen at $SEEN_AT.}"
 }
 
@@ -589,7 +595,11 @@ app_state() {
 # Unknown prevents moving a possibly running bundle, but is not proof of a successful reopen.
 app_runs() { app_state; test "$?" != 1; }
 # The quit is seen only when the app is not listed and the pid it had at the ask no longer runs.
-app_or_its_pid_runs() { app_runs || old_app_pid_runs; }
+app_or_its_pid_runs() {
+  app_state
+  APP_STATUS=$?
+  test "$APP_STATUS" != 1 || old_app_pid_runs
+}
 app_observed() { app_state; }
 
 # The request is advisory: only observation of the installed app's exit permits a swap.
@@ -1081,7 +1091,7 @@ backup_read() {
     while IFS= read -r tick; do
       if test "$tick" = check; then
         if app_or_its_pid_runs; then
-          (set -C; date -u +%H:%M:%SZ > "$watch_file")
+          (set -C; printf '%s %s\n' "$APP_STATUS" "$(date -u +%H:%M:%SZ)" > "$watch_file")
           return 1
         fi
       else
@@ -2340,7 +2350,7 @@ install_main() {
   require_closed() {
     test "$plan" != cli || return 0
     if test -n "$watch_file" && test -f "$watch_file" && ! test -L "$watch_file"; then
-      SEEN_AT=$(<"$watch_file")
+      read -r APP_STATUS SEEN_AT < "$watch_file"
     else
       app_or_its_pid_runs || return 0
       SEEN_AT=$(date -u +%H:%M:%SZ)
@@ -2350,10 +2360,17 @@ install_main() {
       quit) why='the app was seen again after the quit; nothing done' ;;
       staging) why='the app was opened again while the new parts were staged; nothing swapped (backup kept)' ;;
     esac
-    printf '%s ABORT: %s\n' "$SEEN_AT" "$why" >> "$LOG"
+    if test "$APP_STATUS" != 0; then
+      UNKNOWN_AT=$SEEN_AT SEEN_AT=''
+      why='could not tell whether the app is open; nothing swapped'
+    fi
+    printf '%s ABORT: %s\n' "${SEEN_AT:-$UNKNOWN_AT}" "$why" >> "$LOG"
     if test "$1" = staging; then discard_transaction_dirs; fi
     reopen || exit 8
     exit 3
+  }
+  check_interruption() {
+    if test -n "$watch_file" && present "$watch_file"; then require_closed backup; fi
   }
   quit_start=$SECONDS
   if test "$plan" != cli; then
@@ -2368,7 +2385,7 @@ install_main() {
   }
   APP_PIDS=''
   while read -r line; do test -z "$line" || APP_PIDS+="${line%% *} "; done <<< "$listed"
-  OLD_OPEN=0 SEEN_AT='' INSTALL_STAGE=quit
+  OLD_OPEN=0 SEEN_AT='' UNKNOWN_AT='' INSTALL_STAGE=quit
   trap 'stop_notice; lock_release' EXIT
   start_notice || :
   if ! ask_app; then
@@ -2457,7 +2474,9 @@ install_main() {
       INSTALL_STAGE="backup: $n text index"
       # On the copy only, and before the backup is published as complete.
       text_index_check "$B/$n"
-      case $? in
+      local index_result=$?
+      check_interruption
+      case "$index_result" in
         0)
           if test "$TI" = checked; then
             say "backup ok: $n ($(stat -f %z "$B/$n") bytes; text index checked)"
@@ -2474,6 +2493,7 @@ install_main() {
           break ;;
       esac
     else
+      check_interruption
       say "BACKUP FAILED: $n"
       ok=0
       break
@@ -2488,9 +2508,8 @@ install_main() {
       --exclude "/$MARKER_NAME" --exclude "/$MARKER_NAME.tmp" \
       --exclude "/$COMPLETE_NAME" --exclude "/$COMPLETE_NAME.tmp" \
       --exclude "/$HELD_NAME" --exclude "/$HELD_NAME.tmp" \
-      "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
+      "$DATA/" "$B/" || { check_interruption; say "BACKUP FAILED: rsync"; ok=0; }
   fi
-  if test -n "$watch_file" && present "$watch_file"; then require_closed backup; fi
   watch_file=''
   if test "$ok" != 1; then
     say "ABORT before swap: nothing changed"
