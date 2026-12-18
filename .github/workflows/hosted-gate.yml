@@ -6,56 +6,18 @@
 #
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
-#   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses: on a pull request the change from its
-#               base, less what THE CARRY below takes from an earlier run; on a push to main the
-#               change since the newest green push run of main (THE PUSH below). A run by hand
-#               runs the full plan (`--event` other than `pull_request` and `push`). A change to
-#               local tools alone (the map's `LocalTool` rules) selects only the checks that
-#               still read them: lint, xtask's tests, the phone suite's team-id search and docs
-#               (xtask on a pull request, the workspace when a main push selects lint).
-#   quick      The format checks and the locked reads that `ci-job lint` runs first
-#               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
-#               point of its own), and `ci-job deps-security` when the map selects it.
+#   changes     Pull requests use scripts/ci/scope.sh on the whole diff, with no carry.
+#               Changes to CI itself or an unreadable diff force every job. Main pushes
+#               still use the newest green push (THE PUSH below); manual runs do everything.
+#   quick       Test the path script. Check formatting and locked manifests for Rust changes
+#               and non-PR events. Run dependency scans when selected.
 #   lint        `ci-job lint-no-doc` on PRs and main pushes; full `ci-job lint` on demand.
-#   docs        The hosted gate's own docs job, not `ci-job docs` (the nightly's, which also
-#               documents the Tauri crates). On a pull request, when the change reaches a
-#               package: `cargo xtask ci-job
-#               rustdoc-packages` over the plan's `test_packages`, the rustdoc check of the
-#               packages the change reaches, under lint's flags. Main's push run and the nightly
-#               build every package's docs.
-#   rust-build  One nextest archive: the selected packages plus helper programs, or the whole
-#               workspace for a full plan or a push to main.
-#   rust-tests  Hashed partitions of that archive side by side, each with nextest's whole
-#               20-minute run ceiling: one when the plan selects at most
-#               `gate_map::ONE_PART_MAX_PACKAGES` packages, else six (`gate_map::hosted_test_parts`).
+#   docs        Check workspace rustdoc on Rust pull requests and main pushes selecting lint.
+#   rust-build  One nextest archive for the workspace on Rust pull requests.
+#   rust-tests  Six hashed partitions on Rust pull requests. Main keeps its planned split.
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   gate        The fan-in.
-# THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
-# changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
-# pull request's branch, newest first, only those whose head is an ancestor of the new head, at
-# most ten. A job, a group that passes together (rust build, lsp tools and every partition of
-# the run's split, all green), or one of frontend's two steps (each run by its own output, judged by the
-# step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
-# the map's plan of the change from E to the tree under test does not select it; main's changes
-# since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
-# run, says nothing, so a job carried once can be carried again from the run where it truly ran. A
-# pass on a run's second or later attempt is never carried, since every rerun is named on landing;
-# nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
-# ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
-# run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
-# change with the world, and it takes a minute), `docs` (it runs whenever the plan reaches a
-# package, since a carry never changes `test_packages`), anything on a run by hand or a push to
-# main, and anything after a change to this file, to the gate's own code in xtask or to a path the
-# map cannot place, since the map selects every job for those. The plan is the pull request's own code, so the map's word is not
-# the only guard: before the plan is trusted, the changes job reads the changed paths with plain
-# git, and a change under .github/ or to a file the plan is built from (the Plan step names each),
-# or a git error, runs every job as a run by hand does, carries nothing and checks that each
-# selection is true. Any doubt carries nothing: a failed or partial API read, a force
-# push, a tree under test that is not the pull request's head merged into main, a main that changed
-# a file and changed it back (every commit of main's first-parent chain since E's merge-base, a
-# merge's own resolution included). xtask/src/gate_map/carry.rs holds the rule and its tests.
 # THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
 # as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
 # same token, this workflow's completed push runs of main, newest first, at most twenty, and plans
@@ -153,8 +115,7 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
-            # The carry reads this workflow's earlier runs of the pull request and their jobs, and a
-            # push reads main's earlier push runs.
+            # A push reads main's earlier push runs.
             actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
@@ -174,7 +135,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
-                  # The map diffs against the merge-base with the pull request's base.
+                  # Diff against the merge-base with the pull request's base.
                   fetch-depth: 0
 
             - name: Install Rust toolchain
@@ -212,21 +173,8 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
-            # The map's report goes to stderr, into this log; only its key=value lines reach stdout.
-            # A pull request's plan is the branch's own code, so a change to that code does not judge
-            # itself (THE CARRY): every job runs, nothing is carried, and each selection must say so.
-            # The paths, each a file whose bug could shrink the plan:
-            #   .github/                          this workflow, this guard and the verdict;
-            #   .cargo/config.toml                the `cargo xtask` alias that runs the plan;
-            #   xtask/Cargo.toml                  the plan program's dependencies and features;
-            #   xtask/src/main.rs, lib.rs         the crate's roots and the `gate-plan` command;
-            #   every other file below            each non-test file a hosted `cargo xtask` command
-            #                                     reaches, including the map, the carry and the push base.
-            #                                     xtask's test `the_plan_guard_names_every_reached_file`
-            #                                     holds this list to that reach. The four run-service
-            #                                     files the gate's code names (heavy_queue/config,
-            #                                     operator_job, service, fixture_runner) are not listed:
-            #                                     the map runs every job for a change to them.
+            # Do not let a changed path script narrow its own checks. Use the manual
+            # full plan for CI changes and unreadable diffs, and verify its outputs.
             - name: Plan
               id: plan
               env:
@@ -234,41 +182,10 @@ jobs:
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
                   # THE PUSH: the commit before the push is checked before trusting a green base.
                   BEFORE_SHA: ${{ github.event.before }}
-                  # THE CARRY: the pull request's head; THE CARRY and THE PUSH: the token `gh api`
-                  # reads earlier runs with.
-                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/main\.rs$'
-                  plan_code+='|xtask/src/lib\.rs$|xtask/src/advisory_ignores\.rs$'
-                  plan_code+='|xtask/src/board_open_sites\.rs$|xtask/src/size\.rs$'
-                  plan_code+='|xtask/src/build_trim\.rs$|xtask/src/cargo_delta\.rs$'
-                  plan_code+='|xtask/src/case_guard\.rs$|xtask/src/ci_job\.rs$'
-                  plan_code+='|xtask/src/ci_job/reruns\.rs$|xtask/src/constitution\.rs$'
-                  plan_code+='|xtask/src/constitution/agents_section\.rs$'
-                  plan_code+='|xtask/src/constitution/board_export\.rs$'
-                  plan_code+='|xtask/src/constitution/board_folder\.rs$'
-                  plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
-                  plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
-                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$|xtask/src/doctests\.rs$'
-                  plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
-                  plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
-                  plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
-                  plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
-                  plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
-                  plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
-                  plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
-                  plan_code+='|xtask/src/licences\.rs$'
-                  plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
-                  plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
-                  plan_code+='|xtask/src/self_ingest_shape\.rs$'
-                  plan_code+='|xtask/src/stand_ins\.rs$'
-                  plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
-                  plan_code+='|xtask/src/test_apps_left\.rs$'
-                  plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
-                  plan_code+='|xtask/src/version_bump\.rs$'
-                  plan_code+=')'
+                  plan_code='^(\.github/|scripts/ci/)'
                   own=
                   if [ "$EVENT" = pull_request ]; then
                       if mb="$(git merge-base "$BASE_SHA" HEAD)" && changed="$(git diff --name-only --no-renames "$mb" HEAD)"; then
@@ -278,7 +195,7 @@ jobs:
                       fi
                   fi
                   if [ -n "$own" ]; then
-                      echo "::notice::every job runs and nothing is carried: $own is the plan's own code"
+                      echo "::notice::every job runs: CI changed or the diff was unreadable"
                       cargo xtask gate-plan --github-output --event workflow_dispatch > "$RUNNER_TEMP/plan"
                       for job in lint test frontend_static frontend_unit deps_security; do
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
@@ -296,7 +213,7 @@ jobs:
                           exit 1
                       fi
                   elif [ "$EVENT" = pull_request ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
+                      bash scripts/ci/scope.sh <<< "$changed" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
                       cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
                   else
@@ -330,13 +247,19 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
+        env:
+            CHECK_RUST: ${{ github.event_name != 'pull_request' || needs.changes.outputs.lint == 'true' }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
 
+            - name: Test pull request scope
+              run: bash scripts/ci/test_scope.sh
+
             - name: Install Rust toolchain
+              if: ${{ env.CHECK_RUST == 'true' }}
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.99.0
@@ -344,27 +267,28 @@ jobs:
 
             # Three cargo workspaces; each check runs even when another failed, as in `first_steps`.
             - name: Format, root workspace
+              if: ${{ env.CHECK_RUST == 'true' }}
               run: cargo fmt --all -- --check
 
             - name: Format, phone app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo fmt --manifest-path mobile/src-tauri/Cargo.toml -- --check
 
             - name: Format, desktop app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
 
             # A lock file out of step with its manifest fails here in seconds.
             - name: Locked read, root workspace
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path Cargo.toml > /dev/null
 
             - name: Locked read, phone app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path mobile/src-tauri/Cargo.toml > /dev/null
 
             - name: Locked read, desktop app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path app/src-tauri/Cargo.toml > /dev/null
 
             - name: Install cargo-deny and osv-scanner
