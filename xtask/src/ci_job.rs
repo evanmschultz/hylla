@@ -8909,7 +8909,7 @@ const UNIT_DATA = [
         for name in ["browser-build:", "browser:", "ci-job e2e-full"] {
             assert!(!gate.contains(name), "the hosted gate names {name}");
         }
-        // Each restores the hosted mac-crates job's cache as that job does, and saves none.
+        // Both browser jobs read the nightly Mac crates cache and save none.
         let step = |job: &str, yml: &str, name: &str| -> Vec<String> {
             let (_, rest) = yml
                 .split_once(&format!("\n    {job}:\n"))
@@ -8930,7 +8930,7 @@ const UNIT_DATA = [
             for name in ["Restore the build cache", "Source times"] {
                 assert_eq!(
                     step(job, &nightly, name),
-                    step("mac-crates", &gate, name),
+                    step("mac-crates", &nightly, name),
                     "{job}: {name}"
                 );
             }
@@ -10860,8 +10860,7 @@ const UNIT_DATA = [
                 None,
                 gate_map::Target::Hosted,
             );
-            let lines =
-                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
+            let lines = gate_map::github_output(&pkgs, &plan).unwrap();
             let json = lines
                 .iter()
                 .find_map(|line| line.strip_prefix("frontend_selection="))
@@ -10956,8 +10955,7 @@ const UNIT_DATA = [
         ] {
             let mut plan = plan_with_vitest(app, Vitest::None);
             plan.real_programs = real_programs;
-            let lines =
-                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
+            let lines = gate_map::github_output(&pkgs, &plan).unwrap();
             let json = lines
                 .iter()
                 .find_map(|s| s.strip_prefix("frontend_selection="))

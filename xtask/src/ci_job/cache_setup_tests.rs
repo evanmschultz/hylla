@@ -116,9 +116,9 @@ fn mac_settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(&'a str, &'a s
 }
 
 #[test]
-fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
-    let gate = workflow("hosted-gate.yml");
-    let reader = job_lines(&gate, "mac-crates");
+fn main_mac_cache_writer_matches_the_nightly_native_build_environment() {
+    let nightly = workflow("nightly.yml");
+    let reader = job_lines(&nightly, "mac-crates");
     let inputs = |lines: &[&str], build, build_only: bool| {
         let mut inputs = Vec::new();
         let prefix = before(lines, build);
@@ -185,7 +185,8 @@ fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
     fn global(yml: &str) -> Vec<(&str, &str)> {
         mac_settings(yml.split_once("\njobs:\n").unwrap().0.lines())
     }
-    for file in ["mac-cache.yml", "nightly.yml"] {
+    let file = "mac-cache.yml";
+    {
         let writer = workflow(file);
         let job = job_lines(&writer, "mac-crates");
         let runner = |lines: &[&str]| {
@@ -198,7 +199,7 @@ fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
         assert_eq!(runner(&job), runner(&reader), "{file}: runner image");
         assert_eq!(
             global(&writer),
-            global(&gate),
+            global(&nightly),
             "{file}: workflow environment"
         );
         assert_eq!(
@@ -207,8 +208,8 @@ fn both_mac_cache_writers_set_up_the_readers_native_build_environment() {
             "{file}: native build variables"
         );
         assert_eq!(
-            inputs(&job, "Plan", file == "mac-cache.yml"),
-            inputs(&reader, "Why cargo rebuilds", false),
+            inputs(&job, "Plan", true),
+            inputs(&reader, "Plan", false),
             "{file}: native tool setup before the first Cargo build"
         );
     }
