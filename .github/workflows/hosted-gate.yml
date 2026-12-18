@@ -670,12 +670,6 @@ jobs:
                       rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
                       rust-v1-tests-${{ runner.os }}-${{ runner.arch }}-1.99.0-
 
-            - name: Measure restored cache and preview one generation
-              run: |
-                  du -B1 --apparent-size --max-depth=1 target
-                  du -sb ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db
-                  XTASK_OBJECT_KEEP_PER_CRATE=1 target/debug/xtask build-trim target
-
             # See "Source times" in the header.
             - name: Source times
               run: |
@@ -716,14 +710,10 @@ jobs:
                       selection=()
                       for package in "${packages[@]}"; do selection+=(-p "$package"); done
                   fi
-                  export ARCHIVE_UNITS="$RUNNER_TEMP/archive-units"
                   bash .github/cargo-fingerprints.sh archive cargo nextest archive --timings --locked --all-features "${selection[@]}" \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
                   df -h /
-
-            - name: Measure units observed by this archive build
-              run: python3 -I .github/cache-probe.py "$RUNNER_TEMP/archive-units"
 
             # The archive holds built test programs of a public repository's own code, nothing else; it
             # lives one day, only for the partitions of this run.
