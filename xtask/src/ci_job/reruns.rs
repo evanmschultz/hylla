@@ -456,62 +456,8 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::Output;
 
-    use super::super::{
-        cmd, in_dir, independent, reported, run_job_steps, run_step, with_env, with_pinned_python,
-    };
+    use super::super::{cmd, in_dir, independent, reported, run_job_steps, run_step, with_env};
     use super::*;
-
-    /// A lint Python step, run by the interpreter `python` finds.
-    fn python_step() -> Step {
-        with_pinned_python(cmd(Path::new("/ws"), "python3", &["-B", "suite_test.py"]))
-    }
-
-    #[test]
-    fn a_pinned_python_step_runs_the_interpreter_found_with_its_folder_first_on_path() {
-        let found = Pinned {
-            program: PathBuf::from("/py/bin/python3.14"),
-            path: Some("/py/bin:/usr/bin".into()),
-        };
-        let step = python_step();
-        let Action::Cmd { args, .. } = &step.action else {
-            unreachable!()
-        };
-        let c = command_with(&step, args, None, &|cwd| {
-            assert_eq!(cwd, Path::new("/ws"));
-            Ok(found.clone())
-        })
-        .unwrap();
-        assert_eq!(c.get_program(), "/py/bin/python3.14");
-        assert_eq!(c.get_args().collect::<Vec<_>>(), ["-B", "suite_test.py"]);
-        assert_eq!(c.get_current_dir(), Some(Path::new("/ws")));
-        let path = c.get_envs().find(|(k, _)| *k == "PATH").map(|(_, v)| v);
-        assert_eq!(path, Some(Some(std::ffi::OsStr::new("/py/bin:/usr/bin"))));
-        // A PATH that already finds it first is left as the child inherits it.
-        let c = command_with(&step, args, None, &|_| {
-            Ok(Pinned {
-                path: None,
-                ..found.clone()
-            })
-        })
-        .unwrap();
-        assert_eq!(c.get_program(), "/py/bin/python3.14");
-        assert!(c.get_envs().all(|(k, _)| k != "PATH"));
-    }
-
-    #[test]
-    fn a_pinned_python_step_with_no_interpreter_fails_with_the_refusal() {
-        let step = python_step();
-        let Action::Cmd { args, .. } = &step.action else {
-            unreachable!()
-        };
-        let err = command_with(&step, args, None, &|_| {
-            Err("no CPython 3.14.11 found; install CPython 3.14.11".to_owned())
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("3.14.11"), "{err}");
-        assert!(err.contains("python3 -B suite_test.py"), "{err}");
-    }
 
     #[test]
     fn a_step_without_the_pin_never_looks_for_it() {

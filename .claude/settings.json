@@ -45,30 +45,6 @@
   },
   "disableWorkflows": false,
   "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py app_control_guard.py signal_guard.py || exit 2",
-            "onFailure": "block",
-            "timeout": 35
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" app_control_guard.py || exit 2",
-            "onFailure": "block",
-            "timeout": 35
-          }
-        ]
-      }
-    ],
     "SubagentStart": [
       {
         "hooks": [

@@ -57,8 +57,17 @@ export function fixtureErrorDetail(error: unknown): string {
   return visit(error);
 }
 
-export function fixtureFailure(context: string, failure: unknown): Error {
-  const detail = `${diagnostic(context)}\n${fixtureErrorDetail(failure)}`;
+export function fixtureFailure(
+  context: string,
+  failure: unknown,
+  options?: { cleanup: boolean },
+): Error {
+  // The nightly summary keeps only the first line. A ready entry is evidence,
+  // not the reason why its cleanup failed.
+  const cause = fixtureErrorDetail(failure);
+  const detail = options?.cleanup
+    ? `cleanup failed: ${cause}\n${diagnostic(context)}`
+    : `${diagnostic(context)}\n${cause}`;
   return isFixtureBoundExpiry(failure)
     ? new FixtureBoundExpired(detail, { cause: failure })
     : new Error(detail, { cause: failure });

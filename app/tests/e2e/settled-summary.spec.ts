@@ -203,6 +203,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-fold-keys.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "board-full-card.spec.ts": "not-readiness",
+  // Header geometry waits for document.fonts.ready, not the graph renderer.
+  "board-header-narrow.spec.ts": "not-readiness",
   "board-long-question.spec.ts": "not-readiness",
   "board-long-thread.spec.ts": "not-readiness",
   // Its `Ready` is the markup sheet's own words, never the graph renderer.
@@ -371,6 +373,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "replay-own-phone-terminal-select.spec.ts": "not-readiness",
   // Its `GRAPH_ROUTES` only bridge IPC calls; it reads no renderer state.
   "resize-loop.spec.ts": "not-readiness",
+  // The database helper supplies a skip reason, not renderer evidence.
+  "retired-fixture.ts": "not-readiness",
   "run-workflow.spec.ts": "not-readiness",
   "search.spec.ts": "not-readiness",
   "select-option.ts": "not-readiness",
