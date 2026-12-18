@@ -41,17 +41,25 @@ static void finish(uint64_t identifier, bool approved) {
     answer(identifier, approved);
 }
 
-extern "C" void hylla_expire_pair(uint64_t identifier, uint64_t seconds) {
-    // Called synchronously from scene delivery on the main queue.
-    currentOffer = identifier;
-    dispatch_after(dispatch_walltime(nullptr, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (showing == identifier) {
-            [prompt dismissViewControllerAnimated:NO completion:nil];
-            finish(identifier, false);
-        } else if (answer) {
-            answer(identifier, false);
-        }
+extern "C" void hylla_dismiss_pair(uint64_t identifier) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (currentOffer == identifier) currentOffer = 0;
+        if (showing == identifier) dismissPair();
     });
+}
+
+extern "C" void hylla_expire_pair(uint64_t identifier, uint64_t seconds) {
+    // Called synchronously from scene delivery on the main queue. Sleep and
+    // clock changes cannot extend both deadlines. Only the first one acts.
+    currentOffer = identifier;
+    dispatch_block_t expire = ^{
+        if (currentOffer != identifier) return;
+        currentOffer = 0;
+        if (showing == identifier) dismissPair();
+        else if (answer) answer(identifier, false);
+    };
+    dispatch_after(dispatch_walltime(nullptr, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), expire);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), expire);
 }
 
 extern "C" void hylla_prompt_pair(uint64_t identifier, const char *text) {

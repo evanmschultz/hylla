@@ -23,6 +23,7 @@ use tauri::{Manager, State};
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
 use crate::link_pace::{pace_of, BadPace};
 use crate::phone_lock::{PhoneLock, Refusal, ERR_SEC_INTERACTION_NOT_ALLOWED};
+use crate::question_link::Moment;
 
 /// The device key's declared policy; no declaration, no key.
 fn device_key(
@@ -58,6 +59,8 @@ pub const LINK_ID_HEADER: &str = "x-hylla-link-id";
 
 #[derive(Debug)]
 pub enum LinkCommandError {
+    RemovalMark,
+    ApprovalTimeout,
     Identity(IdentityError),
     BadLink,
     Client(ClientError),
@@ -89,6 +92,8 @@ pub enum LinkCommandError {
 impl std::fmt::Display for LinkCommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ApprovalTimeout => f.write_str("The computer did not answer. Scan again."),
+            Self::RemovalMark => f.write_str("Could not save the cleared removal mark. Scan again."),
             Self::Identity(e) => write!(f, "{e}"),
             Self::BadLink => f.write_str("That is not a valid Hylla pairing code."),
             Self::Client(e) => f.write_str(&chain(e)),
@@ -186,6 +191,8 @@ impl LinkCommandError {
                 status: ERR_SEC_INTERACTION_NOT_ALLOWED,
             }) => "identity-not-ready",
             Self::Identity(_) => "identity",
+            Self::RemovalMark => "removal-mark",
+            Self::ApprovalTimeout => "approval-timeout",
             Self::BadLink => "bad-link",
             Self::Crypto(_) => "crypto",
             Self::NotPaired => "not-paired",
@@ -565,12 +572,75 @@ pub enum PairInput {
     Opened { handle: String },
 }
 
-fn scan<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+fn start_scan(
     raw: &str,
-) -> Result<PairingLink, LinkCommandError> {
-    let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
-    hylla_remote_link::camera::scan(raw, &scheme).ok_or(LinkCommandError::BadLink)
+    scheme: &str,
+    entered: Moment,
+) -> Result<(PairingLink, Moment), LinkCommandError> {
+    let link = hylla_remote_link::camera::scan(raw, scheme).ok_or(LinkCommandError::BadLink)?;
+    Ok((link, entered))
+}
+
+impl LinkSession {
+    async fn approval<T>(
+        &self,
+        answer: Option<Result<(), ClientError>>,
+        cancelled: &Receiver<()>,
+        opened: Moment,
+        now: impl FnOnce() -> Moment,
+        commit: impl FnOnce() -> Result<T, LinkCommandError>,
+    ) -> Result<T, LinkCommandError> {
+        answer
+            .ok_or(LinkCommandError::ApprovalTimeout)?
+            .map_err(LinkCommandError::Client)?;
+        // A cancellation, another pairing or expiry can win after the reply.
+        let _guard = self.pairing.lock().await;
+        if cancelled.is_closed() {
+            return Err(LinkCommandError::Cancelled);
+        }
+        if now().remaining_since(opened).is_zero() {
+            return Err(LinkCommandError::ApprovalTimeout);
+        }
+        commit()
+    }
+}
+
+trait RemovalMark {
+    fn clear_and_save(&self) -> Result<(), LinkCommandError>;
+}
+
+impl<R: tauri::Runtime> RemovalMark for tauri::AppHandle<R> {
+    fn clear_and_save(&self) -> Result<(), LinkCommandError> {
+        use tauri_plugin_store::StoreExt;
+        let store = self
+            .store(crate::phone_lock::STORE)
+            .map_err(|_| LinkCommandError::RemovalMark)?;
+        store.delete("link.removed_by");
+        // Save even if absent: a prior attempt may have deleted only in memory.
+        store.save().map_err(|_| LinkCommandError::RemovalMark)
+    }
+}
+
+impl PairInput {
+    fn save_pin(
+        &self,
+        store: &dyn SecretStore,
+        encoded: &[u8],
+        mark: &dyn RemovalMark,
+    ) -> Result<(), LinkCommandError> {
+        if matches!(self, Self::Opened { .. }) {
+            if read_pin(store)?.is_some() {
+                return Err(LinkCommandError::Cancelled);
+            }
+            // Clear and save first, then write the pin. The worst cut leaves a
+            // device unpaired and unmarked, which is only a second scan.
+            mark.clear_and_save()?;
+        }
+        // The pin holds no secret and link_status reads it at every launch.
+        store
+            .write(PIN_ACCOUNT, encoded, AccessPolicy::DeviceUnlocked)
+            .map_err(LinkCommandError::Identity)
+    }
 }
 
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
@@ -587,19 +657,23 @@ pub async fn link_pair<R: tauri::Runtime>(
     path: String,
     on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
+    let entered = Moment::now();
     let secrets = app.state::<Secrets>();
     let store = secrets.0.as_ref();
-    let external = matches!(&link, PairInput::Opened { .. });
-    let link = match link {
-        PairInput::Scan(raw) => scan(&app, &raw)?,
+    let mut input = link;
+    let (link, opened) = match &mut input {
+        PairInput::Scan(raw) => {
+            let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+            start_scan(&std::mem::take(raw), &scheme, entered)?
+        }
         PairInput::Opened { handle } => {
             let pending = app.state::<crate::question_link::Pending>();
             if read_pin(store)?.is_some() {
-                pending.dismiss(&handle);
+                pending.dismiss(handle);
                 return Err(LinkCommandError::Cancelled);
             }
             let confirmed = pending
-                .confirm(&handle)
+                .confirm(handle)
                 .await
                 .ok_or(LinkCommandError::Cancelled)?;
             if read_pin(store)?.is_some() {
@@ -612,6 +686,7 @@ pub async fn link_pair<R: tauri::Runtime>(
     let mut client = SealedClient::pair(&link, &device, &label, &path)
         .await
         .map_err(LinkCommandError::Client)?;
+    drop(link); // Wipe the one-use secret before waiting for approval.
     let pin = client.pinned();
     let code = match_code(client.session().handshake_hash()).map_err(LinkCommandError::Crypto)?;
     if on_code.send(code).is_err() {
@@ -624,7 +699,8 @@ pub async fn link_pair<R: tauri::Runtime>(
     let (tx, mut cancelled) = async_runtime::channel::<()>(1);
     *session.pairing.lock().await = Some(tx);
     let answer = {
-        let mut wait = std::pin::pin!(client.owner_answer());
+        let mut wait =
+            std::pin::pin!(client.owner_answer_within(|| Moment::now().remaining_since(opened)));
         std::future::poll_fn(|cx| {
             if cancelled.poll_recv(cx).is_ready() {
                 return Poll::Ready(None);
@@ -638,24 +714,13 @@ pub async fn link_pair<R: tauri::Runtime>(
         let _ = client.close(PHONE_CLOSE_CODE, "").await;
         return Err(LinkCommandError::Cancelled);
     };
-    answer.map_err(LinkCommandError::Client)?;
-    // Serialize the last check and write across concurrent pairing replies.
-    // A cancellation or newer wait may have won just after owner_answer.
-    let _commit = session.pairing.lock().await;
-    if cancelled.is_closed() || (external && read_pin(store)?.is_some()) {
-        return Err(LinkCommandError::Cancelled);
-    }
-    store
-        // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
-        .write(
-            PIN_ACCOUNT,
-            &encode_pin(&pin)?,
-            AccessPolicy::DeviceUnlocked,
-        )
-        .map_err(LinkCommandError::Identity)?;
-    // The key just enrolled becomes the cached one, so the next resume needs no second prompt.
-    lock.recache(Some(device));
-    describe(&pin)
+    session
+        .approval(answer, &cancelled, opened, Moment::now, || {
+            input.save_pin(store, &encode_pin(&pin)?, &app)?;
+            lock.recache(Some(device));
+            describe(&pin)
+        })
+        .await
 }
 
 /// Checks an offer before a replacement can discard the saved computer. No key or socket is opened.
@@ -667,7 +732,10 @@ pub fn link_pair_validate<R: tauri::Runtime>(
     let PairInput::Scan(raw) = link else {
         return Err(LinkCommandError::BadLink);
     };
-    scan(&app, &raw).map(drop)
+    let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+    hylla_remote_link::camera::scan(&raw, &scheme)
+        .map(drop)
+        .ok_or(LinkCommandError::BadLink)
 }
 
 /// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
@@ -1052,6 +1120,122 @@ mod tests {
     use crate::link_identity::{self, MemoryStore, StoreOp};
     use crate::phone_lock::{self, LockDeclaration, SHIPPED_DEFAULT};
     mod pace;
+
+    #[test]
+    fn scan_budget_starts_at_entry_and_expiry_while_waiting_for_the_commit_lock_refuses_allow() {
+        use std::cell::Cell;
+        use std::task::{Context, Waker};
+        block_on(async {
+            let origin = Instant::now();
+            let at = |seconds| {
+                let elapsed = Duration::from_secs(seconds);
+                Moment::new(
+                    std::time::SystemTime::UNIX_EPOCH + elapsed,
+                    origin + elapsed,
+                )
+            };
+            let entered = at(0);
+            let raw = format!(
+                "http://10.0.0.1:4953/#v=2&k={}&p={}&h=5000",
+                "a".repeat(64),
+                "b".repeat(64)
+            );
+            let (_, opened) = start_scan(&raw, "hylla", entered).unwrap();
+            assert_eq!(entered.remaining_since(opened), Duration::from_secs(600));
+            let session = LinkSession::default();
+            let (tx, cancelled) = async_runtime::channel(1);
+            let mut held = session.pairing.lock().await;
+            *held = Some(tx);
+            let now = Cell::new(entered);
+            let pinned = Cell::new(false);
+            let commit = || {
+                pinned.set(true);
+                Ok(())
+            };
+            let mut allow = std::pin::pin!(session.approval(
+                Some(Ok(())),
+                &cancelled,
+                opened,
+                || now.get(),
+                commit
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(allow.as_mut().poll(&mut cx).is_pending());
+            now.set(at(600));
+            drop(held);
+            assert!(matches!(
+                allow.await,
+                Err(LinkCommandError::ApprovalTimeout)
+            ));
+            assert!(matches!(
+                session
+                    .approval(None, &cancelled, opened, || entered, commit)
+                    .await,
+                Err(LinkCommandError::ApprovalTimeout)
+            ));
+            assert!(!pinned.get());
+            session
+                .approval(Some(Ok(())), &cancelled, opened, || at(599), commit)
+                .await
+                .unwrap();
+            assert!(pinned.get());
+        });
+    }
+
+    #[test]
+    fn camera_pin_never_survives_with_an_old_removal_even_across_a_crash() {
+        use std::cell::Cell;
+        struct Mark {
+            saved: Cell<bool>,
+            fail: Cell<bool>,
+        }
+        impl RemovalMark for Mark {
+            fn clear_and_save(&self) -> Result<(), LinkCommandError> {
+                if self.fail.get() {
+                    return Err(LinkCommandError::RemovalMark);
+                }
+                self.saved.set(false);
+                Ok(())
+            }
+        }
+        let mark = Mark {
+            saved: Cell::new(true),
+            fail: Cell::new(true),
+        };
+        let store = MemoryStore::default();
+        let camera: PairInput = serde_json::from_value(json!({"handle":"1"})).unwrap();
+        let scan: PairInput = serde_json::from_value(json!("scanned text")).unwrap();
+        let scanned = MemoryStore::default();
+        // The mark refuses every request. A scan must still save its pin.
+        scan.save_pin(&scanned, b"scan pin", &mark).unwrap();
+        assert_eq!(
+            scanned.get(PIN_ACCOUNT).as_deref(),
+            Some(b"scan pin".as_slice())
+        );
+        let commit = || camera.save_pin(&store, b"new pin", &mark);
+        assert!(matches!(commit(), Err(LinkCommandError::RemovalMark)));
+        assert!(mark.saved.get());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        mark.fail.set(false);
+        store.crash_after(Some(0));
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&commit)).unwrap_err();
+        assert!(crash.is::<link_identity::Crash>());
+        assert!(!mark.saved.get());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        store.crash_after(None);
+        store.break_writes_to(Some(PIN_ACCOUNT));
+        assert!(commit().is_err());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        store.break_writes_to(None);
+        mark.saved.set(true);
+        commit().unwrap();
+        // State at restart, without any webview cleanup.
+        assert!(!mark.saved.get());
+        assert_eq!(
+            store.get(PIN_ACCOUNT).as_deref(),
+            Some(b"new pin".as_slice())
+        );
+    }
 
     fn refusal(response: Result<InvokeResponseBody, Value>) -> Value {
         response.expect_err("the command was refused")
