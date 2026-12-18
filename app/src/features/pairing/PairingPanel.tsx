@@ -761,7 +761,7 @@ export function PairingPanel({
               data-testid="pairing-just-paired"
               className="text-body"
             >
-              {justPaired.label}: Allowed, waiting for the phone.
+              {justPaired.label}: Allowed, waiting for the device.
             </p>
           )}
         {scopeFor !== null && (
@@ -886,14 +886,14 @@ export function PairingPanel({
                     </span>
                     <span role="status">
                       {device.hasResumed == null
-                        ? "Allowed before this update. Open Hylla on the phone to check the connection."
+                        ? "Allowed before this update. Open Hylla on the device to check the connection."
                         : device.hasResumed
                           ? "Linked"
                           : "Allowed, not connected yet."}
                     </span>
                     {device.hasResumed === false && (
                       <span>
-                        If the phone did not connect, revoke access and scan
+                        If the device did not connect, revoke access and scan
                         again.
                       </span>
                     )}

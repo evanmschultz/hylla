@@ -529,7 +529,7 @@ describe("PairingPanel: a phone that scanned", () => {
       after: screen.queryByTestId("pairing-just-paired"),
       qr: screen.queryByTestId("pairing-qr") !== null,
     }).toEqual({
-      before: "Evan's iPhone: Allowed, waiting for the phone.",
+      before: "Evan's iPhone: Allowed, waiting for the device.",
       after: null,
       qr: true,
     });
@@ -552,7 +552,7 @@ describe("PairingPanel: a phone that scanned", () => {
         .textContent,
     }).toEqual({
       sent: [{ id: ASKING.id, allow: true }],
-      said: "Evan's iPhone: Allowed, waiting for the phone.",
+      said: "Evan's iPhone: Allowed, waiting for the device.",
       qr: null,
       another: "Pair another device",
     });

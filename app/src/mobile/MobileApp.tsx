@@ -457,7 +457,7 @@ function AlreadyLinked({
   return (
     <aside className="flex flex-col gap-2 p-4 pt-[calc(var(--safe-top)+1rem)]">
       <p role="status">
-        This phone is already linked to {desktop.host}. To link it to another
+        This device is already linked to {desktop.host}. To link it to another
         computer, forget this one in Hylla first.
       </p>
       <Button size="touch" variant="outline" onClick={dismiss}>
