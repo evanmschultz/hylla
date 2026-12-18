@@ -2440,16 +2440,7 @@ class K {
     fn missing_tool_rpc_keeps_typed_dependency_and_server_hint() {
         // The scripted server refuses every definition question with the
         // declared missing-tool text.
-        let argv = [
-            [crate::testing::scripted_server_program(), "0".to_owned()].as_slice(),
-            &crate::testing::refuse(
-                "textDocument/definition",
-                "",
-                "needed [compiler-tool] missing",
-            ),
-        ]
-        .concat();
-        let mut client = Client::new_stdio(&argv).expect("spawn");
+        let mut client = crate::lsp::peer::Script::Missing("textDocument/definition", "").client();
         client
             .configure(bage::lsp::ClientConfig {
                 missing_executable_patterns: vec![bage::lsp::MissingExecutablePattern {
