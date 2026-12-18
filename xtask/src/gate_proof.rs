@@ -83,17 +83,12 @@ const INSTALL_SCRIPT_PATHS: [&str; 2] = [
     "scripts/stable-install.test.sh",
 ];
 
-/// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask, the
-/// Claude Code hooks, the explainer kit under `.hylla/` by name, and `scripts/` (less
+/// The folders `--tooling` takes paths under, beside the docs paths `--docs-only` takes: xtask,
+/// the explainer kit under `.hylla/` by name, and `scripts/` (less
 /// [`INSTALL_SCRIPT_PATHS`]). Nothing else under `.hylla/` is tooling: its other files feed the app
 /// build, the gate or the rules. The agent launcher (`.hylla/launcher/`) is product, not a local
 /// tool, so its change takes the gate.
-const TOOLING_PREFIXES: [&str; 4] = [
-    "xtask/",
-    ".claude/hooks/",
-    ".hylla/explain-kit/",
-    "scripts/",
-];
+const TOOLING_PREFIXES: [&str; 3] = ["xtask/", ".hylla/explain-kit/", "scripts/"];
 
 /// Which proof the commit must carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -945,13 +940,12 @@ mod tests {
         let root = d.path();
         git(root, &["switch", "-q", "-c", "tooling"]);
         commit(root, "xtask/src/a.rs", "pub fn a() {}\n");
-        commit(root, ".claude/hooks/guard.sh", "#!/bin/sh\n");
         commit(root, ".hylla/explain-kit/build.mjs", "export {};\n");
         commit(root, ".hylla/explain-kit/README.md", "kit\n");
         let head = commit(root, "scripts/sign-stable.sh", "#!/bin/sh\n");
         let v = judge(root, Mode::Tooling, &head).unwrap();
         assert!(v.landable, "{}", v.line);
-        assert_eq!(v.line, format!("gate-proof: tooling {head} 5 path(s)"));
+        assert_eq!(v.line, format!("gate-proof: tooling {head} 4 path(s)"));
 
         for (file, text) in [
             ("src/lib.rs", "pub fn e() {}\n"),

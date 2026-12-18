@@ -181,14 +181,6 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   (`not group(=timing)`, `gate_filterset` in `xtask/src/gate_map.rs`).
   It runs by name (`cargo xtask ci-job timing`) and in `cargo xtask ci-job nightly`, never before
   an app update. A cost regression therefore lands, and the next nightly run finds it.
-- The hook suites (`python3 -B .claude/hooks/*_test.py`) run in `lint` of a merge run
-  (`ci-job changed`) only when a path under `.claude/` or one of `xtask/src/ci_job.rs`,
-  `xtask/src/gate_map.rs` and `xtask/src/pinned_python.rs` changed, or the plan runs everything;
-  `hook_suites_inputs_changed` in `xtask/src/ci_job.rs` decides, and the summary names each
-  left-out suite NOT SELECTED. The secret guard's suite keeps its own, narrower input list. A plain
-  `ci-job lint` and `all` run every suite, so a tooling change to `.claude/hooks` lands by
-  `ci-job lint` with all of them. `ci-job hook-suites` runs all of them by name, and so does
-  `ci-job nightly`.
 - The `deadline` test group runs in every round that reaches it, one test at a time. It holds the
   tests of behaviour with a time limit: the session daemon's open time limits, a dead daemon's
   typed error within its limit, the agent start deadline and stop, the land-forward retry wait,
@@ -515,7 +507,7 @@ and runs only what it selects.
   configuration and hooks (`.claude/`, `.githooks/`), xtask's
   commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
-  `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
+  `LocalTool`. Hosted lint still compiles the whole workspace, the
   guards below still read every tracked file, and xtask's tests still compile and read these
   tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
   local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
@@ -1031,7 +1023,7 @@ Local properties that need care:
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
-    whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
+    whole tree. The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
   - The git-write tool (`lane`) and the build-folder cleaner (`hylla-build`) live in the local
     tools' own git repository at `tools/` in the main checkout, which this repository's
@@ -1112,8 +1104,8 @@ Local properties that need care:
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
 `changed [--base <rev>] [--keep-going] [--no-reuse]` (the jobs the gate map selects, less `e2e`) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
-host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
-without the pinned CPython fails `hook-suites` and still runs every other nightly job.
+host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it, and every
+other nightly job still runs.
 - **`cargo xtask check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]`
   runs here what the hosted gate will check on this change.** It plans the change from the
   merge-base of `--base` (`origin/main` by default) and HEAD to the working tree, untracked files
@@ -1149,10 +1141,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
   change does not reach, a whole-workspace round when the plan selects every job, the
   whole vitest suites, the vite builds, rustdoc of every workspace package it did not document (on
-  main's push run and the nightly, not on the pull request) and of the Tauri crates, the hook suites, e2e, the
+  main's push run and the nightly, not on the pull request) and of the Tauri crates, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
+  `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`,
   `docs` (lint's whole-workspace rustdoc check and each Tauri crate's) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
@@ -1163,8 +1155,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   nightly's. No one of these jobs runs before an app update.
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
-  or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied), `hook-suites` and `timing` on `ubuntu-24.04`,
+  or a pull request. It has seven jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `timing` on `ubuntu-24.04`,
   and `real-app`, `mac-crates`, `mac-tauri`, `browser-build` and `browser` on `macos-26`. The two
   browser jobs run on macOS because the product runs only there for now: elsewhere every board
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),

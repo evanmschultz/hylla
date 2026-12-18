@@ -172,7 +172,7 @@
   accept-vs-control probe plus a second independent agent have attempted refutation — a
   `grep --no-ignore` "zero hits" is not even the first half of that bar.
 - **A SECRET NEVER GOES ON A COMMAND LINE — any local process can read argv (`ps`).**
-  `secret_guard.py` denies it. To check a key's value is ABSENT from files, feed the value as the
+  To check a key's value is ABSENT from files, feed the value as the
   pattern on stdin, failing first if the key is unset (an empty pattern reads as "absent"):
   `: "${OPENROUTER_API_KEY:?unset}" && printf %s "$OPENROUTER_API_KEY" | rg -F -c -f - <path>`. Never
   `rg "$OPENROUTER_API_KEY"`. Naming the variable (`rg -c OPENROUTER_API_KEY docs`) is fine.

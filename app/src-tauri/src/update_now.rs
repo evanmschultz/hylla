@@ -24,9 +24,7 @@
 //! user", not "the install tool": any program the user runs could read the
 //! token as the tool does. What the token adds is that a request names THIS
 //! launch, read from the file this launch wrote, so nothing replayed from an
-//! earlier launch is honoured. Agents are kept to the install tool by a hook
-//! of their harness (`.claude/hooks/app_control_guard.py`), not by this
-//! socket. What makes it safe to offer is that the quit keeps every terminal
+//! earlier launch is honoured. What makes it safe to offer is that the quit keeps every terminal
 //! and every unsaved file, and that every request, honoured or refused, is
 //! recorded with the asking process's pid and program.
 

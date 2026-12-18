@@ -117,16 +117,12 @@ Thumbs.db
 # Evidence lives on its card while live work cites it; git history is the archive.
 /docs/evidence/
 
-# --- Claude Code agent state (personas/hooks/settings tracked selectively) ---
+# --- Claude Code agent state (settings/skills/tools tracked selectively) ---
 .claude/*
 !.claude/settings.json
-!.claude/hooks/
 !.claude/skills/
 !.claude/tools/
-.claude/hooks/*.log
-.claude/hooks/__pycache__/
 .claude/tools/__pycache__/
-.claude/hooks/*.pyc
 .claude/agent-runs/
 # `cargo xtask constitution install` writes these from .hylla/constitutions.json; it refuses any
 # target git does not ignore but AGENTS.md, so a skill added there needs its line here.
