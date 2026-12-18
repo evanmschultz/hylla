@@ -24,6 +24,7 @@ import type {
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { graphReplies } from "./compactGraph.test-support";
 import { useArtifacts } from "./useArtifacts";
 import { useGraphData } from "./useGraphData";
 
@@ -56,20 +57,22 @@ const VIEW: GraphView = {
   concept_groups: [],
 } as GraphView;
 
-/** A desktop holding one artifact, recording every `graph_view` query. */
+/** A desktop holding one artifact, recording every `graph_open` query. */
 function recorder(): { queries: () => GraphViewQuery[]; client: HyllaClient } {
+  const graph = graphReplies();
   const d = desktop({
     hylla_list_artifacts: (): ArtifactSummary[] => [
       { artifact: ARTIFACT, meta: {} } as ArtifactSummary,
     ],
-    hylla_graph_head: (): GraphHead => HEAD,
-    hylla_graph_view: (): GraphView => VIEW,
+    hylla_graph_published: (): GraphHead => HEAD,
+    hylla_graph_open: () => graph.open(VIEW),
+    hylla_graph_part: graph.part,
     hylla_graph_stats: () => ({ node_count: 1, edge_count: 0 }),
     hylla_enrichment_coverage: () => ({ coverage_ratio: 0 }),
   });
   return {
     queries: () =>
-      d.calls("hylla_graph_view").map((c) => c.query as GraphViewQuery),
+      d.calls("hylla_graph_open").map((c) => c.query as GraphViewQuery),
     client: d.client,
   };
 }
@@ -79,7 +82,7 @@ afterEach(() => {
   clearMocks();
 });
 
-describe("the production graph_view route asks for concept groups", () => {
+describe("the production graph_open route asks for concept groups", () => {
   it("does so on the graph window's own bootstrap", async () => {
     const { queries, client } = recorder();
     function Probe(): null {
@@ -111,7 +114,7 @@ describe("the production graph_view route asks for concept groups", () => {
     const switched = queries()[1];
     expect(
       JSON.stringify(switched?.scope),
-      "scope switch issues a graph_view",
+      "scope switch issues a graph_open",
     ).toBe(JSON.stringify(SCOPE));
     expect(
       switched?.include_concept_groups,
