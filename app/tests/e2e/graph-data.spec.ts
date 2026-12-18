@@ -179,75 +179,51 @@ test.describe("graph data wiring (live devserver)", () => {
       version: `0.1.${(Date.now() % 100_000) + (process.pid % 1000)}`,
     });
 
-    const scopeQuery = `artifact_id=${EXCLUSION_ARTIFACT.artifact_id}&branch=${EXCLUSION_ARTIFACT.branch}`;
-    await page.goto(`${GRAPH_URL}?${scopeQuery}`);
-    const summary = page.getByTestId("graph-data-summary");
-    await expect(summary).toBeVisible({ timeout: 30_000 });
-    await expect(summary).toContainText(SETTLED_SUMMARY, { timeout: 30_000 });
-    await expect(page.getByTestId("graph-hud")).toBeAttached({
-      timeout: 30_000,
-    });
-
-    /** `raw − rendered − notDrawn`; 0 = the HUD accounts for every raw node. */
-    async function residual(): Promise<number> {
-      // Re-read the raw count INSIDE the poll: the corpus is shared and mutable,
-      // so a sibling spec's ingest between two separate reads would present as a
-      // HUD defect. Re-reading together lets the pair settle.
-      const stats = (await (
-        await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)
-      ).json()) as { node_count: number };
-      const rendered = Number(
-        /rendered:\s*(\d+)/.exec(
-          (await page.getByTestId("graph-rendered-count").textContent()) ?? "",
-        )?.[1] ?? "NaN",
-      );
-      const notDrawn = Number(
-        /(\d+)\s*nodes/.exec(
-          (await page.getByTestId("graph-not-drawn-nodes").textContent()) ?? "",
-        )?.[1] ?? "NaN",
-      );
-      return stats.node_count - rendered - notDrawn;
+    // No lock file in the standalone tree. The seed's Cargo.lock contributes
+    // one build.Lockfile.Cargo and one deps.Package.cargo, both background.
+    for (const [artifact, excluded] of [
+      [EXCLUSION_ARTIFACT, 0],
+      [{ artifact_id: "hylla-fixture/e2e-seed", branch: "main" }, 2],
+    ] as const) {
+      await test.step(artifact.artifact_id, async () => {
+        const scopeQuery = new URLSearchParams(artifact).toString();
+        await page.goto(`${GRAPH_URL}?${scopeQuery}`);
+        const summary = page.getByTestId("graph-data-summary");
+        await expect(summary).toBeVisible({ timeout: 30_000 });
+        await expect(summary).toContainText(SETTLED_SUMMARY, {
+          timeout: 30_000,
+        });
+        await expect(page.getByTestId("graph-hud")).toBeAttached({
+          timeout: 30_000,
+        });
+        const notDrawn = page.getByTestId("graph-not-drawn-nodes");
+        await expect(notDrawn).toHaveText(`${excluded} nodes`);
+        const rendered = page.getByTestId("graph-rendered-count");
+        await expect(rendered).toHaveText(/^rendered: [1-9]\d*$/);
+        // Re-read both the wire and the HUD together in case the view changes.
+        await expect
+          .poll(
+            async () => {
+              const response = await request.get(
+                `http://${BACKEND}/graph_stats?${scopeQuery}`,
+              );
+              const stats = (await response.json()) as { node_count: number };
+              const drawn = Number(
+                /^rendered: (\d+)$/.exec(await rendered.innerText())?.[1],
+              );
+              const hidden = Number(
+                /^(\d+) nodes$/.exec(await notDrawn.innerText())?.[1],
+              );
+              return stats.node_count - drawn - hidden;
+            },
+            { timeout: 20_000, intervals: [500, 1000, 2000, 2000] },
+          )
+          .toBe(0);
+        await expect(page.getByTestId("graph-not-drawn-edges")).toContainText(
+          /\d+\s*edges/,
+        );
+      });
     }
-
-    // POSITIVE CONTROL on the instrument, before trusting a zero from it.
-    // (a) both numbers were really parsed out of the DOM — a missing element
-    //     yields NaN, and NaN would sail past a `.not.toBe(0)`-shaped check;
-    // (b) the subtraction DISCRIMINATES: a HUD under-reporting not-drawn by a
-    //     single node must not still land on zero.
-    const rawNodes = (
-      (await (
-        await request.get(`http://${BACKEND}/graph_stats?${scopeQuery}`)
-      ).json()) as {
-        node_count: number;
-      }
-    ).node_count;
-    const rendered = Number(
-      /rendered:\s*(\d+)/.exec(
-        (await page.getByTestId("graph-rendered-count").textContent()) ?? "",
-      )?.[1] ?? "NaN",
-    );
-    const notDrawn = Number(
-      /(\d+)\s*nodes/.exec(
-        (await page.getByTestId("graph-not-drawn-nodes").textContent()) ?? "",
-      )?.[1] ?? "NaN",
-    );
-    expect(Number.isFinite(rendered) && Number.isFinite(notDrawn)).toBe(true);
-    expect(rendered).toBeGreaterThan(0);
-    // A real ingest emits bookkeeping kinds the decl-level filter drops, so a
-    // zero here would mean the HUD is reading nothing and the arithmetic below
-    // would close trivially.
-    expect(notDrawn).toBeGreaterThan(0);
-    expect(rawNodes - rendered - (notDrawn + 1)).not.toBe(0);
-
-    await expect
-      .poll(residual, { timeout: 20_000, intervals: [500, 1000, 2000, 2000] })
-      .toBe(0);
-
-    // The edge line is the other half of the same rule: a number on screen, not
-    // an sr-only paragraph nobody can see.
-    await expect(page.getByTestId("graph-not-drawn-edges")).toContainText(
-      /\d+\s*edges/,
-    );
   });
 
   test("refetches within ~2 poll ticks after an out-of-process ingest", async ({
