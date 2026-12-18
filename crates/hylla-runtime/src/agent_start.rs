@@ -2627,6 +2627,7 @@ mod tests {
         .await
         .expect("started");
         let id = handle.short_id().clone();
+        // No clock here: nextest's slow limit flags a stalled stop or exit.
         wait_for_living(&stores, &id).await;
         assert!(matches!(
             child.try_recv(),
@@ -2637,6 +2638,7 @@ mod tests {
         assert_eq!(record(&stores, &id).await.state, AgentState::Living);
         reap.send(()).expect("supervisor waited for exit");
         let report = finished.await.expect("supervisor reported the exit");
+        // The stand-in supplies fate and result; we check the supervisor forwards both.
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         assert!(
             matches!(report.result, Err(AgentSpawnError::FailedAudited { detail, audit_run_id })
