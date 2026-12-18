@@ -86,12 +86,15 @@ async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
     );
     assert!(stderr.contains(crate::serve_embed::KEY_VAR), "{stderr}");
 
+    const START: &str = "ingest phase started";
+    assert!(!stderr.contains(START), "{stderr}");
     let structural = ingest_mode("structural");
     assert!(
         structural.status.success(),
         "{}",
         String::from_utf8_lossy(&structural.stderr)
     );
+    assert!(String::from_utf8_lossy(&structural.stderr).contains(START));
     assert!(has_nodes().await, "structural ingest must publish nodes");
 }
 

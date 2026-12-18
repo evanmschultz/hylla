@@ -458,10 +458,8 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             .with_call_ignore(call_ignore)
             .with_skip_list(skip_list),
     );
-    // A PRESENT declaration resolves through the SHARED
-    // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
-    // width came from — the identical call `serve` makes at serve.rs:145, so
-    // the two surfaces cannot disagree about a declaration that is there.
+    // Resolve against the same cascade as the corpus width. Unlike a long-lived
+    // server, this one-shot command must check the key before starting the walk.
     //
     // ABSENCE STAYS THE PIPELINE GUARD'S CALL, unlike `serve`, which refuses a
     // widthless corpus outright because a vector-less corpus has nowhere for an
@@ -483,8 +481,14 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     // eligible content publish vector-less under a label rather than refuse.
     let pipeline = match embedding_dim.as_ref().filter(|_| embed_content) {
         Some(corpus_dim) => {
-            let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
-                .context("resolve the content-embedding runtime this ingest writes through")?;
+            let (runtime, key) =
+                hylla_ingest::content_runtime::content_runtime_with_key_read(&cascade, corpus_dim)
+                    .context("resolve the content-embedding runtime this ingest writes through")?;
+            if let Some(key) = key {
+                key.ready()
+                    .await
+                    .context("check the content-embedding key")?;
+            }
             // The per-ingest size, rebound on the SAME cap-checking constructor
             // the global declaration goes through, so none can skip the check.
             let runtime = match args.split_max_chars {
