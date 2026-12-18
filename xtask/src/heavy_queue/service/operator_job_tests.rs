@@ -2252,6 +2252,7 @@ fn submit_tauri(h: &Harness, holder: &str, key: &str) -> RunId {
             "nextest",
             "run",
             "--locked",
+            "--lib",
             "--manifest-path",
             "app/src-tauri/Cargo.toml",
         ]
