@@ -3974,7 +3974,7 @@ pub enum NotifyStatus {
 /// What one board push says and opens: a question to the developer, or a
 /// comment someone else wrote.
 struct BoardPush<'a> {
-    heading: crate::notify::NotifyHeading,
+    heading: hylla_notify::NotifyHeading,
     /// The one line under the heading.
     title: std::borrow::Cow<'a, str>,
     /// The node a tap opens on the phone's board.
@@ -3986,7 +3986,7 @@ impl<'a> BoardPush<'a> {
     /// words: a link in it by its label.
     fn question(question: &'a WorkNode) -> Self {
         Self {
-            heading: crate::notify::NotifyHeading::Question,
+            heading: hylla_notify::NotifyHeading::Question,
             title: hylla_work::plain_words(question.title.as_deref().unwrap_or_default()).into(),
             opens: &question.id,
         }
@@ -3998,37 +3998,37 @@ impl<'a> BoardPush<'a> {
 /// this root declares a phone app. `devices` holds the phones' Apple push
 /// tokens, and `apns` sends to them.
 async fn push_board(
-    apns: &crate::notify::apns::ApnsSender,
+    apns: &hylla_notify::apns::ApnsSender,
     config: &hylla_config::NotifyConfig,
     devices: Option<&hylla_settings::SettingsDb>,
     link: Option<&hylla_settings::QuestionLink>,
     push: BoardPush<'_>,
 ) -> NotifyOutcome {
-    let failed = |e: crate::notify::NotifyError| NotifyOutcome {
+    let failed = |e: hylla_notify::NotifyError| NotifyOutcome {
         status: NotifyStatus::Failed,
         error: Some(e.to_string()),
     };
     let url = match link
-        .map(|link| crate::notify::question_url(link, push.opens.as_str()))
+        .map(|link| hylla_notify::question_url(link, push.opens.as_str()))
         .transpose()
     {
         Ok(url) => url,
         Err(e) => return failed(e),
     };
-    let summary = match crate::notify::QuestionSummary::new(push.title.into_owned(), url) {
+    let summary = match hylla_notify::QuestionSummary::new(push.title.into_owned(), url) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
-    let sent = crate::notify::notify_push_via(apns, config, devices, push.heading, &summary).await;
+    let sent = hylla_notify::notify_push_via(apns, config, devices, push.heading, &summary).await;
     if let Err(err) = &sent {
         tracing::warn!(error = %err, "board push failed; the write is still on the board");
     }
     match sent {
-        Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
+        Ok(hylla_notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
             status: NotifyStatus::Sent,
             error: None,
         },
-        Ok(crate::notify::NotifyReceipt::Disabled) => NotifyOutcome {
+        Ok(hylla_notify::NotifyReceipt::Disabled) => NotifyOutcome {
             status: NotifyStatus::Disabled,
             error: None,
         },
@@ -8833,7 +8833,7 @@ impl HyllaServer {
                 self.push_if_wanted(
                     notify,
                     BoardPush {
-                        heading: crate::notify::NotifyHeading::Comment,
+                        heading: hylla_notify::NotifyHeading::Comment,
                         title: push_title.as_str().into(),
                         opens: &node.id,
                     },
@@ -14728,8 +14728,8 @@ mod tests {
             .expect("register");
         let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
         let base = url::Url::parse(&base).expect("base");
-        let sender = crate::notify::apns::ApnsSender::new(
-            crate::notify::apns::ApnsEndpoints::trusting(base.clone(), base, apns_server::CA_PEM)
+        let sender = hylla_notify::apns::ApnsSender::new(
+            hylla_notify::apns::ApnsEndpoints::trusting(base.clone(), base, apns_server::CA_PEM)
                 .expect("roots"),
         );
         let orch = server(Some(work_graph(dir).await), None)

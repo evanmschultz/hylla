@@ -532,7 +532,7 @@ mod apple_push {
     use std::path::{Path, PathBuf};
 
     use hylla_config::EnvThenLoginShell;
-    use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
+    use hylla_notify::apns::{ApnsEndpoints, ApnsSender};
     use hylla_test_support::apns_server::{self, CA_PEM, SIGNING_KEY_P8};
 
     use super::*;

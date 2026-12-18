@@ -13,7 +13,7 @@ use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_s
 use ring::signature::{ECDSA_P256_SHA256_FIXED, KeyPair as _, UnparsedPublicKey};
 
 use super::*;
-use crate::notify::{NotifyHeading, NotifyReceipt, QuestionSummary, notify_push_via};
+use crate::{NotifyHeading, NotifyReceipt, QuestionSummary, notify_push_via};
 
 const TOPIC: &str = "io.hylla.mobile";
 const TEAM: &str = "TEAMID1234";

@@ -1439,7 +1439,7 @@ mod tests {
             .expect("open settings");
         let link = db.question_link().await.expect("read")?;
         Some(
-            hylla_mcp::notify::question_url(&link, "hylla-work@main/question/q1")
+            hylla_notify::question_url(&link, "hylla-work@main/question/q1")
                 .expect("link")
                 .to_string(),
         )
