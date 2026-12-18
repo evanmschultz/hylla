@@ -3,16 +3,13 @@ use std::fs::FileTimes;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-#[test]
-fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
-    let t = build_folder();
-    let debug = t.path().join("debug");
+fn first_archive_save(target: &Path, count: u32) {
+    let debug = target.join("debug");
     for dir in [".fingerprint", "build", "deps"] {
         fs::create_dir_all(debug.join(dir)).unwrap();
     }
     let mut names = String::new();
-    // ceil(80% of 861). No previous marker on a cold or pre-trim cache.
-    for n in 1..=689 {
+    for n in 1..=count {
         let package = if n == 1 { "xtask" } else { "dep" };
         let unit = format!("{package}-{}", h(n));
         let fp = debug.join(".fingerprint").join(&unit);
@@ -23,18 +20,47 @@ fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
         names.push_str(&unit);
         names.push('\n');
     }
-    let list = t.path().join("units");
-    fs::write(&list, format!("{names}count=689\n")).unwrap();
+    let list = target.join("units");
+    fs::write(&list, format!("{names}count={count}\n")).unwrap();
     run_with(
         &[
-            t.path().display().to_string(),
+            target.display().to_string(),
             "--archive-units".into(),
             list.display().to_string(),
             "--delete".into(),
         ],
-        &output_only(3),
+        &output_only(1),
     )
     .unwrap();
+}
+
+// Both generations are absent from the list. Only ordinary limits keep the newer one.
+fn assert_first_save_falls_back(profile: &str, count: u32) {
+    let t = build_folder();
+    let dir = t.path().join(profile);
+    let now = SystemTime::now();
+    let old = Spec::lib("other", 900).write(&dir, now, 2 * HOUR);
+    let new = Spec::lib("other", 901).write(&dir, now, HOUR);
+    first_archive_save(t.path(), count);
+    assert!(!t.path().join(".archive-count-v1").exists());
+    assert!(none_exist(&old));
+    assert!(all_exist(&new));
+}
+
+#[test]
+fn archive_trim_first_save_rejects_one_below_the_seed_boundary() {
+    assert_first_save_falls_back("debug", 688);
+}
+
+#[test]
+fn archive_trim_valid_list_with_release_profile_uses_ordinary_limits() {
+    assert_first_save_falls_back("release", 689);
+}
+
+#[test]
+fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
+    let t = build_folder();
+    first_archive_save(t.path(), 689);
     assert_eq!(
         fs::read_to_string(t.path().join(".archive-count-v1")).unwrap(),
         "861"
