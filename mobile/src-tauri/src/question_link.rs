@@ -12,6 +12,8 @@
 //! one is held until the webview takes it, as well as announced.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::async_runtime::{channel, Receiver, Sender};
 
 use hylla_remote_link::{camera, handshake::fingerprint, link::PairingLink};
 use serde::Serialize;
@@ -122,66 +124,134 @@ enum Source {
     Event,
 }
 
+const LIFETIME: Duration = Duration::from_secs(600);
+
+struct Offer {
+    link: PairingLink,
+    opened: Instant,
+    answer: Option<Sender<PairingLink>>,
+}
+
 #[derive(Default)]
 struct Inbox {
     message: Option<OpenedLink>,
-    handle: String,
-    offer: Option<PairingLink>,
-    reserved: Option<(String, PairingLink)>,
+    id: u64,
+    offer: Option<Offer>,
 }
 
-/// The secret stays native. Each new URL invalidates the previous consent.
+/// The webview can request a prompt, never approve one.
 #[derive(Default)]
 pub struct Pending(Mutex<Inbox>);
 
+struct Prompt {
+    id: u64,
+    text: String,
+}
+
 impl Pending {
-    fn receive(&self, raw: &str, scheme: &str, source: Source, enabled: bool) {
+    fn receive(
+        &self,
+        raw: &str,
+        scheme: &str,
+        source: Source,
+        enabled: bool,
+        now: Instant,
+    ) -> Option<u64> {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if source == Source::Opened {
             inbox.offer = None;
-            inbox.handle.clear();
         }
-        let mut message = OpenedLink::Unknown;
-        if raw.len() <= camera::MAX_QR_BYTES {
-            if let Some(pair) = (source == Source::Opened && enabled)
-                .then(|| camera::opened(raw, scheme))
-                .flatten()
-            {
-                if let (Ok(print), Ok(nonce)) = (
-                    fingerprint(pair.desktop_key()),
-                    hylla_remote_link::handshake::StaticKeypair::generate(),
-                ) {
-                    // A fresh public nonce, unrelated to either device identity.
-                    inbox.handle = crate::link_identity::to_hex(nonce.public());
-                    message = OpenedLink::Pair {
-                        handle: inbox.handle.clone(),
-                        hosts: pair.addrs().map(|a| a.to_string()).collect(),
-                        fingerprint: print,
-                    };
-                    inbox.offer = Some(pair);
-                }
-            } else if let Ok(url) = Url::parse(raw) {
-                message = parse(&url, scheme);
-            }
-        }
-        inbox.message = Some(message);
-    }
-
-    pub(crate) fn offer(&self, handle: &str, consume: bool) -> Option<PairingLink> {
-        let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if consume && inbox.reserved.as_ref().is_some_and(|(id, _)| id == handle) {
-            return inbox.reserved.take().map(|(_, pair)| pair);
-        }
-        if handle != inbox.handle {
+        inbox.message = Some(OpenedLink::Unknown);
+        if raw.len() > camera::MAX_QR_BYTES {
             return None;
         }
-        let offer = inbox.offer.take()?;
-        // A replacement validates *after* confirmation and before forgetting.
-        // New arrivals can supersede the preview but never that commitment.
-        if !consume {
-            inbox.reserved = Some((handle.to_owned(), offer.clone()));
+        if source == Source::Opened && enabled {
+            if let Some(pair) = camera::opened(raw, scheme) {
+                let id = inbox.id.checked_add(1)?;
+                inbox.id = id;
+                inbox.message = Some(OpenedLink::Pair {
+                    handle: id.to_string(),
+                    hosts: pair.addrs().map(|a| a.to_string()).collect(),
+                    fingerprint: fingerprint(pair.desktop_key()).ok()?,
+                });
+                inbox.offer = Some(Offer {
+                    link: pair,
+                    opened: now,
+                    answer: None,
+                });
+                return Some(id);
+            }
         }
-        Some(offer)
+        if let Ok(url) = Url::parse(raw) {
+            inbox.message = Some(parse(&url, scheme));
+        }
+        None
+    }
+
+    fn ask(&self, handle: &str, now: Instant) -> Option<(Prompt, Receiver<PairingLink>)> {
+        let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let id = inbox.id;
+        if handle != id.to_string() {
+            return None;
+        }
+        let offer = inbox.offer.as_mut()?;
+        if now.duration_since(offer.opened) >= LIFETIME {
+            inbox.offer = None;
+            return None;
+        }
+        if offer.answer.is_some() {
+            return None;
+        }
+        let hosts = offer
+            .link
+            .addrs()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let key = fingerprint(offer.link.desktop_key()).ok()?;
+        let (tx, rx) = channel(1);
+        offer.answer = Some(tx);
+        Some((Prompt {id, text: format!("{hosts}\n\nKey fingerprint\n{key}\n\nCheck these against your computer before pairing.")}, rx))
+    }
+
+    fn decide(&self, id: u64, approved: bool, now: Instant) {
+        let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if inbox.id != id {
+            return;
+        }
+        let Some(offer) = inbox.offer.take() else {
+            return;
+        };
+        if matches!(inbox.message, Some(OpenedLink::Pair { .. })) {
+            inbox.message = None;
+        }
+        if approved && now.duration_since(offer.opened) < LIFETIME {
+            if let Some(answer) = offer.answer {
+                let _ = answer.try_send(offer.link);
+            }
+        }
+    }
+
+    pub(crate) async fn confirm(&self, handle: &str) -> Option<PairingLink> {
+        let (prompt, mut result) = self.ask(handle, Instant::now())?;
+        #[cfg(target_os = "ios")]
+        {
+            let text = std::ffi::CString::new(prompt.text).ok()?;
+            // SAFETY: main.mm copies this string before returning.
+            unsafe { hylla_prompt_pair(prompt.id, text.as_ptr()) };
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            drop(prompt.text);
+            self.decide(prompt.id, false, Instant::now());
+        }
+        result.recv().await
+    }
+
+    pub(crate) fn dismiss(&self, handle: &str) {
+        if let Ok(id) = handle.parse() {
+            self.decide(id, false, Instant::now());
+        }
     }
 
     fn take(&self) -> Option<OpenedLink> {
@@ -198,6 +268,12 @@ pub(crate) fn page_allowed(url: &Url, scheme: Option<&str>) -> bool {
 }
 
 #[cfg(target_os = "ios")]
+extern "C" {
+    fn hylla_prompt_pair(id: u64, text: *const std::ffi::c_char);
+    fn hylla_expire_pair(id: u64, seconds: u64);
+}
+
+#[cfg(target_os = "ios")]
 pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
     use std::ffi::{c_char, CString};
     static APP: std::sync::OnceLock<tauri::AppHandle<tauri::Wry>> = std::sync::OnceLock::new();
@@ -205,18 +281,28 @@ pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
         fn hylla_install_scene_urls(
             name: *const c_char,
             deliver: extern "C" fn(*const c_char, usize),
+            decide: extern "C" fn(u64, bool),
         );
     }
+    extern "C" fn decide(id: u64, approved: bool) {
+        let _ = std::panic::catch_unwind(|| {
+            if let Some(app) = APP.get() {
+                app.state::<Pending>().decide(id, approved, Instant::now());
+            }
+        });
+    }
     extern "C" fn deliver(ptr: *const c_char, len: usize) {
-        if ptr.is_null() || len > camera::MAX_QR_BYTES {
-            return;
-        }
-        // SAFETY: main.mm passes the NSString's UTF-8 bytes synchronously.
-        // No borrow survives this callback.
-        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
-        if let (Some(app), Ok(raw)) = (APP.get(), std::str::from_utf8(bytes)) {
-            receive(app, raw, Source::Opened);
-        }
+        let _ = std::panic::catch_unwind(|| {
+            if ptr.is_null() || len > camera::MAX_QR_BYTES {
+                return;
+            }
+            // SAFETY: main.mm passes the NSString's UTF-8 bytes synchronously.
+            // No borrow survives this callback.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+            if let (Some(app), Ok(raw)) = (APP.get(), std::str::from_utf8(bytes)) {
+                receive(app, raw, Source::Opened);
+            }
+        });
     }
     let Some(scheme) = scheme_of(app.config()).and_then(|s| CString::new(s).ok()) else {
         eprintln!("Camera pairing disabled: missing scheme");
@@ -224,7 +310,7 @@ pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
     };
     if APP.set(app.clone()).is_ok() {
         // SAFETY: the hook copies the scheme and retains a static function.
-        unsafe { hylla_install_scene_urls(scheme.as_ptr(), deliver) };
+        unsafe { hylla_install_scene_urls(scheme.as_ptr(), deliver, decide) };
     }
 }
 
@@ -242,8 +328,20 @@ pub fn on_tapped<R: Runtime>(app: &tauri::AppHandle<R>, link: &str) {
 
 fn receive<R: Runtime>(app: &tauri::AppHandle<R>, raw: &str, source: Source) {
     let scheme = scheme_of(app.config()).unwrap_or_default();
-    app.state::<Pending>()
-        .receive(raw, &scheme, source, EXTERNAL_PAIRING_ENABLED);
+    let timer = app.state::<Pending>().receive(
+        raw,
+        &scheme,
+        source,
+        EXTERNAL_PAIRING_ENABLED,
+        Instant::now(),
+    );
+    #[cfg(target_os = "ios")]
+    if let Some(id) = timer {
+        // SAFETY: only integers passed, callback registered before delivery.
+        unsafe { hylla_expire_pair(id, LIFETIME.as_secs()) };
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = timer;
     if app.emit(EVENT, ()).is_err() {
         eprintln!("question link: announcing an opened link failed");
     }
@@ -284,63 +382,56 @@ mod tests {
     #[test]
     fn only_an_opened_url_can_issue_one_use_consent_for_the_shown_offer() {
         let http = format!(
-            "http://10.0.0.1:4953/#v=2&k={}&p={}&h=5000&a=[::1]:4953",
+            "http://10.0.0.1:4953/#v=2&k={}&p={}&h=5000&a=[fd00::1]:4953",
             "a".repeat(64),
             "b".repeat(64)
         );
         let link = PairingLink::parse(&http).unwrap();
         let raw = camera::encode(&link, "hylla").unwrap();
         let pending = Pending::default();
-        pending.receive(&raw, "hylla", Source::Opened, false);
+        let now = Instant::now();
+        pending.receive(&raw, "hylla", Source::Opened, EXTERNAL_PAIRING_ENABLED, now);
         assert_eq!(pending.take(), Some(OpenedLink::Unknown));
-        pending.receive(&raw, "hylla", Source::Event, true);
-        assert_eq!(pending.take(), Some(OpenedLink::Unknown));
-        pending.receive(&raw, "hylla", Source::Push, true);
-        assert_eq!(pending.take(), Some(OpenedLink::Unknown));
-        pending.receive(&raw, "hylla", Source::Opened, true);
-        let first = pending.take().unwrap();
-        assert_eq!(pending.take(), None);
-        let OpenedLink::Pair { handle, .. } = &first else {
-            panic!("missing offer")
-        };
-        let wire = serde_json::to_value(&first).unwrap();
-        assert_eq!(
-            wire,
-            serde_json::json!({"kind":"pair", "handle":handle, "hosts":["10.0.0.1:4953", "[::1]:4953"], "fingerprint": fingerprint(link.desktop_key()).unwrap()})
-        );
-        assert_eq!(format!("{first:?}"), "Pair(<redacted>)");
-        pending.receive(&raw, "hylla", Source::Opened, true);
-        assert!(pending.offer(handle, true).is_none());
-        let Some(OpenedLink::Pair { handle, .. }) = pending.take() else {
-            panic!("missing replacement")
-        };
-        assert!(pending.offer(&handle, false).is_some());
-        assert_eq!(pending.offer(&handle, true).unwrap().to_link_string(), http);
-        assert!(pending.offer(&handle, true).is_none());
-    }
-
-    #[test]
-    fn a_new_url_cannot_replace_an_offer_reserved_before_forget() {
-        let make = |host: &str| {
-            let raw = format!(
-                "http://{host}:4953/#v=2&k={}&p={}&h=5000",
-                "a".repeat(64),
-                "b".repeat(64)
+        for source in [Source::Event, Source::Push] {
+            pending.receive(&raw, "hylla", source, true, now);
+            assert_eq!(pending.take(), Some(OpenedLink::Unknown));
+        }
+        let open = || {
+            pending.receive(&raw, "hylla", Source::Opened, true, now);
+            let first = pending.take().unwrap();
+            assert_eq!(pending.take(), None);
+            let OpenedLink::Pair { handle, .. } = &first else {
+                panic!("missing offer")
+            };
+            assert_eq!(
+                serde_json::to_value(&first).unwrap(),
+                serde_json::json!({"kind":"pair", "handle":handle, "hosts":["10.0.0.1:4953", "[fd00::1]:4953"], "fingerprint":fingerprint(link.desktop_key()).unwrap()})
             );
-            camera::encode(&PairingLink::parse(&raw).unwrap(), "hylla").unwrap()
+            assert_eq!(format!("{first:?}"), "Pair(<redacted>)");
+            handle.clone()
         };
-        let pending = Pending::default();
-        pending.receive(&make("10.0.0.1"), "hylla", Source::Opened, true);
-        let Some(OpenedLink::Pair { handle, .. }) = pending.take() else {
-            panic!("missing grant")
-        };
-        assert!(pending.offer(&handle, false).is_some());
-        pending.receive(&make("10.0.0.2"), "hylla", Source::Opened, true);
-        assert_eq!(
-            pending.offer(&handle, true).unwrap().addr().to_string(),
-            "10.0.0.1:4953"
-        );
-        assert!(pending.offer(&handle, true).is_none());
+        let first = open();
+        let (prompt, mut answer) = pending.ask(&first, now).unwrap();
+        assert!(prompt.text.contains("[fd00::1]:4953"));
+        assert!(!prompt.text.contains(&"b".repeat(64)));
+        assert!(answer.try_recv().is_err());
+        assert!(pending.ask(&first, now).is_none());
+        let second = open();
+        pending.decide(prompt.id, true, now);
+        assert!(answer.try_recv().is_err());
+        assert!(pending.ask(&first, now).is_none());
+        let (prompt, mut answer) = pending.ask(&second, now).unwrap();
+        pending.decide(prompt.id, false, now);
+        assert!(pending.ask(&second, now).is_none());
+        assert!(answer.try_recv().is_err());
+        let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
+        pending.decide(prompt.id, true, now + Duration::from_secs(600));
+        assert!(answer.try_recv().is_err());
+        let last = open();
+        let (prompt, mut answer) = pending.ask(&last, now).unwrap();
+        pending.decide(prompt.id, true, now + Duration::from_secs(599));
+        assert_eq!(answer.try_recv().unwrap().to_link_string(), http);
+        assert!(pending.ask(&last, now).is_none());
     }
 
     #[test]

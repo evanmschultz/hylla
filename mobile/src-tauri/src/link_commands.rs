@@ -565,23 +565,12 @@ pub enum PairInput {
     Opened { handle: String },
 }
 
-impl PairInput {
-    fn resolve<R: tauri::Runtime>(
-        &self,
-        app: &tauri::AppHandle<R>,
-        consume: bool,
-    ) -> Result<PairingLink, LinkCommandError> {
-        match self {
-            Self::Opened { handle } => app
-                .try_state::<crate::question_link::Pending>()
-                .and_then(|pending| pending.offer(handle, consume)),
-            Self::Scan(raw) => {
-                let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
-                hylla_remote_link::camera::scan(raw, &scheme)
-            }
-        }
-        .ok_or(LinkCommandError::BadLink)
-    }
+fn scan<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    raw: &str,
+) -> Result<PairingLink, LinkCommandError> {
+    let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+    hylla_remote_link::camera::scan(raw, &scheme).ok_or(LinkCommandError::BadLink)
 }
 
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
@@ -598,9 +587,27 @@ pub async fn link_pair<R: tauri::Runtime>(
     path: String,
     on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
-    let link = link.resolve(&app, true)?;
     let secrets = app.state::<Secrets>();
     let store = secrets.0.as_ref();
+    let external = matches!(&link, PairInput::Opened { .. });
+    let link = match link {
+        PairInput::Scan(raw) => scan(&app, &raw)?,
+        PairInput::Opened { handle } => {
+            let pending = app.state::<crate::question_link::Pending>();
+            if read_pin(store)?.is_some() {
+                pending.dismiss(&handle);
+                return Err(LinkCommandError::Cancelled);
+            }
+            let confirmed = pending
+                .confirm(&handle)
+                .await
+                .ok_or(LinkCommandError::Cancelled)?;
+            if read_pin(store)?.is_some() {
+                return Err(LinkCommandError::Cancelled);
+            }
+            confirmed
+        }
+    };
     let device = device_key(store, &lock)?;
     let mut client = SealedClient::pair(&link, &device, &label, &path)
         .await
@@ -632,6 +639,12 @@ pub async fn link_pair<R: tauri::Runtime>(
         return Err(LinkCommandError::Cancelled);
     };
     answer.map_err(LinkCommandError::Client)?;
+    // Serialize the last check and write across concurrent pairing replies.
+    // A cancellation or newer wait may have won just after owner_answer.
+    let _commit = session.pairing.lock().await;
+    if cancelled.is_closed() || (external && read_pin(store)?.is_some()) {
+        return Err(LinkCommandError::Cancelled);
+    }
     store
         // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
         .write(
@@ -651,13 +664,24 @@ pub fn link_pair_validate<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     link: PairInput,
 ) -> Result<(), LinkCommandError> {
-    link.resolve(&app, false).map(drop)
+    let PairInput::Scan(raw) = link else {
+        return Err(LinkCommandError::BadLink);
+    };
+    scan(&app, &raw).map(drop)
 }
 
 /// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
 /// have ended the same instant.
 #[tauri::command]
-pub async fn link_pair_cancel(session: State<'_, LinkSession>) -> Result<(), LinkCommandError> {
+pub async fn link_pair_cancel<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    session: State<'_, LinkSession>,
+    handle: Option<String>,
+) -> Result<(), LinkCommandError> {
+    if let Some(id) = handle {
+        app.state::<crate::question_link::Pending>().dismiss(&id);
+        return Ok(());
+    }
     session.pairing.lock().await.take();
     Ok(())
 }

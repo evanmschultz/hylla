@@ -22,7 +22,62 @@ static bool ownContext(UIOpenURLContext *context, NSString *scheme, Deliver deli
     return true;
 }
 
-extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver) {
+using Decide = void (*)(uint64_t, bool);
+static Decide answer;
+static UIAlertController *prompt;
+static uint64_t showing;
+
+static void finish(uint64_t identifier, bool approved) {
+    if (showing != identifier) return;
+    showing = 0;
+    prompt = nil;
+    answer(identifier, approved);
+}
+
+extern "C" void hylla_expire_pair(uint64_t identifier, uint64_t seconds) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (prompt && showing != identifier) {
+            [prompt dismissViewControllerAnimated:NO completion:nil];
+            finish(showing, false);
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (showing == identifier) {
+            [prompt dismissViewControllerAnimated:NO completion:nil];
+            finish(identifier, false);
+        } else if (answer) {
+            answer(identifier, false);
+        }
+    });
+}
+
+extern "C" void hylla_prompt_pair(uint64_t identifier, const char *text) {
+    NSString *details = [NSString stringWithUTF8String:text];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!answer) return;
+        UIViewController *presenter = nil;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (scene.activationState != UISceneActivationStateForegroundActive ||
+                ![scene isKindOfClass:UIWindowScene.class]) continue;
+            presenter = ((UIWindowScene *)scene).keyWindow.rootViewController;
+            if (presenter) break;
+        }
+        if (!presenter.view.window || presenter.presentedViewController || prompt) {
+            answer(identifier, false);
+            return;
+        }
+        showing = identifier;
+        prompt = [UIAlertController alertControllerWithTitle:@"Pair with this computer?"
+            message:details preferredStyle:UIAlertControllerStyleAlert];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+            handler:^(UIAlertAction *) { finish(identifier, false); }]];
+        [prompt addAction:[UIAlertAction actionWithTitle:@"Pair" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *) { finish(identifier, true); }]];
+        [presenter presentViewController:prompt animated:YES completion:nil];
+    });
+}
+
+extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver, Decide decide) {
     NSString *scheme = [NSString stringWithUTF8String:name];
     Class cls = NSClassFromString(@"TaoSceneDelegate");
     SEL cold = @selector(scene:willConnectToSession:options:);
@@ -34,6 +89,7 @@ extern "C" void hylla_install_scene_urls(const char *name, Deliver deliver) {
               !connect ? NSStringFromSelector(cold) : !open ? NSStringFromSelector(warm) : @"scheme");
         return;
     }
+    answer = decide;
     Connect originalConnect = (Connect)method_getImplementation(connect);
     Open originalOpen = (Open)method_getImplementation(open);
     IMP onConnect = imp_implementationWithBlock(^(id receiver, UIScene *scene,

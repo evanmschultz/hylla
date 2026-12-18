@@ -18,8 +18,15 @@ import * as React from "react";
 export const QUESTION_LINK_EVENT = "hylla://question-link";
 
 /** `OpenedLink` in `mobile/src-tauri/src/question_link.rs`. */
+export type CameraOffer = {
+  kind: "pair";
+  handle: string;
+  hosts: string[];
+  fingerprint: string;
+};
+
 type OpenedLink =
-  | { kind: "pair"; link: string }
+  | CameraOffer
   | { kind: "question"; id: string }
   | { kind: "terminal"; id: number; pid: number }
   | { kind: "unknown" };
@@ -29,12 +36,21 @@ function isOpenedLink(v: unknown): v is OpenedLink {
     kind?: unknown;
     id?: unknown;
     pid?: unknown;
-    link?: unknown;
+    handle?: unknown;
+    hosts?: unknown;
+    fingerprint?: unknown;
   } | null;
   if (typeof l !== "object" || l === null) return false;
   return (
     l.kind === "unknown" ||
-    (l.kind === "pair" && typeof l.link === "string") ||
+    (l.kind === "pair" &&
+      typeof l.handle === "string" &&
+      l.handle.length > 0 &&
+      typeof l.fingerprint === "string" &&
+      l.fingerprint.length > 0 &&
+      Array.isArray(l.hosts) &&
+      l.hosts.length > 0 &&
+      l.hosts.every((host) => typeof host === "string" && host.length > 0)) ||
     (l.kind === "question" && typeof l.id === "string") ||
     (l.kind === "terminal" && Number.isInteger(l.id) && Number.isInteger(l.pid))
   );
@@ -58,7 +74,7 @@ export const OPENING_TERMINAL =
 export function QuestionLinks({
   onPair,
 }: {
-  onPair?: (link: string) => void;
+  onPair?: (link: CameraOffer) => void;
 } = {}): React.ReactElement | null {
   const [unknown, setUnknown] = React.useState(false);
   const linked = useLinkedQuestion();
@@ -66,24 +82,30 @@ export function QuestionLinks({
 
   React.useEffect(() => {
     let live = true;
+    // Serialize takes: a delayed cold reply must not overwrite a warm preview.
+    let previous = Promise.resolve();
     const take = () => {
-      invoke<unknown>("question_link_take").then(
-        (link) => {
-          if (!live || link === null) return;
-          if (!isOpenedLink(link) || link.kind === "unknown") {
-            setUnknown(true);
-            return;
-          }
-          setUnknown(false);
-          if (link.kind === "pair") onPair?.(link.link);
-          else if (link.kind === "terminal") requestTerminal(link.id, link.pid);
-          else requestQuestion(link.id);
-        },
-        (e: unknown) => {
-          console.error("hylla: reading an opened link failed:", e);
-          if (live) setUnknown(true);
-        },
-      );
+      previous = previous.then(() => {
+        if (!live) return;
+        return invoke<unknown>("question_link_take").then(
+          (link) => {
+            if (!live || link === null) return;
+            if (!isOpenedLink(link) || link.kind === "unknown") {
+              setUnknown(true);
+              return;
+            }
+            setUnknown(false);
+            if (link.kind === "pair") onPair?.(link);
+            else if (link.kind === "terminal")
+              requestTerminal(link.id, link.pid);
+            else requestQuestion(link.id);
+          },
+          () => {
+            console.error("hylla: reading an opened link failed");
+            if (live) setUnknown(true);
+          },
+        );
+      });
     };
     const unlisten = listen(QUESTION_LINK_EVENT, () => {
       if (live) take();
