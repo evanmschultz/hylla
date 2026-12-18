@@ -20,7 +20,7 @@ What every agent must hold: the facts of this repository and this Mac, then the 
 
 A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.
 
-Commit with `/Volumes/HyllaBuild/lane-bin/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.
+Commit with `~/.local/share/hylla-tools/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.
 
 Orch lands a branch when the hosted check `gate` is green on its pull request's exact head commit. A docs, rules or tooling change lands without it (skill `orch-landing`).
 

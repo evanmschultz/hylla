@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "d8fb37c7bcb78abe66ef33976517c8173d3dcbc598532c670a7555120e943117",
+  "digest": "0529c93efe25c79b61da412626f32b50ebbebf6332019fbeb7c8d7d70f47bbea",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -27,7 +27,7 @@
         {
           "id": "shared-git-and-lanes",
           "title": "shared: git and lanes",
-          "body": "A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.\n\nCommit with `/Volumes/HyllaBuild/lane-bin/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.\n\nOrch lands a branch when the hosted check `gate` is green on its pull request's exact head commit. A docs, rules or tooling change lands without it (skill `orch-landing`).\n\nThe local tools (`lane`, `hylla-build`) live in `tools/`, a git repository of its own, with its own way to commit. They are not part of Hylla (skill `local-tools-change`).",
+          "body": "A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.\n\nCommit with `~/.local/share/hylla-tools/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.\n\nOrch lands a branch when the hosted check `gate` is green on its pull request's exact head commit. A docs, rules or tooling change lands without it (skill `orch-landing`).\n\nThe local tools (`lane`, `hylla-build`) live in `tools/`, a git repository of its own, with its own way to commit. They are not part of Hylla (skill `local-tools-change`).",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         },
         {
