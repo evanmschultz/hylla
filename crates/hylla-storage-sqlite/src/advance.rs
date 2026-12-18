@@ -1655,6 +1655,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -4279,6 +4280,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
+            position: None,
         }
     }
 

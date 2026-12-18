@@ -764,6 +764,7 @@ mod tests {
             },
             version: window(),
             enrichment: None,
+            position: None,
         }
     }
 

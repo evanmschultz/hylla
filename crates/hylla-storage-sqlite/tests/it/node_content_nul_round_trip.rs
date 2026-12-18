@@ -54,6 +54,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
+        position: None,
     }
 }
 
