@@ -443,15 +443,23 @@ test.describe("phone: the [[ picker's filters keep to one row (live devserver)",
       shape.listBottom,
       "the list ends above the keyboard",
     ).toBeLessThanOrEqual(shape.keyboardTop + 0.5);
-    // The list gave the row one row's room.
-    await expect
-      .poll(
-        async () => Math.abs(closed - (await listHeight(list)) - shape.row),
-        {
-          message: `the list lost the row's ${shape.row} px`,
-        },
-      )
-      .toBeLessThanOrEqual(4);
+    // A scroll refits the picker even if opening Filters kept its outer
+    // height unchanged. The row still takes its own room only once.
+    const rowCost = () =>
+      expect
+        .poll(
+          async () => Math.abs(closed - (await listHeight(list)) - shape.row),
+          { message: `the list lost the row's ${shape.row} px` },
+        )
+        .toBeLessThanOrEqual(4);
+    await rowCost();
+    await form.evaluate((el) => {
+      const area = el.parentElement;
+      if (!area) throw new Error("no pinned area");
+      area.dispatchEvent(new Event("scroll"));
+    });
+    await expectHeadShown(page, info, "filters refitted");
+    await rowCost();
     await picture(page, info, "filters-phone-open");
   });
 });

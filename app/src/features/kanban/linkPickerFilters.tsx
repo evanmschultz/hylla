@@ -241,6 +241,7 @@ function FiltersRow({
   const declared = columns.kind === "read" ? columns.columns : [];
   return (
     <fieldset
+      data-link-filters=""
       id={id}
       onKeyDown={keepKeys}
       className="flex min-w-0 items-center gap-3 px-2 py-1"
