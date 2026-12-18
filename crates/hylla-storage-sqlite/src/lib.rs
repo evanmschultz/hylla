@@ -53,6 +53,7 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod visit_graph;
 mod window;
 mod work_embedding_jobs;
 mod writer_cache;
@@ -2885,6 +2886,17 @@ impl Storage for SqliteStorage {
         } else {
             None
         }
+    }
+
+    async fn visit_graph(
+        &self,
+        artifact: &ArtifactRef,
+        at: Snapshot,
+        visitor: Arc<dyn hylla_storage::GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        SqliteStorage::visit_graph(self, artifact, at, visitor)
+            .await
+            .map_err(StorageError::from)
     }
 }
 
