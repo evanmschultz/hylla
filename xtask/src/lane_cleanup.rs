@@ -1380,6 +1380,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_lane_returns_77_without_running_the_verifier() {
+        let base = "/Volumes/HyllaBuild/hylla-build-wt-example";
+        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        let result = scoped_run(
+            Path::new("/fixture"),
+            &args,
+            None,
+            || {
+                lane_program(Some("/Users/fixture".into()), 501, |path| {
+                    if path.ends_with("lane") {
+                        return Err(std::io::ErrorKind::NotFound.into());
+                    }
+                    fixture_metadata(path)
+                })
+            },
+            |_| panic!("a missing lane program must stop cleanup before verification"),
+        );
+        assert_eq!(result.unwrap(), 77);
+    }
+
+    #[test]
     fn untrusted_lane_or_parent_refuses_cleanup() {
         let home = || Some(PathBuf::from("/Users/fixture"));
         for (entry, good_mode) in [("hylla-tools", 0o040755), ("lane", 0o100755)] {
