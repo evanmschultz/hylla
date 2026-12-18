@@ -1933,6 +1933,45 @@ mod tests {
         serve_root(dir, ":memory:", gdd, true).await
     }
 
+    #[tokio::test]
+    async fn a_padded_author_refuses() {
+        let temp = tempfile::tempdir().expect("data root");
+        let env =
+            common::HostEnv::from_pairs([("HYLLA_DATA_DIR", temp.path().to_str().expect("path"))]);
+        let mut args = unrestricted_args();
+        args.board_channel = Some("  a".into());
+        let error = build_server(&env, &args)
+            .await
+            .err()
+            .expect("invalid author");
+        assert!(
+            format!("{error:#}").contains("non-blank and unpadded"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retired_key_in_env_refuses_naming_the_variable() {
+        let temp = tempfile::tempdir().expect("data root");
+        for (key, value) in [
+            ("HYLLA_BOARD__CHANNEL__ENABLED", "true"),
+            ("HYLLA_BOARD__CHANNEL__AUTHOR", "orchestrator"),
+        ] {
+            let env = common::HostEnv::from_pairs([
+                ("HYLLA_DATA_DIR", temp.path().to_str().expect("path")),
+                (key, value),
+            ]);
+            let mut args = unrestricted_args();
+            args.board_channel = Some("orch".into());
+            let refused = build_server(&env, &args).await.err().expect("retired key");
+            let said = format!("{refused:#}");
+            assert!(
+                said.contains("--board-channel <author>") && said.contains(key),
+                "{said}"
+            );
+        }
+    }
+
     fn unrestricted_args() -> ServeArgs {
         ServeArgs {
             artifact_id: None,
