@@ -366,9 +366,9 @@ language whose server is not installed is refused, and the error names the serve
 - **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
-- **`--artifact-id`** names the artifact (default: the repository's id from its origin address,
-  else the real path of its main checkout, or the folder's real path outside git; the home folder
-  is written as `~`). The branch is always the one the checkout has checked out; there is no flag
+- **`--artifact-id`** names the artifact (default: the repository's id from its origin address).
+  A folder with no git origin, in git or not, needs it: without it the ingest is refused, since a
+  place on this disk is never an id. The branch is always the one the checkout has checked out; there is no flag
   for it. So a worktree is ingested under its repository and its own branch, a folder outside git
   under `main`, and a detached HEAD is refused. The same source under a
   different artifact id gets its own history and its own embedding work.
