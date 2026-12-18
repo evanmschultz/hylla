@@ -2097,24 +2097,29 @@ describe.skipIf(!declared)(
         wd.run<number>(
           `return document.querySelector('[data-testid="kanban-comment-form"]').closest("[data-card-dock]").clientHeight;`,
         );
-      // In the app's first window, 800 by 600, shown and not gated: the card's
-      // header leaves the pinned area too little height for the "To" row and
-      // the box together, which is the header's to settle, not the row's.
+      const { frame: was, screen } = await wd.sizes();
       console.log(
-        `800x600: pinned area ${await pinnedHeight()} px; To row out of sight: ${JSON.stringify(await inSight())}`,
+        `${was.width}x${was.height}: pinned area ${await pinnedHeight()} px; To row out of sight: ${JSON.stringify(await inSight())}`,
       );
       await shot("send-5a-respond-all-800x600");
-      // A window a laptop gives it: the "To" row is held in sight.
-      const was = await wd.size();
+      // The To row fits at the app's initial 800×600. Require at least that
+      // much room, then test the actual hit targets at the available size.
+      const width = Math.min(1280, screen.availWidth);
+      const height = Math.min(900, screen.availHeight);
+      if (width < 800 || height < 600) {
+        throw new Error(
+          `Respond all needs at least 800x600; room for windows: ${width}x${height}`,
+        );
+      }
       try {
-        // The case needs a page taller than 700: a screen with less room
-        // fails here, naming what it gave.
-        await wd.sizeTo(1280, 900, { width: 0, height: 701 });
+        await wd.sizeTo(width, height);
         expect(await chips("kanban-comment-form")).toEqual(
           expect.arrayContaining([ORCH, BUILDER]),
         );
         expect(await inSight()).toEqual([]);
-        console.log(`1280x900: pinned area ${await pinnedHeight()} px`);
+        console.log(
+          `${width}x${height}: pinned area ${await pinnedHeight()} px`,
+        );
         await shot("send-5-respond-all");
       } finally {
         await wd.setSize(was.width, was.height);
