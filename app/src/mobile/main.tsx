@@ -11,7 +11,7 @@ import ReactDOM from "react-dom/client";
 import { MobileApp } from "./MobileApp";
 import { MobileShell } from "./MobileShell";
 import { applyMobileTheme } from "./mobileTheme";
-import { QuestionLinks } from "./QuestionLinks";
+import { type CameraOffer, QuestionLinks } from "./QuestionLinks";
 import { keepSelectionDrag } from "./selectionDrag";
 import { trackVisualViewport } from "./viewport";
 
@@ -33,11 +33,16 @@ if (!mobileRoot) {
 }
 
 function Phone(): React.ReactElement {
-  const [offer, setOffer] = React.useState<string | null>(null);
+  const [offer, setOffer] = React.useState<CameraOffer | null>(null);
   return (
     <MobileShell>
       <QuestionLinks onPair={setOffer} />
-      <MobileApp cameraOffer={offer} clearCameraOffer={() => setOffer(null)} />
+      <MobileApp
+        cameraOffer={offer}
+        clearCameraOffer={(handle) =>
+          setOffer((old) => (old?.handle === handle ? null : old))
+        }
+      />
     </MobileShell>
   );
 }
