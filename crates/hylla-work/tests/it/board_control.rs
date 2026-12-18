@@ -1078,11 +1078,149 @@ async fn archive_restore_and_edit_are_versioned_lines() {
     assert_eq!(s.work.high_water().await.expect("mark"), unchanged);
 }
 
-/// Only who made a card changes its title or text: the person their own
-/// cards, an agent its own. Anyone else is refused naming the maker, and
-/// nothing is written; the text with its links goes the same way.
+async fn living_writer(
+    db: &SettingsDb,
+    id: &str,
+    name: &str,
+    kind: &str,
+) -> hylla_settings::ShortId {
+    let short_id = hylla_settings::ShortId::parse(id).expect("short id");
+    let declared = db
+        .agent_type_get_by_name(kind)
+        .await
+        .expect("read")
+        .expect("shipped type");
+    db.agent_record_save(&hylla_settings::NewAgentRecord {
+        short_id: short_id.clone(),
+        name: name.into(),
+        type_id: declared.id,
+        terminal: None,
+        start_folder: format!("/agents/{id}").into(),
+        hylla_made_start_folder: false,
+        working_folder: None,
+        started_at: time::OffsetDateTime::UNIX_EPOCH,
+        host: None,
+    })
+    .await
+    .expect("save");
+    db.agent_record_mark_living(&short_id)
+        .await
+        .expect("living");
+    short_id
+}
+
 #[tokio::test]
-async fn only_the_cards_maker_changes_its_title_or_text() {
+async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name() {
+    let s = stores().await;
+    let db = &s.settings;
+    db.seed_default_agent_types().await.expect("types");
+    let board = Board::new(&s.work, db);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let maker = living_writer(db, "aaaaaa", "scribe", "builder").await;
+    let made = card_by(&s, "made", "ready", Author::new("scribe").expect("author")).await;
+    let ended = time::OffsetDateTime::UNIX_EPOCH + time::Duration::SECOND;
+    db.agent_record_mark_ended(&maker, ended)
+        .await
+        .expect("ended");
+    let holder = living_writer(db, "bbbbbb", "napier", "orch").await;
+    let orch = Author::new("napier").expect("author");
+    let edited = board
+        .edit(&made, &orch, Some("Updated".into()), None, &limits)
+        .await
+        .expect("orch edits title");
+    assert_eq!(edited.title.as_deref(), Some("Updated"));
+    let other = card(&s, "other", "ready").await;
+    let links = hylla_work::ItemLinks {
+        links: vec![hylla_work::NewLink {
+            key: "a".into(),
+            target: hylla_work::NewLinkTarget::Card(other.id),
+        }],
+        ..Default::default()
+    };
+    let linked = board
+        .edit_with_links(
+            &edited,
+            &orch,
+            None,
+            Some("See [other](./ref/a)".into()),
+            Some(links),
+            &limits,
+        )
+        .await
+        .expect("orch edits linked text");
+    assert_eq!(linked.body, "See [other](./ref/a)");
+    assert_eq!(linked.links[0].key, "a");
+    let history = lines(&s, &made).await;
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().all(|line| line.author == orch));
+    let personal = card_by(&s, "personal", "ready", developer()).await;
+    let refused = board
+        .edit(&personal, &orch, None, Some("No".into()), &limits)
+        .await
+        .expect_err("developer only");
+    assert_eq!(
+        refused.to_string(),
+        "Only developer, who made this card, can change its title or text. Add a comment instead. Nothing was changed"
+    );
+    db.agent_record_mark_ended(&holder, ended)
+        .await
+        .expect("ended orch");
+    living_writer(db, "cccccc", "napier", "builder").await;
+    living_writer(db, "dddddd", "orch9", "builder").await;
+    for name in ["napier", "orch9", "unrecorded"] {
+        let by = Author::new(name).expect("writer");
+        let refused = board
+            .edit(&linked, &by, None, Some("No".into()), &limits)
+            .await
+            .expect_err(name);
+        assert_eq!(
+            refused.to_string(),
+            "Only scribe, who made this card, can change its title or text unless the writer is an orch. Add a comment instead. Nothing was changed"
+        );
+    }
+    assert_eq!(lines(&s, &made).await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_orch_cannot_edit_the_persons_card_under_their_current_name() {
+    let s = stores().await;
+    s.settings.seed_default_agent_types().await.expect("types");
+    s.settings
+        .setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"developer": "person"}}),
+        )
+        .await
+        .expect("renamed developer");
+    living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
+    let personal = card_by(
+        &s,
+        "personal",
+        "ready",
+        Author::new("person").expect("author"),
+    )
+    .await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let refused = board
+        .edit(
+            &personal,
+            &Author::new("napier").expect("author"),
+            None,
+            Some("No".into()),
+            &limits,
+        )
+        .await
+        .expect_err("still the person's card");
+    assert!(matches!(refused, BoardControlError::NotTheAuthor { .. }));
+    board
+        .edit(&personal, &developer(), None, Some("Yes".into()), &limits)
+        .await
+        .expect("the maker keeps the right");
+}
+
+#[tokio::test]
+async fn the_person_and_an_agent_cannot_rewrite_each_others_cards() {
     let s = stores().await;
     let board = Board::new(&s.work, &s.settings);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
@@ -2732,12 +2870,9 @@ fn librarian() -> Author {
     Author::new("librarian").expect("author")
 }
 
-/// A card's text is its author's, and an editor's the card itself names (the
-/// almanac cards name the librarian); everyone else comments. The author
-/// edits; the named editor edits; another agent is refused naming both, and
-/// nothing is written.
+/// Without an orch record, only the maker and named editors may edit.
 #[tokio::test]
-async fn an_agent_edits_another_agents_card_text_only_when_the_card_names_it() {
+async fn an_agent_without_an_orch_record_needs_to_be_named_to_edit_anothers_text() {
     let s = stores().await;
     let board = Board::new(&s.work, &s.settings);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");

@@ -90,11 +90,11 @@ pub enum BoardControlError {
         /// The column it stays in, as the board shows it.
         column: String,
     },
-    /// A card's title and text are its maker's words, and the words of an
-    /// editor the card names; no one else rewrites them.
+    /// The writer may not change this card’s title or text.
     #[error(
-        "Only {maker}, who made this card, {}can change its title or text. Add a comment instead. Nothing was changed",
-        named_editors(editors)
+        "Only {maker}, who made this card, {}can change its title or text{}. Add a comment instead. Nothing was changed",
+        named_editors(editors),
+        if maker == crate::DEVELOPER { "" } else { " unless the writer is an orch" }
     )]
     NotTheAuthor {
         /// Who made the card, by the name it goes by now.
@@ -610,9 +610,20 @@ impl<'a> Board<'a> {
         Ok((maker, is_maker))
     }
 
-    /// Refuses `by` unless they may change `card`'s title and text: its
-    /// maker, or an editor it names. The person's own cards name no editor,
-    /// so only the person changes them.
+    /// Only the exact name the launcher record holds grants its type's rights,
+    /// not an alias or a name the record once held.
+    async fn is_orch(&self, by: &Author) -> Result<bool, SettingsError> {
+        let Some(record) = self.settings.agent_record_holding_name(by.as_str()).await? else {
+            return Ok(false);
+        };
+        Ok(self
+            .settings
+            .agent_type_get(&record.agent.type_id)
+            .await?
+            .is_some_and(|kind| kind.declaration.name == "orch"))
+    }
+
+    /// The maker may edit. On agent cards only, so may named editors and orchs.
     async fn check_writer(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
         let names = self.settings.board_names().await?;
         let (maker, is_maker) = self.maker_of(card, by, &names).await?;
@@ -624,14 +635,23 @@ impl<'a> Board<'a> {
             .iter()
             .map(|e| names.current(e).to_owned())
             .collect();
-        let named = !maker.is_developer()
-            && !by.is_developer()
-            && editors.iter().any(|e| e == names.current(by.as_str()));
-        if named {
+        let person = names.current(crate::DEVELOPER);
+        let maker_name = names.current(maker.as_str());
+        let writer = names.current(by.as_str());
+        let personal = maker.is_developer() || maker_name == person;
+        if !personal
+            && writer != person
+            && (editors.iter().any(|e| e == writer) || self.is_orch(by).await?)
+        {
             return Ok(());
         }
         Err(BoardControlError::NotTheAuthor {
-            maker: names.current(maker.as_str()).to_owned(),
+            maker: if personal {
+                crate::DEVELOPER
+            } else {
+                maker_name
+            }
+            .to_owned(),
             editors,
         })
     }
@@ -1457,14 +1477,15 @@ impl<'a> Board<'a> {
         Ok(self.work.reparent_card(card, parent, line).await?)
     }
 
-    /// Changes `card`'s title, its text, or both. Only who made the card may.
+    /// Changes `card`'s title, its text, or both. On agent cards,
+    /// named editors and orchs may edit alongside the maker.
     /// The card's earlier text stays in its history, and the thread line says
     /// what changed: while the card's column is the person's alone, only what
     /// kind of thing changed. Giving what the card already holds writes
     /// nothing.
     ///
     /// # Errors
-    /// [`BoardControlError::NotTheAuthor`] for anyone but the card's maker,
+    /// [`BoardControlError::NotTheAuthor`] for a writer without edit rights,
     /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
     /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
     /// [`WorkError::Drift`], or storage failure.
