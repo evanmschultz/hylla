@@ -1,6 +1,6 @@
 ---
 name: heavy-runs
-description: Use before you send a heavy run (a cargo build, check, test, clippy or doc, a Tauri build, a suite, a simulator, knip, a vitest folder run, a ci-job): the commands of the two routes, reading a run's output, and the build folders and caps.
+description: Use before you send a heavy run (a cargo build, check, test, clippy or doc, a Tauri build, a suite, knip, a vitest folder run, a ci-job): the commands of the two routes, reading a run's output, and the build folders and caps.
 ---
 
 # heavy-runs
