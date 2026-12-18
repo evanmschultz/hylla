@@ -462,6 +462,7 @@ pub struct HyllaServer {
     /// Continuations belong to this connection and its clones.
     source_cursors: std::collections::hash_map::RandomState,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
+    call_coverage: std::sync::Arc<hylla_ingest::pipeline::CallCoverage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
     #[cfg(test)]
     ephemeral_wal: Option<std::sync::Arc<tempfile::TempDir>>,
@@ -825,6 +826,9 @@ impl HyllaServer {
         Self {
             scope: std::sync::Arc::new(scope),
             source_cursors: std::collections::hash_map::RandomState::new(),
+            call_coverage: std::sync::Arc::new(hylla_ingest::pipeline::CallCoverage::new(
+                storage.clone(),
+            )),
             storage,
             gdd: std::sync::Arc::new(gdd),
             #[cfg(test)]
@@ -5014,6 +5018,7 @@ mod tests_conformance {
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
+            position: None,
         }
     }
 

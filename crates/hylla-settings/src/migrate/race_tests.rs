@@ -246,6 +246,52 @@ fn declared_budget() -> OpenLockBudget {
     OpenLockBudget::from_declared(&declared).expect("budget")
 }
 
+#[tokio::test]
+async fn a_first_open_distinguishes_rival_progress_from_a_stalled_writer() {
+    struct Rival {
+        conn: std::sync::Mutex<Connection>,
+        release_at: Option<i64>,
+    }
+    impl crate::retry::OpenClock for Rival {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+        async fn sleep(&self, _: Duration) {
+            if let Some(last) = self.release_at {
+                let conn = self.conn.lock().unwrap();
+                conn.execute_batch("ROLLBACK").unwrap();
+                let from = version(&conn);
+                step(&conn, from);
+                if from + 1 < last {
+                    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                }
+            }
+        }
+    }
+    let budget = declared_budget();
+    let cap = budget.max_attempts().get();
+    for progressing in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(tmp.path().join("settings.db")).unwrap();
+        let conn = Connection::open(path.as_std_path()).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE")
+            .unwrap();
+        let rival = Rival {
+            conn: std::sync::Mutex::new(conn),
+            release_at: progressing.then_some(i64::from(cap)),
+        };
+        let opened = SettingsDb::open_with_lock_budget_on(&path, budget, &rival).await;
+        if progressing {
+            opened.expect("a rival that commits a step between attempts must not exhaust the open");
+            assert_eq!(version(&rival.conn.lock().unwrap()), SCHEMA_VERSION);
+        } else {
+            assert!(
+                matches!(opened, Err(SettingsError::OpenLockContended { attempts, primary_code: 5, .. }) if attempts == cap)
+            );
+        }
+    }
+}
+
 /// A file is visible to the host before its creator finishes migration. Keep
 /// the first step's write lock until the plain open spends its statement retries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

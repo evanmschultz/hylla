@@ -601,6 +601,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
+            position: None,
         }
     }
 

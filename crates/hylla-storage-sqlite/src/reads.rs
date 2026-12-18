@@ -3507,6 +3507,7 @@ pub(crate) fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
             snapshot_end: end_from_stored(snapshot_end).map(Snapshot::new),
         },
         enrichment,
+        position: None,
     })
 }
 
@@ -9243,6 +9244,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
 
         apply(
