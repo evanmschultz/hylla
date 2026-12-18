@@ -59,6 +59,7 @@ import { pointerReachesHost } from "./pointerReach";
 import {
   graphRendererConfig,
   linkFade,
+  linksDuringGesture,
   sizeDependentForces,
 } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
@@ -1465,6 +1466,18 @@ function Drawing({
     uploadedInputRef.current = null;
     focusedNodeRef.current = null;
     let cosmos: Graph;
+    let gestureStart: number | null = null;
+    let linksVisible = true;
+    const showLinks = (elapsed: number | null) => {
+      if (!active) return;
+      const visible = linksDuringGesture(
+        inputRef.current?.linkCount ?? 0,
+        elapsed,
+      );
+      if (linksVisible === visible) return;
+      linksVisible = visible;
+      cosmos.setConfigPartial({ renderLinks: visible });
+    };
     // The canvas is the largest surface in the window; a renderer default that
     // ignores the theme puts a black rectangle inside a light shell.
     const background = colorsRef.current.background;
@@ -1555,6 +1568,7 @@ function Drawing({
           mapHover.clear();
         },
         onZoomStart: (_event, userDriven) => {
+          gestureStart = userDriven ? performance.now() : null;
           // The hover box stands beside its point: a camera move ends it.
           mapHover.clear();
           zoomStartLevelRef.current = cosmos.getZoomLevel();
@@ -1565,6 +1579,8 @@ function Drawing({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
+          if (userDriven && gestureStart !== null)
+            showLinks(performance.now() - gestureStart);
           mapHover.clear();
           if (userDriven) placedRef.current = "moved";
           cameraRef.current = {
@@ -1595,6 +1611,8 @@ function Drawing({
           }
         },
         onZoomEnd: (_event, userDriven) => {
+          gestureStart = null;
+          showLinks(null);
           // A touch pinch never passes the wheel guard, so a zoom the reader
           // leaves past the ceiling is taken back to it, after the gesture.
           if (
