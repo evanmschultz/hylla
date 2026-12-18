@@ -187,7 +187,7 @@ async fn saved_board_notice_scrolls_with_the_card_until_refresh_recovers() {
         shots.is_dir(),
         "native capture directory must already exist"
     );
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("fresh data");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("fresh data");
     let card = seed(data.path()).await;
     let app = RealApp::launch_with_env(
         &bin,

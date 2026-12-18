@@ -2273,6 +2273,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         let file = node("file", "code.File");
         let alpha = node("alpha", "code.function_item");

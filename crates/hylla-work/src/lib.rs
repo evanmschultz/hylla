@@ -5277,6 +5277,7 @@ impl WorkGraph {
             },
             version: window,
             enrichment: None,
+            position: None,
         })
     }
 
@@ -8462,6 +8463,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -9157,6 +9159,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).expect("snapshot")),
             enrichment: None,
+            position: None,
         };
         assert!(matches!(decode(&node), Err(WorkError::Corrupt { .. })));
     }

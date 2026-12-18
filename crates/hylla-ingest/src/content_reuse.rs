@@ -170,6 +170,7 @@ mod tests {
             },
             version: SnapshotWindow::open(at(start)),
             enrichment: None,
+            position: None,
         }
     }
 

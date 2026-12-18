@@ -2874,7 +2874,7 @@ fn collapse_profiles_to_argv(tx: &Transaction) -> Result<(), SettingsError> {
 }
 
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
-fn user_version(conn: &rusqlite::Connection) -> Result<i64, SettingsError> {
+pub(crate) fn user_version(conn: &rusqlite::Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).seal()?;
     let row = rows
         .next()

@@ -29,7 +29,7 @@ use crate::lsp::bodies::{self, BodiesPlan, DeclaredBodyEdges, DeclaredBodyError}
 use crate::lsp::calls::{self, CallEdgeError, CallEdges, CallsPlan};
 use crate::lsp::documents::Documents;
 use crate::lsp::implements::{self, ImplementsEdgeError, ImplementsEdges, ImplementsPlan};
-use crate::lsp::imports::{self, ImportEdgeError, ImportEdges, ImportsPlan};
+use crate::lsp::imports::{self, Deadlines, ImportEdgeError, ImportEdges, ImportsPlan};
 use crate::lsp::re_exports::{self, ReExportEdges, ReExportError, ReExportsPlan};
 use crate::lsp::ready::{PassFailure, ReadyGates};
 use crate::lsp::session::{Asking, LspSessions, SessionOutput, SessionScope};
@@ -121,11 +121,13 @@ pub(crate) trait Asks: Send + Sync + 'static {
         &self,
         scope: &SessionScope,
         client: &mut Client,
+        deadlines: &mut Deadlines,
     ) -> Result<calls::Asked, calls::Failed>;
     fn imports(
         &self,
         scope: &SessionScope,
         client: &mut Client,
+        deadlines: &mut Deadlines,
     ) -> Result<imports::Asked, PassFailure>;
     fn implements(
         &self,
@@ -162,6 +164,7 @@ impl Asks for Planned {
         &self,
         scope: &SessionScope,
         client: &mut Client,
+        deadlines: &mut Deadlines,
     ) -> Result<calls::Asked, calls::Failed> {
         let Self {
             plans,
@@ -172,13 +175,14 @@ impl Asks for Planned {
         } = self;
         plans
             .calls
-            .ask_session(scope, client, root, ready, *in_flight)
+            .ask_session(scope, client, root, ready, *in_flight, deadlines)
     }
 
     fn imports(
         &self,
         scope: &SessionScope,
         client: &mut Client,
+        deadlines: &mut Deadlines,
     ) -> Result<imports::Asked, PassFailure> {
         let Self {
             plans,
@@ -189,7 +193,7 @@ impl Asks for Planned {
         } = self;
         plans
             .imports
-            .ask_session(scope, client, root, ready, *in_flight)
+            .ask_session(scope, client, root, ready, *in_flight, deadlines)
     }
 
     fn implements(
@@ -363,12 +367,15 @@ fn chain<A: Asks>(
     stop: &Stop,
 ) -> Chain {
     let mut chain = Chain::default();
-    chain.calls = step(&mut chain, 0, asking, sinks, stop, |c| asks.calls(scope, c));
+    let mut deadlines = Deadlines::default();
+    chain.calls = step(&mut chain, 0, asking, sinks, stop, |c| {
+        asks.calls(scope, c, &mut deadlines)
+    });
     if !answered(&chain.calls) {
         return chain;
     }
     chain.imports = step(&mut chain, 1, asking, sinks, stop, |c| {
-        asks.imports(scope, c)
+        asks.imports(scope, c, &mut deadlines)
     });
     if !answered(&chain.imports) {
         return chain;
@@ -924,9 +931,10 @@ mod tests {
             &self,
             scope: &SessionScope,
             client: &mut Client,
+            _deadlines: &mut Deadlines,
         ) -> Result<calls::Asked, calls::Failed> {
             self.run(scope, client, Step::Pass(0))
-                .map(|()| (Vec::new(), Vec::new()))
+                .map(|()| calls::Asked::default())
                 .map_err(|source| NotReady {
                     path: Utf8PathBuf::from("a.rs"),
                     source: Box::new(source),
@@ -938,6 +946,7 @@ mod tests {
             &self,
             scope: &SessionScope,
             client: &mut Client,
+            _deadlines: &mut Deadlines,
         ) -> Result<imports::Asked, PassFailure> {
             self.run(scope, client, Step::Pass(1))
                 .map(|()| (Vec::new(), Vec::new()))
@@ -1282,7 +1291,7 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let root = Utf8Path::from_path(dir.path()).expect("utf8 tempdir");
         let only_calls = Chain {
-            calls: Some(Ok((Vec::new(), Vec::new()))),
+            calls: Some(Ok(calls::Asked::default())),
             ..Chain::default()
         };
         let session = SessionOutput {

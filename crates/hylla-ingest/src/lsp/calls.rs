@@ -26,6 +26,7 @@ use thiserror::Error;
 
 use crate::embedding::EmbeddingUnits;
 use crate::lsp::documents::{Document, Documents};
+use crate::lsp::imports::Deadlines;
 pub use crate::lsp::ready::AskedAt;
 use crate::lsp::ready::{GateAsked, NotReady, ReadyGates};
 use crate::lsp::session::{LspSessions, SessionOutput, SessionScope};
@@ -415,6 +416,9 @@ pub struct CallEdges {
     /// Units the server, while ready, placed no call-hierarchy item at,
     /// sorted: never asked for their calls.
     pub unplaced: Vec<NodeId>,
+    /// Units missing a preparation or outgoing answer, by reason.
+    pub(crate) missed: BTreeMap<NodeId, &'static str>,
+    pub(super) gap_sources: HashSet<NodeId>,
 }
 
 /// One outgoing call as the server reported it: the caller unit queried, where
@@ -491,9 +495,13 @@ pub(crate) fn plan(
     })
 }
 
-/// What one session answered: the callees, and the units its ready server
-/// placed no item at.
-pub(crate) type Asked = (Vec<Callee>, Vec<NodeId>);
+/// A ready server's empty preparation is distinct from a missing answer.
+#[derive(Default)]
+pub(crate) struct Asked {
+    callees: Vec<Callee>,
+    unplaced: Vec<NodeId>,
+    missed: BTreeMap<NodeId, &'static str>,
+}
 
 impl CallsPlan {
     /// One session's share of the pass, on the blocking pool: its gate, then
@@ -505,11 +513,20 @@ impl CallsPlan {
         root: &Utf8Path,
         ready: &ReadyGates,
         in_flight: NonZeroUsize,
+        deadlines: &mut Deadlines,
     ) -> Result<Asked, Failed> {
         let Some(plan) = self.queries.get(scope.language()) else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Asked::default());
         };
-        outgoing(client, root, scope, &plan.within(scope), ready, in_flight)
+        outgoing(
+            client,
+            root,
+            scope,
+            &plan.within(scope),
+            ready,
+            in_flight,
+            deadlines,
+        )
     }
 }
 
@@ -614,10 +631,11 @@ pub(crate) fn fold(
             .or_default()
             .insert(callee.external(root));
     };
-    let mut unplaced: Vec<NodeId> = Vec::new();
+    let mut unplaced = Vec::new();
+    let mut missed = BTreeMap::new();
     for answer in answers {
         let query_bounds = answer.query_bounds;
-        let (callees, placed_nowhere) = answer.output.map_err(|failed| {
+        let asked = answer.output.map_err(|failed| {
             refusal_with_hint(
                 &answer.language,
                 &answer.command,
@@ -628,8 +646,9 @@ pub(crate) fn fold(
                 root,
             )
         })?;
-        unplaced.extend(placed_nowhere);
-        for callee in callees {
+        unplaced.extend(asked.unplaced);
+        missed.extend(asked.missed);
+        for callee in asked.callees {
             match bind(by_language, &answer.language, root, &callee)? {
                 Bound::Calls(from, to) => {
                     pairs.extend(to.into_iter().map(|to| (from.clone(), to)));
@@ -644,6 +663,11 @@ pub(crate) fn fold(
     unplaced.sort();
     Ok(CallEdges {
         unplaced,
+        gap_sources: super::call_retention::missed_sources(
+            by_language,
+            missed.keys().cloned().collect(),
+        ),
+        missed,
         edges: pairs
             .into_iter()
             .map(|(from, to)| calls_edge(from, to, &scope, version))
@@ -715,60 +739,6 @@ fn about(path: &Utf8Path) -> impl Fn(LspError) -> Failed + '_ {
         path: path.to_owned(),
         source: Box::new(source),
         asked: GateAsked::Nowhere,
-    }
-}
-
-/// The failure of a call batch, `batch`, asked about `asked` in the same
-/// order, whose ask at `first` is the first that failed, with `error`.
-///
-/// When a silent server stopped the batch, the failure is the deadline of
-/// the ask that ran out, named at that ask's file, never the stop of an ask
-/// before it ([`symbols::ran_out`]). Any other failure names the file of the
-/// ask at `first`.
-fn failed_at<T>(
-    asked: &[&symbols::Query],
-    batch: &mut [Result<Vec<T>, LspError>],
-    first: usize,
-    error: LspError,
-) -> Failed {
-    let (at, error) = symbols::ran_out(error, batch);
-    let query = at.and_then(|at| asked.get(at)).unwrap_or(&asked[first]);
-    about(&query.path)(error)
-}
-
-/// The answers of a call batch, `batch`, asked about `asked` in the same
-/// order. A batch with more or fewer answers than asks fails, named at the
-/// first ask's file, as a short batch fails the symbol passes
-/// ([`symbols::short_batch`]): pairing them up would hand an ask another
-/// ask's answer, or none.
-fn whole<T>(
-    asked: &[&symbols::Query],
-    batch: Vec<Result<Vec<T>, LspError>>,
-) -> Result<Vec<Result<Vec<T>, LspError>>, Failed> {
-    if batch.len() == asked.len() {
-        return Ok(batch);
-    }
-    let path = asked
-        .first()
-        .map_or(Utf8Path::new(""), |query| query.path.as_path());
-    Err(about(path)(symbols::short_batch(
-        "calls",
-        path,
-        asked.len(),
-        batch.len(),
-    )))
-}
-
-/// The answer of the ask at `at` of a whole call batch, `batch`, asked about
-/// `asked`; the batch's failure ([`failed_at`]) when that ask failed.
-fn answer_at<T>(
-    asked: &[&symbols::Query],
-    batch: &mut [Result<Vec<T>, LspError>],
-    at: usize,
-) -> Result<Vec<T>, Failed> {
-    match std::mem::replace(&mut batch[at], Ok(Vec::new())) {
-        Ok(found) => Ok(found),
-        Err(e) => Err(failed_at(asked, batch, at, e)),
     }
 }
 
@@ -890,8 +860,8 @@ fn refusal_with_hint(
             cause: format!(
                 "the calls pass asked `{method}` about {path} and the server, which had said it \
                  was ready, refused: {message}{code}. A ready server's refusal is its final \
-                 answer, so it was asked once and not again. The calls pass has no gap to report \
-                 it under, so the ingest stops here and nothing was published."
+                 answer, so it was asked once and not again. A refusal is not a missing answer, \
+                 so the ingest stops here and nothing was published."
             ),
         };
     }
@@ -1006,13 +976,9 @@ fn keep_declared<'q>(
 /// not dropped. A server with no declared signal cannot be told apart this
 /// way, and the report names it.
 ///
-/// A server that goes silent stops a batch about one `query_deadline` after
-/// its last answer, when the call timeout is at least the query deadline.
-/// The pass then fails at the file of the ask that ran out, with its deadline
-/// ([`failed_at`]), and no later batch is sent. When bage cannot write the
-/// cancel of a stopped ask, that ask ends with the transport error instead of
-/// `BatchStopped`. A batch with more or fewer answers than asks fails the
-/// pass ([`whole`]).
+/// Both stages share the session's deadline budget. A missing answer names
+/// the queried unit, even when another item for that unit yielded calls.
+/// Transport errors, refusals and malformed batches still fail the pass.
 fn outgoing(
     client: &mut Client,
     root: &Utf8Path,
@@ -1020,13 +986,13 @@ fn outgoing(
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
-) -> Result<(Vec<Callee>, Vec<NodeId>), Failed> {
+    deadlines: &mut Deadlines,
+) -> Result<Asked, Failed> {
+    let mut asked = Asked::default();
     let Some(first) = plan.queries.first() else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(asked);
     };
     ready.wait(scope, client, root, Some(&first.probe()))?;
-    let mut callees = Vec::new();
-    let mut unplaced = Vec::new();
     let mut progress = symbols::QueryProgress::new("calls", scope.label(), plan.queries.len());
     for chunk in plan
         .queries
@@ -1035,18 +1001,34 @@ fn outgoing(
         let mut asking: Vec<&symbols::Query> = Vec::new();
         let mut targets: Vec<CallTarget> = Vec::new();
         let all: Vec<&symbols::Query> = chunk.iter().collect();
-        let mut prepared = whole(&all, prepare(client, root, &all, in_flight))?;
-        for (at, query) in all.iter().enumerate() {
-            let found = answer_at(&all, &mut prepared, at)?;
-            if found.is_empty() {
-                unplaced.push(query.node.clone());
-            } else {
-                keep_declared(query, found, root, &mut asking, &mut targets)?;
+        let prepared = deadlines.batch(&all, |indices| {
+            let selected: Vec<_> = indices.iter().map(|&i| all[i]).collect();
+            prepare(client, root, &selected, in_flight)
+        })?;
+        for (query, answer) in all.into_iter().zip(prepared) {
+            match answer {
+                Err(reason) => {
+                    asked.missed.insert(query.node.clone(), reason);
+                }
+                Ok(found) if found.is_empty() => asked.unplaced.push(query.node.clone()),
+                Ok(found) => keep_declared(query, found, root, &mut asking, &mut targets)?,
             }
         }
-        let mut answers = whole(&asking, client.outgoing_calls_many(&targets, in_flight))?;
-        for (at, query) in asking.iter().enumerate() {
-            let calls = answer_at(&asking, &mut answers, at)?;
+        let answers = deadlines.batch(&asking, |indices| {
+            if indices.len() == targets.len() {
+                return client.outgoing_calls_many(&targets, in_flight);
+            }
+            let selected: Vec<_> = indices.iter().map(|&i| targets[i].clone()).collect();
+            client.outgoing_calls_many(&selected, in_flight)
+        })?;
+        for (query, answer) in asking.into_iter().zip(answers) {
+            let calls = match answer {
+                Ok(calls) => calls,
+                Err(reason) => {
+                    asked.missed.insert(query.node.clone(), reason);
+                    continue;
+                }
+            };
             let failed = about(&query.path);
             let caller = query.document.as_ref();
             for call in calls {
@@ -1072,7 +1054,7 @@ fn outgoing(
                 }
                 let at = call.to.location;
                 for site in sites {
-                    callees.push(Callee {
+                    asked.callees.push(Callee {
                         from: query.node.clone(),
                         from_path: query.path.clone(),
                         site,
@@ -1092,11 +1074,12 @@ fn outgoing(
     tracing::info!(
         server = scope.label(),
         queries = plan.queries.len(),
-        unplaced = unplaced.len(),
+        unplaced = asked.unplaced.len(),
+        missed = asked.missed.len(),
         ready_withdrawals = client.ready_withdrawals(),
         "call pass ended"
     );
-    Ok((callees, unplaced))
+    Ok(asked)
 }
 
 /// Whether the server answered about the DECLARATION the query names.
@@ -2110,11 +2093,8 @@ class K {
         }
     }
 
-    /// A call batch a silent server stopped fails named at the file of the
-    /// ask that ran out, with its deadline, though a retried ask before it
-    /// failed first; any other failure is named at the first failed ask.
     #[test]
-    fn a_stopped_call_batch_names_the_file_that_ran_out() {
+    fn a_stopped_call_batch_keeps_answers_but_never_hides_transport_failure() {
         let deadline = || LspError::QueryDeadline {
             method: "textDocument/prepareCallHierarchy".to_owned(),
             path: "/root/c.rs".to_owned(),
@@ -2139,31 +2119,27 @@ class K {
             })
             .collect();
         let asked: Vec<&symbols::Query> = queries.iter().collect();
-        type Batch = Vec<Result<Vec<u32>, LspError>>;
-        let cases: [(&str, Batch, LspError, &str, LspError); 2] = [
-            (
-                "stopped before the ask that ran out",
-                vec![Ok(vec![0]), Err(stopped()), Err(deadline())],
-                stopped(),
-                "c.rs",
-                deadline(),
-            ),
-            (
-                "a closed server",
-                vec![Ok(vec![0]), Err(closed()), Err(closed())],
-                closed(),
-                "b.rs",
-                closed(),
-            ),
-        ];
-        for (name, mut batch, error, path, want) in cases {
-            let failed = failed_at(&asked, &mut batch, 1, error);
-            assert_eq!(
-                (failed.path.as_str(), format!("{:?}", failed.source)),
-                (path, format!("{want:?}")),
-                "{name}"
-            );
-        }
+        let answers = Deadlines::default()
+            .batch(&asked, |indices| match indices {
+                [1] => vec![Ok(vec![1])],
+                _ => vec![Ok(vec![0]), Err(stopped()), Err(deadline())],
+            })
+            .expect("silence leaves a gap");
+        assert_eq!(
+            answers,
+            [
+                Ok(vec![0]),
+                Ok(vec![1]),
+                Err("The language server did not answer before the deadline.")
+            ]
+        );
+        let failed = Deadlines::default()
+            .batch::<u32>(&asked, |_| {
+                vec![Err(stopped()), Err(closed()), Err(deadline())]
+            })
+            .expect_err("transport failure is fatal");
+        assert_eq!(failed.path.as_str(), "b.rs");
+        assert!(matches!(*failed.source, LspError::Closed { .. }));
     }
 
     /// A call batch is read only when it holds one answer per ask: a batch
@@ -2195,7 +2171,7 @@ class K {
             ("one answer too many", 4, Some(short(4))),
         ];
         for (name, answers, want) in cases {
-            match (whole(&asked, batch(answers)), want) {
+            match (Deadlines::default().batch(&asked, |_| batch(answers)), want) {
                 (Ok(read), None) => {
                     let read: Vec<Vec<u32>> = read
                         .into_iter()
