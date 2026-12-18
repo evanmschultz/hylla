@@ -709,11 +709,17 @@ impl LspSessions {
             if let Some((name, value)) = &mark {
                 env.push(((*name).to_owned(), value.into()));
             }
-            let spawned = if env.is_empty() {
-                Client::new_stdio_in(&argv, started.root.as_std_path())
-            } else {
-                Client::new_stdio_in_with_env(&argv, started.root.as_std_path(), env)
+            let stdio = || {
+                if env.is_empty() {
+                    Client::new_stdio_in(&argv, started.root.as_std_path())
+                } else {
+                    Client::new_stdio_in_with_env(&argv, started.root.as_std_path(), env)
+                }
             };
+            #[cfg(test)]
+            let spawned = server.peer.map_or_else(stdio, |peer| Ok(peer.client()));
+            #[cfg(not(test))]
+            let spawned = stdio();
             match spawned {
                 Ok(mut client) => {
                     let sequence = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1956,80 +1962,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn captured_lsp_reply_keeps_its_original_trace_phase() {
         use crate::lsp::trace::{TraceDeclaration, TraceWriter};
-        use std::io::{Cursor, Read, Write};
-
-        struct PeerReader {
-            frames: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
-            current: Cursor<Vec<u8>>,
-        }
-        impl Read for PeerReader {
-            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-                if bytes.is_empty() {
-                    return Ok(0);
-                }
-                loop {
-                    let read = self.current.read(bytes)?;
-                    if read != 0 {
-                        return Ok(read);
-                    }
-                    match self.frames.recv() {
-                        Ok(Some(frame)) => self.current = Cursor::new(frame),
-                        Ok(None) | Err(_) => return Ok(0),
-                    }
-                }
-            }
-        }
-        struct PeerWriter {
-            frames: std::sync::mpsc::Sender<Option<Vec<u8>>>,
-            pending: Vec<u8>,
-            captured: std::sync::mpsc::Receiver<()>,
-        }
-        impl Write for PeerWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.pending.extend_from_slice(bytes);
-                while let Some(header_end) = self.pending.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    let header = std::str::from_utf8(&self.pending[..header_end]).unwrap();
-                    let length: usize = header
-                        .strip_prefix("Content-Length: ")
-                        .expect("LSP frame length")
-                        .parse()
-                        .unwrap();
-                    let end = header_end + 4 + length;
-                    if self.pending.len() < end {
-                        break;
-                    }
-                    let request: serde_json::Value =
-                        serde_json::from_slice(&self.pending[header_end + 4..end]).unwrap();
-                    self.pending.drain(..end);
-                    if request["method"] == "shutdown" {
-                        let response = serde_json::json!({
-                            "jsonrpc": "2.0", "id": request["id"], "result": null
-                        })
-                        .to_string();
-                        self.frames
-                            .send(Some(
-                                format!("Content-Length: {}\r\n\r\n{response}", response.len())
-                                    .into_bytes(),
-                            ))
-                            .expect("live client reader");
-                        // The request deadline starts after write returns. Require
-                        // actual reader capture first, not a fast peer response.
-                        self.captured
-                            .recv_timeout(Duration::from_secs(10))
-                            .expect("reader captured shutdown reply");
-                    } else if request["method"] == "exit" {
-                        self.frames.send(None).expect("reader EOF");
-                    }
-                }
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         struct PausedReply {
             sink: Arc<dyn RequestTraceSink>,
             entered: std::sync::mpsc::SyncSender<()>,
@@ -2067,19 +1999,8 @@ mod tests {
         let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
         let (release, release_rx) = std::sync::mpsc::sync_channel(1);
         let (finished_tx, finished) = std::sync::mpsc::sync_channel(1);
-        let (frames, replies) = std::sync::mpsc::channel();
         let (captured_tx, captured) = std::sync::mpsc::sync_channel(1);
-        let mut client = Client::from_conn(
-            PeerReader {
-                frames: replies,
-                current: Cursor::new(Vec::new()),
-            },
-            PeerWriter {
-                frames,
-                pending: Vec::new(),
-                captured,
-            },
-        );
+        let mut client = crate::lsp::peer::captured_shutdown(captured);
         client
             .configure(short_bounds(Duration::from_secs(2)))
             .expect("declared bounds");
@@ -2344,7 +2265,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn invalid_missing_executable_pattern_refuses_session_start() {
         let (_source_dir, _base_dir, source, base) = world();
-        let mut server = detected("rust", "sleep", &["3600"]);
+        let mut server = DetectedServer {
+            language: "rust".into(),
+            server: crate::lsp::peer::Script::Ready.candidate(),
+        };
         server.server.missing_executable_patterns = vec![bage::lsp::MissingExecutablePattern {
             prefix: String::new(),
             suffix: " missing".to_owned(),
@@ -2367,7 +2291,7 @@ mod tests {
         };
         assert!(
             matches!(error, LanguageServerSessionError::InvalidMissingExecutablePattern { language, command }
-            if language == "rust" && command == "sleep")
+            if language == "rust" && command == crate::lsp::peer::Script::COMMAND)
         );
     }
 
