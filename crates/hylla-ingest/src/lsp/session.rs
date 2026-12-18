@@ -319,6 +319,8 @@ impl<T> SessionOutput<T> {
 /// loads slowly never holds back the answers about another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionScope {
+    #[cfg(test)]
+    pub(super) import_answer: Option<super::peer::ImportAnswer>,
     language: String,
     project: Option<ProjectScope>,
     label: String,
@@ -344,6 +346,8 @@ impl SessionScope {
         Self {
             label: language.clone(),
             language,
+            #[cfg(test)]
+            import_answer: None,
             project: None,
         }
     }
@@ -352,6 +356,8 @@ impl SessionScope {
         Self {
             label: format!("{language} ({})", project.name),
             language: language.to_owned(),
+            #[cfg(test)]
+            import_answer: None,
             project: Some(project),
         }
     }
@@ -650,6 +656,14 @@ impl LspSessions {
             // list would switch its own discovery off and name nothing.
             let (Some(discovery), false) = (&server.projects, located.is_empty()) else {
                 let scope = SessionScope::language_wide(language.clone());
+                #[cfg(test)]
+                let scope = match server.peer {
+                    Some(super::peer::Script::Imports(answer)) => SessionScope {
+                        import_answer: Some(answer),
+                        ..scope
+                    },
+                    _ => scope,
+                };
                 let handshake = with_build_dir(handshake, server, &workspace, &scope);
                 planned.push((detected_server, scope, handshake));
                 continue;
@@ -1694,6 +1708,13 @@ impl IdleSessions {
 mod tests {
     use super::*;
 
+    fn in_memory(language: &str) -> DetectedServer {
+        DetectedServer {
+            language: language.into(),
+            server: crate::lsp::peer::Script::Ready.candidate(),
+        }
+    }
+
     fn detected(language: &str, command: &str, args: &[&str]) -> DetectedServer {
         DetectedServer {
             language: language.to_owned(),
@@ -2265,10 +2286,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn invalid_missing_executable_pattern_refuses_session_start() {
         let (_source_dir, _base_dir, source, base) = world();
-        let mut server = DetectedServer {
-            language: "rust".into(),
-            server: crate::lsp::peer::Script::Ready.candidate(),
-        };
+        let mut server = in_memory("rust");
         server.server.missing_executable_patterns = vec![bage::lsp::MissingExecutablePattern {
             prefix: String::new(),
             suffix: " missing".to_owned(),
@@ -2338,10 +2356,7 @@ mod tests {
 
         let (_source_dir, _base_dir, source, base) = world();
         let languages = ["go", "python", "rust", "typescript"];
-        let detected: Vec<DetectedServer> = languages
-            .iter()
-            .map(|l| detected(l, "sleep", &["3600"]))
-            .collect();
+        let detected: Vec<DetectedServer> = languages.iter().map(|l| in_memory(l)).collect();
         for (declared, peak_expected) in [(1, 1), (2, 2), (8, 4)] {
             let mut sessions = LspSessions::start(
                 &source,
@@ -2352,22 +2367,38 @@ mod tests {
                 &ProjectDirs::new(),
             )
             .await
-            .expect("sleep spawns");
+            .expect("in-memory sessions");
             let active = Arc::new(AtomicUsize::new(0));
             let peak = Arc::new(AtomicUsize::new(0));
             let (a, p) = (Arc::clone(&active), Arc::clone(&peak));
+            // Keep each wave in flight until every declared slot is occupied.
+            let arrived = std::sync::Mutex::new(0);
+            let full = std::sync::Condvar::new();
             let outputs = sessions
                 .run_each(NonZeroUsize::new(declared).unwrap(), move |scope, _| {
                     let now = a.fetch_add(1, Ordering::SeqCst) + 1;
                     p.fetch_max(now, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(150));
+                    let mut count = arrived.lock().unwrap();
+                    *count += 1;
+                    let wave = (*count - 1) / peak_expected;
+                    full.notify_all();
+                    let (count, _) = full
+                        .wait_timeout_while(count, Duration::from_secs(5), |n| {
+                            *n < (wave + 1) * peak_expected
+                        })
+                        .unwrap();
+                    assert!(
+                        *count >= (wave + 1) * peak_expected,
+                        "not enough concurrent sessions"
+                    );
+                    drop(count);
                     a.fetch_sub(1, Ordering::SeqCst);
                     scope.language().to_owned()
                 })
                 .await;
             let order: Vec<&str> = outputs.iter().map(|o| o.output.as_str()).collect();
             assert_eq!(order, languages);
-            assert_eq!(sessions.server_pids().len(), languages.len());
+            assert_eq!(sessions.languages().collect::<Vec<_>>(), languages);
             assert_eq!(
                 peak.load(Ordering::SeqCst),
                 peak_expected,
@@ -2388,43 +2419,51 @@ mod tests {
             &source,
             &base,
             "k",
-            &[
-                detected("go", "sleep", &["3600"]),
-                detected("rust", "sleep", &["3601"]),
-            ],
+            &[in_memory("go"), in_memory("rust")],
             &short_bounds(Duration::MAX),
             &ProjectDirs::new(),
         )
         .await
-        .expect("sleep spawns");
-        let started = std::time::Instant::now();
+        .expect("in-memory sessions");
+        let (loading, started) = std::sync::mpsc::channel();
+        let started = std::sync::Mutex::new(started);
+        let (asked, release) = std::sync::mpsc::channel();
+        let release = std::sync::Mutex::new(release);
         let outputs = sessions
             .run_each_ready(
                 NonZeroUsize::MIN,
-                |scope, _| {
+                move |scope, _| {
                     if scope.language() == "go" {
-                        std::thread::sleep(Duration::from_millis(1500));
+                        loading.send(()).unwrap();
+                        release
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("rust must be asked while go loads");
                     }
                     Ok::<(), ()>(())
                 },
-                move |_, _| Ok::<Duration, ()>(started.elapsed()),
+                move |scope, _| {
+                    if scope.language() == "rust" {
+                        started
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(5))
+                            .expect("go is waiting");
+                        asked.send(()).unwrap();
+                    }
+                    Ok(scope.language().to_owned())
+                },
             )
             .await;
         sessions.close().await;
-        let asked: BTreeMap<&str, Duration> = outputs
-            .iter()
-            .map(|o| (o.language.as_str(), *o.output.1.as_ref().expect("asked")))
-            .collect();
-        assert!(
-            asked["rust"] < Duration::from_millis(1000),
-            "the ready server waited for the loading one's slot: {asked:?}"
+        assert_eq!(
+            outputs
+                .into_iter()
+                .map(|o| o.output.1.unwrap())
+                .collect::<Vec<_>>(),
+            ["go", "rust"]
         );
-        assert!(asked["go"] >= Duration::from_millis(1500), "{asked:?}");
-        let waited: BTreeMap<&str, Duration> = outputs
-            .iter()
-            .map(|o| (o.language.as_str(), o.output.0))
-            .collect();
-        assert!(waited["go"] >= Duration::from_millis(1500), "{waited:?}");
     }
 
     /// Each server runs in the workspace copy, not in the caller's directory:

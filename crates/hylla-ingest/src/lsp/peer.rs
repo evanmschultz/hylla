@@ -10,9 +10,62 @@ use std::sync::mpsc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Script {
     Ready,
+    Warm,
+    Imports(ImportAnswer),
     Loading,
     Calls(&'static [(&'static str, &'static str)]),
     Missing(&'static str, &'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImportAnswer {
+    Found,
+    Silent,
+    Refused,
+}
+
+// Deadlines come from the client, not a JSON-RPC response. Feed its typed
+// reply to the import batch instead of leaving an unanswered request on a timer.
+impl ImportAnswer {
+    pub(super) fn definition(
+        self,
+        root: &camino::Utf8Path,
+        ask: &super::symbols::Ask<'_>,
+    ) -> Result<Vec<bage::lsp::SymbolLocation>, bage::lsp::LspError> {
+        let source = ask.text.lines().nth(ask.line as usize).unwrap_or_default();
+        let line = if source.contains("+ target()") {
+            let method = "textDocument/definition".to_owned();
+            match self {
+                Self::Found => 1,
+                Self::Silent => {
+                    return Err(bage::lsp::LspError::QueryDeadline {
+                        method,
+                        path: root.join(ask.path).to_string(),
+                        after: std::time::Duration::from_millis(300),
+                        last: "no response".into(),
+                    });
+                }
+                Self::Refused => {
+                    return Err(bage::lsp::LspError::Refused {
+                        method,
+                        code: Some(-32603),
+                        message: "no target".into(),
+                    });
+                }
+            }
+        } else if source.trim() == "anchor()" {
+            0
+        } else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![bage::lsp::SymbolLocation {
+            path: root.join("b.rs").to_string(),
+            start_line: line,
+            end_line: line,
+            start_char: 7,
+            end_char: 13,
+        }])
+    }
 }
 
 impl Script {
@@ -143,6 +196,12 @@ impl PeerWriter {
                     "params":{"quiescent":true}
                 }));
             }
+            "textDocument/didChange" => {
+                self.documents.insert(
+                    uri.into(),
+                    params["contentChanges"][0]["text"].as_str().unwrap().into(),
+                );
+            }
             "textDocument/didOpen" => {
                 self.documents
                     .insert(uri.into(), doc["text"].as_str().unwrap().into());
@@ -201,6 +260,17 @@ impl PeerWriter {
     fn outgoing(&self, caller: &Value) -> Value {
         let file = caller["uri"].as_str().expect("call item URI");
         let text = &self.documents[file];
+        if self.script == Script::Warm && caller["name"] == "caller" {
+            // Initially target is at the top of z.rs. Never read the disk:
+            // the held version moves only when the client tells us new bytes.
+            let target = format!("{}/z.rs", file.rsplit_once('/').unwrap().0);
+            let line = self.documents.get(&target).map_or(0, |doc| {
+                doc.lines()
+                    .position(|s| s.contains("fn target("))
+                    .expect("target declared") as u64
+            });
+            return json!([{"to":item(&target,"target",line,7), "fromRanges":[span(3,7,13)]}]);
+        }
         if let Script::Calls(edges) = self.script {
             let (dir, _) = file.rsplit_once('/').unwrap();
             let mut calls = Vec::new();
