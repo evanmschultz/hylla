@@ -12,7 +12,7 @@
  */
 
 import type { GraphHead, NodeId, Scope } from "@/lib/hylla";
-import type { GraphSource } from "@/lib/hylla/compactGraph";
+import type { GraphReadTiming, GraphSource } from "@/lib/hylla/compactGraph";
 import { create } from "zustand";
 import { outsidePick, type PinReach, type Stage, type StepList } from "./stage";
 
@@ -78,6 +78,7 @@ export interface GraphState {
   head: GraphHead | null;
   /** The last fetched view, kept in its original representation. */
   view: GraphSource | null;
+  timing?: GraphReadTiming;
   /** Monotonic refetch counter — bumped on EVERY {@link setView}. Keys the
    * Cosmos GraphCanvas subtree (GraphPage), giving each head-delta
    * view one owner that destroys its old WebGL instance before the replacement
@@ -139,7 +140,7 @@ export interface GraphState {
   /** Record the latest growth marker. */
   setHead: (head: GraphHead) => void;
   /** Store a fetched view; derives `ready` vs `empty` from node count. */
-  setView: (view: GraphSource) => void;
+  setView: (view: GraphSource, timing?: GraphReadTiming) => void;
   /** Enter the loading phase (fetch in flight). */
   setLoading: () => void;
   /** No artifacts / no nodes → the explicit "ingest first" phase. */
@@ -280,7 +281,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   setDrawnTest: (test) => set({ isDrawn: test ?? (() => false) }),
   setPinReach: (test) => set({ pinReach: test ?? (() => "filtered") }),
   setHead: (head) => set({ head }),
-  setView: (view) =>
+  setView: (view, timing) =>
     // An empty payload is the "ingest first" state, not a (misleading) ready
     // canvas — keep the two phases distinct even once a view has arrived.
     //
@@ -296,6 +297,7 @@ export const useGraphStore = create<GraphState>((set) => ({
         state.selection !== null && hasPoint(view, state.selection);
       return {
         view,
+        timing,
         // Bump per refetch so GraphPage gives the new data a fresh Cosmos owner;
         // the old renderer is destroyed during the keyed subtree replacement.
         revision: state.revision + 1,

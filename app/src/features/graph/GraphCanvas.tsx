@@ -13,6 +13,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import type { GraphExclusions } from "@/lib/hylla";
+import { type GraphReadTiming, graphMark } from "@/lib/hylla/compactGraph";
 import { Graph, type GraphConfig } from "@cosmos.gl/graph";
 import { luma } from "@luma.gl/core";
 import { webgl2Adapter } from "@luma.gl/webgl";
@@ -321,7 +322,21 @@ interface HyllaCosmosSeam {
 
 type CosmosWindow = Window & { __hyllaCosmos?: HyllaCosmosSeam };
 
+const browserGpu = {
+  createDevice: (
+    options: NonNullable<Parameters<typeof luma.createDevice>[0]>,
+  ) => luma.createDevice(options),
+  createGraph: (
+    host: HTMLDivElement,
+    config: GraphConfig,
+    device: ReturnType<typeof luma.createDevice>,
+  ) => new Graph(host, config, device),
+};
+
 export interface GraphCanvasProps {
+  gpu?: typeof browserGpu;
+  timing?: GraphReadTiming;
+  preparationMs?: number;
   graph: HyllaGraph;
   /** GraphPage-owned view state shared with the responsive inspector action. */
   fold: FoldControls;
@@ -433,7 +448,8 @@ export function updateProjection(
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
   if (previous?.links !== input.links) cosmos.setLinks(input.links);
-  cosmos.setLinkColors(input.linkColors);
+  if (input.hasVisibleLinks || previous?.links !== input.links)
+    cosmos.setLinkColors(input.linkColors);
   if (previous?.linkWidths !== input.linkWidths)
     cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
@@ -1021,6 +1037,9 @@ export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
 }
 
 function Drawing({
+  gpu = browserGpu,
+  timing,
+  preparationMs,
   onFailure,
   kind = null,
   searchFocus,
@@ -1149,6 +1168,7 @@ function Drawing({
   const probeRaf2Ref = useRef<number | null>(null);
   const projectionReadyRef = useRef(false);
   const uploadedInputRef = useRef<CosmosInput | null>(null);
+  const showProjectionLinks = useRef<((visible: boolean) => void) | null>(null);
   const devRendererGenerationRef = useRef<number | null>(null);
 
   const selection = useGraphStore((state) => state.selection);
@@ -1175,6 +1195,18 @@ function Drawing({
     [projection, kind],
   );
   inputRef.current = input;
+
+  // Drawing is keyed by revision and GPU attempt. A retired canvas can never
+  // publish its times into a later open, even for the same cached columns.
+  const [stages, setStages] = useState<{
+    projected?: number;
+    first?: number;
+    setupMs?: number;
+    settled?: number;
+  }>({});
+  useLayoutEffect(() => {
+    if (timing) setStages({ projected: graphMark("projected") });
+  }, [timing]);
 
   // The hover box: a mouse or a pen that rests on a point shows its whole
   // name and kind beside it, and lights its chain's links while nothing is
@@ -1468,12 +1500,12 @@ function Drawing({
     let cosmos: Graph;
     let gestureStart: number | null = null;
     let linksVisible = true;
+    let projectionLinks = true;
     const showLinks = (elapsed: number | null) => {
       if (!active) return;
-      const visible = linksDuringGesture(
-        inputRef.current?.linkCount ?? 0,
-        elapsed,
-      );
+      const visible =
+        projectionLinks &&
+        linksDuringGesture(inputRef.current?.linkCount ?? 0, elapsed);
       if (linksVisible === visible) return;
       linksVisible = visible;
       cosmos.setConfigPartial({ renderLinks: visible });
@@ -1515,7 +1547,7 @@ function Drawing({
     const canvas = document.createElement("canvas");
     const lost = () => fail(true);
     canvas.addEventListener("webglcontextlost", lost);
-    const device = luma.createDevice({
+    const device = gpu.createDevice({
       type: "webgl",
       adapters: [webgl2Adapter],
       createCanvasContext: {
@@ -1630,7 +1662,7 @@ function Drawing({
           probe.userDriven = true;
         },
       };
-      cosmos = new Graph(host, config, device);
+      cosmos = gpu.createGraph(host, config, device);
     } catch {
       dispose();
       fail();
@@ -1689,12 +1721,19 @@ function Drawing({
     );
 
     cosmosRef.current = cosmos;
+    showProjectionLinks.current = (visible) => {
+      projectionLinks = visible;
+      showLinks(
+        gestureStart === null ? null : performance.now() - gestureStart,
+      );
+    };
     void (async () => {
       try {
         await cosmos.ready;
         if (!active) return;
         const currentInput = inputRef.current;
         if (!currentInput) throw new Error("cosmos projection was unavailable");
+        showProjectionLinks.current?.(currentInput.hasVisibleLinks);
         loadProjection(cosmos, currentInput);
         if (!active) return;
         // The first frame shows the seed cloud framed; the layout's own
@@ -1712,14 +1751,31 @@ function Drawing({
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
           if (!active) return;
+          // Cosmos schedules its draw before this frame callback. This is
+          // submission, not GPU completion: never read pixels to time it.
+          if (timing) {
+            const first = graphMark("first draw");
+            setStages((previous) => ({ ...previous, first }));
+          }
           readyRaf2Ref.current = window.requestAnimationFrame(() => {
             readyRaf2Ref.current = null;
             if (!active) return;
             projectionReadyRef.current = true;
             setReadyGeneration((generation) => generation + 1);
-            pendingReadyRef.current = onReady;
+            pendingReadyRef.current = () => {
+              if (timing) {
+                const settled = graphMark("settled");
+                setStages((previous) => ({ ...previous, settled }));
+              }
+              onReady();
+            };
             // The resting state is a laid-out graph, never the seed scatter.
+            const start = timing && graphMark("layout setup");
             runLayoutRef.current?.();
+            if (active && start !== undefined) {
+              const setupMs = graphMark("layout started") - start;
+              setStages((previous) => ({ ...previous, setupMs }));
+            }
           });
         });
       } catch {
@@ -1729,6 +1785,7 @@ function Drawing({
 
     return () => {
       active = false;
+      showProjectionLinks.current = null;
       projectionReadyRef.current = false;
       settledRef.current = false;
       pendingReadyRef.current = null;
@@ -1790,10 +1847,18 @@ function Drawing({
         }
       }
     };
-  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover]);
+  }, [
+    cancelCameraProbeFrames,
+    onReady,
+    onFailure,
+    fitNow,
+    mapHover,
+    gpu,
+    timing,
+  ]);
 
-  // Fold changes preserve point indices and reload only the projected arrays.
-  useEffect(() => {
+  // Apply the mask before Cosmos draws another dense frame under the new count.
+  useLayoutEffect(() => {
     const cosmos = cosmosRef.current;
     if (
       !cosmos?.isReady ||
@@ -1806,8 +1871,19 @@ function Drawing({
     uploadedInputRef.current = input;
     if (previous?.lit !== input.lit)
       cosmos.setConfigPartial(linkFade(input.lit !== null));
+    // The dense edge pass can cost several frames. Let the points appear
+    // first when clearing the kind mask, without replacing the link buffers.
+    const restore =
+      input === projection &&
+      previous?.links === input.links &&
+      input.hasVisibleLinks;
+    const show = showProjectionLinks.current;
+    show?.(input.hasVisibleLinks && !restore);
     updateProjection(cosmos, input, previous ?? undefined);
-  }, [input, readyGeneration]);
+    if (!restore) return;
+    const frame = window.requestAnimationFrame(() => show?.(true));
+    return () => window.cancelAnimationFrame(frame);
+  }, [input, projection, readyGeneration]);
 
   // New data ends the hover box: its point may be gone or drawn otherwise.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new input is new data.
@@ -2816,6 +2892,38 @@ function Drawing({
         )}
         {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
       </div>
+      {timing && timing.header !== undefined && timing.body !== undefined && (
+        <Fold title="Load times" className="pointer-events-auto mt-1">
+          <p>Time since request</p>
+          <p>Header: {Math.round(timing.header - timing.asked)} ms</p>
+          <p>
+            Body:{" "}
+            {timing.cached
+              ? "reused"
+              : `${Math.round(timing.body - timing.asked)} ms`}
+          </p>
+          {stages.projected !== undefined && (
+            <p>Projected: {Math.round(stages.projected - timing.asked)} ms</p>
+          )}
+          {stages.first !== undefined && (
+            <p>First draw: {Math.round(stages.first - timing.asked)} ms</p>
+          )}
+          {stages.settled !== undefined && (
+            <p>Settled: {Math.round(stages.settled - timing.asked)} ms</p>
+          )}
+          {stages.setupMs !== undefined && (
+            <p className="mt-1">
+              Layout setup paused the page for {Math.round(stages.setupMs)} ms.
+              You can filter while points move.
+            </p>
+          )}
+          {preparationMs !== undefined && (
+            <p className="mt-1">
+              Original preparation: {Math.round(preparationMs)} ms
+            </p>
+          )}
+        </Fold>
+      )}
       {notDrawnByKind.length > 0 && (
         <Fold
           title="Why not drawn?"
