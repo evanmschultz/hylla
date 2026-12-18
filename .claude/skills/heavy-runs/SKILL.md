@@ -32,6 +32,8 @@ The caps of a run in a lane: cargo compiles by `jobs = 6` in the worktree's `.hy
 
 ## heavy: a test in doubt, run here first
 
+This never starts the Hylla app, a test copy of it or a Tauri test suite: the shared rule "tests without the app".
+
 The limits: AGENTS.md "Heavy runs". The aim is a hosted run that is green the first time: mainly a macOS-specific test of a big, uncertain change, such as a session hand-over, where the new daemon takes over the processes the old one owned.
 1. Run only the tests of the crate in doubt through the run service: `cargo nextest run --locked -p <crate>`, or one named test.
 2. Say on the piece's card that you ran it and why, so that we can count how often we need it.

@@ -264,9 +264,9 @@ where new lanes build. (card a62797e3-da9f-46eb-b543-914352be7c02)
 
 ### Heavy runs
 
-- Heavy: any cargo build, check, test, clippy or doc; a Tauri build; an end-to-end suite; a
+- Heavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; a
   simulator; `pnpm knip`; a vitest run of a folder or of the whole suite; any
-  `cargo xtask ci-job`. Light: the Vite dev server with one browser, the type check, biome,
+  `cargo xtask ci-job` (never a Tauri test suite: the shared rule "tests without the app"). Light: the Vite dev server with one browser, the type check, biome,
   vitest unit tests of one file. Compiling xtask itself, to run a `cargo xtask` command, needs no
   route: run it plainly.
 - Send every heavy command by route 1 or route 2; skill `heavy-runs` gives the commands. One
@@ -281,9 +281,6 @@ where new lanes build. (card a62797e3-da9f-46eb-b543-914352be7c02)
 - Write the client path `/Volumes/HyllaBuild/heavy-bin/heavy` out; never a variable, never the copy
   in a build folder. Give each new run a new `--key`; the same key sent twice is the same run.
 - Only orch takes an old route-2 lock by hand, and frees it only after reading its own name there.
-- Never run two `cargo xtask ci-job tauri-suites` at once on this Mac: two checkouts give their
-  test apps the same ids and each run fails the other (card
-  gate-red-r875-two-tauri-suite-runs-at-once-share-test-app-ids-and-fail-each-other-2026-11-24).
 - `heavy: denied: ...` (exit 77): nothing ran. Report the words on the run service card; the
   shared rule "never work around a refusal" names the route.
 - `queued` or `held` with a reason: the run waits in the queue. Never send it again under a new
@@ -307,9 +304,9 @@ where new lanes build. (card a62797e3-da9f-46eb-b543-914352be7c02)
 
 ### Apps and pages
 
-- Apps: always `open -g`, never an app binary from a shell. The window manager is AeroSpace. If it
-  stops parking new windows (moving a new test-app window off the screen in use), ask the developer on your own Q card to restart it (steps: skill
-  `testing`); never restart or change it yourself.
+- Apps: an app an agent may open (never the Hylla app or a test copy of it: the shared rule "tests
+  without the app") opens with `open -g`, never as an app binary from a shell. Never restart or
+  change the window manager, AeroSpace.
 - An agent checks a local explainer page with the repository's own Playwright, headless: pages
   under `.hylla/explain/site/` or `.hylla/explain/source/` only, screenshots into its
   scratchpad. This is by design: one page check with one browser is light. Never an outside site,
@@ -363,7 +360,7 @@ Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, n
 
 Meet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.
 
-Vitest and browser-engine tests accept UI logic for a merge. No piece waits for a real-app check before it lands. The real-app suites run nightly on GitHub and by hand. Before each release, one named agent runs a full real-app pass over every surface: it runs and uses each one in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. A green suite is not that pass. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), gets its real-app check in that pass, or sooner when its owner asks for one. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release.
+Vitest and browser-engine tests accept UI logic for a merge. No piece waits for a real-app check before it lands. The real-app suites run nightly on GitHub. Before each release, one named agent runs a full real-app pass over every surface: it runs and uses each one in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. A green suite is not that pass. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), gets its real-app check in that pass, or sooner when its owner asks for one. While the stopgap in "tests without the app" holds, the pass and the sooner check do not run on this Mac. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release.
 
 ## shared: communicate through the board only
 
@@ -464,7 +461,7 @@ Never put secret values in argv or stored configuration. Persist key names only;
 
 Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or an orch's install after a green merge. The daemon stays untouched.
 
-For other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. A test ends only a process it started and holds a handle to. A process a test's daemon started ends through the fixture (a rollback, or a channel the test closes), never by a signal to a process number found in a list. Test apps never steal focus. Permission for an owned test process does not cover another agent's work or the developer's apps.
+For other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. A test ends only a process it started and holds a handle to. A process a test's daemon started ends through the fixture (a rollback, or a channel the test closes), never by a signal to a process number found in a list. Permission for an owned test process does not cover another agent's work or the developer's apps.
 
 ## shared: do not publish hosted artifacts without approval
 
@@ -521,6 +518,12 @@ A failing test means we built something wrong. Test only what changed. When a te
 ## shared: test the way good Rust projects do
 
 New logic gets unit tests inside its crate, in `mod tests`. Put each slow edge (a process, a terminal, the daemon's socket, the clock, the network) behind a trait. Logic tests use a small hand-written fake of that trait. Each edge keeps a few tests against the real thing. Use no mocking library. Write near-identical cases as one test over a case table: a plain loop that names each case. A crate has one integration test program: a new integration test is a module under `tests/it/`, never a new file directly in `tests/`. Each file in `tests/` is linked as its own program, and that linking was most of our build time. A test has no retry loop of its own: it passes or fails on its first try.
+
+## shared: tests without the app
+
+Logic is tested as plain data inside its own crate. UI is tested by Playwright against the page in a browser engine, headless, with no app window. A real program, a real clock, a real language server or the real app runs only in the nightly on GitHub; a red nightly is read and carded the same day. No agent starts the Hylla app, a test copy of it, or a Tauri test suite on this Mac, for a test, a build check or a look; the tools refuse it. Two things are not touched: the stable app the developer uses, and the install, which builds the app but starts no test copy.
+
+Stopgap, owner ptolemy: the before-release real-app pass of Rule Zero and the iOS simulators wait for the developer's answers on card e94458c0-1d4f-4ebe-89c0-736683cffef2. Until he answers, neither runs on this Mac. This paragraph goes out when he has answered.
 
 ## shared: build what a good engineer would
 
