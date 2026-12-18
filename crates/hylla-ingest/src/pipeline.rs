@@ -762,6 +762,7 @@ where
     B: BlobStore,
 {
     storage: Arc<S>,
+    corpus_file: Option<Utf8PathBuf>,
     doc_loader: Option<Arc<L>>,
     blobs: Arc<B>,
     parser: Arc<FileParser>,
@@ -844,6 +845,7 @@ where
     pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {
         Self {
             storage,
+            corpus_file: None,
             doc_loader: doc_loader.map(Arc::new),
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
@@ -868,6 +870,15 @@ where
             #[cfg(test)]
             server_start_ended: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// Include path-free file identities and lengths in the local ingest log.
+    #[must_use]
+    pub fn with_corpus_file_log(mut self, corpus: &hylla_config::ResolvedPath) -> Self {
+        if corpus.provenance != hylla_config::PathProvenance::Memory {
+            self.corpus_file = Some(corpus.path.clone());
+        }
+        self
     }
 
     /// Declares this ingest STRUCTURAL-ONLY: nodes and
@@ -1349,11 +1360,15 @@ where
     where
         S: 'static,
     {
+        let timings = Timings {
+            corpus_file: self.corpus_file.clone(),
+            ..Timings::default()
+        };
+        timings.log_files("entry");
         let request_trace_path = options.request_trace.map(|declared| declared.path.clone());
         let mut trace = crate::lsp::trace::RunTrace::open(None)?;
         let mut lease = None;
         let mut left_out = LeftOut::default();
-        let timings = Timings::default();
         let outcome = self
             .ingest_in_sessions(
                 repo,
@@ -1995,6 +2010,7 @@ where
                 projects,
                 session: Some(session),
             }) => {
+                timings.log_files("lsp.start");
                 *start = Some(ServerStart::spawn(
                     &artifact,
                     ServerStartPlan {
@@ -3588,6 +3604,7 @@ struct PhaseClock<'t> {
 impl<'t> PhaseClock<'t> {
     fn start(timings: &'t Timings, artifact: &ArtifactRef, phase: &'static str) -> Self {
         let artifact = artifact.to_string();
+        timings.log_files(phase);
         tracing::info!(artifact = %artifact, phase, "ingest phase started");
         Self {
             timings,
@@ -3693,11 +3710,48 @@ impl Drop for PhaseClock<'_> {
 /// Hylla building the graph, and a total that hid it in one number would make
 /// neither honest.
 #[derive(Default)]
-struct Timings(std::sync::Mutex<Vec<(&'static str, u64)>>);
+struct Timings {
+    phases: std::sync::Mutex<Vec<(&'static str, u64)>>,
+    corpus_file: Option<Utf8PathBuf>,
+}
+
+fn file_facts(path: &Utf8Path) -> String {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return format!("{:?}", error.kind()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "dev:{} ino:{} len:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len()
+        )
+    }
+    #[cfg(not(unix))]
+    format!("len:{}", metadata.len())
+}
 
 impl Timings {
+    // Observe directory entries without opening another handle to a locked file.
+    // They can differ from the files already open if a name was replaced.
+    fn log_files(&self, phase: &'static str) {
+        let Some(path) = &self.corpus_file else {
+            return;
+        };
+        tracing::info!(
+            phase,
+            graph = %file_facts(path),
+            wal = %file_facts(Utf8Path::new(&format!("{path}-wal"))),
+            shm = %file_facts(Utf8Path::new(&format!("{path}-shm"))),
+            "ingest file facts"
+        );
+    }
+
     fn record(&self, phase: &'static str, elapsed_ms: u64) {
-        self.0
+        self.phases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((phase, elapsed_ms));
@@ -3706,7 +3760,7 @@ impl Timings {
     /// The phases summed into what they spent time on.
     fn summary(&self) -> TimingSummary {
         let phases = self
-            .0
+            .phases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
