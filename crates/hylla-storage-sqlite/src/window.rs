@@ -307,12 +307,7 @@ pub(crate) const ALIASED_NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
 /// Emits two `?` placeholders, `SCALE` then `v`; the caller binds them in that
 /// order.
 fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
-    let correlate = id
-        .identity_cols
-        .iter()
-        .map(|c| format!("succ.{c} = {}.{c}", id.outer))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let correlate = successor_identity_sql(id);
     format!(
         "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
            AND succ.{START} % ? = 0 \
@@ -321,6 +316,44 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
         table = id.table,
         outer = id.outer,
     )
+}
+
+fn successor_identity_sql(id: SnapshotIdentity) -> String {
+    id.identity_cols
+        .iter()
+        .map(|c| format!("succ.{c} = {}.{c}", id.outer))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// The row that survives abandon, on this identity's own clock. A later
+/// published successor ends the predecessor even if its end is a working stamp.
+fn published_window_sql(layout: Layout, id: SnapshotIdentity) -> String {
+    let q = id.outer;
+    let open = open(layout, &format!("{q}."));
+    let correlate = successor_identity_sql(id);
+    format!(
+        "(({q}.{START} < {scale} OR {q}.{START} % {scale} = 0) AND \
+          ({open} OR ({q}.{END} >= {scale} AND {q}.{END} % {scale} <> 0 AND NOT EXISTS \
+            (SELECT 1 FROM {table} succ WHERE {correlate} AND succ.{START} > {q}.{START} \
+             AND (succ.{START} < {scale} OR succ.{START} % {scale} = 0)))))",
+        scale = Snapshot::SCALE,
+        table = id.table,
+    )
+}
+
+/// A persistent Corpus write guards the published edge and its exact bound
+/// endpoints. A NULL binding supplies no endpoint row to check.
+pub(crate) fn published_edge_sql(layout: Layout) -> String {
+    let mut clauses = vec![published_window_sql(layout, EDGE_IDENTITY)];
+    let endpoint = published_window_sql(layout, ALIASED_NODE_IDENTITY);
+    for column in ["from_row", "to_row"] {
+        clauses.push(format!(
+            "(edges.{column} IS NULL OR EXISTS (SELECT 1 FROM nodes n \
+             WHERE n.uuid = edges.{column} AND {endpoint}))"
+        ));
+    }
+    clauses.join(" AND ")
 }
 
 /// Pushes the window test for `pred` onto `clauses`, and its bounds onto

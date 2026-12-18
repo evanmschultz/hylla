@@ -32,7 +32,9 @@ use crate::{
     SqliteError, SqliteStorage, StoreRole,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     edge_rows, node_rows, scope_columns,
-    window::{Layout, PerLayout, in_layout, per_layout, push_edge_endpoint_visibility},
+    window::{
+        Layout, PerLayout, in_layout, per_layout, published_edge_sql, push_edge_endpoint_visibility,
+    },
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -3753,23 +3755,37 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
     w::open!()
 ));
 
-/// Adds Corpus HEAD endpoint checks before the statement's ordering or limit.
+/// Replaces the Work edge window with the published Corpus link guard.
 fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str) -> String {
-    let head = sql
+    let (prefix, published) = corpus_gate_parts(layout, sql, tail);
+    format!("{prefix}{published}{tail}")
+}
+
+fn corpus_gate_parts(layout: Layout, sql: PerLayout, tail: &str) -> (&'static str, String) {
+    let open = in_layout!(layout, |w| w::open!());
+    let prefix = sql
         .get(layout)
         .strip_suffix(tail)
-        .expect("edge statement ends with its SQL tail");
-    let mut clauses = Vec::new();
+        .and_then(|sql| sql.strip_suffix(open))
+        .expect("edge gate ends with its window and SQL tail");
+    (prefix, published_edge_sql(layout))
+}
+
+fn corpus_containment_gate_sql(layout: Layout) -> String {
+    let (prefix, published) = corpus_gate_parts(layout, LIVE_CONTAINMENT_CHILDREN_SQL, "");
+    // Enrichment must also refuse a mid-edit frontier. Keep its HEAD witnesses
+    // for the working-edge and working-child refusals, not as published links.
+    let mut head = vec![in_layout!(layout, |w| w::open!()).to_owned()];
     let mut params = Vec::new();
-    push_edge_endpoint_visibility(layout, &mut clauses, &mut params, None);
+    push_edge_endpoint_visibility(layout, &mut head, &mut params, None);
     assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
-    format!("{head} AND {}{tail}", clauses.join(" AND "))
+    format!("{prefix}(({published}) OR ({}))", head.join(" AND "))
 }
 
 fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
     static CORPUS_SQL: [LazyLock<String>; 2] = [
-        LazyLock::new(|| corpus_head_edge_sql(Layout::NullOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
-        LazyLock::new(|| corpus_head_edge_sql(Layout::MaxOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
+        LazyLock::new(|| corpus_containment_gate_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_containment_gate_sql(Layout::MaxOpen)),
     ];
     match role {
         StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
@@ -9706,7 +9722,7 @@ mod tests {
         storage.apply(corpus(concept.clone())).await.unwrap();
         // The hidden member sorts first, so a raw open-row scan names the wrong blocker.
         let mut closed = plain_node("a-closed-member", project_start.value());
-        let mut live = plain_node("z-live-member", project_start.value());
+        let mut live = located_lib_node("z-live-member", project_start.value());
         let scope = closed.core.scope.clone();
         let membership = |source: &Node| Edge {
             from: source.core.id.clone(),
@@ -9785,6 +9801,50 @@ mod tests {
             ),
             "the refusal must name the visible member, not the earlier closed member: {err:?}"
         );
+
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: scope.clone(),
+                    id: live.core.id.clone(),
+                    expected_snapshot: project_start,
+                    expected_region_hash: live.core.locator.as_ref().unwrap().region_hash.clone(),
+                },
+            )])
+            .await
+            .expect("provisionally close the only published member");
+        let provisional_retirement = retire().await;
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        let restored = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(live.core.id.clone()),
+                to: Some(id.clone()),
+                kinds: vec!["expresses".into()],
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.len(),
+            1,
+            "abandon restores the published membership"
+        );
+        assert!(
+            matches!(
+                provisional_retirement,
+                Err(SqliteError::CasDrift {
+                    cause: CasDriftCause::AnchorDrift,
+                    ..
+                })
+            ),
+            "retirement must not orphan a published membership after abandon: {provisional_retirement:?}"
+        );
+        storage
+            .get_node(&Scope::Corpus, &id)
+            .await
+            .expect("published concept survives");
 
         live.version = live.version.close(project_end).unwrap();
         storage
@@ -12772,6 +12832,71 @@ mod tests {
         let mut node = parent.clone();
         node.enrichment = Some(enrichment);
         changeset_with(vec![node])
+    }
+
+    #[tokio::test]
+    async fn enrichment_submit_cannot_omit_a_published_child_with_a_working_close() {
+        use futures::TryStreamExt;
+        let storage = vector_store().await;
+        let start = Snapshot::committed(1).unwrap();
+        let (parent, live_child, live_edge) = enrichment_seed(start.value());
+        let child = located_lib_node("esubmit-provisional-child", start.value());
+        let scope = parent.core.scope.clone();
+        let query = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(parent.core.id.clone()),
+            to: Some(child.core.id.clone()),
+            kinds: vec!["contains".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let child_edge = Edge {
+            to: child.core.id.clone(),
+            ..live_edge.clone()
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec![],
+                nodes: vec![parent.clone(), live_child.clone(), child.clone()],
+                edges: vec![live_edge, child_edge],
+            })
+            .await
+            .unwrap();
+        assert_eq!(head().await.unwrap().len(), 1);
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: scope.clone(),
+                    id: child.core.id.clone(),
+                    expected_snapshot: start,
+                    expected_region_hash: child.core.locator.as_ref().unwrap().region_hash.clone(),
+                },
+            )])
+            .await
+            .unwrap();
+        assert!(head().await.unwrap().is_empty());
+        let result = storage
+            .apply_enrichment_submit(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "grounded in one child")),
+                enrichment_expectation(&parent, &live_child, None),
+                vec![1.0; 8],
+            )
+            .await;
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        assert_eq!(head().await.unwrap().len(), 1, "abandon restores the link");
+        assert!(
+            matches!(result, Err(SqliteError::CasDrift { ref id, cause: CasDriftCause::AnchorDrift, ref detail }) if id == &parent.core.id && detail.starts_with("containment child set drifted:")),
+            "submit must reject omission of the provisionally closed child: {result:?}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            None
+        );
     }
 
     #[tokio::test]
