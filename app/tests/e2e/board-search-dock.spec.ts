@@ -2,10 +2,10 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
+import { backendEnv, runRoot } from "../e2e-data";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import embeddingDeclaration from "./fixtures/embedding-declaration.json" with {
@@ -146,7 +146,7 @@ interface Backend {
 }
 
 async function startBackend(model: Model): Promise<Backend> {
-  const dir = await mkdtemp(join(tmpdir(), "hylla-dock-"));
+  const dir = await mkdtemp(join(runRoot(), "hylla-dock-"));
   const seed = join(dir, "board.json");
   const card = (key: string, title: string) => ({
     key,
@@ -191,7 +191,7 @@ async function startBackend(model: Model): Promise<Backend> {
     {
       cwd: REPO_ROOT,
       env: {
-        ...process.env,
+        ...backendEnv(dir),
         ...embeddingDeclaration,
         SHELL: undefined,
         HYLLA_PROVIDERS__FIXTURE__BASE_URL: model.base,
@@ -199,9 +199,6 @@ async function startBackend(model: Model): Promise<Backend> {
         HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "3000",
         HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS: "1000",
         HYLLA_FE_API_ADDR: `127.0.0.1:${port}`,
-        HYLLA_DATA_DIR: dir,
-        HYLLA_SETTINGS_DB: join(dir, "settings.db"),
-        HYLLA_WORK_DB: join(dir, "work.db"),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },

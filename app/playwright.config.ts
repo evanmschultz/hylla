@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import { E2E_RUNS } from "./tests/checkout-own";
 import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -17,6 +18,7 @@ import {
   pinPrebuilt,
   prebuildPlan,
 } from "./tests/e2e-bins";
+import { runRoot, setRunData } from "./tests/e2e-data";
 import { armDeclaredCapture, E2E_TRACE } from "./tests/e2e-failure-evidence";
 import {
   claimRun,
@@ -34,6 +36,40 @@ import {
   readCheckout,
   resolvePortOffset,
 } from "./tests/e2e-ports";
+
+const runsRoot = E2E_RUNS;
+
+/**
+ * One directory per run. Playwright EMPTIES `outputDir` before each run, so a
+ * shared one loses the previous failure's artifacts to the very next run —
+ * scoping the dir to the run is what makes a trace outlive the run after it.
+ * Per-run freshness stops depending on that wipe as a side effect: the
+ * directory is new, so no earlier run's state is in it to begin with.
+ *
+ * Minted ONCE in the runner process and carried to the workers through the
+ * environment. Workers re-import this file, so a stamp derived fresh here
+ * would differ per worker and split one run across several directories.
+ *
+ * `.last-run.json` lands here too, so `--last-failed` reaches only the run
+ * that wrote it.
+ */
+const runId =
+  process.env.HYLLA_E2E_RUN_ID ??
+  `run-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
+process.env.HYLLA_E2E_RUN_ID = runId;
+
+const runDir = runRoot(runId);
+// Before readCheckout starts git, replace the shell's paths for every child,
+// including Playwright workers and helpers that do not pass an explicit env.
+// The devserver requires --work-db to name the declared data folder's work.db.
+const dataEnv = setRunData(
+  process.env,
+  runDir,
+  path.join(runDir, "hylla-data"),
+);
+const { HYLLA_SETTINGS_DB: settingsDbPath, HYLLA_WORK_DB: workDbPath } =
+  dataEnv;
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
@@ -202,29 +238,6 @@ http.createServer((req, res) => {
  */
 armDeclaredCapture(process.env);
 
-const runsRoot = path.join(import.meta.dirname, "test-results");
-
-/**
- * One directory per run. Playwright EMPTIES `outputDir` before each run, so a
- * shared one loses the previous failure's artifacts to the very next run —
- * scoping the dir to the run is what makes a trace outlive the run after it.
- * Per-run freshness stops depending on that wipe as a side effect: the
- * directory is new, so no earlier run's state is in it to begin with.
- *
- * Minted ONCE in the runner process and carried to the workers through the
- * environment. Workers re-import this file, so a stamp derived fresh here
- * would differ per worker and split one run across several directories.
- *
- * `.last-run.json` lands here too, so `--last-failed` reaches only the run
- * that wrote it.
- */
-const runId =
-  process.env.HYLLA_E2E_RUN_ID ??
-  `run-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
-process.env.HYLLA_E2E_RUN_ID = runId;
-
-const runDir = path.join(runsRoot, runId);
 /**
  * Where the page server's supervisor leaves its failure. The run's global
  * setup watches it and the runner interrupts itself
@@ -372,44 +385,6 @@ const builtPageCommand =
   `${node} node_modules/vite/bin/vite.js build && ` +
   `${node} tests/page-server.mjs ${node} --no-turbo-fast-api-calls node_modules/vite/bin/vite.js preview --port ${VITE_PORT} --strictPort`;
 
-/**
- * The data dir the devserver declares. Ingest is language-server-first, and a
- * server is rooted at a COPY under this dir rather than at the checkout it is
- * reading — a server writes into the tree it is rooted at. Undeclared, the
- * devserver holds no root and any ingest of a served language refuses, which
- * takes `--seed-fixture` and therefore the whole tier down.
- *
- * Under the run dir, so a run never adopts the developer's real state and the
- * copies go with the run's artifacts.
- */
-const dataDirPath = path.join(runDir, "hylla-data");
-
-/**
- * The `settings.db` the devserver serves and `globalSetup` seeds kanban events
- * into: the data dir's own, the one a `hylla` command run against that dir
- * reads and writes, as the desktop and its sessions share one root's settings.
- * A session a spec starts with the CLI is then on the board the screen reads.
- * Inside the run directory, so a run never reads another run's events and
- * nothing needs deleting out from under an open connection.
- *
- * Exported through the environment because `globalSetup` and the workers read
- * it there; unset means no live kanban leg, which the spec self-skips on.
- */
-const settingsDbPath = path.join(dataDirPath, "settings.db");
-process.env.HYLLA_SETTINGS_DB = settingsDbPath;
-
-/**
- * The `work.db` the kanban board reads. Without it the devserver's work graph
- * is in-memory, so no out-of-process projection could ever reach the board.
- *
- * Inside the data dir, at the name that dir resolves: the devserver REFUSES a
- * `--work-db` naming any other file, because a run resumed under a declared
- * data dir projects into that dir's work graph and a board reading elsewhere
- * would never show it.
- */
-const workDbPath = path.join(dataDirPath, "work.db");
-process.env.HYLLA_WORK_DB = workDbPath;
-
 /** The Chromium viewports every spec runs at unless it narrows itself. */
 export const CHROMIUM_VIEWPORTS = [
   { name: "mobile-375x667", width: 375, height: 667 },
@@ -487,6 +462,7 @@ export default defineConfig({
       command: `node -e '${embeddingsFixtureSource}'`,
       // Port, not url: a readiness GET is off the one route this fixture
       // serves, and answering it would weaken the method/path check.
+      env: dataEnv,
       port: EMBEDDINGS_PORT,
       reuseExistingServer,
       timeout: 15_000,
@@ -523,7 +499,7 @@ export default defineConfig({
         // resolves has to move with it or it dials a port nothing answers.
         HYLLA_PROVIDERS__FIXTURE__BASE_URL: `http://${EMBEDDINGS_HOST}:${EMBEDDINGS_PORT}${embeddingsBaseUrl.pathname.replace(/\/$/, "")}`,
         HYLLA_FE_API_ADDR: DEVSERVER_ADDR,
-        HYLLA_DATA_DIR: dataDirPath,
+        ...dataEnv,
       },
       // The pinned binary is already built; this covers the seeding ingest.
       timeout: 900_000,
@@ -546,6 +522,7 @@ export default defineConfig({
       // declared HERE rather than left to the compiled default — otherwise an
       // offset run serves a frontend pointing at the pinned devserver.
       env: {
+        ...dataEnv,
         HYLLA_VITE_PORT: String(VITE_PORT),
         VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
         ...(builtPage ? { HYLLA_E2E_BUILT_PAGE: "1" } : {}),
