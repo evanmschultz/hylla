@@ -39,6 +39,8 @@
 # of input, near-yes answers). Flow tests stand in for the person by replacing `stdin_is_terminal`
 # (answers then come from a file) or `confirm` itself (to change the disk between list and yes).
 # The clean-up an install runs asks nothing: its tests give it no terminal and no answer.
+# `sh` on macOS disables process substitution, which the sourced installer uses.
+if shopt -oq posix; then exec /bin/bash "$0" "$@"; fi
 set -uo pipefail
 
 case "$(uname -s)" in
@@ -70,6 +72,8 @@ ONLY="${1:-}"
 set --
 # shellcheck source=stable-install.sh
 . "$SCRIPT"
+# Never put a window on the test machine.
+NOTICE=/usr/bin/true
 # The script's own Launch Services read, kept under another name for the test of its parsing.
 # Every test stands in for it (setup), so none reaches the real Launch Services.
 eval "$(declare -f app_ls_pids | sed '1s/app_ls_pids/script_app_ls_pids/')"
@@ -2049,6 +2053,142 @@ run_install() {
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
 }
 
+fake_notice() {
+  NOTICE="$CASE/notice"
+  cat > "$NOTICE" <<'FAKE'
+#!/bin/bash
+root=${0%/*}
+if { : <&9; } 2>/dev/null; then touch "$root/lock-leaked"; fi
+printf '%s\n' "${!#}" >> "$root/notices"
+FAKE
+  chmod +x "$NOTICE"
+}
+
+t_k_update_notice_uses_measured_minutes() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  mkdir -p "$LOGS"
+  printf '12:00:00Z STAGE SECONDS: plan=30 quit=10 backup=450 swap=20 live=600 closed=480 total=1110\n' > "$LOGS/$ID1.log"
+  fake_notice
+  run_install
+  want_rc "$RC" 0
+  grep -Fq 'Hylla is updating. It opens again by itself. Please do not open it. The last update took 8 minutes to reopen Hylla.' "$CASE/notices" || fail 'no measured warning'
+  want_gone "$CASE/lock-leaked"
+)
+
+t_k_notice_unanswered_closes_when_back() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  cat >> "$NOTICE" <<'FAKE'
+case "${!#}" in
+  'Hylla is updating.'*)
+    exec /usr/bin/perl -e '$SIG{TERM}=sub { print "closed\n"; exit }; print "started\n"; sleep 20' >> "$root/notices" ;;
+esac
+FAKE
+  run_install
+  want_rc "$RC" 0
+  want_stop_notice closed
+  want_gone "$CASE/lock-leaked"
+)
+
+t_k_notice_failure_does_not_stop_install() (
+  setup
+  install_fixture
+  signed_release 12
+  NOTICE=/usr/bin/false
+  run_install
+  want_rc "$RC" 0
+  grep -Fq 'could not show the update notice' "$CASE/install.log" || fail 'notice failure not logged'
+)
+
+t_k_notice_when_back() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  mkboard "$DATA/work.db" || fail 'board fixture'
+  run_install
+  want_rc "$RC" 0
+  grep -Eq 'backup ok: work.db .*text index checked' "$CASE/install.log" || fail 'missing index check'
+  grep -Fq 'Hylla is back' "$CASE/notices" || fail 'no return notice'
+)
+
+want_stop_notice() {
+  local i
+  for ((i=0; i<100; i++)); do
+    grep -Fq "$1" "$CASE/notices" 2>/dev/null && return 0
+    command sleep 0.01
+  done
+  fail "missing stop notice: $1"
+}
+
+t_k_notice_stop_does_not_claim_failed_reopen() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  ditto() { return 1; }
+  open() { return 1; }
+  run_install
+  want_rc "$RC" 8
+  want_stop_notice 'The update stopped. Hylla could not be confirmed open.'
+  ! grep -Fq 'open again as it was' "$CASE/notices" || fail 'claimed a reopen'
+)
+
+fake_integrity_check() {
+  REAL_SQLITE=$(command -v sqlite3) || fail sqlite3
+  export REAL_SQLITE FAKE_ROOT="$CASE" FAKE_MODE="$1"
+  cat > "$CASE/sqlite3" <<'FAKE'
+#!/bin/bash
+if test "${!#}" = 'PRAGMA integrity_check;'; then
+  touch "$FAKE_ROOT/running"
+  if test "$FAKE_MODE" = instant; then exec "$REAL_SQLITE" "$@"; fi
+  exec /usr/bin/perl -e 'sleep 6; open my $f, ">", "$ENV{FAKE_ROOT}/finished" or die; print "ok\n"'
+fi
+exec "$REAL_SQLITE" "$@"
+FAKE
+  chmod +x "$CASE/sqlite3"
+  PATH="$CASE:$PATH"
+}
+
+t_k_notice_reopened_during_first_integrity_check() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  stamp_is "$S1"
+  fake_integrity_check instant
+  run_install
+  want_rc "$RC" 3
+  want_old_parts_in_place
+  want_here "$BK/stable-$S1/hylla.db"
+  want_gone "$BK/stable-$S1/settings.db"
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  local seen
+  seen=$(awk '/ABORT: the app was opened again/{print $1}' "$CASE/install.log")
+  test -n "$seen" || fail 'no observation time'
+  want_stop_notice "The update did not go through; Hylla is open again as it was. Seen at $seen."
+  grep -Fq "STOPPED: backup: hylla.db integrity check; seen at $seen" <<< "$(tail -1 "$CASE/install.log")" || fail 'last line lost the stage or observation time'
+)
+
+t_k_notice_interrupts_long_integrity_check() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  fake_integrity_check slow
+  run_install
+  want_rc "$RC" 3
+  want_gone "$CASE/finished"
+  want_here "$BK/stable-$S1/hylla.db"
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  want_old_parts_in_place
+)
+
 t_k_stage_seconds_end_the_log() (
   setup
   install_fixture
@@ -2198,7 +2338,12 @@ t_k_every_stop_before_the_swap_opens_the_old_app_again() (
           backup-not-marked-complete)
             publish_complete() { return 1; }; want=4 line="cannot mark the backup complete" ;;
           opened-during-the-backup)
-            rsync() { command rsync "$@" && touch "$CASE/running"; }
+            export FAKE_ROOT="$CASE"
+            # Expand the arguments in the stand-in, not here.
+            # shellcheck disable=SC2016
+            printf '%s\n' '#!/bin/bash' '/usr/bin/rsync "$@" && touch "$FAKE_ROOT/running"' > "$CASE/rsync"
+            chmod +x "$CASE/rsync"
+            PATH="$CASE:$PATH"
             want=3 line="ABORT: the app was opened again during the backup" ;;
           staging-fails) ditto() { return 1; }; want=5 line="ABORT: cannot stage the new parts; nothing changed" ;;
           opened-while-staging)
@@ -3636,9 +3781,11 @@ t_k_program_only_install_removes_older_folders_and_keeps_its_own() (
   stamp_is "$S1"
   local app_inode rc=0
   app_inode=$(stat -f %i "$APP_BIN")
+  fake_notice
   guard
   (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || rc=$?
   want_rc "$rc" 0
+  want_gone "$CASE/notices"
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" || fail 'the app was touched'
   test "$(<"$CLI")" = "$(<"$new_cli")" || fail 'the program was not swapped'
   grep -qF "LIVE CHECK not run: no new app was started; the backup is kept: $BK/stable-$S1" "$CASE/install.log" ||
