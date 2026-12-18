@@ -207,7 +207,6 @@ async fn ingest_declaring(
             artifact_id: Some(artifact.to_owned()),
             release_version: None,
             release_label: None,
-            allow_dirty: false,
             doi: None,
             split_max_chars: split_max_chars
                 .map(|c| NonZeroUsize::new(c).expect("a positive per-ingest size")),
