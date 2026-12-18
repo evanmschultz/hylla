@@ -79,7 +79,7 @@ function launchFixture(extra: Record<string, string> = {}) {
     expect(out.stdout + out.stderr).not.toContain(TEAM);
     return { ...out, calls };
   };
-  return { run, read, head: git(root, "rev-parse", "HEAD").trim() };
+  return { run, read, dir, write, head: git(root, "rev-parse", "HEAD").trim() };
 }
 
 it("creates its own simulator, checks the release PID at 20 s and shuts down", () => {
@@ -97,7 +97,7 @@ it("creates its own simulator, checks the release PID at 20 s and shuts down", (
   expect(out.calls).toContain(`simctl boot ${udid}`);
   expect(out.calls).toContain(`simctl install ${udid} src-tauri/gen/apple/build/arm64-sim/Hylla.app`);
   expect(out.calls).toContain(`simctl launch ${udid} io.hylla.mobile`);
-  expect(out.calls).toContain(`simctl shutdown ${udid}`);
+  expect(out.calls.match(/^simctl shutdown.*$/gm)).toEqual([`simctl shutdown ${udid}`]);
 });
 
 it("fails on a dead PID, prints the last app log and shuts down", () => {
@@ -106,7 +106,7 @@ it("fails on a dead PID, prints the last app log and shuts down", () => {
   expect(out.status).toBe(1);
   expect(read("wait")).toBe("20");
   expect(out.stderr).toContain("not alive 20 s");
-  expect(out.calls).toContain(`simctl shutdown ${udid}`);
+  expect(out.calls.match(/^simctl shutdown.*$/gm)).toEqual([`simctl shutdown ${udid}`]);
   expect(out.stderr).toContain("last app message");
 });
 
@@ -117,7 +117,7 @@ it("reuses its own stopped simulator for an explicit debug fallback", () => {
   expect(out.status, out.stderr).toBe(0);
   expect(out.stdout).toContain("debug");
   expect(out.calls).not.toContain("simctl create");
-  expect(out.calls).toContain(`simctl shutdown ${udid}`);
+  expect(out.calls.match(/^simctl shutdown.*$/gm)).toEqual([`simctl shutdown ${udid}`]);
   expect(read("args")).toBe("ios build --debug --target aarch64-sim");
 });
 
@@ -126,6 +126,7 @@ it.each([
   { reason: "iPhone 17e", devices: [{ ...device, name: "iPhone 17e" }] },
   { reason: "booted", devices: [{ ...device, state: "Booted" }] },
   { reason: "duplicate", devices: [device, { ...device, udid: "other" }] },
+  { reason: "missing udid", devices: [] },
   { reason: "no receipt", devices: [device] },
 ])("refuses $reason before boot", ({ reason, devices }) => {
   const { run } = launchFixture();
@@ -150,4 +151,48 @@ it("shows build errors without the signing team and never boots on build failure
   expect(out.status).toBe(1);
   expect(out.stderr).toContain(message);
   expect(out.calls).not.toContain("simctl boot");
+});
+
+it("refuses a malformed receipt without touching any device", () => {
+  const { run, dir } = launchFixture();
+  writeFileSync(join(dir, ".hylla-launch-check-udid"), "booted\n");
+  const out = run([device]);
+  expect(out.status).toBe(1);
+  expect(out.stderr).toContain("invalid simulator UDID");
+  expect(out.calls).not.toMatch(/simctl (?!list)/);
+});
+
+it("names the created simulator for manual removal if verification fails", () => {
+  const { run, write } = launchFixture();
+  write("created", { devices: { ios: [{ ...device, state: "Booted" }] } });
+  const out = run();
+  expect(out.status).toBe(1);
+  expect(out.stderr).toContain(`${name} ${udid}`);
+  expect(out.stderr).toContain("remove");
+  expect(out.calls).not.toMatch(/simctl (boot|shutdown)/);
+});
+
+it("attempts shutdown even if boot fails", () => {
+  const { run } = launchFixture({ FAKE_BOOT_EXIT: "9" });
+  const out = run();
+  expect(out.status).not.toBe(0);
+  expect(out.calls.match(/^simctl shutdown.*$/gm)).toEqual([`simctl shutdown ${udid}`]);
+});
+
+it("fails visibly if shutdown fails after a successful launch", () => {
+  const { run } = launchFixture({ FAKE_SHUTDOWN_EXIT: "9" });
+  const out = run();
+  expect(out.stdout).toContain("alive after 20 s");
+  expect(out.status).not.toBe(0);
+  expect(out.stderr).toContain(`failed to shut down ${udid}`);
+});
+
+it("refuses a fractional wait before installation", () => {
+  const { root, env } = fixture();
+  const out = spawnSync("bash", [join(import.meta.dirname, "sim-run.sh"), root, "io.hylla.mobile", udid], {
+    env: { ...env, ALIVE_SECS: "0.1" },
+    encoding: "utf8",
+  });
+  expect(out.status).toBe(2);
+  expect(out.stderr).toContain("ALIVE_SECS");
 });

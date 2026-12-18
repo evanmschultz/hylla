@@ -20,7 +20,11 @@
 # removes it.
 set -euo pipefail
 
-ALIVE_SECS=${ALIVE_SECS:-10}
+ALIVE_SECS=${ALIVE_SECS-10}
+if [[ ! $ALIVE_SECS =~ ^[0-9]+$ ]]; then
+  echo "sim-run: ALIVE_SECS must be a whole number of seconds" >&2
+  exit 2
+fi
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then
   echo "usage: $0 <app-path> <bundle-identifier> [simulator-udid]" >&2

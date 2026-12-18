@@ -46,9 +46,11 @@ check_device() {
 check_device
 if [[ -z $udid ]]; then
   udid=$(xcrun simctl create "$name" "$device_type" "$runtime")
+  trap 'echo "launch-check: this run created $name $udid; a person must remove it." >&2' EXIT
   [[ -n $udid ]] || refuse "create returned no UDID"
   check_device
   printf '%s\n' "$udid" >"$receipt"
+  trap - EXIT
 fi
 echo "simulator $name $udid"
 
@@ -79,8 +81,14 @@ if ! bash scripts/ios-build-sim-signed.sh Hylla "$@" 2>&1 | redact >&2; then
 fi
 # Recheck after the build; another session may have booted the device.
 check_device
+shutdown_device() {
+  if ! xcrun simctl shutdown "$udid"; then
+    echo "launch-check: failed to shut down $udid" >&2
+    exit 1
+  fi
+}
+trap shutdown_device EXIT
 xcrun simctl boot "$udid"
-trap 'xcrun simctl shutdown "$udid"' EXIT
 xcrun simctl bootstatus "$udid"
 app=src-tauri/gen/apple/build/arm64-sim/Hylla.app
 if ! ALIVE_SECS=20 bash scripts/sim-run.sh "$app" io.hylla.mobile "$udid"; then

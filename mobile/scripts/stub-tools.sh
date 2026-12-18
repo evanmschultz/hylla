@@ -70,7 +70,9 @@ case ${0##*/} in
       printf '%s\n' "$*" >>"$SEEN/calls"
       case $2 in
         create) cp "$SEEN/created" "$FAKE_DEVICES"; echo "${FAKE_UDID:?}"; exit ;;
-        boot|bootstatus|install|shutdown) exit 0 ;;
+        boot) exit "${FAKE_BOOT_EXIT:-0}" ;;
+        shutdown) exit "${FAKE_SHUTDOWN_EXIT:-0}" ;;
+        bootstatus|install) exit 0 ;;
         launch) echo "$4: $FAKE_PID"; exit ;;
         spawn) echo "last app message"; exit ;;
         list) ;;
