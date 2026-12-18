@@ -33,7 +33,7 @@ export interface ChainIndex {
   /** Point index → id. */
   readonly ids: readonly string[];
   /** Id → point index. */
-  readonly at: ReadonlyMap<string, number>;
+  readonly at: Pick<ReadonlyMap<string, number>, "get">;
   /** Per edge, the point index of its upper end. */
   readonly edgeUpper: Int32Array;
   /** Per edge, the point index of its lower end. */
@@ -72,36 +72,64 @@ function packed(
 /** Builds the adjacency of `graph` by direction. */
 export function buildChainIndex(graph: HyllaGraph): ChainIndex {
   const n = graph.order;
-  const ids: string[] = new Array<string>(n);
-  const at = new Map<string, number>();
-  let i = 0;
-  graph.forEachNode((id) => {
-    ids[i] = id;
-    at.set(id, i);
-    i += 1;
-  });
   const edgeUpper = new Int32Array(graph.size);
   const edgeLower = new Int32Array(graph.size);
-  const held: number[] = [];
-  const holder: number[] = [];
+  const held = new Int32Array(graph.size);
+  const holder = new Int32Array(graph.size);
+  let count = 0;
   let e = 0;
-  graph.forEachEdge((_edge, attrs, source, target) => {
-    const s = at.get(source) ?? -1;
-    const t = at.get(target) ?? -1;
-    const sourceUp = upperIsSource(attrs.edgeFamily);
+  function record(s: number, t: number, family: EdgeFamily): void {
+    const sourceUp = upperIsSource(family);
     edgeUpper[e] = sourceUp ? s : t;
     edgeLower[e] = sourceUp ? t : s;
-    if (attrs.edgeFamily === "contains" && s !== -1 && t !== -1) {
-      held.push(t);
-      holder.push(s);
+    if (family === "contains") {
+      held[count] = t;
+      holder[count] = s;
+      count += 1;
     }
     e += 1;
-  });
+  }
+  let ids: string[] | undefined;
+  let at: ChainIndex["at"];
+  if ("columns" in graph) {
+    const c = graph.columns;
+    at = { get: (id) => c.indexOf(id) };
+    for (let i = 0; i < graph.size; i += 1) {
+      record(
+        c.links[i * 2],
+        c.links[i * 2 + 1],
+        c.edgeTypes[c.edgeKinds[i]].edgeFamily,
+      );
+    }
+  } else {
+    const positions = new Map<string, number>();
+    ids = graph.nodes();
+    ids.forEach((id, i) => {
+      positions.set(id, i);
+    });
+    at = positions;
+    graph.forEachEdge((_edge, attrs, source, target) => {
+      record(
+        positions.get(source) ?? -1,
+        positions.get(target) ?? -1,
+        attrs.edgeFamily,
+      );
+    });
+  }
   const up = packed(n, edgeLower, edgeUpper);
   const down = packed(n, edgeUpper, edgeLower);
-  const containers = packed(n, Int32Array.from(held), Int32Array.from(holder));
+  const containers = packed(
+    n,
+    held.subarray(0, count),
+    holder.subarray(0, count),
+  );
   return {
-    ids,
+    get ids() {
+      if (ids === undefined && "columns" in graph) {
+        ids = Array.from({ length: n }, (_, i) => graph.columns.idAt(i));
+      }
+      return ids ?? [];
+    },
     at,
     edgeUpper,
     edgeLower,
@@ -154,7 +182,12 @@ export function oneEdgeAway(
 ): EdgeStep[] {
   const found = new Map<string, EdgeFamily[]>();
   if (!graph.hasNode(id)) return [];
-  graph.forEachEdge(id, (_edge, attrs, source, target) => {
+  const addStep = (
+    _edge: string,
+    attrs: { edgeFamily: EdgeFamily },
+    source: string,
+    target: string,
+  ) => {
     const sourceUp = upperIsSource(attrs.edgeFamily);
     const upper = sourceUp ? source : target;
     const lower = sourceUp ? target : source;
@@ -164,7 +197,8 @@ export function oneEdgeAway(
     if (families === undefined) found.set(other, [attrs.edgeFamily]);
     else if (!families.includes(attrs.edgeFamily))
       families.push(attrs.edgeFamily);
-  });
+  };
+  graph.forEachEdge(id, addStep);
   return [...found].map(([other, families]) => ({ id: other, families }));
 }
 
@@ -444,7 +478,7 @@ export function edgeLit(chain: Chain, upper: number, lower: number): boolean {
  * Index-aligned with `index.ids`.
  */
 export function dependencyLevels(index: ChainIndex): Int32Array {
-  const n = index.ids.length;
+  const n = index.downStart.length - 1;
   const { downStart, downTo } = index;
   // Tarjan, iterative: a component closes only after everything below it, so
   // components come out lowest first.

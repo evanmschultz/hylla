@@ -35,6 +35,7 @@
 
 pub mod activation;
 pub mod analytics;
+pub mod compact_graph;
 pub mod imports;
 pub mod keyword;
 pub mod meaning;

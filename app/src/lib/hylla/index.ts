@@ -13,6 +13,11 @@ export {
   type HyllaClient,
 } from "./client";
 export type * from "./codeFlow";
+export type {
+  CompactView,
+  GraphSource,
+  GraphViewEdgeType,
+} from "./compactGraph";
 export { historyApart, isBoardChange } from "./history";
 export {
   DEFAULT_FE_API_URL,

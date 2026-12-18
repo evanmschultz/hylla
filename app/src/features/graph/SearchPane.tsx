@@ -48,7 +48,7 @@ import {
   sharedArtifact,
 } from "./hitLocation";
 import { isComposingKey } from "./stage";
-import { useGraphStore } from "./store";
+import { useGraphStore, viewNames } from "./store";
 import { useSearch } from "./useSearch";
 
 /** Sentinel select value for a cleared facet — `<select>` options need a real
@@ -165,7 +165,7 @@ export function nearestInView(
 export function pickWords(
   container: NodeId | null,
   shown: boolean,
-  names: ReadonlyMap<NodeId, string>,
+  names: Pick<ReadonlyMap<NodeId, string>, "get">,
 ): string {
   if (container === null || !shown)
     return "Not drawn in this view; selected, with nothing to show on the canvas.";
@@ -245,6 +245,8 @@ export function SearchPane({
     if (pickNote !== null && selection !== pickNote.selected) setPickNote(null);
   }, [selection, pickNote]);
   const { viewIds, viewKinds } = useMemo(() => {
+    if (view && "compact" in view)
+      return { viewIds: viewNames(view), viewKinds: view.kindNames };
     const viewIds = new Map<NodeId, string>();
     const viewKinds = new Set<string>();
     for (const n of view?.nodes ?? []) {
