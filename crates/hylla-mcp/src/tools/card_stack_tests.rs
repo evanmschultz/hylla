@@ -94,9 +94,10 @@ const COLUMNS: [&str; 4] = ["backlog", "ready", "running", "done"];
 /// Each deep card write a session makes finishes on its tripwire stack.
 ///
 /// The production worker has 2 MiB: tokio's default, which `main_with` keeps. An unoptimised
-/// build needs about five times what the test profile needs, so a doubling here is the earliest
-/// sign that the debug build nears 2 MiB. The rows are sized for `[profile.test] opt-level = 1`
-/// in the root `Cargo.toml`: if that profile changes, measure again.
+/// build needs about five times what the nightly needs, so a doubling here is the earliest
+/// sign that the debug build nears 2 MiB. The rows are sized for `CARGO_PROFILE_TEST_OPT_LEVEL=1`
+/// in `.github/workflows/nightly.yml`: if that setting changes, measure again.
+/// Set `CARGO_PROFILE_TEST_OPT_LEVEL=1` for a manual `cargo xtask ci-job timing` too.
 #[test]
 #[cfg_attr(
     coverage,
