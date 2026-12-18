@@ -199,8 +199,8 @@ export function useLinkPickerFilters({
     const room = `min(18rem, ${listMax}px)`;
     if (!shown) return { maxHeight: room };
     // The row is one control tall with `py-1` around it.
-    const rowRoom = phone ? "var(--touch-target) - 0.5rem" : "2.5rem";
-    return { maxHeight: `calc(${room} - ${rowRoom})` };
+    const control = phone ? "var(--touch-target)" : "2rem";
+    return { maxHeight: `calc(${room} - (${control} + 0.5rem))` };
   };
 
   return {
