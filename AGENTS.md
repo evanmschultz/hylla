@@ -5,35 +5,8 @@ app (`app/`), an iPhone and iPad app, and repository commands in `xtask/`. Its k
 code graph are served over MCP. "He" is the developer. He can see everything you do.
 
 How you do the work is yours to decide. This file holds only what you cannot guess: the facts of
-this repository and this Mac, then the few shared rules. A procedure is a skill,
+this repository and this Mac, and the few shared rules. A procedure is a skill,
 `.claude/skills/<name>/SKILL.md`: load one when its task comes up.
-
-## Git and lanes
-
-- A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool
-  makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.
-- Commit with `/Volumes/HyllaBuild/lane-bin/lane commit --as <your board name> -m '<subject>' [paths]`:
-  one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.
-- Orch lands a branch when the hosted check `gate` is green on its pull request's exact head
-  commit. A docs, rules or tooling change lands without it (skill `orch-landing`).
-- The local tools (`lane`, `heavy`, `hylla-build`) live in `tools/`, a git repository of its own.
-  They are not part of Hylla (skill `local-tools-change`).
-
-## This Mac
-
-- 12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.
-- Heavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite;
-  `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a
-  time for each agent. Send a heavy command with
-  `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in
-  skill `heavy-runs`. Start `cargo xtask check-mine` plainly: it sends its own heavy parts.
-- `queued` or `held`: the run waits; do not send it again. A run's `--key` is lower-case letters
-  and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.
-- Never copy a build folder, and never run a full `cargo clean`. Before you remove anything on a
-  build volume, load skill `free-space`.
-- Never touch `hylla-stable-dda8-*`, his simulators `iPhone 17 Pro` and `iPhone 17e`, or the
-  window manager. Never
-  `simctl delete unavailable`, and no broad prune of a volume.
 
 @AGENTS.local.md
 
@@ -41,15 +14,37 @@ this repository and this Mac, then the few shared rules. A procedure is a skill,
 
 # shared contributor rules
 
-What every agent must hold. The facts of this Mac are above; procedures are skills.
+What every agent must hold: the facts of this repository and this Mac, then the few rules. Procedures are skills.
+
+## shared: git and lanes
+
+A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.
+
+Commit with `/Volumes/HyllaBuild/lane-bin/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.
+
+Orch lands a branch when the hosted check `gate` is green on its pull request's exact head commit. A docs, rules or tooling change lands without it (skill `orch-landing`).
+
+The local tools (`lane`, `hylla-build`) live in `tools/`, a git repository of its own, with its own way to commit. They are not part of Hylla (skill `local-tools-change`).
+
+## shared: this Mac
+
+12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.
+
+Heavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. Any other `cargo xtask` command starts plainly; `cargo xtask check-mine` sends its own heavy parts.
+
+`queued` or `held`: the run waits; do not send it again. A run's `--key` starts with a letter: lower-case letters and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.
+
+Never copy a build folder, and never run a full `cargo clean`. Before you remove anything on a build volume, load skill `free-space`.
+
+Never touch `hylla-stable-dda8-*`, his simulators `iPhone 17 Pro` and `iPhone 17e`, or the window manager. Never `simctl delete unavailable`, and no broad prune of a volume.
 
 ## shared: the hard limits
 
 1. Never signal, start or steer the developer's Hylla app, a test copy of it, or its session daemon. The one exception: an orch's install, by `scripts/stable-install.sh`. Stop only a process you started, by its exact process id; never `pkill -f`.
 2. Never put a secret in a command, a file or stored configuration.
 3. Ask the developer before an act that reaches outside this Mac or cannot be undone, unless a standing order of his covers it. A rename a user sees is such an act.
-4. Orch alone pushes, merges, lands, cuts branches and makes worktrees. A builder commits on its own branch, in its own lane. Every other agent, and every helper, uses read-only git.
-5. A refusal by a tool or a guard stands. Report its words; do not get the act done by another spelling, another tool or another agent. A refusal that says only that the safety checker is unavailable judges nothing: send the same call once more.
+4. Orch alone pushes, merges, lands, cuts branches and makes worktrees. A builder commits on its own branch, in its own lane, or in its clone of the local tools. Every other agent, and every helper, uses read-only git.
+5. A refusal by a tool or a guard stands, unless a rule or a skill names the next route. Report its words; do not get the act done by another spelling, another tool or another agent. A refusal that says only that the safety checker is unavailable judges nothing: send the same call once more.
 
 ## shared: the board
 
@@ -89,7 +84,7 @@ Use a helper or a Claude Code workflow when it pays (skill `workflows-and-helper
 
 Keep going: his standing order until he confirms the MVP. Report, then go on to the next step. Stop only for a hard block, a fork that is his, an approval, or the end. When you are blocked, tell your orch at once and do the work that does not wait. If he stops you by hand, say so in one line on your card and start nothing until he speaks in your terminal.
 
-The MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour. Merge small: a ready piece lands at once.
+The MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour or a foundation test. Merge small: a ready piece lands at once.
 
 Rule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release one named agent runs a full real-app pass (skill `release-real-app-pass`).
 
