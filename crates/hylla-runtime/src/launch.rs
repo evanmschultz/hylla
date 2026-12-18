@@ -9001,6 +9001,7 @@ mod tests {
                     ),
                     Board::Unreadable => {
                         matches!(draw, Some(AgentStartError::BoardUnreadable { .. }))
+                            && err.to_string().contains("ana.lock")
                     }
                 };
                 assert!(at_the_check, "{case}: {err:?}");

@@ -568,7 +568,16 @@ mod anchored {
         /// Opens `leaf` here for reading and writing, making it when absent;
         /// refuses anything but a regular file.
         pub(super) fn create(&self, leaf: &str) -> io::Result<File> {
-            let file = self.open_at(leaf, libc::O_RDWR | libc::O_CREAT)?;
+            // On macOS two first admissions using O_CREAT with O_NOFOLLOW can
+            // give one opener ENOENT. Neither creator renames or removes the
+            // file or folder. Try opening the winner's file once, without a
+            // wait or another create, under the same folder and link checks.
+            let file = match self.open_at(leaf, libc::O_RDWR | libc::O_CREAT) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.open_at(leaf, libc::O_RDWR)?
+                }
+                opened => opened?,
+            };
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("it is not a regular file"));
             }
@@ -1250,6 +1259,21 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn two_first_admissions_can_create_the_same_lock_file() {
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("sessions");
+        let start = std::sync::Barrier::new(2);
+        let admit = || {
+            start.wait();
+            drop(hold_names_changing(&dir).expect("admission"));
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(admit);
+            admit();
+        });
+    }
 
     #[tokio::test]
     async fn reserved_system_name_cannot_be_claimed() {
