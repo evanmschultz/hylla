@@ -19,7 +19,7 @@
 //!    first.
 //! 2. A new start draws and saves its record: its short id, and the name given or one drawn by
 //!    the type's rule. So a name that is taken never costs the prompt file. A given name held by
-//!    a record of an earlier boot of this machine is taken over in the same save: that record is
+//!    a proven-gone holder is taken over in the same save: that record is
 //!    ended and kept, and the caller is told so in [`Starting::took_over`]. The launch's own
 //!    call is saved on the record, so a later saved start of the same agent asks the same.
 //! 3. A prompt given as a private file is read whole and removed.
@@ -302,19 +302,19 @@ pub struct Starting {
     pub folder: PathBuf,
     /// The graph the agent can read, or why the launch has no graph connection.
     pub graph: String,
-    /// The record of an earlier boot this new start took the name over from; `None` when it
+    /// The record this new start took the name over from; `None` when it
     /// took over none.
     pub took_over: Option<TookOver>,
 }
 
-/// A new start took its given name over from a record of an earlier boot of this machine. That
+/// A new start took its given name over from a proven-gone holder. That
 /// record is ended and kept under its own short id; the new agent has a new short id and a new
 /// conversation. The name's duties and assignments on the board go on under the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TookOver {
     /// The name taken over.
     pub name: String,
-    /// The short id of the ended record of the earlier boot.
+    /// The short id of the ended record.
     pub from: ShortId,
     /// The board's check admitted the name to the new start. False when the start stopped at
     /// that check: the board holds the name, or its holders could not be read, so nothing says
@@ -327,7 +327,7 @@ impl std::fmt::Display for TookOver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "took over the name {} from agent record {}, of an earlier boot of this Mac: that \
+            "took over the name {} from agent record {}: that \
              record is ended, and its conversation was lost. This is a new agent under the same \
              name.",
             self.name, self.from
@@ -725,7 +725,7 @@ pub struct LaunchError {
     pub folder: Option<FolderLeft>,
     /// Why it stopped.
     pub source: LaunchFault,
-    /// The record of an earlier boot this launch took the name over from before it stopped;
+    /// The record this launch took the name over from before it stopped;
     /// `None` when it took over none, or when the caller was told of it in
     /// [`Starting::took_over`] before the stop. That record stays ended: an end is final.
     pub took_over: Option<Box<TookOver>>,
@@ -764,7 +764,7 @@ impl LaunchError {
         }
     }
 
-    /// The core's line for a launch that took a name over from a record of an earlier boot and
+    /// The core's line for a launch that took a name over from a previous record and
     /// then stopped: that record stays ended, and the name is free when this launch left no
     /// record of its own that holds it and the board's check admitted the name. A stop at that
     /// check says nothing of the name, whatever fault the stop shows. `None` when it took over
@@ -782,8 +782,8 @@ impl LaunchError {
                 RecordState::NoneSaved | RecordState::Removed | RecordState::MarkedEnded
             );
         Some(format!(
-            "this launch took over the name {name} from agent record {from}, of an earlier boot \
-             of this Mac, before it stopped: that record is ended and stays ended, and its \
+            "this launch took over the name {name} from agent record {from}, \
+             before it stopped: that record is ended and stays ended, and its \
              conversation was lost.{}",
             if free {
                 format!(" The name {name} is free now.")
@@ -2429,7 +2429,7 @@ struct Begun {
     /// The call the line is made with: the ask's own, or on a saved start, the ask's own laid
     /// over the record's.
     call: LaunchCall,
-    /// The record of an earlier boot a new start took the name over from.
+    /// The record a new start took the name over from.
     took_over: Option<TookOver>,
 }
 
@@ -2661,7 +2661,7 @@ struct Drawing<'a> {
 
 /// Claims this process as a host, draws and saves a new record of the type of the checked
 /// `line` with what `drawing` holds, keeps the call on it, and only then takes the prompt. A
-/// given name held by a record of an earlier boot of this machine is taken over in the save. A
+/// given name held by a proven-gone record is taken over in the save. A
 /// failed draw says what it left, as [`draw_stop_record`] reads it. Every stop after the draw
 /// removes the record drawn: a signal that `watch` sees during or after the draw, a call that
 /// could not be kept, a prompt file that is refused, and a signal seen after the prompt file.
@@ -2691,7 +2691,7 @@ async fn draw_start<W: SignalWatch>(
         working_folder: drawing.working_folder.map(str::to_owned),
         started_at: SystemTime::now(),
         host: Some(Arc::clone(&host)),
-        take_over: Some(context.dirs.agent_hosts().path.into_std_path_buf()),
+        take_over: Some(context.dirs.clone()),
     });
     let drawn = match watch.during(LaunchStep::Record, draw).await {
         Ok(drawn) => drawn,
@@ -3300,6 +3300,70 @@ async fn own<W: SignalWatch>(
     let _ = reply.send(Box::pin(own_child(owned, child)).await);
 }
 
+/// Only kernel evidence of absence is distinct from a failed read.
+#[cfg(target_os = "macos")]
+pub(crate) fn process_start(pid: i32) -> std::io::Result<Option<i64>> {
+    match hylla_harness::proc_probe::read_proc_info(pid) {
+        Ok(info) => i64::try_from(info.start)
+            .map(Some)
+            .map_err(std::io::Error::other),
+        Err(libc::ESRCH) => Ok(None),
+        Err(errno) => Err(std::io::Error::from_raw_os_error(errno)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_start(pid: i32) -> std::io::Result<Option<i64>> {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => linux_start(&stat)
+            .map(Some)
+            .ok_or_else(|| std::io::Error::other("invalid process stamp")),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && Path::new("/proc/self/stat").is_file() =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_start(stat: &str) -> Option<i64> {
+    // Field 22 is in boot ticks. The command can contain spaces and closing parentheses.
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn process_start(_: i32) -> std::io::Result<Option<i64>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn child_start_time(pid: u32) -> Option<i64> {
+    process_start(i32::try_from(pid).ok()?).ok().flatten()
+}
+
+pub(crate) fn terminal_running(socket: &Path, session: &str) -> std::io::Result<bool> {
+    let listed = hylla_sessions::list(socket, CORE_CONNECT).map_err(std::io::Error::other)?;
+    Ok(session_running(
+        listed
+            .iter()
+            .map(|row| (row.session.as_str(), row.exited.is_none())),
+        session,
+    ))
+}
+
+fn session_running<'a>(listed: impl IntoIterator<Item = (&'a str, bool)>, session: &str) -> bool {
+    listed
+        .into_iter()
+        .any(|(id, running)| id == session && running)
+}
+
 /// Binds the record living, waits for `child`'s end, marks the record ended, then asks the core
 /// to mark the agent's unfinished board duties. The core runs that step, with its own tries;
 /// this side runs none. A failed bind or a failed wait stops the child, and acts on the record
@@ -3317,7 +3381,10 @@ async fn own_child<W: SignalWatch>(
         mut signals,
         core,
     } = owned;
-    if let Err(err) = settings.agent_record_mark_living(&short_id).await {
+    let identity = child
+        .id()
+        .and_then(|pid| child_start_time(pid).map(|start| (i64::from(pid), start)));
+    if let Err(err) = settings.agent_record_bind_child(&short_id, identity).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
     }
     // A `hylla launch` killed outright, or a failed wait, leaves the record living. A record a
@@ -6132,7 +6199,7 @@ mod tests {
     fn waiting_stand_in(folder: &Path, word: &str, gate: &Path) {
         let gate = gate.to_str().expect("utf8");
         let script = format!(
-            "#!/bin/sh\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; \
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{gate}.pid'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; \
              i=$((i+1)); done\n[ -e '{gate}' ] && : > '{gate}.seen'\nexit 0\n"
         );
         let program = folder.join(word);
@@ -6260,6 +6327,12 @@ mod tests {
         drop(launch);
         let record = f.record(&short_id).await.expect("the record");
         assert_eq!(record.state, AgentState::Living, "the program still runs");
+        #[cfg(target_os = "macos")]
+        let captured = f
+            .settings
+            .agent_child_identity(&short_id)
+            .await
+            .expect("read child identity");
         std::fs::write(&gate, b"").expect("the gate file");
         assert!(
             reaches(&f, &short_id, AgentState::Ended).await,
@@ -6269,6 +6342,17 @@ mod tests {
             f.temp.path().join("gate.seen").exists(),
             "the program ran on after the drop until it saw the gate"
         );
+        #[cfg(target_os = "macos")]
+        {
+            let child_pid: i64 = std::fs::read_to_string(gate.with_extension("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let (stored_pid, start) = captured.expect("living record names the spawned child");
+            assert_eq!(stored_pid, child_pid);
+            assert!(start > 0);
+        }
     }
 
     /// A short folder for a test daemon's socket: a unix socket path is capped near 104 bytes on
@@ -8224,7 +8308,7 @@ mod tests {
     /// take-over at the start, so the stop does not carry it again.
     ///
     /// Red: in `draw_start`, change
-    /// `take_over: Some(context.dirs.agent_hosts().path.into_std_path_buf()),` to
+    /// `take_over: Some(context.dirs.clone()),` to
     /// `take_over: None,`: the draw then stops with the name taken. Also red: in
     /// `launch_watched`, change `if told.load(Ordering::SeqCst) {` to `if false {`: the stop
     /// says the take-over a second time.
@@ -8308,7 +8392,7 @@ mod tests {
         );
         assert!(
             err.to_string().contains(
-                "the name ana is held by agent record aaaaaa of an earlier boot of this Mac, \
+                "the name ana is held by agent record aaaaaa, \
                  which is of agent type builder, not coder. A launch takes over a name only \
                  for the type its record had. Nothing was saved. Give another name, or launch \
                  type builder."
@@ -8705,8 +8789,8 @@ mod tests {
             assert_eq!(
                 err.took_over_line().as_deref(),
                 Some(
-                    "this launch took over the name ana from agent record aaaaaa, of an earlier \
-                     boot of this Mac, before it stopped: that record is ended and stays ended, \
+                    "this launch took over the name ana from agent record aaaaaa, \
+                     before it stopped: that record is ended and stays ended, \
                      and its conversation was lost. The name ana is free now."
                 ),
                 "{case}"
@@ -8809,6 +8893,26 @@ mod tests {
         );
     }
 
+    /// Red: match terminal names by prefix or ignore the exit state.
+    #[test]
+    fn lost_orch_matches_the_full_session_string_and_ignores_ended_terminals() {
+        let listed = [("tab-448", false), ("tab-448-split", true)];
+        assert!(!session_running(listed, "tab-448"));
+        assert!(!session_running(listed, "tab-44"));
+        assert!(session_running(listed, "tab-448-split"));
+    }
+
+    /// Red: split the stat line at the first closing parenthesis.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lost_orch_linux_stamp_follows_the_whole_process_name() {
+        assert_eq!(
+            linux_start("42 (a ) b) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 123 23"),
+            Some(123)
+        );
+        assert_eq!(linux_start("42 (a ) b) S 4"), None);
+    }
+
     /// The line a person reads for a name taken over says the old conversation was lost. Red:
     /// drop `its conversation was lost` from `TookOver`'s words.
     #[test]
@@ -8820,23 +8924,17 @@ mod tests {
         };
         assert_eq!(
             took.to_string(),
-            "took over the name orch1 from agent record aaaaaa, of an earlier boot of this Mac: \
+            "took over the name orch1 from agent record aaaaaa: \
              that record is ended, and its conversation was lost. This is a new agent under the \
              same name."
         );
     }
 
-    /// A new start that took a name over and then stopped at the board's check of the name
-    /// never says the name is free: the board holds the name, or a lock of it could not be
-    /// read, with or without an interrupt while the draw ran. Its own record is removed, and
-    /// the old record stays ended.
-    ///
-    /// Red: in `took_over_line`, change `let free = *name_admitted` to `let free = true`. Also
-    /// red: in `admitted` in `agent_start.rs`, make the `Admission::NotAdmitted` arm answer
-    /// `None`: an unreadable lock then stops as a name the board holds.
+    /// A live board lock or an unreadable one must stop the save before the old record ends.
+    /// Red: move the board check after the transaction that ends the old record.
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn a_take_over_stopped_at_the_board_s_check_never_says_the_name_is_free() {
+    async fn a_held_or_unreadable_board_lock_leaves_the_old_holder_unchanged() {
         #[derive(Debug, Clone, Copy)]
         enum Board {
             Holds,
@@ -8879,7 +8977,7 @@ mod tests {
                 .expect_err(&case);
             assert_eq!(
                 (err.step, &err.record),
-                (LaunchStep::Record, &RecordState::Removed),
+                (LaunchStep::Record, &RecordState::NoneSaved),
                 "{case}: {err}"
             );
             assert_eq!(
@@ -8897,30 +8995,31 @@ mod tests {
                     Board::Holds => matches!(
                         draw,
                         Some(AgentStartError::NameTaken {
-                            by: TakenBy::Board,
+                            by: TakenBy::BoardBeforeSave,
                             ..
                         })
                     ),
                     Board::Unreadable => {
-                        matches!(draw, Some(AgentStartError::NotAdmitted { .. }))
+                        matches!(draw, Some(AgentStartError::BoardUnreadable { .. }))
                     }
                 };
                 assert!(at_the_check, "{case}: {err:?}");
             }
-            let took = err.took_over.as_deref().expect("the take-over is carried");
-            assert_eq!((took.name.as_str(), &took.from), ("ana", &old), "{case}");
-            let line = err.took_over_line().expect("a take-over line");
-            assert!(line.contains("stays ended"), "{case}: {line}");
-            assert!(!line.contains("free"), "{case}: {line}");
-            let ended = f.record(&old).await.expect("the old record is kept");
-            assert_eq!(ended.state, AgentState::Ended, "{case}");
-            assert!(
+            assert!(err.took_over.is_none(), "{case}");
+            assert_eq!(
+                f.record(&old).await.expect("the old holder").state,
+                AgentState::Living
+            );
+            assert_eq!(
                 f.settings
                     .agent_record_holding_name("ana")
                     .await
                     .expect("read")
-                    .is_none(),
-                "{case}: the new record is removed"
+                    .expect("holder")
+                    .agent
+                    .short_id,
+                old,
+                "{case}"
             );
             drop(serve);
         }
