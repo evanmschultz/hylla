@@ -1009,7 +1009,7 @@ fn lock_folders(folder: &Path) -> Vec<PathBuf> {
     let is_profile = ["incremental", "deps", ".fingerprint"]
         .iter()
         .any(|s| is_real_dir(&folder.join(s)))
-        || LOCK_FILES.iter().any(|l| folder.join(l).exists());
+        || crate::build_trim::has_cargo_lock_path(folder);
     let mut folders = profile_dirs(folder);
     if is_profile {
         folders.insert(0, folder.to_path_buf());

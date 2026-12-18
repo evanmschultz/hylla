@@ -996,6 +996,9 @@ jobs:
             # the install finds no zsh. The step tries again before it fails the job.
             - name: Install zsh
               run: |
+                  # zsh comes from Ubuntu's own mirrors. The runner image also lists other vendors' package
+                  # sites, and apt-get update fails when any one of them refuses.
+                  sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -print -delete
                   for try in 1 2 3 4 5; do
                       if sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh; then
                           break
