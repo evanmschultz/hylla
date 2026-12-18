@@ -245,8 +245,9 @@ async fn reingest_keeps_concept_membership_at_head_and_the_original_pin() {
             .iter()
             .find(|g| g.concept_id == concept_id)
             .unwrap()
-            .members,
-        [member.clone()]
+            .members
+            .as_slice(),
+        std::slice::from_ref(&member)
     );
 
     let mut files = world.git.files(BRANCH);
