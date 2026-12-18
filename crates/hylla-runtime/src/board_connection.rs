@@ -218,7 +218,7 @@ pub async fn mint_board_connection(
 
 async fn mint_for_checkout(
     request: &BoardConnectionRequest<'_>,
-    checkout: Option<&Path>,
+    checkout: Option<(&Path, Option<&str>)>,
 ) -> Result<(BoardConnection, String), BoardConnectionError> {
     if request.server_name.is_empty() {
         return Err(BoardConnectionError::BlankServerName);
@@ -274,7 +274,7 @@ async fn mint_for_checkout(
             None,
             "No graph: the board already uses the graph server name.".to_owned(),
         ),
-        Some(path) => {
+        Some((path, artifact_id)) => {
             let connect = async {
                 let mut host = hylla_config::Cascade::new();
                 hylla_config::push_shipped_defaults(&mut host).map_err(|e| e.to_string())?;
@@ -288,9 +288,14 @@ async fn mint_for_checkout(
                     .map_err(|e| e.to_string())?;
                 let dirs =
                     hylla_config::resolve_data_dirs(&cascade, None).map_err(|e| e.to_string())?;
-                let target =
-                    crate::graph_target::resolve(dirs.corpus_db.path.as_std_path(), path, &cascade)
-                        .await?;
+                let target = crate::graph_target::resolve(
+                    dirs.corpus_db.path.as_std_path(),
+                    path,
+                    artifact_id,
+                    &cascade,
+                )
+                .await
+                .map_err(crate::graph_target::ResolveError::launch_message)?;
                 let entry = crate::graph_connection::graph_entry(
                     run.as_ref(),
                     request.program,
@@ -649,6 +654,8 @@ fn write_synced(path: &Path, dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// agent's record, never given here.
 #[derive(Clone, Copy)]
 pub struct MintSaved<'a> {
+    /// Graph name for this mint only. Independent of the agent's name.
+    pub artifact_id: Option<&'a str>,
     /// The open `settings.db` the record, the type and the names are read from.
     pub settings: &'a SettingsDb,
     /// The resolved data root, its run folder and its board-name locks.
@@ -837,7 +844,8 @@ pub async fn mint_saved(ask: MintSaved<'_>) -> Result<SavedConnection, MintSaved
         .working_folder
         .as_deref()
         .unwrap_or(&agent.start_folder);
-    let (connection, graph) = match mint_for_checkout(&request, Some(Path::new(checkout))).await {
+    let target = (Path::new(checkout), ask.artifact_id);
+    let (connection, graph) = match mint_for_checkout(&request, Some(target)).await {
         Ok(connection) => connection,
         Err(source) => {
             let record = if matches!(
