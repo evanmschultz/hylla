@@ -129,13 +129,13 @@ pub struct ImportEdges {
 
 /// Only the enclosing scopes can change the binding of an unchanged use.
 /// Piece numbers and offsets can move when an unrelated sibling grows.
-struct Enclosing<'a> {
+pub(super) struct Enclosing<'a> {
     parents: HashMap<&'a NodeId, &'a NodeId>,
     text: HashMap<&'a NodeId, Option<String>>,
 }
 
 impl Enclosing<'_> {
-    fn agrees(&self, other: &Self, source: &NodeId) -> bool {
+    pub(super) fn agrees(&self, other: &Self, source: &NodeId) -> bool {
         let mut child = source;
         while let Some(&parent) = self.parents.get(child) {
             if other.parents.get(child) != Some(&parent)
@@ -150,7 +150,7 @@ impl Enclosing<'_> {
     }
 }
 
-fn enclosing_text<'a>(
+pub(super) fn enclosing_text<'a>(
     sources: &HashSet<NodeId>,
     edges: &'a [Edge],
     node: impl Fn(&NodeId) -> Option<&'a Node>,
@@ -556,11 +556,20 @@ impl ImportsPlan {
         root: &Utf8Path,
         ready: &ReadyGates,
         in_flight: NonZeroUsize,
+        deadlines: &mut Deadlines,
     ) -> Result<Asked, PassFailure> {
         let Some(plan) = self.plans.get(scope.language()) else {
             return Ok((Vec::new(), Vec::new()));
         };
-        definitions(client, root, scope, &plan.within(scope), ready, in_flight)
+        definitions(
+            client,
+            root,
+            scope,
+            &plan.within(scope),
+            ready,
+            in_flight,
+            deadlines,
+        )
     }
 }
 
@@ -731,6 +740,7 @@ fn definitions(
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
+    deadlines: &mut Deadlines,
 ) -> Result<Asked, PassFailure> {
     if plan.queries.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -740,18 +750,36 @@ fn definitions(
     // it is. A scope declaring anything has a planned gate; one
     // declaring nothing has no declaration to judge readiness at, and each
     // use its server leaves in the file is reported unresolved below.
-    ready.wait(scope, client, root, None)?;
-    symbols::open_first(
-        client,
-        root,
-        plan.queries
-            .iter()
-            .map(|query| (query.path.as_path(), query.document.text())),
-    )?;
+    match ready.wait(scope, client, root, None) {
+        Ok(()) => deadlines.begin_imports(),
+        // A silent repeat probe spends the reserve. A withdrawn ready signal
+        // or a broken connection still stops publication.
+        Err(failure)
+            if deadlines.exhausted()
+                && matches!(
+                    failure.source.as_ref(),
+                    LspError::ReadyProbeDeadline { .. } | LspError::ReadyProbesDeadline { .. }
+                ) => {}
+        Err(failure) => return Err(failure.into()),
+    }
+    if !deadlines.exhausted() {
+        symbols::open_first(
+            client,
+            root,
+            plan.queries
+                .iter()
+                .map(|query| (query.path.as_path(), query.document.text())),
+        )?;
+    }
     let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
-    let answers = reached(root, &plan.queries, in_flight, &mut progress, |asked| {
-        symbols::definition_many(client, root, asked, in_flight)
-    })?;
+    let answers = reached(
+        root,
+        &plan.queries,
+        in_flight,
+        &mut progress,
+        deadlines,
+        |asked| symbols::definition_many(client, root, asked, in_flight),
+    )?;
     let mut found = Vec::new();
     let mut stayed = Vec::new();
     for (query, answers) in plan.queries.iter().zip(answers) {
@@ -828,59 +856,95 @@ fn gap(error: &LspError) -> Option<&'static str> {
 
 const UNSENT: &str = "This lookup was not sent after two deadlines.";
 
-type Reply = Result<Vec<SymbolLocation>, LspError>;
+type Reply<T> = Result<Vec<T>, LspError>;
+type CallReplies<T> = Result<Vec<Result<Vec<T>, &'static str>>, crate::lsp::calls::Failed>;
 
-/// Each server session gets at most two expired batches across both hops.
-/// Only the unfinished neighbours of the first timeout get another attempt.
+/// Calls and imports share two expiries. If calls spend both, imports get
+/// one expiry of their own: definition lookups can still answer promptly.
 #[derive(Default)]
-struct Deadlines(u8);
+pub(crate) struct Deadlines(u8);
 
 impl Deadlines {
-    fn ask(
+    pub(super) fn begin_imports(&mut self) {
+        self.0 = self.0.min(1);
+    }
+
+    fn exhausted(&self) -> bool {
+        self.0 >= 2
+    }
+
+    /// Keep the original indices on retry so each answer names its own caller.
+    pub(crate) fn batch<T>(
         &mut self,
-        asks: &[Ask<'_>],
-        send: &mut impl FnMut(&[Ask<'_>]) -> Vec<Reply>,
-    ) -> Vec<Reply> {
-        if asks.is_empty() || self.0 >= 2 {
+        queries: &[&symbols::Query],
+        mut send: impl FnMut(&[usize]) -> Vec<Reply<T>>,
+    ) -> CallReplies<T> {
+        use crate::lsp::ready::{GateAsked, NotReady};
+
+        if self.exhausted() {
+            return Ok(queries.iter().map(|_| Err(UNSENT)).collect());
+        }
+        let indices: Vec<_> = (0..queries.len()).collect();
+        let replies = self.ask(&indices, OnRefusal::Fail, |i| &queries[i].path, &mut send);
+        replies
+            .into_iter()
+            .zip(queries)
+            .map(|(reply, query)| match reply {
+                Ok(answer) => Ok(Ok(answer)),
+                Err(error) => match gap(&error) {
+                    Some(reason) => Ok(Err(reason)),
+                    None => Err(NotReady {
+                        path: query.path.clone(),
+                        source: Box::new(error),
+                        asked: GateAsked::Nowhere,
+                    }),
+                },
+            })
+            .collect()
+    }
+
+    fn ask<'a, A: Copy, T>(
+        &mut self,
+        asks: &[A],
+        refusal: OnRefusal,
+        path: impl Fn(A) -> &'a Utf8Path,
+        send: &mut impl FnMut(&[A]) -> Vec<Reply<T>>,
+    ) -> Vec<Reply<T>> {
+        if asks.is_empty() || self.exhausted() {
             return Vec::new();
         }
         let mut replies = send(asks);
-        if replies.len() != asks.len()
-            || !replies
-                .iter()
-                .any(|r| r.as_ref().is_err_and(|e| gap(e).is_some()))
-        {
-            return replies;
-        }
-        self.0 += 1;
-        if self.0 == 2 {
-            return replies;
+        if replies.len() != asks.len() {
+            let pass = match refusal {
+                OnRefusal::Fail => "calls",
+                OnRefusal::Empty => PASS,
+            };
+            let error = symbols::short_batch(pass, path(asks[0]), asks.len(), replies.len());
+            let mut failed = vec![Err(error)];
+            failed.resize_with(asks.len(), || Ok(Vec::new()));
+            return failed;
         }
         let mut stopped = Vec::new();
+        let mut expired = false;
         for (i, reply) in replies.iter().enumerate() {
             if let Err(error) = reply {
                 match gap(error) {
                     Some(STOPPED) => stopped.push(i),
-                    Some(_) => {}
-                    None if matches!(error, LspError::Refused { .. }) => {}
+                    Some(_) => expired = true,
+                    None if refusal == OnRefusal::Empty
+                        && matches!(error, LspError::Refused { .. }) => {}
                     None => return replies,
                 }
             }
         }
-        if !stopped.is_empty() {
+        if expired || !stopped.is_empty() {
+            self.0 += 1;
+        }
+        if !self.exhausted() && !stopped.is_empty() {
             let retry: Vec<_> = stopped.iter().map(|&i| asks[i]).collect();
-            let answers = self.ask(&retry, send);
-            if answers.len() != retry.len() {
-                replies[stopped[0]] = Err(symbols::short_batch(
-                    PASS,
-                    retry[0].path,
-                    retry.len(),
-                    answers.len(),
-                ));
-            } else {
-                for (i, answer) in stopped.into_iter().zip(answers) {
-                    replies[i] = answer;
-                }
+            let answers = self.ask(&retry, refusal, path, send);
+            for (i, answer) in stopped.into_iter().zip(answers) {
+                replies[i] = answer;
             }
         }
         replies
@@ -911,6 +975,7 @@ fn reached(
     queries: &[Query],
     in_flight: NonZeroUsize,
     progress: &mut symbols::QueryProgress<'_>,
+    deadlines: &mut Deadlines,
     mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
 ) -> symbols::Answers<Reached> {
     let asks: Vec<Ask<'_>> = queries
@@ -923,7 +988,6 @@ fn reached(
         })
         .collect();
     let groups: Vec<Option<usize>> = queries.iter().map(|query| query.group).collect();
-    let mut deadlines = Deadlines::default();
     let mut silent_groups = HashSet::new();
     symbols::ask_grouped(
         PASS,
@@ -933,13 +997,7 @@ fn reached(
         OnRefusal::Empty,
         progress,
         |chunk, indices| {
-            let malformed = |asks: &[Ask<'_>], count| {
-                let error = symbols::short_batch(PASS, asks[0].path, asks.len(), count);
-                let mut failed = vec![Err(error)];
-                failed.resize_with(chunk.len(), || Ok(Vec::new()));
-                failed
-            };
-            if deadlines.0 >= 2 {
+            if deadlines.exhausted() {
                 return chunk
                     .iter()
                     .map(|_| Ok(vec![Reached::Gap(UNSENT)]))
@@ -961,15 +1019,12 @@ fn reached(
             } else {
                 &filtered
             };
-            let first = deadlines.ask(active, &mut send);
-            if first.len() != active.len() {
-                return malformed(active, first.len());
-            }
+            let first = deadlines.ask(active, OnRefusal::Empty, |ask| ask.path, &mut send);
             let mut first = first.into_iter();
             let mut again: Vec<Ask<'_>> = Vec::new();
             let mut hops = Vec::with_capacity(chunk.len());
             let mut fatal = false;
-            let mut silent = None;
+            let mut silent = Vec::new();
             for (i, ask) in chunk.iter().enumerate() {
                 if skipped(i) {
                     hops.push(Ok(vec![Hop::Final(Reached::Gap(
@@ -982,7 +1037,7 @@ fn reached(
                     && let Some(id) = group(i)
                     && !groups[..indices[i]].contains(&Some(id))
                 {
-                    silent = Some(id);
+                    silent.push(id);
                 }
                 let answer = match answer {
                     Ok(answer) => answer,
@@ -1020,11 +1075,8 @@ fn reached(
                     .map(|hops| hops.map(|_| Vec::new()))
                     .collect();
             }
-            let exhausted = deadlines.0 >= 2;
-            let mut second = deadlines.ask(&again, &mut send);
-            if !exhausted && second.len() != again.len() {
-                return malformed(&again, second.len());
-            }
+            let exhausted = deadlines.exhausted();
+            let mut second = deadlines.ask(&again, OnRefusal::Empty, |ask| ask.path, &mut send);
             hops.into_iter()
                 .map(|hops| {
                     let mut found = Vec::new();
@@ -1178,7 +1230,14 @@ mod tests {
         send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
     ) -> symbols::Answers<Reached> {
         let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
-        reached(Utf8Path::new("/root"), queries, FOUR, &mut progress, send)
+        reached(
+            Utf8Path::new("/root"),
+            queries,
+            FOUR,
+            &mut progress,
+            &mut Deadlines::default(),
+            send,
+        )
     }
 
     /// Use 1's first answer is inside its own file, so the server is asked

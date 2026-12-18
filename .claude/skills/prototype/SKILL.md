@@ -60,7 +60,7 @@ has focus. It looks clearly apart from the page, has an accessible name, and ren
 development build (`import.meta.env.DEV`).
 
 **prototype: hand it over as a question.**
-Run it first: open the UI prototype in the real app (`open -g`) and read the screenshots; open
+Run it first: open the UI prototype headless with the repository's Playwright in a browser engine and read the screenshots (the shared rule "tests without the app"); open
 the logic file. Then ask the developer on a `Q:` card, in full form: the question it answers, how
 to run it (the file attached, or the route and its variant keys), what you saw, and your
 recommendation. Add actions, scenarios or variants when he asks.

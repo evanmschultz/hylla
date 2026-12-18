@@ -360,6 +360,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(at)),
             enrichment: None,
+            position: None,
         }
     }
 
