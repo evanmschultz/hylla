@@ -38,6 +38,9 @@ pub struct NodeFullParams {
     /// never exceed the pin (AC3).
     #[serde(default)]
     pub version_range: Option<String>,
+    /// Resume the same node at the snapshot of the preceding page.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// A locator's byte/line span, wire-shaped.
@@ -59,6 +62,14 @@ pub struct LocatorDto {
 /// under the current scope binding.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NodeFullOutput {
+    /// The snapshot read, which can be later than this row's start.
+    pub read_at: i64,
+    /// More than one means the locator and source cover the whole split function.
+    pub piece_count: usize,
+    /// Physical node ids in source order. An unsplit node lists only itself.
+    pub piece_ids: Vec<String>,
+    /// Why the stored function source could not be returned safely.
+    pub content_unavailable: Option<String>,
     /// The node's id.
     pub id: String,
     /// Structural kind (e.g. `code.Function`).
@@ -68,10 +79,16 @@ pub struct NodeFullOutput {
     /// Byte-range locator, if the node is byte-addressable (`None` for
     /// non-byte-addressable content like PDF/EPUB pages).
     pub locator: Option<LocatorDto>,
-    /// Raw extracted text (Layer2 page text for `doc.Page` nodes); `None`
-    /// for `code.*`/`doc.Section` nodes, whose text is reconstructible from
-    /// the source file at `locator`'s range instead.
+    /// Stored text or a function's source assembled from its pinned file pieces.
     pub content: Option<String>,
+    /// Number of UTF-8 bytes in the complete text.
+    pub total_bytes: usize,
+    /// Bytes after this page.
+    pub remaining_bytes: usize,
+    /// More source follows this page.
+    pub truncated: bool,
+    /// Pass back as `cursor` with the same id to read the next page.
+    pub next_cursor: Option<String>,
     /// The snapshot this row became current at.
     pub snapshot_start: i64,
     /// The snapshot this row stopped being current at, or `None` if it is
@@ -120,7 +137,7 @@ impl HyllaServer {
         // Authority mandatory: the node + its window are read AS OF the resolved
         // pin (`bounded.at`) within the bound artifact scope — a HEAD `get_node`
         // would ignore the pin and leak a later-band or working-band row.
-        let bounded = self
+        let mut bounded = self
             .resolve_authority(
                 params.artifact_id,
                 params.branch,
@@ -130,18 +147,62 @@ impl HyllaServer {
             .await?;
         let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
+        let mut position = hylla_search::analytics::function_text::SourcePosition::resolve(
+            id.as_str(),
+            &self.source_cursors,
+            hylla_model::Snapshot::new(super::link::read_at(bounded.at)),
+            params.cursor.as_deref(),
+        )?;
+        bounded.at = position.at();
 
-        let node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
-
-        // Non-byte-addressable nodes carry no locator and thus no language
-        // either (see `NodeCore`'s own doc) — the visibility check mirrors
-        // `search`'s, just with `language: None` since `NodeCore` has no
-        // language field at all.
-        if !visible(self.scope(), node.core.kind.as_str(), None) {
+        let mut node = match read_node_at(self.storage(), &scope, &id, bounded.at).await {
+            Err(missing @ ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+                match read_node_at(self.storage(), &scope, &id.piece(0), bounded.at).await {
+                    Ok(first) => first,
+                    Err(ToolError::Storage(hylla_storage::StorageError::NodeNotFound {
+                        ..
+                    })) => return Err(missing),
+                    Err(other) => return Err(other),
+                }
+            }
+            result => result?,
+        };
+        let language = hylla_ingest::router::node_language(&node.core);
+        if !visible(self.scope(), node.core.kind.as_str(), language) {
             return Err(ToolError::NodeNotVisible { id: params.id });
         }
+        let source = hylla_search::analytics::function_text::fill_function_text(
+            self.storage(),
+            bounded.at,
+            &mut node,
+            |kind| visible(self.scope(), kind, language),
+            hylla_gdd::text_units::hash_region,
+        )
+        .await?;
+        let pieces = source.pieces;
+        position.bind(&node.core.id, &pieces)?;
 
+        if node.core.id != id && pieces.is_empty() {
+            return Err(hylla_storage::StorageError::NodeNotFound { scope, id }.into());
+        }
+        let (total_bytes, remaining_bytes, next_cursor) = if source.unavailable.is_some() {
+            (0, 0, None)
+        } else {
+            position.page(&mut node.core.content)?
+        };
         Ok(NodeFullOutput {
+            content_unavailable: source.unavailable,
+            total_bytes,
+            remaining_bytes,
+            truncated: next_cursor.is_some(),
+            next_cursor,
+            piece_count: pieces.len().max(1),
+            piece_ids: if pieces.is_empty() {
+                vec![node.core.id.to_string()]
+            } else {
+                pieces.iter().map(ToString::to_string).collect()
+            },
+            read_at: super::link::read_at(bounded.at),
             id: node.core.id.to_string(),
             kind: node.core.kind.to_string(),
             name: node.core.name.to_string(),
@@ -193,6 +254,14 @@ mod tests {
     #[test]
     fn node_full_output_names_its_snapshot_wire_keys() {
         let out = NodeFullOutput {
+            read_at: 4,
+            piece_count: 1,
+            piece_ids: vec!["n".to_owned()],
+            content_unavailable: None,
+            total_bytes: 0,
+            remaining_bytes: 0,
+            truncated: false,
+            next_cursor: None,
             id: "n".to_owned(),
             kind: "code.Function".to_owned(),
             name: "f".to_owned(),
@@ -229,6 +298,7 @@ mod tests {
     /// Full-authority `node_full` params pinned to `pin`.
     fn params_at(id: &str, artifact: &ArtifactRef, pin: &str) -> NodeFullParams {
         NodeFullParams {
+            cursor: None,
             id: id.into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
