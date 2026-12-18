@@ -136,11 +136,14 @@ pub struct ShortestPathOutput {
     /// The snapshot used for this path search.
     pub read_at: i64,
     /// Every hop of the shortest directed path, `from` first and `to` last
-    /// inclusive, or `None` if no path exists. Unlike `hylla_graph_nav`,
+    /// inclusive, or `None` with a reason when no path was found. Unlike `hylla_graph_nav`,
     /// [`hylla_search::analytics::shortest_path()`] carries no per-hop `kind`
     /// this tool could scope-filter on — a caller resolving hop kinds should
     /// follow up with `hylla_node_full` per id.
     pub path: Option<Vec<String>>,
+    /// On a miss, whether the search finished or which limit stopped it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `hylla_graph_stats` output — mirrors [`hylla_search::analytics::GraphStats`]
@@ -231,7 +234,7 @@ impl HyllaServer {
     /// Unweighted shortest path between two nodes (graphify parity).
     #[tool(
         name = "hylla_shortest_path",
-        description = "Finds the fewest-hops directed path between two nodes, scope-filtered."
+        description = "Finds the shortest directed path at the snapshot. If path is null, reason says whether the search finished or hit a limit."
     )]
     async fn hylla_shortest_path_tool(
         &self,
@@ -366,15 +369,40 @@ impl HyllaServer {
         let from = parse_node_id(params.from);
         let to = parse_node_id(params.to);
 
-        let found = hylla_search::analytics::shortest_path(
+        use hylla_search::{SearchError, analytics::shortest_path::DEFAULT_MAX_DEPTH};
+        let (found, reason) = match hylla_search::analytics::shortest_path(
             self.storage(),
             Some(scope),
             bounded.at,
             from,
             to,
         )
-        .await?;
+        .await
+        {
+            Ok(Some(path)) => (Some(path), None),
+            Ok(None) => (
+                None,
+                Some(format!(
+                    "no path within {DEFAULT_MAX_DEPTH} steps: search complete"
+                )),
+            ),
+            Err(SearchError::MaxDepthExceeded { max_depth }) => (
+                None,
+                Some(format!(
+                    "no path within {max_depth} steps: step limit reached"
+                )),
+            ),
+            Err(error @ SearchError::LinkBudgetExceeded { .. }) => (None, Some(error.to_string())),
+            Err(SearchError::NodeBudgetExceeded { node_budget }) => (
+                None,
+                Some(format!(
+                    "search stopped at the limit of {node_budget} visited nodes"
+                )),
+            ),
+            Err(error) => return Err(error.into()),
+        };
         Ok(ShortestPathOutput {
+            reason,
             read_at: super::link::read_at(bounded.at),
             path: found.map(|hops| hops.into_iter().map(|id| id.to_string()).collect()),
         })
@@ -767,6 +795,66 @@ mod tests {
                 b.core.id.to_string(),
                 c.core.id.to_string()
             ])
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_names_exhaustion_and_step_limits() {
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let nodes: Vec<_> = (0..66)
+            .map(|i| node(&a, &format!("n{i}"), "code.Function", "step"))
+            .collect();
+        let edges = nodes
+            .windows(2)
+            .map(|pair| edge(scope.clone(), &pair[0], &pair[1]))
+            .collect();
+        let start = nodes[0].core.id.to_string();
+        let end = nodes[65].core.id.to_string();
+        let server = server_with(nodes, edges, scope, ScopeBinding::unrestricted()).await;
+        for (from, to, reason) in [
+            (&end, &start, "no path within 64 steps: search complete"),
+            (&start, &end, "no path within 64 steps: step limit reached"),
+        ] {
+            let output = server
+                .run_shortest_path(path_params(&a, PIN_BAND_1, from, to))
+                .await
+                .unwrap();
+            let wire = serde_json::to_value(output).unwrap();
+            assert!(wire["path"].is_null());
+            assert_eq!(wire["reason"], reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_names_the_link_limit_on_a_dense_cycle() {
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let mut nodes: Vec<_> = (0..145)
+            .map(|i| node(&a, &format!("n{i}"), "code.Function", "step"))
+            .collect();
+        let mut edges = Vec::new();
+        for from in &nodes {
+            for to in &nodes {
+                if from.core.id != to.core.id {
+                    edges.push(edge(scope.clone(), from, to));
+                }
+            }
+        }
+        let isolated = node(&a, "isolated", "code.Function", "isolated");
+        let params = path_params(
+            &a,
+            PIN_BAND_1,
+            nodes[0].core.id.as_str(),
+            isolated.core.id.as_str(),
+        );
+        nodes.push(isolated);
+        let server = server_with(nodes, edges, scope, ScopeBinding::unrestricted()).await;
+        let out = server.run_shortest_path(params).await.unwrap();
+        assert_eq!(out.path, None);
+        assert_eq!(
+            out.reason.as_deref(),
+            Some("search stopped at the limit of 20000 links examined")
         );
     }
 

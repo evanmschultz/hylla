@@ -181,6 +181,20 @@ impl Storage for CountingNodeRows {
         Self::count(&self.edge_rows, Storage::edges(&self.inner, q))
     }
 
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Self::count(
+            &self.edge_rows,
+            Storage::edges_by_ids_at(&self.inner, scope, ids, incoming, kinds, at),
+        )
+    }
+
     fn edges_page<'s, 'f>(
         &'s self,
         q: EdgeQuery,

@@ -94,6 +94,13 @@ pub enum SearchError {
     #[error("this storage adapter has no vector index")]
     VectorUnavailable,
 
+    /// The directed search still has links to examine after its work limit.
+    #[error("search stopped at the limit of {limit} links examined")]
+    LinkBudgetExceeded {
+        /// Number of edges examined, including revisits.
+        limit: usize,
+    },
+
     /// [`analytics::shortest_path::shortest_path_bounded`] would need to visit more than
     /// `node_budget` distinct nodes to keep searching (NO SILENT CAPS: an
     /// unbounded frontier BFS trades an OOM for this loud, reported

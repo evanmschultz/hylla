@@ -1,36 +1,21 @@
-//! [`shortest_path`] — unweighted shortest path between two nodes
-//! (graphify parity).
-//!
-//! A naive implementation would stream EVERY edge in `scope` into an
-//! in-memory adjacency structure before searching it — on a large corpus that
-//! materializes the whole scope's edge set per call with no cap, trading an
-//! OOM for a bounded report and violating the NO SILENT CAPS rule in
-//! spirit (a cap that crashes instead of reporting is not "no cap", it is a
-//! worse, undocumented one). This implementation instead runs a batched frontier
-//! BFS: each round issues one [`hylla_storage::Storage::edges`] query PER
-//! frontier node (via [`EdgeQuery::from`], never the whole scope at once),
-//! so EDGE memory is bounded by the frontier width and the visited set, not the
-//! total edge count. Two explicit, reported limits replace the implicit
-//! memory ceiling: `node_budget` (total nodes ever visited) and `max_depth`
-//! (BFS rounds) — exceeding either returns a typed
-//! [`SearchError::NodeBudgetExceeded`]/[`SearchError::MaxDepthExceeded`]
-//! rather than silently truncating the search.
-//!
-//! THE HONEST BOUND: those two limits bound the TRAVERSAL — entries visited and
-//! rounds run — and nothing else. Peak memory is dominated by the pin's
-//! open-node ID SET, which every call resolves up front to keep the answer
-//! temporally honest (below), and which is proportional to the scope's node
-//! count no matter how small the search turns out to be.
+//! Fewest directed hops at one pin. A scoped search reads the two endpoints,
+//! then only edges from the current breadth-first frontier and labels of their
+//! destinations. Batches bound lookahead even when one node has many edges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-use futures::StreamExt;
+use super::neighbourhood::Presence;
+use futures::{StreamExt, TryStreamExt};
 use hylla_model::{EdgeQuery, NodeId, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 
 use crate::SearchError;
 use crate::analytics::endpoint::open_node_ids;
+
+/// Count even links to absent or already visited nodes. A dense cycle can
+/// otherwise scan the entire graph without ever reaching the node limit.
+pub const LINK_BUDGET: usize = 20_000;
 
 /// Default total-nodes-visited ceiling for [`shortest_path`] (the
 /// unbounded-signature convenience wrapper around
@@ -73,29 +58,13 @@ pub async fn shortest_path(
 /// trivially returns a one-element path without needing either endpoint to
 /// have an edge.
 ///
-/// `at` bounds EVERY per-frontier edge query to ONE snapshot (temporal
-/// correctness, RISKY): the BFS traverses only edges in-window at the pin, so a
-/// hop that only exists at a later band — hence a node reachable ONLY through
-/// that later edge — is genuinely unreachable at an earlier pin, and a working
-/// -band edit never opens a phantom shortcut in a committed-pinned search.
-///
-/// An edge query alone is NOT that bound, because nodes and edges retire
-/// independently: an endpoint's window may close while an incident edge stays
-/// open, and answering through it would route the pinned query through
-/// something absent at the pin. So every id crossing into the answer passes
-/// [`admit`] against the pin's node set, `from` and the trivial `from == to`
-/// answer included — the set is what makes the pin authoritative over both
-/// halves of a hop. Resolving it costs ONE node read per call, over a search
-/// that already drains an edge stream per frontier node.
-///
-/// BUDGET COUNTS NODES ENTERED, so a filtered-out endpoint spends nothing: it
-/// is rejected before the budget test, and a route that fits without the absent
-/// endpoints keeps fitting. `node_budget` bounds TRAVERSAL ENTRIES, not peak
-/// memory: the pin's open-node id set is resolved before the first hop and is
-/// sized by the scope, not by the budget.
+/// Edges and nodes retire independently. Check both at `at` before admitting
+/// a hop. Absent endpoints spend no node budget. Only the unscoped variant
+/// needs the full ID set: storage looks up named labels within a scope.
 ///
 /// # Errors
-/// - Propagates any [`hylla_storage::StorageError`] from an edge stream.
+/// - Propagates storage failures.
+/// - Returns [`SearchError::LinkBudgetExceeded`] past [`LINK_BUDGET`] edges.
 /// - Returns [`SearchError::NodeBudgetExceeded`] if the search would need to
 ///   visit more than `node_budget` distinct nodes to keep searching — the
 ///   caller cannot conclude "no path exists" here, only "not found within
@@ -112,75 +81,85 @@ pub async fn shortest_path_bounded(
     node_budget: NonZeroU32,
     max_depth: usize,
 ) -> Result<Option<Vec<NodeId>>, SearchError> {
-    let open = open_node_ids(storage, scope.clone(), Some(at)).await?;
-
+    let mut presence = Presence::default();
+    let all = if let Some(scope) = &scope {
+        presence
+            .learn(storage, scope, Some(at), &[from.clone(), to.clone()])
+            .await?;
+        if !presence.present.contains_key(&from) || !presence.present.contains_key(&to) {
+            return Ok(None);
+        }
+        None
+    } else {
+        let open = open_node_ids(storage, None, Some(at)).await?;
+        if !open.contains(&from) || !open.contains(&to) {
+            return Ok(None);
+        }
+        Some(open)
+    };
     if from == to {
-        return Ok(admit(&open, from).map(|id| vec![id]));
+        return Ok(Some(vec![from]));
     }
     let node_budget = node_budget.get();
-
-    let Some(from) = admit(&open, from) else {
-        return Ok(None);
-    };
-
-    // Maps a visited node to the predecessor it was first reached from
-    // (`None` only for `from` itself), so the winning path can be
-    // reconstructed by walking parents back from `to`.
-    let mut parent_of: HashMap<NodeId, Option<NodeId>> = HashMap::new();
-    parent_of.insert(from.clone(), None);
+    let mut parent_of = HashMap::from([(from.clone(), None)]);
     let mut frontier = vec![from];
-    let mut depth = 0usize;
-
-    while !frontier.is_empty() {
-        if depth >= max_depth {
-            return Err(SearchError::MaxDepthExceeded { max_depth });
-        }
-        depth += 1;
-
-        let mut next_frontier = Vec::new();
-        for node in frontier {
-            let mut edges = storage.edges(EdgeQuery {
-                scope: scope.clone(),
-                from: Some(node.clone()),
-                snapshot: Some(at),
-                ..Default::default()
-            });
-            while let Some(edge) = edges.next().await {
-                let edge = edge?;
-                if parent_of.contains_key(&edge.to) {
-                    // Already visited (possibly still queued in this same
-                    // round) — BFS guarantees the first visit is shortest.
+    let mut remaining = LINK_BUDGET;
+    for _ in 0..max_depth {
+        let mut next = Vec::new();
+        let edges = match (&scope, at) {
+            (Some(scope), SnapshotPredicate::At(pin)) => {
+                storage.edges_by_ids_at(scope, &frontier, false, &[], pin)
+            }
+            _ => futures::stream::iter(frontier)
+                .flat_map(|node| {
+                    storage.edges(EdgeQuery {
+                        scope: scope.clone(),
+                        from: Some(node),
+                        snapshot: Some(at),
+                        ..Default::default()
+                    })
+                })
+                .boxed(),
+        };
+        let mut batches = edges.take(remaining + 1).try_chunks(512);
+        while let Some(batch) = batches.next().await {
+            let batch = batch.map_err(|err| err.1)?;
+            if let Some(scope) = &scope {
+                let ids: Vec<_> = batch.iter().map(|edge| edge.to.clone()).collect();
+                presence.learn(storage, scope, Some(at), &ids).await?;
+            }
+            for edge in batch {
+                if remaining == 0 {
+                    return Err(SearchError::LinkBudgetExceeded { limit: LINK_BUDGET });
+                }
+                remaining -= 1;
+                let target = edge.to;
+                if parent_of.contains_key(&target) {
                     continue;
                 }
-                let Some(next) = admit(&open, edge.to) else {
-                    continue;
+                let present = match &all {
+                    Some(open) => open.contains(&target),
+                    None => presence.present.contains_key(&target),
                 };
-                if parent_of.len() as u32 >= node_budget {
+                if !present {
+                    continue;
+                }
+                if parent_of.len() >= node_budget as usize {
                     return Err(SearchError::NodeBudgetExceeded { node_budget });
                 }
-                parent_of.insert(next.clone(), Some(node.clone()));
-                if next == to {
+                parent_of.insert(target.clone(), Some(edge.from));
+                if target == to {
                     return Ok(Some(reconstruct_path(&parent_of, to)));
                 }
-                next_frontier.push(next);
+                next.push(target);
             }
         }
-        frontier = next_frontier;
+        if next.is_empty() {
+            return Ok(None);
+        }
+        frontier = next;
     }
-
-    // The frontier ran dry (every reachable node was visited within
-    // budget/depth) without ever reaching `to` — genuinely unreachable.
-    Ok(None)
-}
-
-/// The ONE gate an id crosses to reach `parent_of` or a returned path: `open`
-/// is the set of ids present at the pin, and an id outside it is not an answer.
-///
-/// A single funnel rather than a test per position — seeding, every interior
-/// hop and the destination all pass through here — so a position added to this
-/// algorithm later has nowhere else to admit an id and inherits the filter.
-fn admit(open: &HashSet<NodeId>, id: NodeId) -> Option<NodeId> {
-    open.contains(&id).then_some(id)
+    Err(SearchError::MaxDepthExceeded { max_depth })
 }
 
 /// Walks `parent_of` backwards from `to` to `from` (whose entry is `None`),
@@ -268,6 +247,78 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn shortest_path_reads_only_the_endpoints_for_self_and_direct_paths() {
+        use crate::analytics::counting_storage::CountingNodeRows;
+        use std::sync::atomic::Ordering;
+        let db = store().await;
+        let artifact = artifact();
+        let nodes = chain_of_five(&db, &artifact).await;
+        let start = nodes[0].core.id.clone();
+        for (target, expected) in [
+            (start.clone(), vec![start.clone()]),
+            (
+                nodes[1].core.id.clone(),
+                vec![start.clone(), nodes[1].core.id.clone()],
+            ),
+        ] {
+            let storage = CountingNodeRows::new(db.clone());
+            let path = shortest_path(
+                &storage,
+                Some(Scope::Artifact(artifact.clone())),
+                at1(),
+                start.clone(),
+                target,
+            )
+            .await
+            .unwrap();
+            assert_eq!(storage.node_rows.load(Ordering::SeqCst), expected.len());
+            assert_eq!(path, Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn shortest_path_without_a_scope_still_follows_only_outgoing_links_at_the_pin() {
+        let db = store().await;
+        let a = artifact();
+        let from = node(&a, "from");
+        let other = node(&a, "other");
+        let to = node(&a, "to");
+        let scope = Scope::Artifact(a);
+        let two = Snapshot::committed(2).unwrap();
+        db.apply(ChangeSet {
+            nodes: vec![from.clone(), other.clone(), to.clone()],
+            edges: vec![
+                edge(scope.clone(), &other, &to),
+                edge_at(scope.clone(), &from, &to, two),
+            ],
+            scope,
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+        let start = from.core.id;
+        let end = to.core.id;
+        assert_eq!(
+            shortest_path(&db, None, at1(), start.clone(), end.clone())
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            shortest_path(
+                &db,
+                None,
+                SnapshotPredicate::At(two),
+                start.clone(),
+                end.clone()
+            )
+            .await
+            .unwrap(),
+            Some(vec![start, end])
+        );
     }
 
     #[tokio::test]
