@@ -1017,6 +1017,7 @@ backup_database() {
   for side in '' -wal -shm -journal; do ! present "$dst$side" || return 1; done
   /usr/bin/perl -MFcntl=:DEFAULT - "$src" "$dst" "$BACKUP_CP" <<'PERL'
 use strict; use warnings;
+use Time::HiRes qw(stat);
 my ($src, $dst, $cp) = @ARGV;
 sub lock_reader {
     my ($path) = @_;
@@ -1039,8 +1040,11 @@ my $shm = -e "$src-shm" ? lock_reader("$src-shm") : undef;
 # suffices. A first WAL writer can still open shared memory during cp; if
 # that happens discard the potentially mixed copy and let SQLite read it.
 exit 75 if !$shm && -s "$src-wal";
+my ($size, $mtime) = (stat($db))[7, 9];
 copy_file($src, $dst);
-if (!$shm && (-e "$src-shm" || -s "$src-wal")) {
+my ($after_size, $after_mtime) = (stat($db))[7, 9];
+if (!$shm && (-e "$src-shm" || -s "$src-wal" || !defined($mtime) || !defined($after_mtime)
+              || $size != $after_size || $mtime != $after_mtime)) {
     unlink($dst) or die "cannot discard raced copy: $!";
     exit 75;
 }

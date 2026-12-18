@@ -1572,12 +1572,30 @@ t_j_first_writer_during_snapshot() (
   cat > "$BACKUP_CP" <<'COPY'
 #!/bin/bash
 /bin/cp "$@" || exit 1
-sqlite3 "$2" '.filectrl persist_wal 1' 'INSERT INTO t VALUES(2);' >/dev/null
+sqlite3 "$2" 'INSERT INTO t VALUES(2);' >/dev/null || exit 1
+# Without the main lock the last writer can checkpoint and remove the WAL.
+test -s "$2-wal" && test -f "$2-shm"
 COPY
   chmod 755 "$BACKUP_CP" || fail chmod
   backup_database "$src" "$dst" || fail copy
   grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed the first writer'
   test "$(sqlite3 -readonly "$dst" 'SELECT sum(x) FROM t;')" = 3 || fail 'lost first commit'
+)
+
+t_j_snapshot_main_mtime_changes_without_sidecars() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" && touch -mt 200001010000 "$2"
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed changed mtime'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
 )
 
 t_j_snapshot_rollback_journal_uses_sqlite() (
