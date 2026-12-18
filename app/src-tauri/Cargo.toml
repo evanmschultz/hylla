@@ -197,9 +197,11 @@ debug = false
 # Both programs refuse to compile when panics abort, and the xtask test
 # `the_desktop_release_build_unwinds_on_panic` fails when any profile here sets `panic = "abort"`.
 # The root workspace's release profile, which builds the `hylla` program, does abort.
+# WHY thin and not fat LTO: with `lto = "fat"` the app compiled for 38 minutes on every update
+# (card 35fc6b5b-115b-49dd-9801-292a522c7c9e). Thin is the root workspace's setting too.
 [profile.release]
 codegen-units = 1
-lto = "fat"
+lto = "thin"
 opt-level = "s"
 strip = true
 

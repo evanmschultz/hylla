@@ -42,6 +42,7 @@
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
 
+import type { CompactView } from "@/lib/hylla/compactGraph";
 import {
   chainIndexOf,
   chainMembers,
@@ -206,6 +207,8 @@ export interface CosmosInput {
   readonly pinned: boolean;
   /** Links uploaded, including links hidden by kind — `links.length / 2`. */
   readonly linkCount: number;
+  /** A kind mask can hide every edge without changing the topology. */
+  readonly hasVisibleLinks: boolean;
   /** Every node kind present with its count and canvas colour, commonest
    * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
   readonly legend: readonly LegendEntry[];
@@ -236,13 +239,16 @@ export function filterByKind(
   // Replacing links also rebuilds both force tables. Keep the topology and
   // make each link to a filtered point transparent instead.
   const linkColors = input.linkColors.slice();
+  let hasVisibleLinks = false;
   for (let i = 0; i < input.linkCount; i++) {
     const from = input.links[i * 2];
     const to = input.links[i * 2 + 1];
     if (!pointSizes[from] || !pointSizes[to]) linkColors[i * 4 + 3] = 0;
+    else if (linkColors[i * 4 + 3] > 0) hasVisibleLinks = true;
   }
   const filtered = {
     ...input,
+    hasVisibleLinks,
     pointSizes,
     pointColors,
     visibleCount,
@@ -469,8 +475,126 @@ export function seedPosition(i: number, total: number): [number, number] {
   return [centre + Math.cos(angle) * radius, centre + Math.sin(angle) * radius];
 }
 
+/** Array methods like map check membership before reading an index. Both
+ * operations must see a dense column without decoding it up front. */
+function textColumn(
+  length: number,
+  read: (i: number) => string,
+): readonly string[] {
+  function index(key: PropertyKey): number {
+    if (typeof key !== "string") return -1;
+    const i = Number(key);
+    return Number.isInteger(i) && i >= 0 && i < length && String(i) === key
+      ? i
+      : -1;
+  }
+  return new Proxy(new Array<string>(length), {
+    get(target, key, receiver) {
+      const i = index(key);
+      return i < 0 ? Reflect.get(target, key, receiver) : read(i);
+    },
+    has(target, key) {
+      return index(key) >= 0 || Reflect.has(target, key);
+    },
+  });
+}
+
+function pointLookup(view: CompactView): ReadonlyMap<string, number> {
+  const size = view.pointKinds.length;
+  function* entries(): MapIterator<[string, number]> {
+    for (let i = 0; i < size; i++) yield [view.idAt(i), i];
+  }
+  return {
+    size,
+    get: (id) => view.indexOf(id),
+    has: (id) => view.indexOf(id) !== undefined,
+    entries,
+    [Symbol.iterator]: entries,
+    *keys(): MapIterator<string> {
+      for (let i = 0; i < size; i++) yield view.idAt(i);
+    },
+    *values(): MapIterator<number> {
+      for (let i = 0; i < size; i++) yield i;
+    },
+    forEach(callback, thisArg) {
+      for (let i = 0; i < size; i++)
+        callback.call(thisArg, i, view.idAt(i), this);
+    },
+  };
+}
+
+function pointColumns(graph: HyllaGraph) {
+  const total = graph.order;
+  const pointDegrees = new Int32Array(total);
+  if ("columns" in graph) {
+    const view = graph.columns;
+    for (let i = 0; i < view.links.length; i++) pointDegrees[view.links[i]]++;
+    return {
+      pointDegrees,
+      pointPositions: view.positions,
+      pointKinds: view.pointKinds,
+      kindNames: view.kindNames,
+      flags: view.flags,
+      idToIndex: pointLookup(view),
+      indexToId: textColumn(total, (i) => view.idAt(i)),
+      pointLabels: textColumn(total, (i) =>
+        nodeName(view.nameAt(i), view.idAt(i)),
+      ),
+    };
+  }
+  const pointPositions = new Float32Array(total * 2);
+  const pointKinds = new Uint32Array(total);
+  const kinds = new Map<string, number>();
+  const flags = new Uint8Array(total);
+  const idToIndex = new Map<string, number>();
+  const indexToId: string[] = [];
+  const pointLabels: string[] = [];
+  graph.forEachNode((node, attrs) => {
+    const i = indexToId.length;
+    idToIndex.set(node, i);
+    indexToId.push(node);
+    const kind = kinds.get(attrs.kind) ?? kinds.size;
+    kinds.set(attrs.kind, kind);
+    pointKinds[i] = kind;
+    flags[i] = Number(attrs.enriched);
+    pointLabels.push(nodeName(attrs.label, node));
+    pointPositions.set(seedPosition(i, total), i * 2);
+    pointDegrees[i] = graph.degree(node);
+  });
+  return {
+    pointDegrees,
+    pointPositions,
+    pointKinds,
+    kindNames: [...kinds.keys()],
+    flags,
+    idToIndex,
+    indexToId,
+    pointLabels,
+  };
+}
+
+function eachEdge(
+  graph: HyllaGraph,
+  lookup: ReadonlyMap<string, number>,
+  visit: (source: number, target: number, edge: number) => void,
+) {
+  if ("columns" in graph) {
+    const { links } = graph.columns;
+    for (let i = 0; i < links.length; i += 2)
+      visit(links[i], links[i + 1], i / 2);
+    return;
+  }
+  let edge = 0;
+  graph.forEachEdge((_key, _attrs, source, target) => {
+    const s = lookup.get(source);
+    const t = lookup.get(target);
+    if (s !== undefined && t !== undefined) visit(s, t, edge);
+    edge++;
+  });
+}
+
 /**
- * Project a graphology {@link HyllaGraph} into cosmos.gl render inputs.
+ * Project a {@link HyllaGraph} into cosmos.gl render inputs.
  *
  * Pure + side-effect-free: constructs NO cosmos `Graph` (that is FE3b), only the
  * arrays its index-keyed setters consume. Point index = `forEachNode` insertion
@@ -495,52 +619,35 @@ export function toCosmos(
 ): CosmosInput {
   const total = graph.order;
   const small = total < SMALL_GRAPH;
-  const pointPositions = new Float32Array(total * 2);
+  const {
+    pointDegrees,
+    pointPositions,
+    pointKinds,
+    kindNames,
+    flags,
+    idToIndex,
+    indexToId,
+    pointLabels,
+  } = pointColumns(graph);
   const pointColors = new Float32Array(total * 4);
   const pointSizes = new Float32Array(total);
-  const idToIndex = new Map<string, number>();
-  const indexToId: string[] = new Array<string>(total);
   const effectiveSelection =
-    selection !== null && graph.hasNode(selection) && !hidden.has(selection)
-      ? selection
+    selection !== null && !hidden.has(selection)
+      ? (idToIndex.get(selection) ?? null)
       : null;
   const hiddenMask = new Uint8Array(total);
-
-  let i = 0;
   let hiddenCount = 0;
+  for (const id of hidden) {
+    const i = idToIndex.get(id);
+    if (i === undefined) continue;
+    hiddenMask[i] = 1;
+    hiddenCount++;
+  }
+  const counts = new Uint32Array(kindNames.length);
+  for (let i = 0; i < total; i++) counts[pointKinds[i]]++;
   const kindCounts = new Map<string, number>();
-  const pointKinds = new Uint32Array(total);
-  const kindIds = new Map<string, number>();
-  const enrichedAt: boolean[] = new Array<boolean>(total);
-  const pointLabels: string[] = new Array<string>(total);
-  const pointDegrees = new Int32Array(total);
-  graph.forEachNode((node, attrs) => {
-    idToIndex.set(node, i);
-    indexToId[i] = node;
-    const kind = kindIds.get(attrs.kind) ?? kindIds.size;
-    if (kind === kindIds.size) kindIds.set(attrs.kind, kind);
-    pointKinds[i] = kind;
-    enrichedAt[i] = attrs.enriched;
-    pointLabels[i] = nodeName(attrs.label, node);
-    kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
-
-    const [x, y] = seedPosition(i, total);
-    pointPositions[i * 2] = x;
-    pointPositions[i * 2 + 1] = y;
-
-    const isHidden = hidden.has(node);
-    if (isHidden) {
-      hiddenCount += 1;
-      hiddenMask[i] = 1;
-    }
-
-    const degree = graph.degree(node);
-    pointDegrees[i] = degree;
-    // Size-by-degree (hubs read bigger); hidden ⇒ 0 so the point stays indexed
-    // but is not drawn — no node silently dropped.
-    pointSizes[i] = isHidden ? 0 : dotSize(degree, small);
-
-    i += 1;
+  kindNames.forEach((kind, i) => {
+    if (counts[i]) kindCounts.set(kind, counts[i]);
   });
 
   // The chain index shares this point order (graphology's node order) and
@@ -549,7 +656,7 @@ export function toCosmos(
   const chain =
     chainIndex === null || effectiveSelection === null
       ? null
-      : walkChain(chainIndex, idToIndex.get(effectiveSelection) ?? -1);
+      : walkChain(chainIndex, effectiveSelection);
   // The walk goes through folded nodes; each one is lit as its visible
   // container, so a fold never cuts the chain and a pin keeps that container.
   const lit =
@@ -566,7 +673,6 @@ export function toCosmos(
     for (let index = 0; index < total; index += 1) {
       if (lit[index] === 1 || hiddenMask[index] === 1) continue;
       hiddenMask[index] = 1;
-      pointSizes[index] = 0;
       pinnedOutCount += 1;
     }
   }
@@ -576,25 +682,20 @@ export function toCosmos(
 
   // Colour is a SECOND pass: the palette ranks kinds against each other, so it
   // cannot be assigned before every kind in the scope has been counted.
-  const kindNames = [...kindIds.keys()];
   const palette = kindPalette(kindCounts, colors);
+  const hues = kindNames.map(
+    (kind) => palette.get(kind)?.rgba ?? colors.otherRgba,
+  );
   for (let index = 0; index < total; index += 1) {
-    const node = indexToId[index];
     const isHidden = hiddenMask[index] === 1;
+    if (!isHidden) pointSizes[index] = dotSize(pointDegrees[index], small);
     if (lit?.[index] === 1) pointSizes[index] *= LIT_POINT_SCALE;
-    const [r, g, b, a] =
-      node === effectiveSelection
-        ? colors.primary
-        : [
-            ...(
-              palette.get(kindNames[pointKinds[index]])?.rgba ??
-              colors.otherRgba
-            ).slice(0, 3),
-            enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
-          ];
-    pointColors[index * 4] = r;
-    pointColors[index * 4 + 1] = g;
-    pointColors[index * 4 + 2] = b;
+    const rgba =
+      index === effectiveSelection ? colors.primary : hues[pointKinds[index]];
+    const a = flags[index] & 1 ? ENRICHED_ALPHA : UNENRICHED_ALPHA;
+    pointColors[index * 4] = rgba[0];
+    pointColors[index * 4 + 1] = rgba[1];
+    pointColors[index * 4 + 2] = rgba[2];
     // Hidden points also go transparent so a size-0 point never flickers a pixel.
     pointColors[index * 4 + 3] = isHidden
       ? 0
@@ -607,9 +708,12 @@ export function toCosmos(
 
   // Links reference POINT INDICES; drop any with a hidden endpoint (would draw
   // to an invisible point) — drops EDGES only, never nodes.
-  const linkIndices: number[] = [];
-  const linkColorValues: number[] = [];
-  const linkWidthValues: number[] = [];
+  // Pinned chains usually keep only a small fraction of a large graph.
+  const capacity = isPinned ? Math.min(graph.size, 1024) : graph.size;
+  let linkIndices = new Float32Array(capacity * 2);
+  let linkColorValues = new Float32Array(capacity * 4);
+  let linkWidthValues = new Float32Array(capacity);
+  let linkCount = 0;
   const linkFoldedEnds = new Map<number, [number[], number[]]>();
   const [mr, mg, mb] = colors.muted;
   const [pr, pg, pb] = colors.primary;
@@ -618,15 +722,29 @@ export function toCosmos(
   const linkLit = [pr, pg, pb, LIT_LINK_ALPHA];
   // With no chain, each emitted link's edge number is kept, so a hover can
   // relight the links without walking the graph's edges again.
-  const linkEdgeValues: number[] | null = chain === null ? [] : null;
-  let edgeIndex = -1;
-  graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
-    edgeIndex += 1;
-    const s = idToIndex.get(source);
-    const t = idToIndex.get(target);
-    if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
+  const linkEdgeValues = chain === null ? new Int32Array(graph.size) : null;
+  function emit(s: number, t: number, onChain: boolean) {
+    // Several containers can stand for one folded end, exceeding the edge count.
+    if (linkCount === linkWidthValues.length) {
+      const grow = (old: Float32Array) => {
+        const larger = new Float32Array(old.length * 2);
+        larger.set(old);
+        return larger;
+      };
+      linkIndices = grow(linkIndices);
+      linkColorValues = grow(linkColorValues);
+      linkWidthValues = grow(linkWidthValues);
+    }
+    linkIndices[linkCount * 2] = s;
+    linkIndices[linkCount * 2 + 1] = t;
+    const color =
+      chain === null ? linkNeutral : onChain ? linkLit : linkOffChain;
+    linkColorValues.set(color, linkCount * 4);
+    linkWidthValues[linkCount++] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
+  }
+  eachEdge(graph, idToIndex, (s, t, edgeIndex) => {
     if (hiddenMask[s] === 1 || hiddenMask[t] === 1) return;
-    linkEdgeValues?.push(edgeIndex);
+    if (linkEdgeValues) linkEdgeValues[linkCount] = edgeIndex;
     const onChain =
       chain !== null &&
       chainIndex !== null &&
@@ -637,23 +755,21 @@ export function toCosmos(
       );
     // A pin shows the chain's own links only, never one across it.
     if (isPinned && !onChain) return;
-    linkIndices.push(s, t);
-    linkColorValues.push(
-      ...(chain === null ? linkNeutral : onChain ? linkLit : linkOffChain),
-    );
-    linkWidthValues.push(onChain ? LIT_LINK_WIDTH : LINK_WIDTH);
+    emit(s, t, onChain);
   });
   // Under a pin, a chain member a fold hides is drawn as its containers, but
   // its own links are dropped with it, so what lies past it would float. One
   // lit link per drawn pair joins each such container to each lit neighbour
   // of the folded member and carries every folded member it stands for; where
   // a lit link already joins the pair, that link carries them instead.
-  if (isPinned && chain !== null && chainIndex !== null) {
+  if (isPinned && hiddenCount && chain !== null && chainIndex !== null) {
     const members = chainMembers(chain);
-    const linkOf = new Map<string, number>();
-    for (let l = 0; l < linkIndices.length; l += 2) {
-      const [a, b] = [linkIndices[l], linkIndices[l + 1]];
-      linkOf.set(a < b ? `${a}:${b}` : `${b}:${a}`, l / 2);
+    // Cosmos point indices fit in a float, so a pair fits in a JS integer.
+    const pair = (a: number, b: number) =>
+      Math.min(a, b) * total + Math.max(a, b);
+    const linkOf = new Map<number, number>();
+    for (let l = 0; l < linkCount; l++) {
+      linkOf.set(pair(linkIndices[l * 2], linkIndices[l * 2 + 1]), l);
     }
     const findStandIns = standIns(chainIndex, foldHidden);
     const self: number[] = [];
@@ -671,12 +787,7 @@ export function toCosmos(
       if (f === -1) return;
       set.add(f);
     };
-    edgeIndex = -1;
-    graph.forEachEdge((_edge, _edgeAttrs, source, target) => {
-      edgeIndex += 1;
-      const s = idToIndex.get(source);
-      const t = idToIndex.get(target);
-      if (s === undefined || t === undefined) return;
+    eachEdge(graph, idToIndex, (s, t, edgeIndex) => {
       if (foldHidden[s] !== 1 && foldHidden[t] !== 1) return;
       if (members[s] !== 1 || members[t] !== 1) return;
       if (
@@ -690,14 +801,12 @@ export function toCosmos(
       for (const a of [...drawnAs(s)]) {
         for (const b of drawnAs(t)) {
           if (a === b || hiddenMask[a] === 1 || hiddenMask[b] === 1) continue;
-          const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+          const key = pair(a, b);
           let l = linkOf.get(key);
           if (l === undefined) {
-            l = linkIndices.length / 2;
+            l = linkCount;
             linkOf.set(key, l);
-            linkIndices.push(a, b);
-            linkColorValues.push(...linkLit);
-            linkWidthValues.push(LIT_LINK_WIDTH);
+            emit(a, b, true);
           }
           let ends = carried.get(l);
           if (ends === undefined) {
@@ -713,9 +822,9 @@ export function toCosmos(
     for (const [l, [from, to]] of carried)
       linkFoldedEnds.set(l, [[...from], [...to]]);
   }
-  const links = Float32Array.from(linkIndices);
-  const linkColors = Float32Array.from(linkColorValues);
-  const linkWidths = Float32Array.from(linkWidthValues);
+  const links = linkIndices.subarray(0, linkCount * 2);
+  const linkColors = linkColorValues.subarray(0, linkCount * 4);
+  const linkWidths = linkWidthValues.subarray(0, linkCount);
 
   const input: CosmosInput = {
     pointKinds,
@@ -736,6 +845,7 @@ export function toCosmos(
     pinnedOutCount,
     pinned: isPinned,
     linkCount: links.length / 2,
+    hasVisibleLinks: links.length > 0,
     legend: [...kindCounts]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([kind, count]) => ({
@@ -751,7 +861,7 @@ export function toCosmos(
       graph,
       order: graph.order,
       size: graph.size,
-      linkEdge: Int32Array.from(linkEdgeValues),
+      linkEdge: linkEdgeValues.subarray(0, linkCount),
     });
   return input;
 }
@@ -790,13 +900,8 @@ function hoverLinkEdges(
     return kept.linkEdge;
   const linkEdge = new Int32Array(input.linkCount);
   let link = 0;
-  let edgeIndex = -1;
   let fits = true;
-  graph.forEachEdge((_edge, _attrs, source, target) => {
-    edgeIndex += 1;
-    const s = input.idToIndex.get(source);
-    const t = input.idToIndex.get(target);
-    if (s === undefined || t === undefined) return;
+  eachEdge(graph, input.idToIndex, (s, t, edgeIndex) => {
     // Folded links are absent; a kind filter keeps their slots transparent.
     if (input.links[link * 2] !== s || input.links[link * 2 + 1] !== t) {
       if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;

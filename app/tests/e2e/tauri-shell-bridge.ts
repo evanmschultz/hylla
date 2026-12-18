@@ -112,6 +112,9 @@ export const KANBAN_ROUTES: Record<string, string> = {
 export const GRAPH_ROUTES: Record<string, string> = {
   hylla_list_artifacts: "GET /artifacts",
   hylla_graph_view: "POST /graph_view query",
+  hylla_graph_published: "POST /graph_published artifact",
+  hylla_graph_open: "POST /graph_open query",
+  hylla_graph_part: "POST /graph_part",
   hylla_flow_view: "POST /flow_view query",
   hylla_graph_step: "POST /graph_step query",
   hylla_node_source: "POST /node_source query",
@@ -280,6 +283,8 @@ export async function installTauriShellBridge(
             throw body;
           throw new Error(`${res.status} ${path}: ${text}`);
         }
+        if (path === "/graph_open" || path === "/graph_part")
+          return res.arrayBuffer();
         return res.status === 204 ? null : res.json();
       };
       const call = async (spec: string, args: Record<string, unknown>) => {

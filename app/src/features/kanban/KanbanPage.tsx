@@ -1151,17 +1151,17 @@ export default function KanbanPage({
             // with its Filters at 200% zoom in a short panel scrolls away with
             // the board instead of hiding every card.
             data-sticky={headerSticks ? "" : undefined}
-            className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @max-[20rem]:px-2 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
+            className={`${headerSticks ? "sticky top-0 z-10" : ""} -mx-4 -mt-4 border-b bg-background px-4 py-2 @max-[20rem]:px-2 @max-[12rem]:px-0.5 @min-[48rem]:-mx-6 @min-[48rem]:-mt-6 @min-[48rem]:px-6`}
           >
             {/* One line on every width (developer: "Then header should
             always be just a single line no matter the device."). In a narrow
             panel the buttons give way first: New card and Columns show only
             their icons, the layout choice becomes one small button, and the
-            gaps and side room close up, so the board's name stays whole. Only in a panel
-            too narrow for even that does the name give way. */}
+            gaps and side room close up, so the board's name stays whole. In a
+            smaller split the tools scroll between the title and the view menu. */}
             <div
               data-board-header-row=""
-              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1"
+              className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1 @max-[12rem]:gap-x-0"
             >
               {creating ? (
                 <BackArrow
@@ -1215,36 +1215,50 @@ export default function KanbanPage({
                 // the room they lay out by.
                 <div
                   data-board-header-own=""
-                  className="@container flex min-h-11 min-w-0 flex-1 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1"
+                  className="@container flex min-h-11 min-w-0 flex-1 flex-nowrap items-center gap-x-2 @max-[20rem]:gap-x-1 @max-[12rem]:gap-x-0"
                 >
-                  <div className="flex min-h-11 min-w-0 flex-nowrap items-center gap-x-2 @max-[18rem]:gap-x-1">
-                    {/* The panel's title, the size of every panel's. */}
-                    <h1
-                      data-panel-title=""
-                      className="min-w-0 truncate text-panel tracking-tight"
-                    >
-                      {VIEW_NAME.kanban}
-                    </h1>
+                  {/* The panel's title, the size of every panel's. */}
+                  <h1
+                    data-panel-title=""
+                    className="shrink-0 text-panel tracking-tight"
+                  >
+                    {VIEW_NAME.kanban}
+                  </h1>
+                  {/* A browser may leave a partly visible button clipped on Tab. */}
+                  <fieldset
+                    aria-label="Board tools"
+                    className="flex min-w-0 flex-1 items-center gap-x-1 overflow-x-auto @max-[9rem]:px-1 @min-[18rem]:contents"
+                    onFocus={({ currentTarget, target }) => {
+                      if (currentTarget.scrollWidth > currentTarget.clientWidth)
+                        target.scrollIntoView({
+                          block: "nearest",
+                          inline: "center",
+                        });
+                    }}
+                  >
                     {newCard}
-                  </div>
-                  <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
-                    {layoutChoice}
-                    {columnsButton}
-                    {canSearch ? (
-                      <Button
-                        ref={searchButton}
-                        variant="ghost"
-                        size="icon-touch"
-                        aria-label="Search cards"
-                        className={NARROW_ICON_BUTTON}
-                        aria-expanded={false}
-                        data-testid="kanban-search-open"
-                        onClick={() => setSearchOpen(true)}
-                      >
-                        <HugeiconsIcon icon={Search01Icon} aria-hidden="true" />
-                      </Button>
-                    ) : null}
-                  </div>
+                    <div className="ml-auto flex min-h-11 shrink-0 flex-nowrap items-center justify-end gap-1">
+                      {layoutChoice}
+                      {columnsButton}
+                      {canSearch ? (
+                        <Button
+                          ref={searchButton}
+                          variant="ghost"
+                          size="icon-touch"
+                          aria-label="Search cards"
+                          className={NARROW_ICON_BUTTON}
+                          aria-expanded={false}
+                          data-testid="kanban-search-open"
+                          onClick={() => setSearchOpen(true)}
+                        >
+                          <HugeiconsIcon
+                            icon={Search01Icon}
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : null}
+                    </div>
+                  </fieldset>
                 </div>
               )}
               {/* The app's own buttons. Drawn only when there are some: an

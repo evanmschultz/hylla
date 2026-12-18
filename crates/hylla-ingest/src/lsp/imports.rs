@@ -1,9 +1,10 @@
 //! `imports` edges from each language server's go-to-definition.
 //!
-//! Every use of an imported name the parser resolved definitely is put to the
-//! server, and the definition it names decides the target. A definition in
-//! the file holding the use (`use super::Foo;` in an inline `mod tests`) is
-//! a `references` edge from the using unit to the declared unit instead, under
+//! The server decides the target of each imported name, module binding or
+//! undecided use. Only definite imports need a target to count as resolved.
+//! A definition in the file holding the use (`use super::Foo;` in an inline
+//! `mod tests`) gives a `references` edge from the using unit to the declared
+//! unit or an exact TypeScript module binding without a summary, under
 //! [`LSP_SAME_FILE_REFERENCES_PROVENANCE`]: the file holds both, so no
 //! file-to-file edge is made. A definition outside
 //! the ingested tree — the standard library, an uningested dependency — gets no
@@ -334,6 +335,8 @@ struct FileIndex {
     document: Arc<Document>,
     file_id: NodeId,
     units: Vec<Unit>,
+    /// Exact name positions only. These declarations are targets, never source units.
+    module_values: HashMap<u64, (NodeId, std::ops::Range<u64>)>,
 }
 
 /// One position to put to a server, and the node the use sits in.
@@ -345,10 +348,34 @@ struct Query {
     document: Arc<Document>,
     line: u32,
     character: u32,
-    /// The imported name used there.
+    /// Other uses sharing this lookup still own their edges and gaps.
+    others: Vec<(NodeId, u32, u32)>,
+    imported: bool,
     name: String,
     /// The macro call whose arguments hold the use, unique across the plan.
     group: Option<usize>,
+}
+
+impl Query {
+    /// Start of the final identifier in a qualified Rust path. A bare name
+    /// cannot borrow the resolution of a neighbouring call.
+    fn path_end(&self, line: u32, column: u32) -> Option<u64> {
+        let text = self.document.text();
+        let start = self.document.byte_offset(line, column).ok()?;
+        let mut rest = text.get(start..)?.strip_prefix(&self.name)?.trim_start();
+        let mut last = None;
+        while let Some(next) = rest.strip_prefix("::") {
+            let segment = next.trim_start();
+            let ident = segment.strip_prefix("r#").unwrap_or(segment);
+            rest = ident.trim_start_matches(|c: char| c == '_' || c.is_alphanumeric());
+            if rest.len() == ident.len() {
+                break;
+            }
+            last = Some((text.len() - segment.len()) as u64);
+            rest = rest.trim_start();
+        }
+        last
+    }
 }
 
 /// One language's work: every query, in file order, and where each of its
@@ -391,6 +418,9 @@ pub(crate) struct Definition {
     path: String,
     line: u32,
     character: u32,
+    file_only: bool,
+    /// A module prefix and a resolved call must agree at this exact use.
+    path_end: Option<(Utf8PathBuf, u64)>,
 }
 
 /// What the pass asks each served language, and the files its answers
@@ -401,8 +431,8 @@ pub(crate) struct ImportsPlan {
     index: BTreeMap<Utf8PathBuf, FileIndex>,
 }
 
-/// Plans the pass: every definite use of an imported name in a file of a
-/// `served` language, attributed to the innermost unit holding it.
+/// Plans definition lookups in `served` languages. Each use belongs to its
+/// innermost unit even when several units share the same binding.
 ///
 /// # Errors
 /// [`ImportEdgeError`] when a file cannot be read or a node classified.
@@ -450,6 +480,7 @@ pub(crate) fn plan(
                     document,
                     file_id: crate::builder::code::file_node_id(artifact, path.as_str()),
                     units: Vec::new(),
+                    module_values: HashMap::new(),
                 },
             );
         }
@@ -480,8 +511,7 @@ pub(crate) fn plan(
             .sort_by_key(|u| (u.start, std::cmp::Reverse(u.end)));
     }
 
-    // Every definite use of an imported name, attributed to the innermost unit
-    // holding it: the position whose definition the server decides.
+    // Only a file served by this session can supply a lookup position.
     let owner: BTreeMap<&Utf8Path, &str> = language_files
         .iter()
         .flat_map(|(language, files)| {
@@ -491,12 +521,24 @@ pub(crate) fn plan(
         })
         .collect();
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
+    let mut lexical = HashMap::new();
+    for node in nodes {
+        if node.core.kind.as_str() == "code.lexical_declaration"
+            && let Some(span) = &node.core.locator
+            && let Some(&at) = names.get(&node.core.id)
+        {
+            lexical.insert(
+                (span.file_path.as_path(), at),
+                (&node.core.id, span.start_byte..span.end_byte),
+            );
+        }
+    }
     let mut groups = 0;
     for file in facts {
         let path = &file.linkage.file_path;
         let (Some(language), Some(entry), Some(scopes)) = (
             owner.get(path.as_path()).copied(),
-            index.get(path),
+            index.get_mut(path),
             file.scopes.as_ref(),
         ) else {
             continue;
@@ -507,26 +549,88 @@ pub(crate) fn plan(
         }
         // Each macro call of the file, by its index, as the group of its uses.
         let mut calls: HashMap<usize, usize> = HashMap::new();
-        for occurrence in &scopes.occurrences {
-            if occurrence.resolution != Resolution::ImportedName {
-                continue;
+        let declared = plan.declared.get(path);
+        // A named node can itself be a use, e.g. `Room` in a match arm.
+        // Only the binding's own position is a declaration to skip.
+        let items: HashMap<_, _> = scopes
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| scope.kind == bage::facts::ScopeKind::Module)
+            .flat_map(|(index, scope)| scope.bindings.iter().map(move |b| (index, b)))
+            .filter(|(_, binding)| {
+                declared.is_some_and(|set| set.contains(&(binding.start_byte as u64)))
+            })
+            .map(|(index, binding)| ((index, binding.name.as_str()), binding.start_byte))
+            .collect();
+        if matches!(language, "typescript" | "tsx") {
+            for &start in items.values() {
+                let byte = start as u64;
+                if let Some((id, span)) = lexical.remove(&(path.as_path(), byte)) {
+                    entry.module_values.insert(byte, (id.clone(), span));
+                }
             }
-            let Ok(byte) = u64::try_from(occurrence.start_byte) else {
-                continue;
+        }
+        let mut seen: HashMap<_, usize> = HashMap::new();
+        for occurrence in &scopes.occurrences {
+            let byte = occurrence.start_byte as u64;
+            let call = in_macro_call(&file.macro_calls, occurrence.start_byte);
+            let imported = occurrence.resolution == Resolution::ImportedName;
+            let binding = match occurrence.resolution {
+                Resolution::ImportedName => None,
+                _ if call.is_some() => continue,
+                // A macro invocation names a macro, not a value. `!=` is not an invocation.
+                _ if !file.macro_calls.is_empty()
+                    && entry.document.text()[occurrence.end_byte..]
+                        .trim_start()
+                        .strip_prefix('!')
+                        .is_some_and(|rest| rest.trim_start().starts_with(['(', '[', '{'])) =>
+                {
+                    continue;
+                }
+                Resolution::LocalBinding { scope } => {
+                    if items
+                        .get(&(scope, occurrence.name.as_str()))
+                        .is_none_or(|&at| at == occurrence.start_byte)
+                    {
+                        continue;
+                    }
+                    Some(scope)
+                }
+                Resolution::Undecidable if declared.is_some_and(|set| set.contains(&byte)) => {
+                    continue;
+                }
+                Resolution::Undecidable => None,
             };
             let Ok((line, character)) = entry.document.position_at(occurrence.start_byte) else {
                 continue;
             };
+            let from = innermost(&entry.units, byte)
+                .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
+            // Only a resolved binding can share its answer across use scopes.
+            let key = (
+                binding,
+                binding.unwrap_or(occurrence.scope),
+                imported,
+                &occurrence.name,
+                call,
+            );
+            if let Some(&index) = seen.get(&key) {
+                plan.queries[index].others.push((from, line, character));
+                continue;
+            }
+            seen.insert(key, plan.queries.len());
             plan.queries.push(Query {
-                from: innermost(&entry.units, byte)
-                    .map_or_else(|| entry.file_id.clone(), |u| u.id.clone()),
+                from,
+                others: Vec::new(),
+                imported,
                 from_file: entry.file_id.clone(),
                 path: path.clone(),
                 document: Arc::clone(&entry.document),
                 line,
                 character,
                 name: occurrence.name.clone(),
-                group: in_macro_call(&file.macro_calls, occurrence.start_byte).map(|call| {
+                group: call.map(|call| {
                     *calls.entry(call).or_insert_with(|| {
                         groups += 1;
                         groups
@@ -584,6 +688,7 @@ pub(crate) type Asked = (Vec<Definition>, Vec<(NodeId, UnresolvedImport)>);
 /// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImportsPlan,
+    resolved: &HashMap<Utf8PathBuf, HashSet<u64>>,
     answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
     root: &Utf8Path,
     artifact: &ArtifactRef,
@@ -634,6 +739,24 @@ pub(crate) fn fold(
                 *external.entry(definition.path.clone()).or_default() += 1;
                 continue;
             };
+            // An empty range at the file origin names the file, not an item
+            // that happens to start at byte zero.
+            if definition.file_only {
+                // A resolved call already carries the precise dependency. Its
+                // prefix must not make edits anywhere in the module reach it.
+                if definition.path_end.is_some_and(|(source, site)| {
+                    resolved
+                        .get(&source)
+                        .is_some_and(|sites| sites.contains(&site))
+                }) {
+                    continue;
+                }
+                if target.file_id != definition.from_file {
+                    pairs.insert((definition.from_file, target.file_id.clone()));
+                    pairs.insert((definition.from, target.file_id.clone()));
+                }
+                continue;
+            }
             let byte = target
                 .document
                 .byte_offset(definition.line, definition.character)
@@ -689,10 +812,9 @@ pub(crate) fn fold(
     })
 }
 
-/// Every piece of the unit that a use in unit `from` names at `byte` of its
-/// own file, when that is an edge of its own: the answer stands on one of the
-/// file's `declared` names, the use sits in a unit, and the named unit is neither
-/// that unit nor one holding it. A piece holding the use is left out; a
+/// The module value or unit pieces named at `byte` in the file of `from`.
+/// The answer must stand on a declared name, the use must sit in a unit,
+/// and the target cannot be that unit or one holding it. A
 /// later piece of the named unit reaches the named piece only.
 ///
 /// A unit holding the use already holds it by containment, and a dependency on
@@ -707,11 +829,18 @@ fn same_file_target(
     if !declared.is_some_and(|names| names.contains(&byte)) {
         return Vec::new();
     }
-    let (Some(from), Some(to)) = (
-        file.units.iter().find(|u| &u.id == from),
-        bound_or_innermost(&file.units, byte),
-    ) else {
+    let Some(from) = file.units.iter().find(|u| &u.id == from) else {
         return Vec::new();
+    };
+    // A bound function owns its binding before the surrounding declaration does.
+    let Some(to) = bound_or_innermost(&file.units, byte) else {
+        return file
+            .module_values
+            .get(&byte)
+            .filter(|(id, span)| id != &from.id && !span.contains(&from.start))
+            .map(|(id, _)| id.clone())
+            .into_iter()
+            .collect();
     };
     if to.id == from.id {
         return Vec::new();
@@ -752,7 +881,7 @@ fn definitions(
     // use its server leaves in the file is reported unresolved below.
     match ready.wait(scope, client, root, None) {
         Ok(()) => deadlines.begin_imports(),
-        // A silent repeat probe spends the reserve. A withdrawn ready signal
+        // After calls went silent, a silent repeat probe leaves imports unsent. A withdrawn ready signal
         // or a broken connection still stops publication.
         Err(failure)
             if deadlines.exhausted()
@@ -772,65 +901,95 @@ fn definitions(
         )?;
     }
     let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
-    let answers = reached(
+    plan.lookup(
         root,
-        &plan.queries,
+        scope.language(),
         in_flight,
         &mut progress,
         deadlines,
         |asked| symbols::definition_many(client, root, asked, in_flight),
-    )?;
-    let mut found = Vec::new();
-    let mut stayed = Vec::new();
-    for (query, answers) in plan.queries.iter().zip(answers) {
-        let absolute = root.join(&query.path);
-        let unresolved = |reason| {
-            (
-                query.from.clone(),
-                UnresolvedImport {
-                    path: query.path.clone(),
-                    line: query.line + 1,
-                    name: query.name.clone(),
-                    language: scope.language().to_owned(),
-                    reason,
-                },
-            )
-        };
-        let before = stayed.len();
-        let mut resolved = false;
-        for answer in answers {
-            let at = match answer {
-                Reached::Location(at) => at,
-                Reached::Gap(reason) => {
-                    if stayed.len() == before {
-                        stayed.push(unresolved(Some(reason.to_owned())));
-                    }
-                    continue;
-                }
+    )
+}
+
+impl Plan {
+    fn lookup(
+        &self,
+        root: &Utf8Path,
+        language: &str,
+        in_flight: NonZeroUsize,
+        progress: &mut symbols::QueryProgress<'_>,
+        deadlines: &mut Deadlines,
+        send: impl FnMut(&[Ask<'_>]) -> Vec<Reply<SymbolLocation>>,
+    ) -> Result<Asked, PassFailure> {
+        let answers = reached(root, &self.queries, in_flight, progress, deadlines, send)?;
+        let mut found = Vec::new();
+        let mut stayed = Vec::new();
+        for (query, answers) in self.queries.iter().zip(answers) {
+            let absolute = root.join(&query.path);
+            let uses = || {
+                std::iter::once((&query.from, query.line, query.character)).chain(
+                    query
+                        .others
+                        .iter()
+                        .map(|(id, line, column)| (id, *line, *column)),
+                )
             };
-            resolved = resolved
-                || !crate::lsp::ready::same_file(&at.path, &absolute)
-                || query
-                    .document
-                    .byte_offset(at.start_line, at.start_char)
-                    .is_ok_and(|byte| {
-                        plan.declared
-                            .get(&query.path)
-                            .is_some_and(|names| names.contains(&(byte as u64)))
-                    });
-            found.push(Definition {
-                from: query.from.clone(),
-                from_file: query.from_file.clone(),
-                path: at.path,
-                line: at.start_line,
-                character: at.start_char,
-            });
+            let mut reason = None;
+            // A completed lookup with no answer is a diagnostic only for an import.
+            let mut resolved = !query.imported;
+            for answer in answers {
+                let at = match answer {
+                    Reached::Location(at) => at,
+                    Reached::Gap(why) => {
+                        reason.get_or_insert(why);
+                        continue;
+                    }
+                };
+                resolved = resolved
+                    || !crate::lsp::ready::same_file(&at.path, &absolute)
+                    || query
+                        .document
+                        .byte_offset(at.start_line, at.start_char)
+                        .is_ok_and(|byte| {
+                            self.declared
+                                .get(&query.path)
+                                .is_some_and(|names| names.contains(&(byte as u64)))
+                        });
+                let file_only =
+                    (at.start_line, at.start_char, at.end_line, at.end_char) == (0, 0, 0, 0);
+                found.extend(uses().map(|(from, line, column)| Definition {
+                    from: from.clone(),
+                    from_file: query.from_file.clone(),
+                    path: at.path.clone(),
+                    line: at.start_line,
+                    character: at.start_char,
+                    file_only,
+                    path_end: if file_only && language == "rust" {
+                        query
+                            .path_end(line, column)
+                            .map(|site| (query.path.clone(), site))
+                    } else {
+                        None
+                    },
+                }));
+            }
+            if reason.is_some() || !resolved {
+                stayed.extend(uses().map(|(from, line, _)| {
+                    (
+                        from.clone(),
+                        UnresolvedImport {
+                            path: query.path.clone(),
+                            line: line + 1,
+                            name: query.name.clone(),
+                            language: language.to_owned(),
+                            reason: reason.map(str::to_owned),
+                        },
+                    )
+                }));
+            }
         }
-        if !resolved && stayed.len() == before {
-            stayed.push(unresolved(None));
-        }
+        Ok((found, stayed))
     }
-    Ok((found, stayed))
 }
 
 const SILENT: &str = "The language server did not answer before the deadline.";
@@ -859,14 +1018,14 @@ const UNSENT: &str = "This lookup was not sent after two deadlines.";
 type Reply<T> = Result<Vec<T>, LspError>;
 type CallReplies<T> = Result<Vec<Result<Vec<T>, &'static str>>, crate::lsp::calls::Failed>;
 
-/// Calls and imports share two expiries. If calls spend both, imports get
-/// one expiry of their own: definition lookups can still answer promptly.
+/// Calls stop after two consecutive silent batches. Passing the import
+/// readiness gate starts a separate budget of two total import expiries.
 #[derive(Default)]
 pub(crate) struct Deadlines(u8);
 
 impl Deadlines {
     pub(super) fn begin_imports(&mut self) {
-        self.0 = self.0.min(1);
+        self.0 = 0;
     }
 
     fn exhausted(&self) -> bool {
@@ -937,7 +1096,11 @@ impl Deadlines {
                 }
             }
         }
-        if expired || !stopped.is_empty() {
+        // Count actual sends, including retries. A successful empty answer
+        // is progress; the empty ask above never reached the server.
+        if refusal == OnRefusal::Fail && replies.iter().any(Result::is_ok) {
+            self.0 = 0;
+        } else if expired || !stopped.is_empty() {
             self.0 += 1;
         }
         if !self.exhausted() && !stopped.is_empty() {
@@ -960,7 +1123,7 @@ enum Hop {
 }
 
 /// Every query's definitions, a chunk at a time through `send`: first at each
-/// use, then once more at each answer that stayed inside the asking file. The
+/// use, then once more for answers that stayed inside the asking file. The
 /// uses inside one macro call go out as [`symbols::ask_grouped`] says.
 ///
 /// An answer inside the asking file says nothing about another file: a package
@@ -968,7 +1131,7 @@ enum Hop {
 /// The server is asked again where IT pointed, one bounded hop, so the target
 /// is still the server's answer and never an inference of ours.
 ///
-/// A refusal means no target. Only stopped neighbours may be retried.
+/// A refusal supplies no new target. Only stopped neighbours may be retried.
 /// A silent macro lead leaves its siblings unasked. Other errors stop the pass.
 fn reached(
     root: &Utf8Path,
@@ -1094,6 +1257,10 @@ fn reached(
                             Hop::Again(index, first) => (index, first),
                         };
                         match std::mem::replace(&mut second[index], Ok(Vec::new())) {
+                            // An empty follow-up does not retract a confirmed declaration.
+                            Ok(answers) if answers.is_empty() => {
+                                found.push(Reached::Location(first))
+                            }
                             Ok(answers) => found.extend(answers.into_iter().map(Reached::Location)),
                             Err(LspError::Refused { message, .. }) => {
                                 let ask = &again[index];
@@ -1103,8 +1270,9 @@ fn reached(
                                     line = ask.line,
                                     character = ask.character,
                                     %message,
-                                    "a ready server refused a query; the use is reported unresolved"
+                                    "the server refused a follow-up; keep its first answer"
                                 );
+                                found.push(Reached::Location(first));
                             }
                             Err(e) => match gap(&e) {
                                 Some(reason) => {
@@ -1204,6 +1372,8 @@ mod tests {
         (0..10u32)
             .map(|n| Query {
                 from: unit(&format!("u{n}"), 0, 1, 1).id,
+                others: Vec::new(),
+                imported: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -1238,6 +1408,58 @@ mod tests {
             &mut Deadlines::default(),
             send,
         )
+    }
+
+    #[test]
+    fn imports_get_two_expiries_even_after_calls_went_silent() {
+        let queries = queries();
+        let timeout = || LspError::QueryDeadline {
+            method: "textDocument/definition".into(),
+            path: "/root/src/lib.rs".into(),
+            after: std::time::Duration::from_secs(1),
+            last: "no response".into(),
+        };
+        let mut budget = Deadlines::default();
+        let call = symbols::Query {
+            node: queries[0].from.clone(),
+            path: queries[0].path.clone(),
+            document: queries[0].document.clone(),
+            line: 0,
+            character: 0,
+            start: 0,
+            end: 1,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                budget
+                    .batch::<u32>(&[&call], |_| vec![Err(timeout())])
+                    .unwrap(),
+                [Err(SILENT)]
+            );
+        }
+        budget.begin_imports();
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
+        let answers = reached(
+            Utf8Path::new("/root"),
+            &queries,
+            FOUR,
+            &mut progress,
+            &mut budget,
+            |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| match ask.line {
+                        0 | 4 => Err(timeout()),
+                        line => in_another_file(line),
+                    })
+                    .collect()
+            },
+        )
+        .unwrap();
+        assert_eq!(answers[0], [Gap(SILENT)]);
+        assert_eq!(answers[4], [Gap(SILENT)]);
+        assert_eq!(answers[5], [Location(at("/root/src/a.rs", 5))]);
+        assert_eq!(answers[8], [Gap(UNSENT)]);
     }
 
     /// Use 1's first answer is inside its own file, so the server is asked
@@ -1413,6 +1635,8 @@ mod tests {
         (0..n)
             .map(|line| Query {
                 from: unit(&format!("u{line}"), 0, 1, 1).id,
+                others: Vec::new(),
+                imported: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -1771,12 +1995,10 @@ mod tests {
         }
     }
 
-    /// A value use of a name imported by `use super::Foo;` in an inline module
-    /// is asked about. The parser reads no occurrence in a type position, and
-    /// reads a name only a glob brings in as a binding of its own file, so
-    /// neither is asked: no edge comes of them.
+    /// Links 1 (fd7f0279-27bc-4dc8-acd9-a91bc092e8ae): a glob and a named
+    /// import both expose values. Type positions are not value occurrences.
     #[tokio::test]
-    async fn a_named_import_in_an_inline_module_is_asked_and_a_glob_member_is_not() {
+    async fn named_and_glob_values_are_asked_but_type_positions_are_not() {
         let src = "pub struct Foo;\npub const LIMIT: u32 = 3;\n\nmod named {\n    \
                    use super::Foo;\n\n    fn typed() {\n        let _t: Foo;\n    }\n\n    \
                    fn valued() {\n        let _v = Foo;\n    }\n}\n\nmod glob {\n    \
@@ -1828,8 +2050,277 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             asked,
-            [("Foo".to_owned(), "valued".to_owned())],
+            [
+                ("Foo".to_owned(), "valued".to_owned()),
+                ("LIMIT".to_owned(), "counts".to_owned())
+            ],
             "the parser read these occurrences: {occurrences:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn typescript_module_constant_is_referenced() {
+        check_value_links([(
+            "typescript",
+            "export const LIMIT = 1;\nexport function read() { return LIMIT; }\n",
+            "LIMIT",
+            13,
+            &["read"][..],
+        )])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_undecided_self_use_reaches_the_type_through_its_impl() {
+        check_value_links([(
+            "undecided Self",
+            "struct Ring;\nimpl Ring {\n    fn new() -> Self { Self::restore() }\n    fn restore() -> Self { loop {} }\n}\n",
+            "Ring",
+            7,
+            &["new"][..],
+        )])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn value_links_follow_server_positions_not_spelling() {
+        check_value_links([
+            ("refused follow-up", "fn handler() {}\nfn router() { get(handler); }\n", "handler", 3, &["router"][..]),
+            (
+                "static",
+                "static LIMIT: usize = 1;\nfn read() -> usize { LIMIT }\n",
+                "LIMIT",
+                7,
+                &["read"][..],
+            ),
+            (
+                "typescript",
+                "export function handler() {}\nexport function router() { return handler; }\n",
+                "handler",
+                16,
+                &["router"],
+            ),
+            (
+                "python",
+                "def handler():\n    pass\ndef router():\n    return handler\n",
+                "handler",
+                4,
+                &["router"],
+            ),
+            (
+                "go",
+                "package example\nfunc handler() {}\nfunc router() func() { return handler }\n",
+                "handler",
+                5,
+                &["router"],
+            ),
+            (
+                "indirect",
+                "enum Room { Shared { kept: usize } }\nfn walk(room: Room) { if let Room::Shared { kept } = room { consume(kept); } }\n",
+                "Room",
+                5,
+                &["walk"],
+            ),
+            (
+                "import alias",
+                "fn handler() {}\nmod nested {\n    use super::handler as run;\n    fn invoke() { run(); }\n}\n",
+                "handler",
+                3,
+                &["invoke"][..],
+            ),
+            (
+                "shared value",
+                "fn handler() {}\nfn router() { get(handler); }\nfn other() { get(handler); }\n",
+                "handler",
+                3,
+                &["router", "other"][..],
+            ),
+            (
+                "shadow",
+                "fn handler() {}\nfn local() { let handler = 1; get(handler); }\n",
+                "handler",
+                3,
+                &[],
+            ),
+            ("self", "fn recurse() { recurse(); }\n", "recurse", 3, &[]),
+            (
+                "constant",
+                "const LIMIT: u32 = 3;\nfn read() { consume(LIMIT); }\n",
+                "LIMIT",
+                6,
+                &["read"],
+            ),
+            (
+                "variant path head",
+                "enum Error { Io(u32) }\nfn convert() { result.map_err(Error::Io); }\n",
+                "Error",
+                5,
+                &["convert"],
+            ),
+        ]).await;
+    }
+
+    type ValueCase = (
+        &'static str,
+        &'static str,
+        &'static str,
+        u32,
+        &'static [&'static str],
+    );
+
+    async fn check_value_links<const N: usize>(cases: [ValueCase; N]) {
+        let mut failures = Vec::new();
+        for (case, src, spelling, column, expected) in cases {
+            let (language, path, declaration) = match case {
+                "typescript" => ("typescript", "lib.ts", 0),
+                "python" => ("python", "lib.py", 0),
+                "go" => ("go", "lib.go", 1),
+                _ => ("rust", "lib.rs", 0),
+            };
+            let absolute = format!("/root/{path}");
+            let (_dir, documents, built) = symbols::built_one(path, src).await;
+            let (_, facts) = crate::parser::FileParser::new()
+                .parse_with_facts(Utf8Path::new(path), src.as_bytes(), |_| None)
+                .unwrap();
+            let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
+            let facts = facts.unwrap();
+            let plan = plan(
+                &HashSet::from([language.to_owned()]),
+                &crate::testing::shipped_embedding_units(),
+                &documents,
+                &built.name_starts.iter().cloned().collect(),
+                std::slice::from_ref(&facts),
+                &artifact,
+                &built.nodes,
+                &ContainmentDepth::of(&built.edges),
+            )
+            .unwrap();
+            let session = &plan.plans[language];
+            let root = Utf8Path::new("/root");
+            let mut progress = symbols::QueryProgress::new(PASS, language, session.queries.len());
+            let mut deadlines = Deadlines::default();
+            let output = session.lookup(
+                root,
+                language,
+                FOUR,
+                &mut progress,
+                &mut deadlines,
+                |asks| {
+                    asks.iter()
+                        .map(|ask| {
+                            let line = src.lines().nth(ask.line as usize).unwrap();
+                            if case == "refused follow-up" && (ask.line, ask.character) == (0, 3) {
+                                return Err(LspError::Refused {
+                                    method: "textDocument/definition".into(),
+                                    code: None,
+                                    message: "not available".into(),
+                                });
+                            }
+                            let hit = if case == "undecided Self" {
+                                match (ask.line, ask.character) {
+                                    (2, 23) => {
+                                        return Ok(vec![SymbolLocation {
+                                            start_char: 5,
+                                            end_char: 9,
+                                            ..at(&absolute, 1)
+                                        }]);
+                                    }
+                                    (1, 5) => true,
+                                    _ => false,
+                                }
+                            } else if case == "import alias" {
+                                match (ask.line, ask.character) {
+                                    (3, 18) => {
+                                        return Ok(vec![SymbolLocation {
+                                            start_char: 26,
+                                            end_char: 29,
+                                            ..at("/root/lib.rs", 2)
+                                        }]);
+                                    }
+                                    (2, 26) => true,
+                                    _ => false,
+                                }
+                            } else {
+                                if case == "indirect"
+                                    && ask.line == 1
+                                    && line[ask.character as usize..].starts_with("Room")
+                                {
+                                    return Ok(vec![SymbolLocation {
+                                        start_char: 12,
+                                        end_char: 18,
+                                        ..at(&absolute, 0)
+                                    }]);
+                                }
+                                (case == "indirect" && (ask.line, ask.character) == (0, 12))
+                                    || ((ask.line != declaration || ask.character != column)
+                                        && line[ask.character as usize..].starts_with(spelling))
+                            };
+                            Ok(if hit {
+                                vec![SymbolLocation {
+                                    start_char: column,
+                                    end_char: column + 1,
+                                    ..at(&absolute, declaration)
+                                }]
+                            } else {
+                                Vec::new()
+                            })
+                        })
+                        .collect()
+                },
+            );
+            let result = fold(
+                &plan,
+                &HashMap::new(),
+                vec![SessionOutput {
+                    language: language.into(),
+                    command: "test".into(),
+                    install_hint: None,
+                    query_bounds: None,
+                    output,
+                }],
+                root,
+                &artifact,
+                Snapshot::new(1),
+            )
+            .unwrap();
+            assert!(
+                result.unresolved.is_empty(),
+                "{case}: {:?}",
+                result.unresolved
+            );
+            let name = |id: &NodeId| {
+                built
+                    .nodes
+                    .iter()
+                    .find(|n| &n.core.id == id)
+                    .unwrap()
+                    .core
+                    .name
+                    .to_string()
+            };
+            let links: BTreeSet<_> = result
+                .edges
+                .iter()
+                .map(|edge| {
+                    assert_eq!(edge.relation_kind.as_deref(), Some("references"), "{case}");
+                    assert_eq!(
+                        edge.algo_provenance.as_str(),
+                        "lsp.definition.same_file@0.1.0"
+                    );
+                    (name(&edge.from), name(&edge.to))
+                })
+                .collect();
+            let wanted: BTreeSet<_> = expected
+                .iter()
+                .map(|from| (from.to_string(), spelling.to_owned()))
+                .collect();
+            if links != wanted {
+                failures.push((case, links, wanted));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "(case, actual, expected): {failures:?}"
         );
     }
 
@@ -1854,6 +2345,7 @@ mod tests {
                 FileIndex {
                     document: Arc::clone(&line),
                     file_id: unit("src/lib.rs", 0, 400, 0).id,
+                    module_values: HashMap::new(),
                     units,
                 },
             ),
@@ -1863,6 +2355,7 @@ mod tests {
                     document: line,
                     file_id: unit("src/b.rs", 0, 400, 0).id,
                     units: b_units,
+                    module_values: HashMap::new(),
                 },
             ),
         ]);
@@ -1898,6 +2391,8 @@ mod tests {
             path: format!("/root/{path}"),
             line,
             character,
+            file_only: false,
+            path_end: None,
         }
     }
 
@@ -1913,6 +2408,7 @@ mod tests {
         }];
         let edges = fold(
             &two_files(),
+            &HashMap::new(),
             answers,
             Utf8Path::new("/root"),
             &artifact,
@@ -2008,6 +2504,7 @@ mod tests {
         let file = FileIndex {
             document: Arc::new(Document::new("x".repeat(400))),
             file_id: id_of("lib.rs"),
+            module_values: HashMap::new(),
             units,
         };
         let declared = HashSet::from([3]);
@@ -2032,6 +2529,101 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_module_location_does_not_name_the_first_function_in_the_file() {
+        let src =
+            "pub mod wide;\npub fn caller() { wide::wide(); }\npub fn reader() { wide::OTHER; }\n";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let (_, facts) = crate::parser::FileParser::new()
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .unwrap();
+        let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
+        let mut plan = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &built.name_starts.iter().cloned().collect(),
+            &[facts.unwrap()],
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .unwrap();
+        let caller = built
+            .nodes
+            .iter()
+            .find(|n| n.core.name == "caller")
+            .unwrap();
+        let file = id_of("wide.rs");
+        plan.index.insert(
+            "wide.rs".into(),
+            FileIndex {
+                document: Arc::new(Document::new("pub fn unrelated() {}".into())),
+                file_id: file.clone(),
+                units: vec![unit("wide.rs/unrelated", 0, 21, 1)],
+                module_values: HashMap::new(),
+            },
+        );
+        let root = Utf8Path::new("/root");
+        let session = &plan.plans["rust"];
+        let output = session.lookup(
+            root,
+            "rust",
+            FOUR,
+            &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
+            &mut Deadlines::default(),
+            |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        Ok(match (ask.line, ask.character) {
+                            (1, 18) => vec![SymbolLocation {
+                                start_char: 8,
+                                end_char: 12,
+                                ..at("/root/lib.rs", 0)
+                            }],
+                            (0, 8) => vec![SymbolLocation {
+                                end_char: 0,
+                                ..at("/root/wide.rs", 0)
+                            }],
+                            _ => vec![],
+                        })
+                    })
+                    .collect()
+            },
+        );
+        let resolved = HashMap::from([(
+            Utf8PathBuf::from("lib.rs"),
+            HashSet::from([src.find("wide()").unwrap() as u64]),
+        )]);
+        let edges = fold(
+            &plan,
+            &resolved,
+            vec![SessionOutput {
+                language: "rust".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap()
+        .edges;
+        let reader = built
+            .nodes
+            .iter()
+            .find(|n| n.core.name == "reader")
+            .unwrap();
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.from == reader.core.id && e.to == file)
+        );
+        assert!(!edges.iter().any(|e| e.from == caller.core.id), "{edges:?}");
     }
 
     /// An answer in another file is still an `imports` edge from file to file

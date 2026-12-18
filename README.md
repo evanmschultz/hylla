@@ -375,8 +375,10 @@ language whose server is not installed is refused, and the error names the serve
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
   instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.
-- **Dirty trees** are refused by default; `--allow-dirty` accepts one and skips the clean-commit
-  provenance.
+- **Dirty trees** are refused before anything is written, and the refusal names each dirty file,
+  or a dirty folder by its name. A path Hylla ignores (the branch's committed `.ignore` files or
+  an `--ignore` pattern) does not count. No flag accepts a dirty tree: commit or remove the
+  changes, then ingest again.
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
 - **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, a bare semver `version`,
@@ -421,8 +423,8 @@ decompressed, 10,000 pages.
 **A git commit is ingested once.** `hylla ingest repo` on a commit an earlier ingest already
 recorded is refused before anything is written. Commit a change, then ingest again.
 
-**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo, or
-an `--allow-dirty` ingest, can replace existing summaries and repeat embedding cost. Refusing an
+**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo can
+replace existing summaries and repeat embedding cost. Refusing an
 unchanged re-ingest is planned for after MVP.
 
 **Interrupted ingests.** If an ingest reports an unsupported retained checkpoint, it names the exact

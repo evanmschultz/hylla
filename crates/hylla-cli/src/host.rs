@@ -82,7 +82,7 @@ async fn hylla_main(args: Vec<OsString>) -> ExitCode {
     // `--help` because it is Hylla's own plumbing, not a command anyone types.
     if let Some(invocation) = hylla_harness::gate_invocation(&args) {
         let served = match invocation {
-            Ok(invocation) => hylla_harness::serve_gate(invocation).await,
+            Ok(invocation) => hylla_runtime::serve_gate(invocation).await,
             Err(e) => Err(e),
         };
         return match served {

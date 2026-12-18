@@ -735,6 +735,23 @@ fn commit_files(commit: Commit) -> Vec<(&'static str, &'static [u8])> {
         .collect()
 }
 
+/// Commits `commit`'s files on `main` and checks them out clean: a file an
+/// earlier commit held and this one does not leaves the work tree, as a
+/// checkout would remove it, since ingest refuses a dirty tree.
+fn commit_and_check_out(repo: &GitRepo, root: &camino::Utf8Path, commit: Commit) {
+    let files = commit_files(commit);
+    repo.commit("main", None, &files);
+    for earlier in [Commit::First, Commit::Second, Commit::Third] {
+        for (path, _) in commit_files(earlier) {
+            let gone = !files.iter().any(|(kept, _)| *kept == path);
+            if gone && root.join(path).exists() {
+                std::fs::remove_file(root.join(path)).expect("remove a file the commit dropped");
+            }
+        }
+    }
+    repo.checkout("main", &files);
+}
+
 /// One store and one pipeline over it, kept across every commit.
 struct World {
     name: &'static str,
@@ -802,14 +819,11 @@ impl World {
     }
 
     async fn ingest(&self, root: &camino::Utf8Path, commit: Commit) {
-        // The fixture writes commits only, never a work tree, so git calls the
-        // tree dirty; both worlds read the branch's commit either way.
         self.pipeline
-            .ingest_allow_dirty(
+            .ingest(
                 root,
                 artifact(),
                 Snapshot::committed(commit.band()).expect("snapshot"),
-                true,
             )
             .await
             .unwrap_or_else(|e| panic!("world {}, ingest of {commit:?}: {e}", self.name));
@@ -1051,7 +1065,7 @@ async fn reingest_with_the_filter_matches_one_without() {
 
     // The first ingest has no prior graph, so no filter runs: any difference
     // here breaks the test's premise.
-    repo.commit("main", None, &commit_files(Commit::First));
+    commit_and_check_out(&repo, &root, Commit::First);
     filtered.ingest(&root, Commit::First).await;
     full.ingest(&root, Commit::First).await;
     let (a, b) = (filtered.graph().await, full.graph().await);
@@ -1078,14 +1092,14 @@ async fn reingest_with_the_filter_matches_one_without() {
         "case default_method: world B already joins caller.rs and dog.rs before the impl"
     );
 
-    repo.commit("main", None, &commit_files(Commit::Second));
+    commit_and_check_out(&repo, &root, Commit::Second);
     filtered.ingest(&root, Commit::Second).await;
     full.ingest(&root, Commit::Second).await;
     let (a, b) = (filtered.graph().await, full.graph().await);
     assert_parity(&a, &b, Commit::Second);
     assert_new_edges_absent(&b, Commit::Third);
 
-    repo.commit("main", None, &commit_files(Commit::Third));
+    commit_and_check_out(&repo, &root, Commit::Third);
     filtered.ingest(&root, Commit::Third).await;
     full.ingest(&root, Commit::Third).await;
     let (a, b) = (filtered.graph().await, full.graph().await);

@@ -1525,16 +1525,22 @@ impl HyllaServer {
         let version = context.protocol_version();
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let mut result = Self::route_call(tcc).await?;
-        if let (Some(name), Some(settings)) = (board_read, self.settings.as_ref())
-            && let Some(policy) = settings.board_reply().await.map_err(|e| {
-                rmcp::ErrorData::internal_error(
-                    format!("cannot read the board reply budget: {e}"),
-                    None,
-                )
-            })?
-        {
+        if let Some(name) = board_read {
+            // The client disconnects on a line over 16 MiB. A declared budget
+            // can tighten that transport ceiling, never lift it.
+            const MAX_FRAME: usize = 16 * 1024 * 1024;
+            let policy = match &self.settings {
+                Some(settings) => settings.board_reply().await.map_err(|e| {
+                    rmcp::ErrorData::internal_error(
+                        format!("cannot read the board reply budget: {e}"),
+                        None,
+                    )
+                })?,
+                None => None,
+            };
+            let limit = policy.map_or(MAX_FRAME, |p| p.max_wire_bytes.get().min(MAX_FRAME));
             board_reply::wire_shape(&mut result, version.as_ref());
-            board_reply::check(name, &id, &result, policy.max_wire_bytes.get())?;
+            board_reply::check(name, &id, &result, limit)?;
         }
         Ok(result)
     }

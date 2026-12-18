@@ -68,11 +68,18 @@ impl CallIgnore {
     /// Whether root-relative file `path`, or a directory above it, is ignored.
     #[must_use]
     pub fn ignores(&self, path: &Utf8Path) -> bool {
+        self.ignores_entry(path, false)
+    }
+
+    /// Whether root-relative `path`, a folder when `is_dir`, or a folder
+    /// above it, is ignored.
+    #[must_use]
+    pub(crate) fn ignores_entry(&self, path: &Utf8Path, is_dir: bool) -> bool {
         if self.patterns.is_empty() || path.is_absolute() {
             return false;
         }
         self.matcher
-            .matched_path_or_any_parents(path.as_std_path(), false)
+            .matched_path_or_any_parents(path.as_std_path(), is_dir)
             .is_ignore()
     }
 }

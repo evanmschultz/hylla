@@ -1,9 +1,7 @@
-# Mac cache: the build cache of hosted-gate.yml's mac-crates job, saved after each push to main.
+# Mac cache: warm the nightly Mac crates and browser builds after relevant pushes to main.
 #
-# A pull request's mac-crates job restores the newest cache under that job's key and rebuilds what
-# changed since the commit the cache was built on. This workflow builds every package of
-# `gate_map::MAC_PACKAGES` on main's new head and saves it, so that cache is at most a few merges
-# old. nightly.yml's mac-crates job saves the same cache once a night. The two build and save it
+# This workflow builds every package of `gate_map::MAC_PACKAGES` on main's new head.
+# The nightly mac-crates job saves the same cache once a night. The two build and save it
 # with the same steps; a test in xtask/src/gate_map/push_base.rs holds them equal.
 #
 # Its job builds and runs no test: the nightly runs the tests. It builds the same set in every
@@ -62,7 +60,7 @@ concurrency:
     group: mac-cache
     cancel-in-progress: false
 
-# hosted-gate.yml's own, which cargo reads: a different value would rebuild every unit.
+# nightly.yml's own, which cargo reads: a different value would rebuild every unit.
 env:
     CARGO_TERM_COLOR: always
     RUST_BACKTRACE: 1
@@ -172,7 +170,7 @@ jobs:
                   mkdir -p "$RUNNER_TEMP/lsp/bin"
                   echo "$RUNNER_TEMP/lsp/bin" >> "$GITHUB_PATH"
 
-            # hosted-gate.yml's mac-crates key scheme, which that job restores from.
+            # The nightly Mac crates and browser jobs restore this key.
             - name: Restore the build cache
               id: cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -217,8 +215,7 @@ jobs:
             # The nightly's Build step: the test programs with the Tests step's packages, features
             # and lock flag, then the stand-in programs the tests start (`STAND_INS` in
             # crates/hylla-test-support/src/lib.rs), with the very command a test asks cargo for
-            # (xtask/src/stand_ins.rs). A pull request builds only the packages it reaches; where
-            # cargo unifies features differently over those, it rebuilds the units that differ.
+            # (xtask/src/stand_ins.rs), matching the nightly package and feature selection.
             - name: Build
               id: build
               env:

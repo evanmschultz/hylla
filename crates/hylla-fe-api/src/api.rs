@@ -71,6 +71,18 @@ pub trait FeApi: Send + Sync {
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
+    /// Schedule background preparation of compact graph data for the desktop.
+    fn warm_graph(&self);
+
+    /// Read the published counts and snapshot, never staging rows.
+    async fn graph_published(&self, artifact: ArtifactRef) -> Result<GraphHead, String>;
+
+    /// Open one artifact's compact graph and return its binary header.
+    async fn graph_open(&self, q: GraphViewQuery) -> Result<Vec<u8>, String>;
+
+    /// Read a part of the compact graph identified by the header's token.
+    async fn graph_part(&self, token: String, offset: usize) -> Result<Vec<u8>, String>;
+
     /// What calls one node and what it calls, in columns, at the scope's head:
     /// [`hylla_search::analytics::flow_view_at_head()`], forwarded unchanged.
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
@@ -882,6 +894,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
 /// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
+    compact_graph: hylla_search::compact_graph::CompactGraph,
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
     /// The host's declared vector-retrieval mode; absent declaration is EXACT,
@@ -913,6 +926,7 @@ impl LiveFeApi {
     /// having already called `storage.ensure_schema()`.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
         Self {
+            compact_graph: hylla_search::compact_graph::CompactGraph::new(Arc::clone(&storage)),
             storage,
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
@@ -1460,6 +1474,34 @@ impl FeApi for LiveFeApi {
             GraphViewError::Storage(error) => FeError::Storage(error),
             GraphViewError::ConceptGroups(error) => FeError::Search(error),
         })
+    }
+
+    fn warm_graph(&self) {
+        self.compact_graph.warm();
+    }
+
+    async fn graph_published(&self, artifact: ArtifactRef) -> Result<GraphHead, String> {
+        checked_artifact(&artifact).map_err(|error| error.to_string())?;
+        self.compact_graph.published(&artifact).await
+    }
+
+    async fn graph_open(&self, q: GraphViewQuery) -> Result<Vec<u8>, String> {
+        checked_scope(&q.scope).map_err(|error| error.to_string())?;
+        let Scope::Artifact(artifact) = q.scope else {
+            return Err("A compact graph requires one artifact, not the whole corpus.".into());
+        };
+        self.compact_graph
+            .header(
+                &artifact,
+                &q.kinds,
+                q.include_packages,
+                q.include_concept_groups,
+            )
+            .await
+    }
+
+    async fn graph_part(&self, token: String, offset: usize) -> Result<Vec<u8>, String> {
+        self.compact_graph.part(&token, offset).await
     }
 
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError> {

@@ -361,6 +361,9 @@ pub fn router(state: RouterState) -> Router {
     let routes = Router::new()
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
+        .route("/graph_published", post(graph_published))
+        .route("/graph_open", post(graph_open))
+        .route("/graph_part", post(graph_part))
         .route("/flow_view", post(flow_view))
         .route("/graph_step", post(graph_step))
         .route("/search", post(search))
@@ -635,6 +638,48 @@ async fn list_artifacts(
     State(state): State<RouterState>,
 ) -> Result<Json<Vec<ArtifactSummary>>, FeError> {
     Ok(Json(state.api.list_artifacts().await?))
+}
+
+// The browser's desktop bridge consumes the same bytes as native IPC.
+async fn graph_published(
+    State(state): State<RouterState>,
+    WireJson(artifact): WireJson<ArtifactRef>,
+) -> Result<Json<GraphHead>, (StatusCode, String)> {
+    state
+        .api
+        .graph_published(artifact)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+async fn graph_open(
+    State(state): State<RouterState>,
+    WireJson(query): WireJson<GraphViewQuery>,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    state
+        .api
+        .graph_open(query)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphPart {
+    token: String,
+    offset: usize,
+}
+
+async fn graph_part(
+    State(state): State<RouterState>,
+    WireJson(part): WireJson<GraphPart>,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    state
+        .api
+        .graph_part(part.token, part.offset)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))
 }
 
 async fn graph_view(
