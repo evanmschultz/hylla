@@ -452,6 +452,7 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     let doc_loader = resolve_doc_loader(&cascade)?;
     let pipeline = declaration.install(
         IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs)
+            .with_corpus_file_log(&dirs.corpus_db)
             .with_language_servers(language_servers)
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)

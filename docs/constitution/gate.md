@@ -6,7 +6,7 @@
 > **The hosted gate holds the merge.** `.github/workflows/hosted-gate.yml` runs the hosted gate on
 > each pull request to main, on each push to main and on demand (see "Local entry points" below).
 > Its `gate` check, green on the pull request's exact head commit, is the merge gate (AGENTS.md,
-> "Git and worktrees"); no gate round runs on this Mac (card a62797e3-da9f-46eb-b543-914352be7c02).
+> "Git and lanes"); no gate round runs on this Mac (card a62797e3-da9f-46eb-b543-914352be7c02).
 > `.github/workflows/ci.yml` runs `format` (`cargo fmt --check` for the three cargo workspaces) and
 > `dependencies` (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each
 > pull request to main, on demand, and the dependencies job once a day; it holds no merge.
@@ -44,7 +44,7 @@ cargo xtask feature-checks # hylla-fe-api checked with each declared feature alo
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs" and skill `heavy-runs`, never here.
+Machine-specific paths live in AGENTS.md "This Mac" and skill `heavy-runs`, never here.
 
 ## Remaining hooks and local tooling
 
@@ -181,14 +181,6 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   (`not group(=timing)`, `gate_filterset` in `xtask/src/gate_map.rs`).
   It runs by name (`cargo xtask ci-job timing`) and in `cargo xtask ci-job nightly`, never before
   an app update. A cost regression therefore lands, and the next nightly run finds it.
-- The hook suites (`python3 -B .claude/hooks/*_test.py`) run in `lint` of a merge run
-  (`ci-job changed`) only when a path under `.claude/` or one of `xtask/src/ci_job.rs`,
-  `xtask/src/gate_map.rs` and `xtask/src/pinned_python.rs` changed, or the plan runs everything;
-  `hook_suites_inputs_changed` in `xtask/src/ci_job.rs` decides, and the summary names each
-  left-out suite NOT SELECTED. The secret guard's suite keeps its own, narrower input list. A plain
-  `ci-job lint` and `all` run every suite, so a tooling change to `.claude/hooks` lands by
-  `ci-job lint` with all of them. `ci-job hook-suites` runs all of them by name, and so does
-  `ci-job nightly`.
 - The `deadline` test group runs in every round that reaches it, one test at a time. It holds the
   tests of behaviour with a time limit: the session daemon's open time limits, a dead daemon's
   typed error within its limit, the agent start deadline and stop, the land-forward retry wait,
@@ -515,7 +507,7 @@ and runs only what it selects.
   configuration and hooks (`.claude/`, `.githooks/`), xtask's
   commands no hosted job starts (the narrowed ones above, `check-mine` and `build-empty`), and
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
-  `LocalTool`. Hosted lint still compiles the whole workspace and runs the hook suites, the
+  `LocalTool`. Hosted lint still compiles the whole workspace, the
   guards below still read every tracked file, and xtask's tests still compile and read these
   tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
   local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
@@ -595,14 +587,14 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
-the builder rule "run check-mine before a ready call" says: it runs what this map says the change reaches and sends
+skill `testing` says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
 the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
 merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
-request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as AGENTS.md "Git and worktrees" says.
+request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as skill `orch-landing` says.
 
 **Only after `gate` passes, orch lands the pull request**, with `lane land --hosted`
 (skill `orch-landing`), or by hand with git and `gh` for a change `lane land` does not
@@ -1001,7 +993,7 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Only the hosted gate's check `gate` holds a merge**, but for the changes AGENTS.md "Git and worktrees" lands with no `gate` check. The `format` and `dependencies` jobs
+**Only the hosted gate's check `gate` holds a merge**, but for the changes skill `orch-landing` lands with no `gate` check. The `format` and `dependencies` jobs
 (`ci.yml`) and the nightly jobs (`nightly.yml`) hold none; a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
 Other hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
@@ -1031,7 +1023,7 @@ Local properties that need care:
   - Under `ci-job changed`, `lint` drops its whole-workspace clippy and rustdoc check when the
     plan reaches no workspace package and the map calls every changed path prose or front end
     (`reaches_workspace_builds` in `xtask/src/gate_map.rs`). Its guards still run: each reads the
-    whole tree. Its hook suites run only when a hook input changed (above). The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
+    whole tree. The Tauri crates are outside the workspace: `tauri-suites` runs their clippy and tests, and the nightly's `docs` job their rustdoc check.
     `ci-job lint` and `all` keep both builds.
   - The git-write tool (`lane`) and the build-folder cleaner (`hylla-build`) live in the local
     tools' own git repository at `tools/` in the main checkout, which this repository's
@@ -1112,8 +1104,8 @@ Local properties that need care:
 **Local entry points:** `cargo xtask ci-job <job>` · `all` (every registered per-push job) ·
 `changed [--base <rev>] [--keep-going] [--no-reuse]` (the jobs the gate map selects, less `e2e`) · `nightly` · `list`. The verdict is the
 `CI_JOB_RESULT` token; missing prerequisites refuse before anything runs, and a macOS job on another
-host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it: a night
-without the pinned CPython fails `hook-suites` and still runs every other nightly job.
+host is a NAMED SKIP. In `nightly` a missing tool fails only the jobs that need it, and every
+other nightly job still runs.
 - **`cargo xtask check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]`
   runs here what the hosted gate will check on this change.** It plans the change from the
   merge-base of `--base` (`origin/main` by default) and HEAD to the working tree, untracked files
@@ -1149,10 +1141,10 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   each with why: the Tauri suites' tests, which launch the apps, the clippy of a Tauri crate the
   change does not reach, a whole-workspace round when the plan selects every job, the
   whole vitest suites, the vite builds, rustdoc of every workspace package it did not document (on
-  main's push run and the nightly, not on the pull request) and of the Tauri crates, the hook suites, e2e, the
+  main's push run and the nightly, not on the pull request) and of the Tauri crates, e2e, the
   macOS job, code under a cfg that only Linux compiles, and the whole-workspace feature set.
 - **`nightly` runs what no round runs, on the checkout as it stands, whatever changed:**
-  `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`, `hook-suites` (every hook suite),
+  `real-app` (the whole `REAL_APP_FILTER`, and the Tauri lib's unit tests under its `wdio` build), `timing`,
   `docs` (lint's whole-workspace rustdoc check and each Tauri crate's) and `e2e`, by name, with `--keep-going`. It runs no first steps. It
   takes no argument and switches no branch. Its first line, `NIGHTLY_HEAD: <commit>; branch:
   <name>|detached; tree: clean|dirty; files differing from origin/main: <count>|unknown`, says
@@ -1163,8 +1155,8 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   nightly's. No one of these jobs runs before an app update.
 - **The nightly runs on GitHub's hosted runners.** `.github/workflows/nightly.yml` runs once a
   night (10:37 UTC, night in US Pacific time) and on demand (`workflow_dispatch`), never on a push
-  or a pull request. It has eight jobs, each on a free standard runner: `docs` (`cargo doc` with
-  warnings denied), `hook-suites` and `timing` on `ubuntu-24.04`,
+  or a pull request. It has seven jobs, each on a free standard runner: `docs` (`cargo doc` with
+  warnings denied) and `timing` on `ubuntu-24.04`,
   and `real-app`, `mac-crates`, `mac-tauri`, `browser-build` and `browser` on `macos-26`. The two
   browser jobs run on macOS because the product runs only there for now: elsewhere every board
   write warns that Hylla could not check who holds a name (`crates/hylla-work/src/queue_holder.rs`),
@@ -1334,7 +1326,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
   downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
   fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull
-  request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
+  request's exact head commit, is the merge gate (AGENTS.md, "Git and lanes").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
@@ -1471,7 +1463,7 @@ setting belongs to the shell that owns the pipeline, and there the outer shell o
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 orch commits, brings the board up to date and pushes (standing-authorized); the hosted check `gate`
-on the exact head SHA is the merge proof, but for the changes AGENTS.md "Git and worktrees" lands
+on the exact head SHA is the merge proof, but for the changes skill `orch-landing` lands
 with no `gate` check. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 

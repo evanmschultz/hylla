@@ -604,11 +604,6 @@ pub const RULES: &[Rule] = &[
         why: "hosted CI's definition",
     },
     Rule {
-        pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
-        why: "contributor hooks reach the native gate's configuration checks",
-    },
-    Rule {
         pat: Pat::Under(".githooks/"),
         effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
         why: "git hooks reach the native gate's checks",
@@ -1550,7 +1545,7 @@ pub enum Target {
 }
 
 /// What the hosted plan selects for a local tool's path. Hosted lint still compiles the whole
-/// workspace and runs the hook suites, the guards that read every tracked file still read the
+/// workspace, the guards that read every tracked file still read the
 /// path, and xtask's tests (on Linux and, for its macOS modules, on the Mac runner) still compile
 /// and read the local tools. So the path keeps those checks: as a path that is neither prose nor
 /// front end it selects lint, xtask's tests and the phone suite's team-id search, and an xtask
@@ -1860,12 +1855,6 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     (
         "timing",
         "never in a round: by name, in `ci-job nightly` and in the hosted nightly workflow",
-    ),
-    (
-        "hook-suites",
-        "by name, in `ci-job nightly` and in the hosted nightly workflow; `lint` runs the suites when a path under \
-         `.claude/` or one of `xtask/src/ci_job.rs`, `xtask/src/gate_map.rs` and \
-         `xtask/src/pinned_python.rs` changed, or the plan runs everything",
     ),
     (
         "docs",
@@ -5126,11 +5115,7 @@ mod tests {
     #[test]
     fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
-        for f in [
-            ".claude/hooks/signal_guard.py",
-            ".claude/settings.json",
-            ".githooks/pre-commit",
-        ] {
+        for f in [".claude/settings.json", ".githooks/pre-commit"] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
@@ -8885,7 +8870,6 @@ GATE_FLAKES=/owned/flakes
             "crates/hylla-model/src/lib.rs",
             "app/src/App.tsx",
             "app/tests/e2e/graph.spec.ts",
-            ".claude/hooks/signal_guard.py",
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
@@ -8930,7 +8914,6 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(sel("app/src/App.tsx"), "true");
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
-        assert_eq!(sel(".claude/hooks/signal_guard.py"), "false");
         assert_eq!(tier_job(Tier::E2e), Some("e2e"));
     }
 
