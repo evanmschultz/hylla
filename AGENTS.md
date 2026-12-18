@@ -74,7 +74,7 @@ A failing test means we built something wrong. Find the cause. Never run a test 
 
 Logic is tested as plain data inside its own crate. UI is tested by Playwright against the page in a browser engine, headless, with no app window. A real program, a real clock, a real language server or the real app runs only in the nightly on GitHub; a red nightly is read and carded the same day. No agent starts the Hylla app, a test copy of it, or a Tauri test suite on this Mac, for a test, a build check or a look; the tools refuse it. Two things are not touched: the stable app the developer uses, and the install, which builds the app but starts no test copy.
 
-Stopgap, owner ptolemy: the before-release real-app pass of Rule Zero and the iOS simulators wait for the developer's answers on card e94458c0-1d4f-4ebe-89c0-736683cffef2. Until he answers, neither runs on this Mac. This paragraph goes out when he has answered.
+The real app is checked in two ways and no other. Before each update build or phone upload, one script starts the release build once and fails if it is gone after 20 seconds: on GitHub for the Mac app; for the phone app once in a simulator, by the orch that uploads. Before each release the developer walks a short written list on the real app, accessibility first; the releasing orch writes the list and cards what he finds. No builder starts a simulator.
 
 ## shared: helpers
 
@@ -86,6 +86,6 @@ Keep going: his standing order until he confirms the MVP. Report, then go on to 
 
 The MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour or a foundation test. Merge small: a ready piece lands at once.
 
-Rule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release one named agent runs a full real-app pass (skill `release-real-app-pass`).
+Rule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release the developer walks the written real-app list (skill `release-real-app-pass`).
 
 <!-- constitution:shared:end -->
