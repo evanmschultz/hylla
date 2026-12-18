@@ -4359,7 +4359,7 @@ mod tests {
 
     use hylla_blob_fs::FsBlobStore;
     use hylla_doc::PdfiumDocLoader;
-    use hylla_llm::{BoundedEmbedder, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
+    use hylla_llm::{CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
     use hylla_model::{ReleaseStamp, VersionScheme};
     use hylla_storage_sqlite::SqliteStorage;
     use pretty_assertions::assert_eq;
@@ -4390,31 +4390,6 @@ mod tests {
                 Snapshot::SCALE
             )
         );
-    }
-
-    /// Hylla's own client against a loopback provider answering a 2-wide zero
-    /// vector per input, plus a count of the requests it received.
-    fn counting_embedder() -> (BoundedEmbedder, Arc<AtomicUsize>) {
-        use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&calls);
-        let (base_url, _) = spawn_embeddings_server(move |call| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            EmbeddingsReply::Vectors(vec![vec![0.0, 0.0]; call.inputs.len()])
-        });
-        let embedder = hylla_llm::OpenAiCompat::bounded(
-            format!("{base_url}/v1"),
-            TEST_EMBEDDING_MODEL,
-            None,
-            std::time::Duration::from_secs(10),
-            std::time::Duration::from_secs(5),
-            hylla_llm::DeclaredWidth {
-                width: NonZeroU32::new(2).expect("non-zero"),
-                request: false,
-            },
-        )
-        .expect("a loopback client builds");
-        (embedder, calls)
     }
 
     async fn store() -> SqliteStorage {
@@ -4724,7 +4699,7 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let observer = storage.clone();
-        let (embedder, calls) = counting_embedder();
+        let (embedder, calls) = crate::testing::counting_zero_embedder(TEST_EMBEDDING_MODEL);
         let runtime = ContentEmbeddingRuntime::new(
             embedder,
             GuardConfig {
@@ -6339,42 +6314,11 @@ mod tests {
         let root = utf8_root(&dir);
         let artifact = ArtifactRef::new("github.com/me/locks-never-embedded", "main").unwrap();
 
-        let (base_url, calls) =
-            hylla_test_support::fixture_server::spawn_embeddings_server(|call| {
-                hylla_test_support::fixture_server::EmbeddingsReply::Vectors(
-                    call.inputs
-                        .iter()
-                        .map(|t| crate::testing::text_vector(t))
-                        .collect(),
-                )
-            });
-        let embedder = hylla_llm::OpenAiCompat::bounded(
-            format!("{base_url}/v1"),
-            crate::testing::MODEL,
-            None,
-            std::time::Duration::from_secs(10),
-            std::time::Duration::from_secs(5),
-            hylla_llm::DeclaredWidth {
-                width: crate::testing::dimension(),
-                request: false,
-            },
-        )
-        .expect("a loopback client builds");
-        let runtime = ContentEmbeddingRuntime::new(
-            embedder,
-            GuardConfig {
-                max_input_tokens: 8_192,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
-            crate::testing::MODEL,
-            crate::testing::dimension(),
-            FallbackPolicy::Split,
-        )
-        .expect("validated runtime")
-        .with_split_size(std::num::NonZeroUsize::new(SPLIT_CHARS).unwrap())
-        .expect("split size under the cap");
+        let (runtime, calls) =
+            crate::testing::recording_runtime(crate::testing::MODEL, "", FallbackPolicy::Split);
+        let runtime = runtime
+            .with_split_size(std::num::NonZeroUsize::new(SPLIT_CHARS).unwrap())
+            .expect("split size under the cap");
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let report = pipeline(storage.clone(), blobs)
@@ -6388,7 +6332,8 @@ mod tests {
             .lock()
             .expect("calls")
             .iter()
-            .flat_map(|call| call.inputs.clone())
+            .flatten()
+            .cloned()
             .collect();
         assert!(
             inputs.iter().any(|i| i.contains("only_code_is_embedded")),
@@ -7328,7 +7273,7 @@ mod tests {
         let dimension = NonZeroU32::new(2).unwrap();
         let storage = vector_store(dimension).await;
         let runtime = ContentEmbeddingRuntime::new(
-            counting_embedder().0,
+            crate::testing::counting_zero_embedder(TEST_EMBEDDING_MODEL).0,
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,
@@ -10065,36 +10010,6 @@ mod tests {
         );
     }
 
-    // The retained summary needs an embedded graph, but not an HTTP provider.
-    fn fixed_vectors() -> ContentEmbeddingRuntime {
-        struct Fixed;
-        #[async_trait::async_trait]
-        impl hylla_llm::Embedder for Fixed {
-            async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
-                Ok(vec![crate::testing::expected_vector(); inputs.len()])
-            }
-            fn model_id(&self) -> &str {
-                crate::testing::MODEL
-            }
-        }
-        ContentEmbeddingRuntime::new(
-            BoundedEmbedder::from_double_for_tests(
-                Arc::new(Fixed),
-                std::time::Duration::from_secs(5),
-            ),
-            GuardConfig {
-                max_input_tokens: 8192,
-                margin: 0,
-                batch: crate::testing::one_request_limits(),
-            },
-            TokenCounter::resolve(CL100K_BASE).unwrap(),
-            crate::testing::MODEL,
-            crate::testing::dimension(),
-            FallbackPolicy::Reject,
-        )
-        .unwrap()
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_import_keeps_only_an_unchanged_units_surviving_targets() {
         for case in [
@@ -10194,7 +10109,7 @@ mod tests {
                     .with_session_bounds(bounds.clone())
                     .with_session_pool_policy(warm(std::time::Duration::ZERO));
                     pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
-                        .with_content_embedding(fixed_vectors())
+                        .with_content_embedding(crate::testing::content_embedding_runtime())
                         .with_embedding_units(crate::testing::shipped_embedding_units())
                         .with_language_servers(servers)
                 };
