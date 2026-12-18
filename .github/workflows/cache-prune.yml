@@ -1,17 +1,17 @@
-# Deletes the caches of main that no run reads any more.
+# Prune old caches on main and caches scoped to confirmed closed pull request merge refs.
 #
 # Every Rust cache is saved by a push or a night on main, under a key that ends in the lock hash
 # and, for most, the commit. A restore reads the newest entry of its lock hash, or, when there is
 # none, the newest under the prefix, so older entries of a lock hash are never read, yet they
 # count against the repository's cache limit, and space above the free part is billed.
-# scripts/prune-actions-cache.sh keeps the newest two of each job, system, toolchain and lock hash
-# and deletes the rest (its header says how it groups them).
+# scripts/prune-actions-cache.sh keeps one per job, system, toolchain and lock hash.
+# Older hashes expire after 48 hours unread. The newest hash always stays.
 #
-# No `node-cache-` prefix is pruned: setup-node restores only its exact key, and app-update.yml
+# No `node-cache-` prefix is pruned on main: setup-node restores only its exact key, and app-update.yml
 # hashes other lock files than hosted-gate.yml and nightly.yml under the same key prefix, so
 # pruning could delete a key a workflow still reads. Those caches are small.
 #
-# No `cargo-home-v1-` prefix is pruned: hosted-gate.yml saves one entry per lock hash and never a
+# No `cargo-home-v1-` prefix is pruned on main: hosted-gate.yml saves one entry per lock hash and never a
 # second, so no group holds an older entry to delete.
 #
 # It runs when a workflow that saves caches ends on main, once a day in case such an event is
@@ -50,6 +50,8 @@ jobs:
         permissions:
             # Deleting a cache needs actions: write; the checkout needs contents: read.
             actions: write
+            # Confirm closure before removing a merge ref’s caches.
+            pull-requests: read
             contents: read
         steps:
             - name: Checkout
