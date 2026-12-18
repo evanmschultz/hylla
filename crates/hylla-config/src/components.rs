@@ -151,12 +151,10 @@ sparse_row! {
 }
 
 sparse_row! {
-    /// The board channel's timing settings.
+    /// The board-channel cadence row.
     BoardChannelRow {
         /// Time between two `work.db` checks.
         poll_interval_ms: i64,
-        /// Time allowed for each board gate probe response.
-        probe_timeout_ms: i64,
     }
 }
 
@@ -494,10 +492,7 @@ const BOARD_CHANNEL: Component = Component {
     children: &[],
     canonical: canonical::<BoardChannelRow>,
     project: project_row::<BoardChannelRow>,
-    validate: |cascade| {
-        resolve_board_channel_interval(cascade)?;
-        crate::board_channel::resolve_board_channel_probe_timeout(cascade).map(drop)
-    },
+    validate: |cascade| resolve_board_channel_interval(cascade).map(drop),
 };
 
 const PDF_GATE: Component = Component {
