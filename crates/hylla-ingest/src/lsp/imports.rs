@@ -396,6 +396,7 @@ pub(crate) struct Definition {
     path: String,
     line: u32,
     character: u32,
+    file_only: bool,
 }
 
 /// What the pass asks each served language, and the files its answers
@@ -713,6 +714,15 @@ pub(crate) fn fold(
                 *external.entry(definition.path.clone()).or_default() += 1;
                 continue;
             };
+            // An empty range at the file origin names the file, not an item
+            // that happens to start at byte zero.
+            if definition.file_only {
+                if target.file_id != definition.from_file {
+                    pairs.insert((definition.from_file, target.file_id.clone()));
+                    pairs.insert((definition.from, target.file_id.clone()));
+                }
+                continue;
+            }
             let byte = target
                 .document
                 .byte_offset(definition.line, definition.character)
@@ -913,6 +923,8 @@ impl Plan {
                     path: at.path.clone(),
                     line: at.start_line,
                     character: at.start_char,
+                    file_only: (at.start_line, at.start_char, at.end_line, at.end_char)
+                        == (0, 0, 0, 0),
                 }));
             }
             if reason.is_some() || !resolved {
@@ -2276,6 +2288,7 @@ mod tests {
             path: format!("/root/{path}"),
             line,
             character,
+            file_only: false,
         }
     }
 
@@ -2411,6 +2424,90 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_module_location_does_not_name_the_first_function_in_the_file() {
+        let src = "pub mod wide;\npub fn caller() { wide::wide(); }\n";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let (_, facts) = crate::parser::FileParser::new()
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .unwrap();
+        let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
+        let mut plan = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &built.name_starts.iter().cloned().collect(),
+            &[facts.unwrap()],
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .unwrap();
+        let caller = built
+            .nodes
+            .iter()
+            .find(|n| n.core.name == "caller")
+            .unwrap();
+        let file = id_of("wide.rs");
+        plan.index.insert(
+            "wide.rs".into(),
+            FileIndex {
+                document: Arc::new(Document::new("pub fn unrelated() {}".into())),
+                file_id: file.clone(),
+                units: vec![unit("wide.rs/unrelated", 0, 21, 1)],
+                module_values: HashMap::new(),
+            },
+        );
+        let root = Utf8Path::new("/root");
+        let session = &plan.plans["rust"];
+        let output = session.lookup(
+            root,
+            "rust",
+            FOUR,
+            &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
+            &mut Deadlines::default(),
+            |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        Ok(match (ask.line, ask.character) {
+                            (1, 18) => vec![SymbolLocation {
+                                start_char: 8,
+                                end_char: 12,
+                                ..at("/root/lib.rs", 0)
+                            }],
+                            (0, 8) => vec![SymbolLocation {
+                                end_char: 0,
+                                ..at("/root/wide.rs", 0)
+                            }],
+                            _ => vec![],
+                        })
+                    })
+                    .collect()
+            },
+        );
+        let edges = fold(
+            &plan,
+            vec![SessionOutput {
+                language: "rust".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap()
+        .edges;
+        let targets: Vec<_> = edges
+            .iter()
+            .filter(|e| e.from == caller.core.id)
+            .map(|e| &e.to)
+            .collect();
+        assert_eq!(targets, [&file]);
     }
 
     /// An answer in another file is still an `imports` edge from file to file
