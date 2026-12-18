@@ -788,36 +788,49 @@ mod tests {
 
     #[tokio::test]
     async fn in_memory_embeddings_match_recorded_echo_replies() {
-        // The old echo fixture returned exact multiples of 1/1024. Keep the
-        // recorded numerators independent of text_vector and its hash.
-        let inputs = ["alpha", "β"];
+        // The old server sent text_vector(input) or text_vector(salt + input).
+        // These are the numerators of its exact multiples of 1/1024, in input
+        // order. The fixed reply was 0.125 on every axis.
+        let inputs = ["alpha", "", "β"];
         let (salted, seen) = recording_text_embedding_runtime(MODEL, "v:");
-        let (counted, _) = counting_text_embedding_runtime(MODEL, 8192, FallbackPolicy::Reject);
+        let (counted, calls) = counting_text_embedding_runtime(MODEL, 8192, FallbackPolicy::Reject);
         let text = [
             [44, 281, 922, 383, 168, 693, 134, 219],
+            [806, 805, 808, 807, 802, 801, 804, 803],
             [442, 197, 828, 895, 606, 521, 384, 835],
         ];
         for (runtime, reply) in [
-            (content_embedding_runtime(), [[128; 8]; 2]),
+            (content_embedding_runtime(), [[128; 8]; 3]),
             (text_embedding_runtime(), text),
             (counted, text),
             (
                 salted,
                 [
                     [96, 249, 110, 711, 340, 205, 690, 811],
+                    [170, 901, 508, 831, 542, 457, 880, 179],
                     [1014, 613, 40, 647, 66, 129, 532, 51],
                 ],
             ),
         ] {
-            let vectors = runtime.embedder().embed(&inputs).await.unwrap();
+            let mut guard = *runtime.guard();
+            guard.batch.max_batch_items = NonZeroUsize::new(2);
+            let outcomes =
+                hylla_llm::guard_embed(runtime.embedder().as_ref(), &inputs, &guard, |text| {
+                    runtime.token_counter().count(text)
+                })
+                .await
+                .unwrap();
             assert_eq!(
-                vectors,
-                reply.map(|row| row.map(|n: u16| f32::from(n) / 1024.0))
+                outcomes,
+                reply.map(|row| hylla_llm::EmbedOutcome::Embedded(
+                    row.map(|n: u16| f32::from(n) / 1024.0).to_vec()
+                ))
             );
         }
-        assert_eq!(*seen.lock().unwrap(), [inputs]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*seen.lock().unwrap(), [vec!["alpha", ""], vec!["β"]]);
         let (zeros, _) = counting_zero_embedder(MODEL);
-        assert_eq!(zeros.as_arc().embed(&inputs).await.unwrap(), [[0.0; 2]; 2]);
+        assert_eq!(zeros.as_arc().embed(&inputs).await.unwrap(), [[0.0; 2]; 3]);
     }
 
     #[tokio::test]
