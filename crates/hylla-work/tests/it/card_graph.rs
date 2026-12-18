@@ -70,30 +70,34 @@ fn agent() -> Sight {
     Sight::new(Reader::Agent, BTreeSet::from(["vault".to_owned()]))
 }
 
-async fn card(
+// Box repeated fixture calls so their unoptimized callers do not reserve
+// stack space for a full write future at every await site.
+fn card(
     work: &WorkGraph,
     key: &str,
     column: &str,
     related: &[NodeId],
     parent: Option<&NodeId>,
-) -> WorkNode {
-    work.create_card_referencing(
-        NewCard {
-            key: key.to_owned(),
-            author: Author::new("orchestrator").expect("author"),
-            title: format!("Title of {key}"),
-            column: column.to_owned(),
-            body: format!("Body of {key}"),
-            to: Vec::new(),
-        },
-        &DeclaredColumns::new(["ready", "vault"]).expect("columns"),
-        &limits(),
-        Vec::new(),
-        related,
-        parent,
-    )
-    .await
-    .expect("card")
+) -> impl Future<Output = WorkNode> {
+    Box::pin(async move {
+        work.create_card_referencing(
+            NewCard {
+                key: key.to_owned(),
+                author: Author::new("orchestrator").expect("author"),
+                title: format!("Title of {key}"),
+                column: column.to_owned(),
+                body: format!("Body of {key}"),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["ready", "vault"]).expect("columns"),
+            &limits(),
+            Vec::new(),
+            related,
+            parent,
+        )
+        .await
+        .expect("card")
+    })
 }
 
 async fn blocked_by(work: &WorkGraph, card: &WorkNode, blockers: Vec<NodeId>) {
