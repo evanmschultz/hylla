@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
@@ -74,12 +74,23 @@ test.describe("with a finger held down outside the list of who gets it", () => {
   test("card: a finger held outside the list shuts it, the rows stay away and the thread rests where the lift leaves it, then the box has focus", async ({
     page,
   }, info) => {
+    await holdOutside(page, info, false);
+  });
+
+  test("card: measuring the panel again during the hold leaves the thread still through the lift", async ({
+    page,
+  }, info) => {
+    await holdOutside(page, info, true);
+  });
+
+  async function holdOutside(page: Page, info: TestInfo, resize: boolean) {
     phoneAndTabletOnly(info);
     test.skip(
       info.project.name.startsWith("webkit-"),
       "a held touch is made with Chromium's CDP; WebKit's driver has none",
     );
-    const key = `e2e-bar-held-${info.project.name}-${Date.now().toString(36)}`;
+    const shot = resize ? "outside-hold-resized" : "outside-hold";
+    const key = `e2e-${shot}-${info.project.name}-${Date.now().toString(36)}`;
     const card = workWrite("hylla_card_create", {
       card_id: key,
       author: "e2e-orchestrator",
@@ -159,7 +170,7 @@ test.describe("with a finger held down outside the list of who gets it", () => {
     // A spot clear of the list and its button: the thread's own edge, or
     // the card's bar where the list covers the thread. Then the page records
     // each frame of the hold, and any event of the press that reaches it.
-    const at = await detail.evaluate((card) => {
+    const at = await detail.evaluate((card, resize) => {
       const form = card.querySelector('[data-testid="kanban-comment-form"]');
       const thread = card.querySelector<HTMLElement>(
         '[data-testid="kanban-card-body"]',
@@ -258,6 +269,11 @@ test.describe("with a finger held down outside the list of who gets it", () => {
             tall: thread.clientHeight,
           });
           measure(`frame ${hold.frames}`);
+          // Force a fresh panel measurement before focus returns. A one-pixel
+          // change leaves the text on the same lines but used to make the
+          // compact box look as if it would fit with its full padding.
+          if (resize && hold.frames === 2)
+            (card as HTMLElement).style.maxWidth = `${card.clientWidth - 1}px`;
         }
         requestAnimationFrame(frame);
       };
@@ -281,7 +297,7 @@ test.describe("with a finger held down outside the list of who gets it", () => {
       window.addEventListener("pointerup", lifted, { capture: true });
       window.addEventListener("touchend", lifted, { capture: true });
       return { x, y };
-    });
+    }, resize);
     expect(at, "a spot clear of the list to put the finger on").not.toBeNull();
     if (at === null) return;
 
@@ -378,7 +394,7 @@ test.describe("with a finger held down outside the list of who gets it", () => {
       })
       .toEqual({ madeBy: false, to: false });
     await expect(box).toHaveValue("Half written");
-    await picture(page, info, "outside-hold");
+    await picture(page, info, shot);
     // Read again: the press's click, had it come, comes after the lift.
     expect(
       (await readHold()).reached,
@@ -388,5 +404,5 @@ test.describe("with a finger held down outside the list of who gets it", () => {
       "aria-expanded",
       "true",
     );
-  });
+  }
 });
