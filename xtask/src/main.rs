@@ -3,8 +3,8 @@
 //! The merge gate is the hosted gate on GitHub; it runs the `ci-job` groups below. Each other
 //! subcommand is one check, run by a group, by `check-mine` or by a person. They shell out to the
 //! real cargo subcommands. Local checks do not establish hosted-platform coverage.
-//! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
-//! never a silent false PASS — per the project rule that a skipped tier must be visible.
+//! Tests and coverage require nextest so the checkout's default filter always applies.
+//! Coverage also requires cargo-llvm-cov.
 //!
 //! Subcommands:
 //!
@@ -13,7 +13,7 @@
 //!   fmt-manifest <Cargo.toml>
 //!              cargo fmt --check on one manifest the workspace excludes, behind the rustfmt proof
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
-//!   test       cargo nextest run (fallback: cargo test)
+//!   test       cargo nextest run
 //!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
 //!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
@@ -225,10 +225,7 @@ fn main() -> Result<()> {
             }
         }
         Some("lint") => lint(),
-        Some("test") => {
-            test()?;
-            Ok(())
-        }
+        Some("test") => test(),
         Some("coverage") => coverage(),
         Some("doctests") => doctests::run(),
         Some("size") => size::size(&workspace_root()?),
@@ -400,69 +397,67 @@ fn lint() -> Result<()> {
     )
 }
 
-/// Run the test suite. Prefers `cargo-nextest`; degrades to `cargo test` with a loud SKIP
-/// notice so a missing runner is never mistaken for a green coverage tier. nextest runs this
-/// checkout's profile ([`gate_checkout::nextest_profile`]).
-fn test() -> Result<bool> {
-    if have_cargo_subcommand("nextest") {
-        let mut args = vec!["nextest", "run"];
-        args.extend_from_slice(gate_checkout::nextest_profile(&workspace_root()?));
-        args.extend_from_slice(&["--workspace", "--all-features", "--no-fail-fast"]);
-        run("cargo", &args)?;
-        Ok(true)
-    } else {
-        eprintln!(
-            "\x1b[33m⚠ cargo-nextest not installed — falling back to `cargo test`. \
-             Install with `cargo install cargo-nextest` for the real gate.\x1b[0m"
-        );
-        // `cargo test` does not read nextest's default-filter; the foundation
-        // suite's verdict is `cargo xtask foundation`, never a plain pass/fail.
-        run(
-            "cargo",
-            &[
-                "test",
+trait CargoTools {
+    fn installed(&self, sub: &str) -> bool;
+}
+
+struct LocalCargo;
+
+impl CargoTools for LocalCargo {
+    fn installed(&self, sub: &str) -> bool {
+        have_cargo_subcommand(sub)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Suite {
+    Test,
+    Coverage,
+}
+
+impl Suite {
+    fn args(self, tools: &impl CargoTools, profile: &[&'static str]) -> Result<Vec<&'static str>> {
+        if !tools.installed("nextest") {
+            bail!(
+                "cargo-nextest is missing; install it with `cargo install --locked cargo-nextest`."
+            );
+        }
+        if matches!(self, Self::Coverage) {
+            if !tools.installed("llvm-cov") {
+                bail!(
+                    "cargo-llvm-cov is missing; install it with `cargo install --locked cargo-llvm-cov`."
+                );
+            }
+            // llvm-cov reads --profile as cargo's; pass nextest's profile via the environment.
+            return Ok(vec![
+                "llvm-cov",
+                "--no-report",
                 "--workspace",
                 "--exclude",
                 foundation::PACKAGE,
                 "--all-features",
-            ],
-        )?;
-        Ok(false)
+                "nextest",
+            ]);
+        }
+        let mut args = vec!["nextest", "run"];
+        args.extend_from_slice(profile);
+        args.extend_from_slice(&["--workspace", "--all-features", "--no-fail-fast"]);
+        Ok(args)
     }
 }
 
-/// Enforce the line-coverage floor via `cargo-llvm-cov`. If it is not installed, run the
-/// tests anyway (so correctness is still gated) and report coverage as SKIPPED.
-fn coverage() -> Result<()> {
-    if !have_cargo_subcommand("llvm-cov") {
-        eprintln!(
-            "\x1b[33m⚠ cargo-llvm-cov not installed — running tests WITHOUT the {COVERAGE_FLOOR}% \
-             coverage floor. Coverage tier: SKIPPED (install `cargo install cargo-llvm-cov`).\x1b[0m"
-        );
-        test()?;
-        return Ok(());
-    }
+fn test() -> Result<()> {
+    let args = Suite::Test.args(
+        &LocalCargo,
+        gate_checkout::nextest_profile(&workspace_root()?),
+    )?;
+    run("cargo", &args)
+}
 
-    let runner = if have_cargo_subcommand("nextest") {
-        "nextest"
-    } else {
-        "test"
-    };
-    // Collect coverage across the workspace, then enforce the floor on line coverage.
-    // Foundation is excluded for both runners: `cargo test` ignores nextest's
-    // default-filter, and its designed reds would fail this step either way. nextest takes this
-    // checkout's profile by its environment variable: llvm-cov reads `--profile` as cargo's.
-    let args = [
-        "llvm-cov",
-        "--no-report",
-        "--workspace",
-        "--exclude",
-        foundation::PACKAGE,
-        "--all-features",
-        runner,
-    ];
+fn coverage() -> Result<()> {
+    let args = Suite::Coverage.args(&LocalCargo, &[])?;
     let mut collect = Command::new("cargo");
-    collect.args(args);
+    collect.args(&args);
     if let Some((key, value)) = gate_checkout::nextest_profile_env(&workspace_root()?) {
         collect.env(key, value);
     }
@@ -796,5 +791,67 @@ mod root_tests {
         let err = format!("{:#}", workspace_root_from(&start).unwrap_err());
         assert!(err.contains("reading"), "{err}");
         assert!(!err.contains("no workspace root"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Installed(&'static [&'static str]);
+
+    impl CargoTools for Installed {
+        fn installed(&self, sub: &str) -> bool {
+            self.0.contains(&sub)
+        }
+    }
+
+    #[test]
+    fn both_suites_use_nextest_when_installed() {
+        let profile = ["--profile", "gate"];
+        assert_eq!(
+            Suite::Test
+                .args(&Installed(&["nextest"]), &profile)
+                .unwrap(),
+            [
+                "nextest",
+                "run",
+                "--profile",
+                "gate",
+                "--workspace",
+                "--all-features",
+                "--no-fail-fast"
+            ]
+        );
+        assert_eq!(
+            Suite::Coverage
+                .args(&Installed(&["nextest", "llvm-cov"]), &profile)
+                .unwrap(),
+            [
+                "llvm-cov",
+                "--no-report",
+                "--workspace",
+                "--exclude",
+                "hylla-foundation",
+                "--all-features",
+                "nextest"
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_tools_refuse_instead_of_planning_a_different_suite() {
+        for (suite, tools, missing) in [
+            (Suite::Test, Installed(&[]), "cargo-nextest"),
+            (Suite::Coverage, Installed(&["llvm-cov"]), "cargo-nextest"),
+            (Suite::Coverage, Installed(&["nextest"]), "cargo-llvm-cov"),
+        ] {
+            assert_eq!(
+                suite.args(&tools, &[]).unwrap_err().to_string(),
+                format!(
+                    "{missing} is missing; install it with `cargo install --locked {missing}`."
+                )
+            );
+        }
     }
 }
