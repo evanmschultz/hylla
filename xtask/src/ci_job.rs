@@ -2627,6 +2627,27 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
     out
 }
 
+/// Check the outer command, including groups that can select an app job indirectly.
+/// A generic CI environment alone does not identify a GitHub runner.
+pub fn admit(
+    task: &str,
+    job: &str,
+    ci: bool,
+    github_actions: bool,
+) -> Result<(), (i32, &'static str)> {
+    let launches_app = matches!(
+        (task, job),
+        (
+            "ci-job",
+            "tauri-suites" | REAL_APP | NIGHTLY | "all" | "changed" | "release-check"
+        ) | ("gate-flakes", REAL_APP)
+    );
+    if launches_app && !(ci && github_actions) {
+        return Err((77, xtask::tauri_crates::NIGHTLY_ONLY));
+    }
+    Ok(())
+}
+
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     // Cargo never trims its saved compile state or its old build output. Every run that builds
@@ -4329,6 +4350,41 @@ fn partition(plan: &gate_map::Plan) -> Partition {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn app_launch_jobs_are_nightly_only() {
+        for (task, job) in [
+            ("ci-job", "tauri-suites"),
+            ("ci-job", "real-app"),
+            ("ci-job", "nightly"),
+            ("ci-job", "all"),
+            ("ci-job", "changed"),
+            ("ci-job", "release-check"),
+            ("gate-flakes", "real-app"),
+        ] {
+            for (ci, github) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    admit(task, job, ci, github),
+                    Err((77, "App tests run only in the nightly on GitHub.")),
+                    "{task} {job}"
+                );
+            }
+            assert_eq!(admit(task, job, true, true), Ok(()));
+        }
+        for job in ["list", "lint", "build", "e2e", "e2e-full", "test"] {
+            assert_eq!(admit("ci-job", job, false, false), Ok(()));
+        }
+        assert_eq!(admit("gate-flakes", "note", false, false), Ok(()));
+    }
+
+    #[test]
+    fn app_launch_script_is_not_a_local_entry_point() {
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../app/package.json")).unwrap();
+        let scripts = package["scripts"].as_object().unwrap();
+        assert!(!scripts.contains_key("test:real-app"));
+        assert!(scripts.contains_key("test:e2e"));
+    }
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
