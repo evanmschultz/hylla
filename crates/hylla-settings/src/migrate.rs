@@ -150,7 +150,10 @@ use hylla_sqlite::upgrade::{self, Probe, UpgradeLeave};
 mod race_tests;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_START_WAIT_STEP;
+pub const SCHEMA_VERSION: i64 = AGENT_PROCESS_IDENTITY_STEP;
+
+/// A child process identity is absent on records created before capture was possible.
+const AGENT_PROCESS_IDENTITY_STEP: i64 = BOARD_START_WAIT_STEP + 1;
 
 /// Adds the first-answer wait to saved device link settings.
 pub(crate) const BOARD_START_WAIT_STEP: i64 = COMMAND_TABLES_DROP_STEP + 1;
@@ -3725,6 +3728,22 @@ fn apply_step_on(
                 .seal()?;
             }
         }
+        from if from == AGENT_PROCESS_IDENTITY_STEP - 1 => {
+            if table_exists(tx, "agent_records")? {
+                // Only records already present at upgrade qualify for the legacy takeover policy.
+                // A new launch may also have no child identity yet.
+                if !column_exists(tx, "agent_records", "legacy_process_record")? {
+                    tx.execute_batch("ALTER TABLE agent_records ADD COLUMN legacy_process_record INTEGER NOT NULL DEFAULT 0 CHECK (legacy_process_record IN (0, 1));
+                                      UPDATE agent_records SET legacy_process_record = 1;").seal()?;
+                }
+                if !column_exists(tx, "agent_records", "agent_pid")? {
+                    tx.execute_batch("ALTER TABLE agent_records ADD COLUMN agent_pid INTEGER CHECK(agent_pid > 0)").seal()?;
+                }
+                if !column_exists(tx, "agent_records", "agent_start_time")? {
+                    tx.execute_batch("ALTER TABLE agent_records ADD COLUMN agent_start_time INTEGER CHECK ((agent_pid IS NULL) = (agent_start_time IS NULL) AND agent_start_time >= 0)").seal()?;
+                }
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -5028,6 +5047,35 @@ mod tests {
     /// file is stamped at the new version, and a replay adds no column twice. Fails when the
     /// step is missing, when its `ALTER`s run without their guards, or when an old record
     /// reads as a clean exit.
+    #[tokio::test]
+    async fn legacy_lost_record_keeps_its_name_without_an_invented_process_identity() {
+        let conn = Connection::open_in_memory()
+            .await
+            .expect("private settings database");
+        for from in 0..BOARD_START_WAIT_STEP {
+            advance(&conn, from).await.expect("prior schema");
+        }
+        conn.execute("INSERT INTO agent_records (short_id,name,type_id,start_folder,hylla_made_start_folder,started_at,state,holds_name) VALUES ('abcdef','builder-1','type-id','/start',0,'2026-01-01T00:00:00Z','lost',1)", ()).await.expect("legacy record without terminal");
+        migrate(&conn).await.expect("upgrade");
+        let preserved: i64 = conn.with_conn(|db| db.query_row("SELECT COUNT(*) FROM agent_records WHERE short_id='abcdef' AND state='lost' AND holds_name=1 AND terminal IS NULL AND agent_pid IS NULL AND agent_start_time IS NULL", (), |row| row.get(0)).seal()).await.expect("read upgraded record");
+        assert_eq!(preserved, 1);
+        conn.execute("INSERT INTO agent_records (short_id,name,type_id,start_folder,hylla_made_start_folder,started_at,state,holds_name) VALUES ('abcdeg','builder-2','type-id','/start',0,'2026-01-01T00:00:00Z','starting',1)", ()).await.expect("new launch before child capture");
+        let legacy: String = conn
+            .with_conn(|db| {
+                db.query_row(
+                    "SELECT short_id FROM agent_records WHERE legacy_process_record = 1",
+                    (),
+                    |row| row.get(0),
+                )
+                .seal()
+            })
+            .await
+            .expect("legacy record");
+        assert_eq!(legacy, "abcdef");
+        let pending: i64 = conn.with_conn(|db| db.query_row("SELECT COUNT(*) FROM agent_records WHERE short_id='abcdeg' AND legacy_process_record=0 AND agent_pid IS NULL AND agent_start_time IS NULL", (), |row| row.get(0)).seal()).await.expect("pending capture");
+        assert_eq!(pending, 1);
+    }
+
     #[tokio::test]
     async fn agent_record_exit_step_adds_the_columns_and_an_old_end_reads_unknown() {
         let conn = Connection::open_in_memory().await.expect("open");
@@ -8859,11 +8907,12 @@ mod tests {
                 AGENT_RECORD_EXIT_STEP,
                 COMMAND_TABLES_DROP_STEP,
                 BOARD_START_WAIT_STEP,
+                AGENT_PROCESS_IDENTITY_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
                 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
-                77, 78, 79, 80, 81, 82, 83
+                77, 78, 79, 80, 81, 82, 83, 84
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -9107,7 +9156,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_START_WAIT_STEP);
+        assert_eq!(SCHEMA_VERSION, AGENT_PROCESS_IDENTITY_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

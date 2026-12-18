@@ -650,6 +650,48 @@ async fn a_lean_board_file_opens_lean_keeps_its_stamp_and_gets_only_the_lean_tab
     assert_eq!(raw.board_format(), Some(BoardFormat::Lean));
 }
 
+#[tokio::test]
+async fn pinned_file_reads_refuse_lean_without_preparing_legacy_indexes() {
+    use futures::StreamExt;
+    use hylla_model::{NodeQuery, SnapshotPredicate};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    create_lean_at(&path).unwrap();
+    let store = open(&path, StoreRole::Work).await;
+    store.ensure_schema().await.unwrap();
+    let query = NodeQuery {
+        scope: Some(scope()),
+        file_path: Some("lib.rs".into()),
+        snapshot: Some(SnapshotPredicate::At(Snapshot::committed(1).unwrap())),
+        ..Default::default()
+    };
+    for (name, outcome) in [
+        (
+            "nodes",
+            door_outcome(store.nodes(query.clone()).next().await.unwrap()),
+        ),
+        (
+            "ids",
+            door_outcome(store.node_ids(query.clone()).next().await.unwrap()),
+        ),
+        (
+            "graph",
+            door_outcome(store.graph_nodes(query.clone()).next().await.unwrap()),
+        ),
+        (
+            "page",
+            door_outcome(
+                store
+                    .nodes_page(query, std::num::NonZeroU32::MIN, None)
+                    .await,
+            ),
+        ),
+    ] {
+        assert_eq!(outcome, "not built for lean", "{name}");
+    }
+}
+
 /// What one door of a Lean file came back with.
 fn door_outcome<T>(result: Result<T, SqliteError>) -> String {
     match result {
