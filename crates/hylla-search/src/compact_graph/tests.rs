@@ -230,11 +230,9 @@ async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
     let bytes = graph.part(token, 0).await.unwrap();
     assert_eq!(h["byte_length"], bytes.len());
     // Two points on the canvas's 4096-unit seed disc, one golden angle apart.
-    for (xy, expected) in bytes[..16]
-        .chunks_exact(4)
-        .zip([2662.4, 2048.0, 1263.313, 2766.838])
-    {
-        let position = f32::from_le_bytes(xy.try_into().unwrap());
+    let (coordinates, _) = bytes[..16].as_chunks::<4>();
+    for (&xy, expected) in coordinates.iter().zip([2662.4, 2048.0, 1263.313, 2766.838]) {
+        let position = f32::from_le_bytes(xy);
         assert!(
             (position - expected).abs() < 0.001,
             "{position} != {expected}"
