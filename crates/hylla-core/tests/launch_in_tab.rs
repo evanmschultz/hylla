@@ -1012,6 +1012,13 @@ fn a_launch_whose_open_is_unknown_keeps_its_record_and_its_file() {
     let socket = place.socket();
     let listener = UnixListener::bind(&socket).expect("bind the stand-in");
     let stand_in = thread::spawn(move || {
+        let (mut watch, _) = listener.accept().expect("accept publication watch");
+        watch.set_read_timeout(Some(BOUND)).expect("bound watch");
+        for wanted in [Tag::Hello, Tag::Watch] {
+            let frame = proto::read_frame(&mut watch).expect("watch frame");
+            assert_eq!(frame.map(|(tag, _)| tag), Some(wanted));
+        }
+        proto::write_frame(&mut watch, Tag::Watching, &[]).expect("watching");
         let (mut stream, _) = listener.accept().expect("accept the open");
         stream
             .set_read_timeout(Some(BOUND))

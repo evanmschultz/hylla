@@ -191,6 +191,9 @@ pub enum Reason {
     /// output. The line was not written.
     #[error("the connection failed before the shell showed any output; nothing was typed")]
     Unheard,
+    /// The daemon did not confirm publication after typing.
+    #[error("the line was typed but the terminal was not confirmed listed")]
+    NotListed,
     /// The connection failed after the line was written.
     #[error("the connection failed after the line was written")]
     Unchecked,

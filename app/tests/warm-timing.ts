@@ -1,7 +1,12 @@
 const interval = 50;
 
 type Milestone =
+  | "browser acquired"
+  | "context opened"
+  | "page opened"
+  | "bridge prepared"
   | "document"
+  | "entry response received"
   | "entry response finished"
   | "shell visible"
   | "caller ready"
@@ -20,7 +25,8 @@ export class WarmTiming {
   private readonly pending = new Set<object>();
   private routes = 0;
   private failure = false;
-  private readonly events: string[] = [];
+  private readonly events: { elapsed: number; name: string; counts: string }[] =
+    [];
   private output?: (line: string) => void;
 
   constructor(private readonly now = () => performance.now()) {
@@ -61,10 +67,10 @@ export class WarmTiming {
       pages === undefined
         ? ""
         : ` pages=${pages} requests=${this.pending.size} routes=${this.routes}`;
-    const event = `${name}=${Math.round(this.now() - this.start)}ms${counts}`;
+    const elapsed = Math.round(this.now() - this.start);
     // The close can still settle after the deadline has been reported.
-    if (this.output) this.output(event);
-    else this.events.push(event);
+    if (this.output) this.output(`${name}=${elapsed}ms${counts}`);
+    else this.events.push({ name, elapsed, counts });
   }
 
   closing(pages: number): void {
@@ -79,16 +85,30 @@ export class WarmTiming {
     this.mark("failure", pages);
   }
 
+  failureReport(report: string): string {
+    this.sample();
+    const steps = this.events.map(({ name, elapsed, counts }, i) => {
+      const previous = this.events[i - 1]?.elapsed ?? 0;
+      return `${name}: +${elapsed - previous}ms${counts}`;
+    });
+    return [report, ...steps, this.delays()].join("\n");
+  }
+
   finish(enabled: boolean, write: (line: string) => void): void {
     clearInterval(this.tick);
     this.sample();
     if (!enabled && !this.failure) return;
     this.output = write;
+    const events = this.events.map(
+      ({ name, elapsed, counts }) => `${name}=${elapsed}ms${counts}`,
+    );
+    write(`${events.join("; ")}; ${this.delays()}`);
+  }
+
+  private delays(): string {
     const operation = this.operationPeak ?? this.peak;
     const close =
       this.operationPeak === undefined ? 0 : (this.closePeak ?? this.peak);
-    write(
-      `${this.events.join("; ")}; operationPeakDelay=${Math.round(operation)}ms closePeakDelay=${Math.round(close)}ms`,
-    );
+    return `operationPeakDelay=${Math.round(operation)}ms closePeakDelay=${Math.round(close)}ms`;
   }
 }

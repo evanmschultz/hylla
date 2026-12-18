@@ -244,6 +244,7 @@ export class ViteWarmupOwner {
     let opening: Promise<BrowserContext> | undefined;
     const operation = (async () => {
       const browser = await this.acquire(remaining);
+      timing.mark("browser acquired");
       remaining();
       opening = browser.newContext({
         viewport:
@@ -252,14 +253,17 @@ export class ViteWarmupOwner {
             : { width: 375, height: 667 },
       });
       context = await opening;
+      timing.mark("context opened");
       remaining();
       context.once("close", () => timing.mark("context closed"));
       context.on("request", (request) => timing.request(request));
       context.on("requestfinished", (request) => timing.ended(request));
       context.on("requestfailed", (request) => timing.ended(request));
       const page = await context.newPage();
+      timing.mark("page opened");
       page.once("close", () => timing.mark("page closed"));
       await prepare(page, entry, timing);
+      timing.mark("bridge prepared");
       page.on("pageerror", (error) => errors.push(error));
       const modulePath =
         entry === "phone" ? "/src/mobile/main.tsx" : "/src/main.tsx";
@@ -292,6 +296,7 @@ export class ViteWarmupOwner {
       stage = "entry module response";
       const loaded = await module;
       if (!loaded.response) throw loaded.error;
+      timing.mark("entry response received");
       if (!loaded.response.ok())
         throw new Error(`entry HTTP ${loaded.response.status()}`);
       const unfinished = await loaded.response.finished();
@@ -393,7 +398,9 @@ export class ViteWarmupOwner {
     );
     if (failure !== undefined) {
       if (signal?.aborted && failure === signal.reason) throw failure;
-      throw fixtureFailure(report, failure, { cleanup: readyBeforeCleanup });
+      throw fixtureFailure(timing.failureReport(report), failure, {
+        cleanup: readyBeforeCleanup,
+      });
     }
   }
 }

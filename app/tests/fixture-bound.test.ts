@@ -11,6 +11,41 @@ import {
 import { withinBound } from "./owned-process";
 import { WarmTiming } from "./warm-timing";
 
+it("keeps each warm step and the stalled close in the failure message", () => {
+  let now = 100;
+  const timing = new WarmTiming(() => now);
+  now += 765;
+  timing.mark("document");
+  now += 9652;
+  timing.mark("entry response finished");
+  now += 4385;
+  timing.mark("shell visible");
+  now += 1;
+  timing.mark("caller ready");
+  timing.request({});
+  now += 1;
+  timing.closing(1);
+  now += 5261;
+  timing.failed(1);
+  const error = fixtureFailure(
+    timing.failureReport("phone-desktop ready"),
+    new FixtureBoundExpired("context close exceeded 5000ms"),
+    { cleanup: true },
+  );
+  timing.finish(false, () => {});
+  expect(error.message.split("\n")).toEqual([
+    "HYLLA_FIXTURE_BOUND_EXPIRED: cleanup failed: fixture bound expiry: context close exceeded 5000ms",
+    "phone-desktop ready",
+    "document: +765ms",
+    "entry response finished: +9652ms",
+    "shell visible: +4385ms",
+    "caller ready: +1ms",
+    "close requested: +1ms pages=1 requests=1 routes=0",
+    "failure: +5261ms pages=1 requests=1 routes=0",
+    "operationPeakDelay=14754ms closePeakDelay=5211ms",
+  ]);
+});
+
 it("reports both clocks and resource counts only on failure or request", async () => {
   let now = 0;
   const lines: string[] = [];
