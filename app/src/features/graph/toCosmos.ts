@@ -36,8 +36,8 @@
  * FOLD (NO SILENT CAPS): hidden (folded-subtree)
  * nodes are rendered SIZE-0 — kept in every point array so `total` and every
  * point index are preserved (ZERO nodes dropped; index never shifts on a fold
- * toggle). {@link CosmosInput.visibleCount} = `total − hiddenCount` is EXACT and
- * HUD-renderable as `rendered == total`. Links with a hidden endpoint are
+ * toggle). {@link CosmosInput.visibleCount} counts positive sizes after folds,
+ * pins and the kind filter. Links with a folded endpoint are
  * omitted from the link array (they'd draw to an invisible point) — that drops
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
@@ -196,7 +196,7 @@ export interface CosmosInput {
   readonly indexToId: readonly string[];
   /** Total nodes — ALWAYS `graph.order`; equals `pointSizes.length` (no drop). */
   readonly total: number;
-  /** Nodes rendered visibly — EXACT `total − hiddenCount − pinnedOutCount`. */
+  /** Nodes still visible after all filters. */
   readonly visibleCount: number;
   /** Nodes rendered size-0 by fold (hidden ⊆ graph nodes). */
   readonly hiddenCount: number;
@@ -204,7 +204,7 @@ export interface CosmosInput {
   readonly pinnedOutCount: number;
   /** The pin filter applied: only the chain's points and links are emitted. */
   readonly pinned: boolean;
-  /** Links emitted (both endpoints visible) — `links.length / 2`. */
+  /** Links uploaded, including links hidden by kind — `links.length / 2`. */
   readonly linkCount: number;
   /** Every node kind present with its count and canvas colour, commonest
    * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
@@ -233,38 +233,24 @@ export function filterByKind(
       pointColors[i * 4 + 3] = 0;
     } else if (pointSizes[i] > 0) visibleCount++;
   }
-  const links = new Float32Array(input.links.length);
-  const linkWidths = new Float32Array(input.linkCount);
-  const linkColors = new Float32Array(input.linkColors.length);
-  const linkFoldedEnds = new Map<
-    number,
-    readonly [readonly number[], readonly number[]]
-  >();
-  let count = 0;
+  // Replacing links also rebuilds both force tables. Keep the topology and
+  // make each link to a filtered point transparent instead.
+  const linkColors = input.linkColors.slice();
   for (let i = 0; i < input.linkCount; i++) {
     const from = input.links[i * 2];
     const to = input.links[i * 2 + 1];
-    if (!pointSizes[from] || !pointSizes[to]) continue;
-    links[count * 2] = from;
-    links[count * 2 + 1] = to;
-    linkWidths[count] = input.linkWidths[i];
-    for (let c = 0; c < 4; c++)
-      linkColors[count * 4 + c] = input.linkColors[i * 4 + c];
-    const ends = input.linkFoldedEnds.get(i);
-    if (ends) linkFoldedEnds.set(count, ends);
-    count++;
+    if (!pointSizes[from] || !pointSizes[to]) linkColors[i * 4 + 3] = 0;
   }
-  return {
+  const filtered = {
     ...input,
     pointSizes,
     pointColors,
     visibleCount,
-    linkCount: count,
-    linkFoldedEnds,
-    links: links.subarray(0, count * 2),
-    linkColors: linkColors.subarray(0, count * 4),
-    linkWidths: linkWidths.subarray(0, count),
+    linkColors,
   };
+  const table = hoverTables.get(input);
+  if (table) hoverTables.set(filtered, table);
+  return filtered;
 }
 
 /** Labels drawn at once. A screenful of names is a wall of text; this is the
@@ -418,6 +404,31 @@ export function pickLabelSites(
       b.degree - a.degree ||
       a.index - b.index,
   );
+  return pickRankedLabelSites(ranked, budget);
+}
+
+/** Degrees do not change with the viewport. Preserve point order within ties. */
+export function rankedPointIndices(degrees: Int32Array): Uint32Array {
+  let max = 0;
+  for (const degree of degrees) max = Math.max(max, degree);
+  const offsets = new Uint32Array(max + 1);
+  for (const degree of degrees) offsets[degree]++;
+  let start = 0;
+  for (let degree = max; degree >= 0; degree--) {
+    const count = offsets[degree];
+    offsets[degree] = start;
+    start += count;
+  }
+  const order = new Uint32Array(degrees.length);
+  for (let i = 0; i < degrees.length; i++) order[offsets[degrees[i]]++] = i;
+  return order;
+}
+
+/** Selected first, then decreasing degree. Stop projecting when the budget fills. */
+export function pickRankedLabelSites(
+  ranked: Iterable<LabelSite>,
+  budget: number,
+): LabelSite[] {
   const kept: LabelSite[] = [];
   const spoken = new Set<string>();
   for (const site of ranked) {
@@ -786,8 +797,9 @@ function hoverLinkEdges(
     const s = input.idToIndex.get(source);
     const t = input.idToIndex.get(target);
     if (s === undefined || t === undefined) return;
-    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
-    if (link >= input.linkCount) {
+    // Folded links are absent; a kind filter keeps their slots transparent.
+    if (input.links[link * 2] !== s || input.links[link * 2 + 1] !== t) {
+      if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
       fits = false;
       return;
     }
@@ -881,7 +893,12 @@ export function hoverLinks(
     linkColors[o] = onChain ? pr : mr;
     linkColors[o + 1] = onChain ? pg : mg;
     linkColors[o + 2] = onChain ? pb : mb;
-    linkColors[o + 3] = onChain ? LIT_LINK_ALPHA : OFF_CHAIN_LINK_ALPHA;
+    linkColors[o + 3] =
+      input.linkColors[o + 3] === 0
+        ? 0
+        : onChain
+          ? LIT_LINK_ALPHA
+          : OFF_CHAIN_LINK_ALPHA;
     linkWidths[link] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
   }
   return { linkColors, linkWidths };

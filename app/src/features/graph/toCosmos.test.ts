@@ -27,6 +27,7 @@ import {
   labelText,
   nodeName,
   pickLabelSites,
+  rankedPointIndices,
   SPACE_SIZE,
   stepItems,
   toCosmos,
@@ -47,9 +48,14 @@ it("filters points and both ends of links without losing the original drawing", 
   expect(visiblePointIndex(shown, "a")).toBeUndefined();
   expect(visiblePointIndex(shown, "d")).toBeUndefined();
   expect(shown.pointColors[3]).toBe(0);
-  expect([...shown.links]).toEqual([1, 2]);
-  expect(shown.linkColors).toEqual(all.linkColors.slice(4, 8));
-  expect(shown.linkWidths).toEqual(all.linkWidths.slice(1, 2));
+  expect(shown.links).toBe(all.links);
+  expect(shown.linkColors[3]).toBe(0);
+  expect(shown.linkColors[7]).toBeGreaterThan(0);
+  expect(shown.linkColors[11]).toBe(0);
+  const hover = hoverLinks(graph, shown, "b");
+  expect(hover?.linkColors[3]).toBe(0);
+  expect(hover?.linkColors[7]).toBeGreaterThan(0);
+  expect(hover?.linkColors[11]).toBe(0);
   expect(filterByKind(all, null).visibleCount).toBe(3);
   expect(all.linkCount).toBe(3);
 });
@@ -923,6 +929,11 @@ describe("toCosmos deterministic seed layout", () => {
 });
 
 describe("label pick rule", () => {
+  it("ranks the whole graph once, with ties in point order", () => {
+    expect([...rankedPointIndices(new Int32Array([0, 8, 2, 8, 1]))]).toEqual([
+      1, 3, 2, 4, 0,
+    ]);
+  });
   /** Sites on one row, far enough apart that only the budget can cull them. */
   function row(count: number, pinnedIndex = -1): LabelSiteFixture[] {
     return Array.from({ length: count }, (_, i) => ({

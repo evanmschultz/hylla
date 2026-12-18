@@ -117,6 +117,8 @@ import {
   type LabelSite,
   LIT_LABEL_BUDGET,
   pickLabelSites,
+  pickRankedLabelSites,
+  rankedPointIndices,
   stepItems,
   toCosmos,
   visiblePointIndex,
@@ -133,8 +135,8 @@ import { installZoomCeiling, MAX_ZOOM, shouldSnapBack } from "./zoomCeiling";
  * `onSimulationEnd`; this only bounds a graph whose forces never settle, so the
  * window can never be held by the layout. */
 const SETTLE_BUDGET_MS = 6000;
-/** Padding fraction for the fit that follows a layout run. */
-const FIT_PADDING = 0.12;
+/** The dots fit leaves 6% clear; fitFrame adds room for names and panels. */
+const FIT_PADDING = 0.06;
 /** INSTANT, not eased: the fit moves the camera, so an animation still running
  * when the view is announced ready leaves every screen coordinate stale for as
  * long as it lasts. */
@@ -425,12 +427,14 @@ export function updateProjection(
     | "render"
   >,
   input: CosmosInput,
+  previous?: CosmosInput,
 ): void {
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
-  cosmos.setLinks(input.links);
+  if (previous?.links !== input.links) cosmos.setLinks(input.links);
   cosmos.setLinkColors(input.linkColors);
-  cosmos.setLinkWidths(input.linkWidths);
+  if (previous?.linkWidths !== input.linkWidths)
+    cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
 }
 
@@ -1124,7 +1128,8 @@ function Drawing({
   selectedFoldRef.current = selectedFold;
   const keyHintId = useId();
   const settleTimerRef = useRef<number | null>(null);
-  const labelLoopRef = useRef<number | null>(null);
+  const restingPositions = useRef<number[] | null>(null);
+  const labelOrder = useRef<Uint32Array | null>(null);
   /** True only once a layout run has finished and the view has been refitted.
    * Points MOVE until then, so a pick taken earlier lands on whatever drifted
    * under the cursor — which is exactly what a user experiences too. */
@@ -1142,7 +1147,7 @@ function Drawing({
   const probeRaf1Ref = useRef<number | null>(null);
   const probeRaf2Ref = useRef<number | null>(null);
   const projectionReadyRef = useRef(false);
-  const initiallyLoadedInputRef = useRef<CosmosInput | null>(null);
+  const uploadedInputRef = useRef<CosmosInput | null>(null);
   const devRendererGenerationRef = useRef<number | null>(null);
 
   const selection = useGraphStore((state) => state.selection);
@@ -1261,10 +1266,12 @@ function Drawing({
   /**
    * Re-places the name overlay from wherever the points currently sit.
    *
-   * Called when the picture changes — camera, layout tick, selection —
-   * never on a timer: a graph at rest costs nothing.
+   * Names wait for the points to stop. A camera move changes their screen
+   * coordinates, not their positions in the graph.
    */
   const paintLabels = useCallback(() => {
+    const positions = restingPositions.current;
+    if (!positions) return;
     const cosmos = cosmosRef.current;
     const currentInput = inputRef.current;
     const host = hostRef.current;
@@ -1278,40 +1285,50 @@ function Drawing({
       return;
     }
     const bounds = host.getBoundingClientRect();
-    const positions = cosmos.getPointPositions();
     const selectedIndex = visiblePointIndex(
       currentInput,
       useGraphStore.getState().selection,
     );
-    const sites: LabelSite[] = [];
-    for (let index = 0; index < currentInput.total; index += 1) {
-      if (!(currentInput.pointSizes[index] > 0)) continue;
-      // While a chain is lit, only its members are named.
-      if (currentInput.lit !== null && currentInput.lit[index] !== 1) continue;
-      const spaceX = positions[index * 2];
-      const spaceY = positions[index * 2 + 1];
-      if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
-      const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      if (
-        x < -LABEL_VIEWPORT_MARGIN_PX ||
-        y < -LABEL_VIEWPORT_MARGIN_PX ||
-        x > bounds.width + LABEL_VIEWPORT_MARGIN_PX ||
-        y > bounds.height + LABEL_VIEWPORT_MARGIN_PX
-      )
-        continue;
-      sites.push({
-        index,
-        degree: currentInput.pointDegrees[index],
-        text: currentInput.pointLabels[index] ?? "",
-        x,
-        y,
-        pinned: isPinnedLabel(index, selectedIndex),
-      });
-    }
+    labelOrder.current ??= rankedPointIndices(currentInput.pointDegrees);
+    const order = labelOrder.current;
+    const sites = function* (): Generator<LabelSite> {
+      for (
+        let rank = selectedIndex === undefined ? 0 : -1;
+        rank < order.length;
+        rank++
+      ) {
+        const index = rank < 0 ? selectedIndex : order[rank];
+        if (index === undefined || (rank >= 0 && index === selectedIndex))
+          continue;
+        if (!(currentInput.pointSizes[index] > 0)) continue;
+        // While a chain is lit, only its members are named.
+        if (currentInput.lit !== null && currentInput.lit[index] !== 1)
+          continue;
+        const spaceX = positions[index * 2];
+        const spaceY = positions[index * 2 + 1];
+        if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
+        const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (
+          x < -LABEL_VIEWPORT_MARGIN_PX ||
+          y < -LABEL_VIEWPORT_MARGIN_PX ||
+          x > bounds.width + LABEL_VIEWPORT_MARGIN_PX ||
+          y > bounds.height + LABEL_VIEWPORT_MARGIN_PX
+        )
+          continue;
+        yield {
+          index,
+          degree: currentInput.pointDegrees[index],
+          text: currentInput.pointLabels[index] ?? "",
+          x,
+          y,
+          pinned: isPinnedLabel(index, selectedIndex),
+        };
+      }
+    };
     setLabels(
-      pickLabelSites(
-        sites,
+      pickRankedLabelSites(
+        sites(),
         currentInput.lit === null ? LABEL_BUDGET : LIT_LABEL_BUDGET,
       ).map((site) => {
         const radius = cosmos.spaceToScreenRadius(
@@ -1341,10 +1358,9 @@ function Drawing({
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
-    if (labelLoopRef.current !== null) {
-      window.cancelAnimationFrame(labelLoopRef.current);
-      labelLoopRef.current = null;
-    }
+    // stop() can synchronously call onSimulationEnd again.
+    if (settledRef.current || !projectionReadyRef.current) return;
+    settledRef.current = true;
     const cosmos = cosmosRef.current;
     setLayingOut(false);
     try {
@@ -1356,11 +1372,12 @@ function Drawing({
         // Under a pin this frames the chain, so a layout run after a refetch
         // never undoes the pin's frame.
         if (host !== null && currentInput !== null) {
+          restingPositions.current = cosmos.getPointPositions();
           fitNow(
             cosmos,
             host,
             currentInput,
-            cosmos.getPointPositions(),
+            restingPositions.current,
             FIT_DURATION_MS,
             // Both preview inspectors leave the same central chain visible.
             comparison ? 0.36 : FIT_PADDING,
@@ -1398,6 +1415,8 @@ function Drawing({
       return;
     }
     setLayingOut(true);
+    restingPositions.current = null;
+    setLabels([]);
     settledRef.current = false;
     // The points move now: a box beside one would be left behind.
     mapHover.clear();
@@ -1419,13 +1438,6 @@ function Drawing({
       settleLayout();
       return;
     }
-    // Names have to move with the points they name, so the overlay follows the
-    // simulation frame by frame — and only while it runs.
-    const followLayout = (): void => {
-      paintLabelsRef.current();
-      labelLoopRef.current = window.requestAnimationFrame(followLayout);
-    };
-    if (labelLoopRef.current === null) followLayout();
     settleTimerRef.current = window.setTimeout(() => {
       settleTimerRef.current = null;
       settleLayout();
@@ -1450,7 +1462,7 @@ function Drawing({
 
     let active = true;
     projectionReadyRef.current = false;
-    initiallyLoadedInputRef.current = null;
+    uploadedInputRef.current = null;
     focusedNodeRef.current = null;
     let cosmos: Graph;
     // The canvas is the largest surface in the window; a renderer default that
@@ -1562,7 +1574,7 @@ function Drawing({
           };
           // A moved camera moves every label; the pick is zoom-dependent BY
           // DESIGN, so the set itself is re-chosen, not merely translated.
-          if (labelLoopRef.current === null) paintLabelsRef.current();
+          paintLabelsRef.current();
           const probe = probeRef.current;
           if (probe && userDriven) {
             probe.userDriven = true;
@@ -1678,7 +1690,7 @@ function Drawing({
           FIT_PADDING,
         );
         zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
-        initiallyLoadedInputRef.current = currentInput;
+        uploadedInputRef.current = currentInput;
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
           if (!active) return;
@@ -1702,7 +1714,7 @@ function Drawing({
       projectionReadyRef.current = false;
       settledRef.current = false;
       pendingReadyRef.current = null;
-      initiallyLoadedInputRef.current = null;
+      uploadedInputRef.current = null;
       focusedNodeRef.current = null;
       cancelCameraProbeFrames();
       probeRef.current = null;
@@ -1726,10 +1738,8 @@ function Drawing({
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
-      if (labelLoopRef.current !== null) {
-        window.cancelAnimationFrame(labelLoopRef.current);
-        labelLoopRef.current = null;
-      }
+      restingPositions.current = null;
+      labelOrder.current = null;
       setLabels([]);
       if (readyRaf1Ref.current !== null) {
         window.cancelAnimationFrame(readyRaf1Ref.current);
@@ -1773,13 +1783,12 @@ function Drawing({
       readyGeneration === 0
     )
       return;
-    if (initiallyLoadedInputRef.current === input) {
-      initiallyLoadedInputRef.current = null;
-      return;
-    }
-    initiallyLoadedInputRef.current = null;
-    cosmos.setConfigPartial(linkFade(input.lit !== null));
-    updateProjection(cosmos, input);
+    const previous = uploadedInputRef.current;
+    if (previous === input) return;
+    uploadedInputRef.current = input;
+    if (previous?.lit !== input.lit)
+      cosmos.setConfigPartial(linkFade(input.lit !== null));
+    updateProjection(cosmos, input, previous ?? undefined);
   }, [input, readyGeneration]);
 
   // New data ends the hover box: its point may be gone or drawn otherwise.
