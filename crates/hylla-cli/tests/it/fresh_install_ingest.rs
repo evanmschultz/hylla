@@ -37,6 +37,54 @@ fn ingest(data: &Path, repo: &Path, artifact: &str, profile: &str) -> Output {
 }
 
 #[cfg(unix)]
+#[test]
+fn ingest_logs_local_file_facts_at_entry_and_each_phase() {
+    use std::os::unix::fs::MetadataExt;
+
+    let env = crate::serve_embed::env();
+    let db = env.data_dir.join("graph.with.dots.db");
+    settings_rows::declare_corpus(&env.data_dir, db.to_str().unwrap());
+    let out = hylla(&env.data_dir)
+        .current_dir(&env.data_dir)
+        .env("RUST_LOG", "info")
+        .args(["ingest", "repo"])
+        .arg(&env.repo)
+        .args([
+            "--allow-dirty",
+            "--mode",
+            "structural",
+            "--type",
+            "docs",
+            "--prompt-profile",
+            "default",
+            "--artifact-id",
+            ARTIFACT,
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{log}");
+    let file = db.metadata().unwrap();
+    let identity = format!("dev:{} ino:{} len:", file.dev(), file.ino());
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|s| s.contains("ingest file facts"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1 + log.matches("ingest phase started").count(),
+        "{log}"
+    );
+    for phase in ["entry", "source", "read.prior", "apply"] {
+        let line = lines.iter().find(|s| s.contains(phase)).expect(phase);
+        assert!(line.contains(&identity), "{line}");
+        assert!(line.contains("wal") && line.contains("shm"), "{line}");
+        assert_eq!(line.matches("len:").count(), 3, "{line}");
+        assert!(!line.contains("graph.with.dots"), "{line}");
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
     let env = crate::serve_embed::env();
