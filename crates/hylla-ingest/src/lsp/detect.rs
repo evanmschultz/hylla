@@ -427,39 +427,52 @@ pub fn detect<'a>(
     languages: impl IntoIterator<Item = &'a str>,
     servers: &LanguageServers,
 ) -> Result<Vec<DetectedServer>, LanguageServerMissing> {
-    let languages: BTreeSet<String> = languages.into_iter().map(str::to_ascii_lowercase).collect();
-    let mut detected = Vec::new();
-    for language in languages {
-        let Some(candidates) = servers.candidates(&language) else {
-            if servers.requires_server(&language) {
-                return Err(LanguageServerMissing {
-                    language,
-                    expected: Vec::new(),
-                });
-            }
-            continue;
-        };
-        let mut expected = Vec::new();
-        let mut found = None;
-        for candidate in candidates {
-            match spawnable(candidate) {
-                Ok(()) => {
-                    found = Some(candidate.clone());
-                    break;
+    ProcessProbe.detect(languages, servers)
+}
+
+trait CandidateProbe {
+    fn probe(&self, candidate: &ServerCandidate) -> Result<(), String>;
+
+    fn detect<'a>(
+        &self,
+        languages: impl IntoIterator<Item = &'a str>,
+        servers: &LanguageServers,
+    ) -> Result<Vec<DetectedServer>, LanguageServerMissing> {
+        let languages: BTreeSet<String> =
+            languages.into_iter().map(str::to_ascii_lowercase).collect();
+        let mut detected = Vec::new();
+        for language in languages {
+            let Some(candidates) = servers.candidates(&language) else {
+                if servers.requires_server(&language) {
+                    return Err(LanguageServerMissing {
+                        language,
+                        expected: Vec::new(),
+                    });
                 }
-                Err(cause) => expected.push(UnrunnableServer {
-                    command: candidate.command.clone(),
-                    install_hint: candidate.install_hint.clone(),
-                    cause,
-                }),
+                continue;
+            };
+            let mut expected = Vec::new();
+            let mut found = None;
+            for candidate in candidates {
+                match self.probe(candidate) {
+                    Ok(()) => {
+                        found = Some(candidate.clone());
+                        break;
+                    }
+                    Err(cause) => expected.push(UnrunnableServer {
+                        command: candidate.command.clone(),
+                        install_hint: candidate.install_hint.clone(),
+                        cause,
+                    }),
+                }
+            }
+            match found {
+                Some(server) => detected.push(DetectedServer { language, server }),
+                None => return Err(LanguageServerMissing { language, expected }),
             }
         }
-        match found {
-            Some(server) => detected.push(DetectedServer { language, server }),
-            None => return Err(LanguageServerMissing { language, expected }),
-        }
+        Ok(detected)
     }
-    Ok(detected)
 }
 
 /// Refuses when a file of a detected language has none of its language's
@@ -566,25 +579,29 @@ pub type ProjectDirs = BTreeMap<String, BTreeSet<Utf8PathBuf>>;
 /// Spawns the candidate with no stdio and kills it at once: success of the
 /// spawn is the whole proof. The child is always reaped so a probe never
 /// leaves a zombie.
-fn spawnable(candidate: &ServerCandidate) -> Result<(), String> {
-    #[cfg(test)]
-    if candidate.peer.is_some() {
-        return Ok(());
+struct ProcessProbe;
+
+impl CandidateProbe for ProcessProbe {
+    fn probe(&self, candidate: &ServerCandidate) -> Result<(), String> {
+        #[cfg(test)]
+        if candidate.peer.is_some() {
+            return Ok(());
+        }
+        let mut child = Command::new(&candidate.command)
+            .args(&candidate.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child
+            .kill()
+            .map_err(|e| format!("spawned but could not be stopped: {e}"))?;
+        child
+            .wait()
+            .map_err(|e| format!("spawned but could not be reaped: {e}"))?;
+        Ok(())
     }
-    let mut child = Command::new(&candidate.command)
-        .args(&candidate.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    child
-        .kill()
-        .map_err(|e| format!("spawned but could not be stopped: {e}"))?;
-    child
-        .wait()
-        .map_err(|e| format!("spawned but could not be reaped: {e}"))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -722,13 +739,28 @@ mod tests {
         }
     }
 
+    struct ScriptedProbe;
+
+    impl CandidateProbe for ScriptedProbe {
+        fn probe(&self, candidate: &ServerCandidate) -> Result<(), String> {
+            match candidate.command.as_str() {
+                ABSENT => Err("executable not found".into()),
+                "primary" | "fallback" => Ok(()),
+                other => panic!("unexpected candidate {other}"),
+            }
+        }
+    }
+
     #[test]
     fn absent_server_refuses_naming_command_and_hint() {
         let absent = candidate(ABSENT, &[], Some("cargo install it"));
         let servers = LanguageServers::new([("Rust".to_owned(), vec![absent])]);
-        let err = detect(["rust"], &servers).expect_err("absent server refuses");
+        let err = ScriptedProbe
+            .detect(["rust"], &servers)
+            .expect_err("absent server refuses");
         assert_eq!(err.language, "rust");
         assert_eq!(err.expected.len(), 1);
+        assert_eq!(err.expected[0].cause, "executable not found");
         let text = err.to_string();
         assert!(text.contains(ABSENT), "{text}");
         assert!(
@@ -741,7 +773,8 @@ mod tests {
     fn absent_server_without_hint_still_says_install() {
         let servers =
             LanguageServers::new([("rust".to_owned(), vec![candidate(ABSENT, &[], None)])]);
-        let text = detect(["rust"], &servers)
+        let text = ScriptedProbe
+            .detect(["rust"], &servers)
             .expect_err("absent server refuses")
             .to_string();
         assert!(text.contains(ABSENT) && text.contains("install"), "{text}");
@@ -753,17 +786,35 @@ mod tests {
             "python".to_owned(),
             vec![
                 candidate(ABSENT, &[], Some("hint")),
-                candidate("sleep", &["3600"], None),
-                candidate("true", &[], None),
+                candidate("primary", &["--stdio"], None),
+                candidate("fallback", &[], None),
             ],
         )]);
-        let detected = detect(["python"], &servers).expect("second candidate runs");
+        let detected = ScriptedProbe
+            .detect(["python"], &servers)
+            .expect("second candidate runs");
         assert_eq!(
             detected,
             [DetectedServer {
                 language: "python".into(),
-                server: candidate("sleep", &["3600"], None),
+                server: candidate("primary", &["--stdio"], None),
             }]
+        );
+    }
+
+    #[test]
+    fn detection_spawns_stops_and_reaps_a_real_candidate() {
+        let runnable = candidate("sleep", &["60"], None);
+        let servers = LanguageServers::new([(
+            "python".into(),
+            vec![candidate(ABSENT, &[], None), runnable.clone()],
+        )]);
+        assert_eq!(
+            detect(["python"], &servers),
+            Ok(vec![DetectedServer {
+                language: "python".into(),
+                server: runnable,
+            }])
         );
     }
 
