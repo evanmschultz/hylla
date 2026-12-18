@@ -531,12 +531,8 @@ impl LockSlots {
             .map(|e| failed_check("the lock root", "cannot be written", &e))
     }
 
-    /// Why admission of a run whose own build folder lies on `volume` is held, if it is, before
-    /// the slots are counted: the gate, the `disk` volume with the lock root on it, `volume`'s
-    /// own mount, the lock root, then the floor on `disk` and on `volume`, the same floor on
-    /// each volume, the floors last so a take reads them just before its first creation. A run
-    /// on `disk` reads its floor once.
-    pub(super) fn admission_hold_on(&self, volume: &Path) -> Option<Hold> {
+    /// Even a run that compiles nothing needs the gate open and the mounted lock root.
+    pub(super) fn access_hold_on(&self, volume: &Path) -> Option<Hold> {
         if let Some(reason) = self.gate_hold() {
             return Some(reason);
         }
@@ -548,8 +544,17 @@ impl LockSlots {
         {
             return Some(doubt.hold());
         }
-        if let Some(reason) = self.root_hold() {
-            return Some(reason);
+        self.root_hold()
+    }
+
+    /// Why admission of a run whose own build folder lies on `volume` is held, if it is, before
+    /// the slots are counted: the gate, the `disk` volume with the lock root on it, `volume`'s
+    /// own mount, the lock root, then the floor on `disk` and on `volume`, the same floor on
+    /// each volume, the floors last so a take reads them just before its first creation. A run
+    /// on `disk` reads its floor once.
+    pub(super) fn admission_hold_on(&self, volume: &Path) -> Option<Hold> {
+        if let Some(hold) = self.access_hold_on(volume) {
+            return Some(hold);
         }
         // `disk` holds the lock root, the service's own state and every run's output, so a run
         // on another volume must not fill it either.

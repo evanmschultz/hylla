@@ -1,5 +1,5 @@
 //! The heavy queue service: a Unix socket in the config's `state_dir`, one thread per
-//! connection, one FIFO queue and a scheduler that hands each admitted run to a [`Runner`] once a
+//! connection, one FIFO per holder and a scheduler that hands each admitted run to a [`Runner`] once a
 //! slot is free.
 //!
 //! [`start_private`] makes the same service with no socket and no listener: its owner hands it
@@ -195,6 +195,9 @@ const ITEM_MAX: usize = 200;
 const REASON_MAX: usize = 1000;
 /// The end a run gets when its runner lets its [`Completion`] go without a report.
 const DROPPED: &str = "the runner dropped the run without reporting its end";
+/// A live run does not take one of its holder's waiting places.
+pub(super) const MAX_WAITING: usize = 3;
+
 /// The end of a queued run whose admitted request the service no longer has.
 const LOST_START: &str = "the service lost what the run starts";
 /// The one denial for a run that is missing or another session's, so it tells nothing of either.
@@ -565,6 +568,27 @@ pub trait Slots: Send + Sync {
     /// with its reason; a [`TakeError::Uncertain`] may have left a lock in place, so the run's
     /// claim is kept.
     fn take(&self, holder: &str) -> std::result::Result<Option<(PathBuf, String)>, TakeError>;
+    /// Measured slots have a separate pool for non-building commands. Fixed slot sets
+    /// without that pool retain their ordinary admission and ownership rules.
+    fn light_hold(&self, volume: &Path) -> Option<Hold> {
+        self.hold_on(volume, false)
+    }
+    fn take_light(
+        &self,
+        holder: &str,
+        volume: &Path,
+        cap: Option<u32>,
+    ) -> std::result::Result<Option<(PathBuf, String)>, TakeError> {
+        self.take_on(holder, cap, volume, false)
+    }
+    /// Recovery classifies a lock by path, not argv: old format runs took builder locks.
+    fn is_light_slot(&self, _slot: &Path) -> bool {
+        false
+    }
+    /// The operator's beside limit covers both pools.
+    fn beside_live(&self) -> Option<std::result::Result<u32, String>> {
+        self.live()
+    }
     /// As [`Slots::take`] while an operator job declared beside is live: also takes nothing while
     /// [`Slots::live`] reads `cap` or more. Slots that do not count their runs take as
     /// [`Slots::take`] does; the service's own check of [`Slots::live`] holds before it.
@@ -2291,11 +2315,14 @@ impl Unrecorded {
     }
 }
 
-/// Whether a run this service admitted in this process is live now: the one notion the weight cap
+/// Whether a builder this service admitted in this process is live now: the one notion the weight cap
 /// and the slots' hold at memory pressure warn both read, so a lock the service did not take (a
 /// route-2 lock, a slot a restart left) never holds the queue by itself.
 fn own_run_live(inner: &Inner) -> bool {
-    !inner.live_claims.is_empty()
+    inner
+        .live_claims
+        .values()
+        .any(|claim| claim.weight != weight::LIGHT)
 }
 
 /// [`protocol::CAPACITY_HELD`] while a run whose end went unrecorded may still hold its slot: its
@@ -2343,21 +2370,58 @@ impl Inner {
         Some(id)
     }
 
+    fn light(&self, id: RunId) -> bool {
+        self.admitted
+            .get(&id)
+            .is_some_and(|q| q.weight == weight::LIGHT)
+    }
+
+    /// Queue promotions may pass other holders but never an earlier key of the same holder.
+    fn predecessor(&self, id: RunId) -> Option<RunId> {
+        let holder = &self.admitted.get(&id)?.request.holder;
+        self.queue
+            .iter()
+            .take_while(|&&other| other != id)
+            .copied()
+            .filter(|other| {
+                self.admitted
+                    .get(other)
+                    .is_some_and(|q| q.request.holder == *holder)
+            })
+            .last()
+            .or_else(|| {
+                self.live_claims
+                    .iter()
+                    .find_map(|(&other, claim)| (claim.holder == *holder).then_some(other))
+            })
+    }
+
+    fn promote(&mut self, at: usize) {
+        if at != 0
+            && let Some(id) = self.queue.remove(at)
+        {
+            self.queue.push_front(id);
+            self.hold = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     /// Moves the first queued run that is no run on a Tauri crate to the head, ahead of the Tauri
     /// runs before it. False when every queued run is one. The generation moves, so a head read
     /// under way starts nothing.
     fn promote_past_tauri(&mut self) -> bool {
         let tauri = |id: &RunId| self.admitted.get(id).is_some_and(|q| q.admitted.tauri);
-        let Some(at) = self.queue.iter().position(|id| !tauri(id)) else {
+        let Some(at) = self
+            .queue
+            .iter()
+            .position(|id| !tauri(id) && !self.light(*id) && self.predecessor(*id).is_none())
+        else {
             return false;
         };
         if at == 0 {
             return false;
         }
-        if let Some(id) = self.queue.remove(at) {
-            self.queue.push_front(id);
-        }
-        self.generation = self.generation.wrapping_add(1);
+        self.promote(at);
         true
     }
 
@@ -2393,6 +2457,7 @@ impl Inner {
 #[derive(Clone, PartialEq, Eq)]
 struct Queued {
     request: Request,
+    weight: u32,
     principal: Principal,
     admitted: Admitted,
 }
@@ -2566,9 +2631,10 @@ impl Shared {
         if !own_run_live(inner) {
             return Ok(None);
         }
-        let run = inner.admitted.get(&id).map_or(weight::HEAVY, |queued| {
-            weight::weight_of(&queued.request.argv)
-        });
+        let run = inner
+            .admitted
+            .get(&id)
+            .map_or(weight::HEAVY, |queued| queued.weight);
         let cap = self.config.max_weight;
         let live = panic::catch_unwind(AssertUnwindSafe(|| self.live_weight(inner)))
             .map_err(|_| "the slots' live count panicked".to_string())?;
@@ -2593,6 +2659,7 @@ impl Shared {
         let own: Vec<u32> = inner
             .live_claims
             .values()
+            .filter(|claim| claim.weight != weight::LIGHT)
             .map(|claim| claim.weight)
             .collect();
         let counted = match self.slots.live() {
@@ -2626,7 +2693,11 @@ impl Shared {
         let mut found = None;
         for (at, id) in inner.queue.iter().enumerate().skip(1) {
             let volume = self.run_volume(inner, *id);
-            if volume == held || self.tauri_hold(inner, *id).is_some() {
+            if inner.light(*id)
+                || inner.predecessor(*id).is_some()
+                || volume == held
+                || self.tauri_hold(inner, *id).is_some()
+            {
                 continue;
             }
             let free = *open
@@ -2866,31 +2937,46 @@ impl Shared {
         if self.claims_unread_refused(&mut inner) {
             return Ok(self.deny(&fields, lost_slots::CLAIMS_UNREAD.into()));
         }
-        // A run whose end went unrecorded has ended for its holder.
-        let active = inner
-            .store
-            .active_run(&request.holder, |id| inner.unrecorded.contains_key(&id))?;
-        if let Some(active) = active {
-            // Another session's run is not named.
-            let which = match inner.store.meta(active) {
-                Ok(Some(meta)) if owns(&principal, &meta) => format!("run {active}"),
-                Ok(_) => "a run".to_string(),
-                // A set-aside run of this holder: its state is unknown, so it may still be live.
-                Err(_) => {
-                    return Ok(self.deny(
-                        &fields,
-                        format!(
-                            "holder {} has a run whose record does not parse, so it may still be \
-                             live; one at a time until an operator repairs or removes that record",
-                            echo(&request.holder)
-                        ),
-                    ));
-                }
-            };
+        // Only this scheduler's queued and live runs can safely have successors.
+        let runs = inner.store.read_runs_owned()?;
+        if runs.unreadable.iter().any(|bad| {
+            bad.owner
+                .as_ref()
+                .is_some_and(|(owner, _)| owner == &request.holder)
+                && !inner.unrecorded.contains_key(&bad.id)
+        }) {
             return Ok(self.deny(
                 &fields,
                 format!(
-                    "holder {} already has {which} queued or running; one at a time",
+                    "holder {} has a run whose record does not parse, so it may still be live; \
+                 one at a time until an operator repairs or removes that record",
+                    echo(&request.holder)
+                ),
+            ));
+        }
+        if runs.metas.iter().any(|m| {
+            m.holder == request.holder
+                && !m.state.is_finished()
+                && !inner.unrecorded.contains_key(&m.id)
+                && !inner.admitted.contains_key(&m.id)
+                && !inner.live_claims.contains_key(&m.id)
+        }) {
+            return Ok(self.deny(
+                &fields,
+                "a run outside this scheduler may still be live for this holder".into(),
+            ));
+        }
+        if inner
+            .admitted
+            .values()
+            .filter(|q| q.request.holder == request.holder)
+            .count()
+            >= MAX_WAITING
+        {
+            return Ok(self.deny(
+                &fields,
+                format!(
+                    "holder {} has reached the limit of {MAX_WAITING} waiting runs",
                     echo(&request.holder)
                 ),
             ));
@@ -2898,7 +2984,12 @@ impl Shared {
         if inner.over_bound_holds(&request.holder) {
             return Ok(self.deny(&fields, OVER_BOUND.into()));
         }
-        let (refusal, searched) = self.slots_refusal(&mut inner);
+        let weight = weight::weight_of(&request.argv);
+        let (refusal, searched) = if weight == weight::LIGHT {
+            self.light_refusal(&mut inner, unix_now())
+        } else {
+            self.slots_refusal(&mut inner)
+        };
         if let Some(reason) = refusal {
             return Ok(self.deny(&fields, reason.into()));
         }
@@ -2974,6 +3065,7 @@ impl Shared {
             id,
             Queued {
                 request: request.clone(),
+                weight,
                 principal: principal.clone(),
                 admitted,
             },
@@ -3139,10 +3231,50 @@ impl Shared {
     /// [`Shared::head_to_read`] at unix second `now`, which every waiting limit of the head look is
     /// measured on, so a test drives the head look at a moment and sleeps for none.
     fn head_to_read_at(&self, inner: &mut Inner, now: u64) -> Head {
-        let Some(&id) = inner.queue.front() else {
+        // An available light slot can pass a held heavy head. A full light pool cannot
+        // stop a builder, and neither path can jump a key of the same holder.
+        let mut busy: HashSet<&str> = inner
+            .live_claims
+            .values()
+            .map(|c| c.holder.as_str())
+            .collect();
+        let mut heavy = None;
+        let mut light = None;
+        let mut blocked_light = None;
+        for (at, &id) in inner.queue.iter().enumerate() {
+            if inner
+                .admitted
+                .get(&id)
+                .is_some_and(|q| !busy.insert(&q.request.holder))
+            {
+                continue;
+            }
+            if !inner.light(id) {
+                heavy.get_or_insert(at);
+            } else if self.tauri_hold(inner, id).is_none()
+                && self.slots.light_hold(&self.run_volume(inner, id)).is_none()
+            {
+                light = Some(at);
+                break;
+            } else {
+                blocked_light.get_or_insert(at);
+            }
+        }
+        // A heavy hold must not hide the terminal answer for lost light capacity.
+        let light_refusal = if light.is_none() && blocked_light.is_some() {
+            self.light_refusal(inner, now).0
+        } else {
+            None
+        };
+        if light_refusal.is_some() {
+            light = blocked_light;
+        }
+        let Some(at) = light.or(heavy).or(blocked_light) else {
             inner.hold = None;
             return Head::Idle;
         };
+        inner.promote(at);
+        let id = inner.queue[0];
         // Before any hold, so a run queued before its holder's earlier output passed the bound
         // ends at once: it neither waits behind a hold nor starts. Only the scheduler's own tick
         // sets the bound, so nothing changes it before this head's admission.
@@ -3162,7 +3294,12 @@ impl Shared {
         // Before any hold too: no hold lifts while every slot is lost, while other holders' locks
         // past the limit fill the rest, or while claims unread past their limit leave every slot
         // busy, so the run ends now rather than wait without end.
-        if let Some(reason) = self.still_refused_at(inner, now) {
+        let refusal = if inner.light(id) {
+            light_refusal
+        } else {
+            self.still_refused_at(inner, now)
+        };
+        if let Some(reason) = refusal {
             inner.pop_head();
             self.audit.write(
                 "dispatch-refused",
@@ -3239,6 +3376,13 @@ impl Shared {
                 return true;
             }
         }
+        if inner.light(id) {
+            if let Some(hold) = self.slots.light_hold(&self.run_volume(inner, id)) {
+                self.set_hold(inner, id, hold);
+                return true;
+            }
+            return false;
+        }
         let volume = self.run_volume(inner, id);
         match self.slots_hold_on(&volume, own_run_live(inner)) {
             Ok(Some(hold)) => {
@@ -3260,8 +3404,7 @@ impl Shared {
 
     /// Whether the weight cap ([`Shared::weight_hold`]) keeps head `id` waiting, asked last, so
     /// every other hold's text, and the lost slots and other holders' locks judged under it, come
-    /// first. It never moves the head: a light run behind a heavy head waits, so the heavy run is
-    /// never starved.
+    /// first. It never moves a smaller build ahead of a larger one.
     fn weight_held_at(&self, inner: &mut Inner, id: RunId, now: u64) -> bool {
         match self.weight_hold(inner, id) {
             Ok(Some(hold)) => {
@@ -3336,7 +3479,7 @@ impl Shared {
             self.cancel_queued(inner, id, &reason, None);
             return Admission::Next;
         }
-        let run_weight = weight::weight_of(&queued.request.argv);
+        let run_weight = queued.weight;
         let admitted = queued.admitted;
         let now = unix_now();
         let meta = match inner
@@ -3361,7 +3504,13 @@ impl Shared {
         };
         let volume = admitted.build_volume.clone();
         let own_live = own_run_live(inner);
-        let take = || self.slots.take_on(&holder, cap, &volume, own_live);
+        let take = || {
+            if run_weight == weight::LIGHT {
+                self.slots.take_light(&holder, &volume, cap)
+            } else {
+                self.slots.take_on(&holder, cap, &volume, own_live)
+            }
+        };
         let Ok(taken) = panic::catch_unwind(AssertUnwindSafe(take)) else {
             // The take may have left its lock in place, so the claim is kept; a slot set that
             // panics is not trusted with the next run.
@@ -3736,6 +3885,10 @@ impl Shared {
         }
         let hold = match reason {
             Some(reason) => Hold::new(reason),
+            None if inner.light(id) => self
+                .slots
+                .light_hold(&self.run_volume(inner, id))
+                .unwrap_or_else(|| Hold::new("no free light slot")),
             None => match self.beside_hold(inner) {
                 Ok(Some(hold)) => hold,
                 _ => match self.slots_hold_on(&self.run_volume(inner, id), own_run_live(inner)) {
@@ -4303,6 +4456,15 @@ impl Shared {
     /// first look.
     fn queued_reason(&self, inner: &Inner, id: RunId) -> Option<String> {
         let at = inner.queue.iter().position(|q| *q == id)?;
+        if let Some(prior) = inner.predecessor(id) {
+            let viewer = &inner.admitted[&id].principal;
+            return Some(match inner.store.meta(prior) {
+                Ok(Some(meta)) if owns(viewer, &meta) => {
+                    format!("queued behind run {prior} of this holder")
+                }
+                _ => "queued behind another run of this holder".into(),
+            });
+        }
         if at == 0 {
             return inner.hold.clone();
         }
