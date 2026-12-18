@@ -63,7 +63,6 @@ struct Session {
     pending: Vec<ChannelEvent>,
     events: VecDeque<Value>,
     next_id: u64,
-    list_changes: usize,
     now: tokio::time::Instant,
     runtime: tokio::runtime::Runtime,
 }
@@ -121,9 +120,7 @@ impl Session {
                 }
                 server = server.with_board_channel(channel);
             }
-            let mut watcher = server.board_channel.clone().map(|channel| {
-                Watcher::start(channel, server.work.clone().expect("work"), Some(db))
-            });
+            let mut watcher = crate::session_watcher(&server).expect("board channel");
             let (running, client) = serve_fixture(server, 64 * 1024).await;
             if let Some(w) = &mut watcher {
                 w.begin().await.expect("channel start");
@@ -138,7 +135,6 @@ impl Session {
             pending: Vec::new(),
             events: VecDeque::new(),
             next_id: 2,
-            list_changes: 0,
             now: tokio::time::Instant::now(),
         }
     }
@@ -199,10 +195,7 @@ impl Session {
             w.step(
                 &mut self.pending,
                 || self.now,
-                async || {
-                    self.list_changes += 1;
-                    Ok(())
-                },
+                async || Ok(()),
                 |event| {
                     let line = serde_json::to_value(event.notification()).expect("event");
                     self.events.push_back(line["params"].clone());

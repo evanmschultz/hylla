@@ -2153,9 +2153,16 @@ const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 /// However the session ends, a live `audit.db` run it opened is closed with
 /// that ending — never left reading as running.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    serve_with_audit(server, serve_session).await
+}
+
+async fn serve_with_audit(
+    server: HyllaServer,
+    serve: impl AsyncFnOnce(HyllaServer) -> Result<(), ServeStdioError>,
+) -> Result<(), ServeStdioError> {
     let audit = server.audit.clone();
     let live_run = std::sync::Arc::clone(&server.live_run);
-    let served = serve_session(server).await;
+    let served = serve(server).await;
     finish_session(
         served,
         async |clean| match (audit, live_run.get()) {
@@ -2218,9 +2225,9 @@ async fn close_live_run(
         .map_err(failed)
 }
 
-async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
-    use rmcp::ServiceExt as _;
-
+fn session_watcher(
+    server: &HyllaServer,
+) -> Result<Option<board_channel::Watcher>, ServeStdioError> {
     let watcher = match (&server.board_channel, &server.work) {
         (None, _) => None,
         (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
@@ -2230,6 +2237,13 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
             server.settings.clone(),
         )),
     };
+    Ok(watcher)
+}
+
+async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
+    use rmcp::ServiceExt as _;
+
+    let watcher = session_watcher(&server)?;
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
