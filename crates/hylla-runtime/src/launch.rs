@@ -714,7 +714,7 @@ impl std::fmt::Display for RecordState {
 /// Why a launch stopped, at which step, and what it left.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-#[error("stopped at {step}: {source}; record: {record}{}", folder_words(.folder.as_ref()))]
+#[error("stopped at {step}: {source}; record: {record}{}{}", folder_words(.folder.as_ref()), capture_advice(.source, .record))]
 pub struct LaunchError {
     /// The step that stopped.
     pub step: LaunchStep,
@@ -801,6 +801,15 @@ impl LaunchError {
             self.took_over = Some(Box::new(took_over));
         }
         self
+    }
+}
+
+/// A confirmed stop alone is not proof the record released its name.
+fn capture_advice(fault: &LaunchFault, record: &RecordState) -> &'static str {
+    if matches!(fault, LaunchFault::CaptureChild { .. }) && *record == RecordState::Removed {
+        "; the agent did not finish starting; the name is free; try launching again"
+    } else {
+        ""
     }
 }
 
@@ -6381,6 +6390,37 @@ mod tests {
         assert!(child.id().is_none(), "the child was reaped");
     }
 
+    /// Nightly only. Keep the child alive on a pipe until both reads have finished.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_spawned_child_records_its_kernel_identity() {
+        let f = fixture().await;
+        let id = f.save("builder", "builder9").await;
+        let mut child = tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("start the pipe reader");
+        let pid = child.id().expect("spawned pid");
+        let bound = bind_owned_child(&f.settings, &id, None, &mut child).await;
+        let stamp = process_start(i32::try_from(pid).expect("pid"));
+        // Closing stdin lets the reader exit even if an assertion below fails.
+        drop(child.stdin.take());
+        let status = child.wait().await.expect("reap the pipe reader");
+        bound.expect("capture the live child's identity");
+        assert!(status.success());
+        let stamp = stamp.expect("kernel read").expect("live process");
+        assert!(stamp > 0);
+        assert_eq!(
+            f.settings
+                .agent_child_identity(&id)
+                .await
+                .expect("stored identity"),
+            Some((i64::from(pid), stamp))
+        );
+    }
+
     #[tokio::test]
     async fn child_capture_failure_stops_only_the_owned_child_and_releases_only_after_reap() {
         for confirmed in [true, false] {
@@ -6404,10 +6444,16 @@ mod tests {
             assert!(err.to_string().contains("process table denied"), "{err}");
             assert!(child.stops > 0, "the owned handle must be stopped");
             if confirmed {
+                assert!(
+                    err.to_string()
+                        .contains("the name is free; try launching again"),
+                    "{err}"
+                );
                 assert_eq!(err.record, RecordState::Removed);
                 assert!(f.record(&id).await.is_none());
                 assert!(!folder.exists());
             } else {
+                assert!(!err.to_string().contains("name is free"));
                 assert!(err.to_string().contains("could not be confirmed"), "{err}");
                 assert_eq!(
                     err.record,

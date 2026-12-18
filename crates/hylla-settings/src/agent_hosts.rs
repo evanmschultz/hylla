@@ -965,6 +965,10 @@ impl TabHandoff {
     /// # Errors
     /// Invalid session, busy lock, or an unverifiable file.
     pub fn claim(hosts: &Path, session: &str) -> io::Result<Self> {
+        Self::claim_with(hosts, session, |_| {})
+    }
+
+    fn claim_with(hosts: &Path, session: &str, after_open: impl FnOnce(&Path)) -> io::Result<Self> {
         if session.is_empty()
             || !session
                 .bytes()
@@ -979,6 +983,7 @@ impl TabHandoff {
             .truncate(false)
             .write(true)
             .open(&path)?;
+        after_open(&path);
         file.try_lock()?;
         if !still_names(&path, &file) {
             return Err(io::Error::other("handoff file changed"));
@@ -2496,6 +2501,32 @@ mod tests {
                 .expect("kept")
                 .holds_name
         );
+    }
+
+    #[test]
+    fn a_handoff_replaced_before_lock_cannot_prove_ownership() {
+        let hosts = tempfile::tempdir().expect("hosts");
+        let result = TabHandoff::claim_with(hosts.path(), "desktop-7", |path| {
+            std::fs::remove_file(path).expect("unlink original");
+            File::create_new(path).expect("replacement");
+        });
+        assert_eq!(
+            result.expect_err("stale lock").to_string(),
+            "handoff file changed"
+        );
+    }
+
+    #[test]
+    fn dropping_a_handoff_leaves_its_successors_lock_in_place() {
+        let hosts = tempfile::tempdir().expect("hosts");
+        let old = TabHandoff::claim(hosts.path(), "desktop-7").expect("old");
+        std::fs::remove_file(&old.path).expect("unlink original");
+        let successor = TabHandoff::claim(hosts.path(), "desktop-7").expect("new");
+        drop(old);
+        let busy = TabHandoff::claim(hosts.path(), "desktop-7").expect_err("still held");
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        drop(successor);
+        TabHandoff::claim(hosts.path(), "desktop-7").expect("now free");
     }
 
     #[tokio::test]
