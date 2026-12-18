@@ -572,12 +572,37 @@ pub enum PairInput {
     Opened { handle: String },
 }
 
-fn scan<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+fn start_scan(
     raw: &str,
-) -> Result<PairingLink, LinkCommandError> {
-    let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
-    hylla_remote_link::camera::scan(raw, &scheme).ok_or(LinkCommandError::BadLink)
+    scheme: &str,
+    entered: Moment,
+) -> Result<(PairingLink, Moment), LinkCommandError> {
+    let link = hylla_remote_link::camera::scan(raw, scheme).ok_or(LinkCommandError::BadLink)?;
+    Ok((link, entered))
+}
+
+impl LinkSession {
+    async fn approval<T>(
+        &self,
+        answer: Option<Result<(), ClientError>>,
+        cancelled: &Receiver<()>,
+        opened: Moment,
+        now: impl FnOnce() -> Moment,
+        commit: impl FnOnce() -> Result<T, LinkCommandError>,
+    ) -> Result<T, LinkCommandError> {
+        answer
+            .ok_or(LinkCommandError::ApprovalTimeout)?
+            .map_err(LinkCommandError::Client)?;
+        // A cancellation, another pairing or expiry can win after the reply.
+        let _guard = self.pairing.lock().await;
+        if cancelled.is_closed() {
+            return Err(LinkCommandError::Cancelled);
+        }
+        if now().remaining_since(opened).is_zero() {
+            return Err(LinkCommandError::ApprovalTimeout);
+        }
+        commit()
+    }
 }
 
 trait RemovalMark {
@@ -632,13 +657,14 @@ pub async fn link_pair<R: tauri::Runtime>(
     path: String,
     on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
+    let entered = Moment::now();
     let secrets = app.state::<Secrets>();
     let store = secrets.0.as_ref();
     let mut input = link;
     let (link, opened) = match &mut input {
         PairInput::Scan(raw) => {
-            let opened = Moment::now();
-            (scan(&app, &std::mem::take(raw))?, opened)
+            let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+            start_scan(&std::mem::take(raw), &scheme, entered)?
         }
         PairInput::Opened { handle } => {
             let pending = app.state::<crate::question_link::Pending>();
@@ -688,22 +714,13 @@ pub async fn link_pair<R: tauri::Runtime>(
         let _ = client.close(PHONE_CLOSE_CODE, "").await;
         return Err(LinkCommandError::Cancelled);
     };
-    answer
-        .ok_or(LinkCommandError::ApprovalTimeout)?
-        .map_err(LinkCommandError::Client)?;
-    // Serialize the last check and write across concurrent pairing replies.
-    // A cancellation or newer wait may have won just after owner_answer.
-    let _commit = session.pairing.lock().await;
-    if cancelled.is_closed() {
-        return Err(LinkCommandError::Cancelled);
-    }
-    if Moment::now().remaining_since(opened).is_zero() {
-        return Err(LinkCommandError::ApprovalTimeout);
-    }
-    input.save_pin(store, &encode_pin(&pin)?, &app)?;
-    // The key just enrolled becomes the cached one, so the next resume needs no second prompt.
-    lock.recache(Some(device));
-    describe(&pin)
+    session
+        .approval(answer, &cancelled, opened, Moment::now, || {
+            input.save_pin(store, &encode_pin(&pin)?, &app)?;
+            lock.recache(Some(device));
+            describe(&pin)
+        })
+        .await
 }
 
 /// Checks an offer before a replacement can discard the saved computer. No key or socket is opened.
@@ -715,7 +732,10 @@ pub fn link_pair_validate<R: tauri::Runtime>(
     let PairInput::Scan(raw) = link else {
         return Err(LinkCommandError::BadLink);
     };
-    scan(&app, &raw).map(drop)
+    let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+    hylla_remote_link::camera::scan(&raw, &scheme)
+        .map(drop)
+        .ok_or(LinkCommandError::BadLink)
 }
 
 /// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
@@ -1100,6 +1120,67 @@ mod tests {
     use crate::link_identity::{self, MemoryStore, StoreOp};
     use crate::phone_lock::{self, LockDeclaration, SHIPPED_DEFAULT};
     mod pace;
+
+    #[test]
+    fn scan_budget_starts_at_entry_and_expiry_while_waiting_for_the_commit_lock_refuses_allow() {
+        use std::cell::Cell;
+        use std::task::{Context, Waker};
+        block_on(async {
+            let origin = Instant::now();
+            let at = |seconds| {
+                let elapsed = Duration::from_secs(seconds);
+                Moment::new(
+                    std::time::SystemTime::UNIX_EPOCH + elapsed,
+                    origin + elapsed,
+                )
+            };
+            let entered = at(0);
+            let raw = format!(
+                "http://10.0.0.1:4953/#v=2&k={}&p={}&h=5000",
+                "a".repeat(64),
+                "b".repeat(64)
+            );
+            let (_, opened) = start_scan(&raw, "hylla", entered).unwrap();
+            assert_eq!(entered.remaining_since(opened), Duration::from_secs(600));
+            let session = LinkSession::default();
+            let (tx, cancelled) = async_runtime::channel(1);
+            let mut held = session.pairing.lock().await;
+            *held = Some(tx);
+            let now = Cell::new(entered);
+            let pinned = Cell::new(false);
+            let commit = || {
+                pinned.set(true);
+                Ok(())
+            };
+            let mut allow = std::pin::pin!(session.approval(
+                Some(Ok(())),
+                &cancelled,
+                opened,
+                || now.get(),
+                commit
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(allow.as_mut().poll(&mut cx).is_pending());
+            now.set(at(600));
+            drop(held);
+            assert!(matches!(
+                allow.await,
+                Err(LinkCommandError::ApprovalTimeout)
+            ));
+            assert!(matches!(
+                session
+                    .approval(None, &cancelled, opened, || entered, commit)
+                    .await,
+                Err(LinkCommandError::ApprovalTimeout)
+            ));
+            assert!(!pinned.get());
+            session
+                .approval(Some(Ok(())), &cancelled, opened, || at(599), commit)
+                .await
+                .unwrap();
+            assert!(pinned.get());
+        });
+    }
 
     #[test]
     fn camera_pin_never_survives_with_an_old_removal_even_across_a_crash() {

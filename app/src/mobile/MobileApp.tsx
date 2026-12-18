@@ -145,7 +145,11 @@ async function appName(): Promise<string> {
  * `{kind, code, hint}` rejection `link_pair` sends. `app` is this app's name
  * as Settings shows it.
  */
-export function pairFailure(e: unknown, app = "Hylla"): string | null {
+export function pairFailure(
+  e: unknown,
+  app = "Hylla",
+  camera = false,
+): string | null {
   const { kind, code, hint } = (
     typeof e === "object" && e !== null ? e : {}
   ) as {
@@ -155,7 +159,9 @@ export function pairFailure(e: unknown, app = "Hylla"): string | null {
   };
   if (kind === "cancelled") return null;
   if (kind === "approval-timeout")
-    return "The computer did not answer. Scan again.";
+    return camera
+      ? "The computer did not answer. Open the code again."
+      : "The computer did not answer. Scan again.";
   if (kind === "refused" && code === PAIRING_DECLINED) {
     return "Declined on the computer.";
   }
@@ -611,7 +617,10 @@ export function MobileApp({
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
-      setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
+      setState({
+        kind: "unpaired",
+        error: pairFailure(e, await appName(), typeof link !== "string"),
+      });
     } finally {
       setMatchCode(null);
     }

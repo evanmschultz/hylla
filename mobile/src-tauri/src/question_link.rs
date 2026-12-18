@@ -137,21 +137,22 @@ pub(crate) struct Moment {
 
 impl Moment {
     pub(crate) fn now() -> Self {
-        Self {
-            wall: SystemTime::now(),
-            monotonic: Instant::now(),
-        }
+        Self::new(SystemTime::now(), Instant::now())
+    }
+
+    pub(crate) fn new(wall: SystemTime, monotonic: Instant) -> Self {
+        Self { wall, monotonic }
     }
 
     pub(crate) fn remaining_since(self, opened: Self) -> Duration {
-        let Ok(wall) = self.wall.duration_since(opened.wall) else {
-            return Duration::ZERO;
-        };
+        // Once consent is given, a backward clock correction leaves the
+        // monotonic deadline in force instead of cancelling a healthy wait.
+        let wall = self.wall.duration_since(opened.wall).unwrap_or_default();
         LIFETIME.saturating_sub(wall.max(self.monotonic.duration_since(opened.monotonic)))
     }
 
     fn within_lifetime(self, opened: Self) -> bool {
-        !self.remaining_since(opened).is_zero()
+        self.wall >= opened.wall && !self.remaining_since(opened).is_zero()
     }
 }
 
@@ -546,13 +547,23 @@ mod tests {
                 }
             )
             .is_none());
-        let stepped_back = Moment {
+        let corrected = Moment {
+            wall: now.wall - Duration::from_millis(1),
+            monotonic: now.monotonic + Duration::from_secs(2),
+        };
+        // A correction cannot grant consent, but need not abort an approved tap.
+        assert!(pending.ask(&open(), corrected).is_none());
+        let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
+        pending.decide(prompt.id, true, corrected);
+        assert!(answer.try_recv().is_err());
+        assert_eq!(corrected.remaining_since(now), Duration::from_secs(598));
+        let monotonic_limit = Moment {
             wall: now.wall + Duration::from_secs(550),
             monotonic: now.monotonic + LIFETIME,
         };
-        assert!(pending.ask(&open(), stepped_back).is_none());
+        assert!(pending.ask(&open(), monotonic_limit).is_none());
         let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
-        pending.decide(prompt.id, true, stepped_back);
+        pending.decide(prompt.id, true, monotonic_limit);
         assert!(answer.try_recv().is_err());
         for source in [Source::Push, Source::Event] {
             let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
@@ -574,7 +585,7 @@ mod tests {
         );
         let (link, opened) = answer.try_recv().unwrap();
         assert_eq!(link.to_link_string(), http);
-        assert_eq!(stepped_back.remaining_since(opened), Duration::ZERO);
+        assert_eq!(monotonic_limit.remaining_since(opened), Duration::ZERO);
         let late = Moment {
             wall: now.wall + Duration::from_secs(599),
             ..now

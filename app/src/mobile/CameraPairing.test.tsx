@@ -116,7 +116,7 @@ it("does not erase a newer removal reported after native Camera pairing", async 
   expect(link.paired).toEqual(link.pairAnswer);
 });
 
-it("tells the user to scan again when the computer never answers", async () => {
+it("asks to reopen a Camera code when the computer never answers", async () => {
   stubBrowserGaps();
   const link = new FakeNativeLink();
   link.refusePair = { kind: "approval-timeout", message: "expired" };
@@ -125,6 +125,6 @@ it("tells the user to scan again when the computer never answers", async () => {
   fireEvent.click(
     await screen.findByRole("button", { name: "Use pairing link" }),
   );
-  await screen.findByText("The computer did not answer. Scan again.");
+  await screen.findByText("The computer did not answer. Open the code again.");
   expect(link.paired).toBeNull();
 });
