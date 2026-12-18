@@ -2,7 +2,7 @@
 //! machine, the `timing` and `deadline` groups each run their members one at a time, and a test
 //! that starts a language server or a compile takes two slots. `timing`, which no gate round
 //! runs, holds the board cost and speed tests, the `hylla` program's three measures, and the
-//! front-end API's link and picker scale measures; `deadline`, which every round runs, holds the
+//! front-end API's link and picker scale measures; the nightly `deadline` group holds the
 //! tests of behaviour with a time limit, the run service tests' helper deadline among them.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
@@ -41,6 +41,434 @@ fn overrides<'a>(config: &'a toml::Value, profile: &str) -> Vec<&'a toml::Value>
 
 fn default_overrides(config: &toml::Value) -> Vec<&toml::Value> {
     overrides(config, "default")
+}
+
+/// nextest accepts group() only on the command line. Keep the profile's copy of
+/// each selector in override order so a changed mark cannot silently drift.
+#[test]
+fn default_excludes_exactly_the_nightly_groups() {
+    let config = config(".config/nextest.toml");
+    let filters: Vec<_> = default_overrides(&config)
+        .into_iter()
+        .filter(|entry| entry.get("test-group").is_some())
+        .map(|entry| entry["filter"].as_str().unwrap())
+        .collect();
+    assert_eq!(filters.first(), Some(&"package(hylla-foundation)"));
+    let groups: std::collections::BTreeSet<_> = default_overrides(&config)
+        .into_iter()
+        .filter_map(|entry| entry.get("test-group")?.as_str())
+        .collect();
+    assert_eq!(
+        groups,
+        ["deadline", "real-program", "real-server", "timing"]
+            .into_iter()
+            .collect()
+    );
+    let expected = format!("not (\n{}\n)", filters.join("\n| "));
+    let profiles = &config["profile"];
+    assert_eq!(
+        profiles["default"]["default-filter"].as_str(),
+        Some(expected.as_str())
+    );
+    for name in ["ci", "gate"] {
+        assert!(
+            profiles[name].get("default-filter").is_none(),
+            "{name} must inherit default"
+        );
+    }
+}
+
+const LANDING_MODULES: &[&str] = &[
+    "gate_map",
+    "gate_proof",
+    "gate_stamp::tests",
+    "ci_job::tests",
+    "gate_checkout::tests",
+    "gate_flakes::tests",
+    "gate_run::tests",
+    "gate_scope",
+    "fmt_gate::tests",
+];
+
+/// The PR filter inherits the grouped exclusions checked above. Only the service
+/// binary has a separate xtask deadline; the landing guards live in bin/xtask and it.
+#[test]
+fn landing_guards_stay_in_the_pull_request_round() {
+    let exception = format!("/^({})::/", LANDING_MODULES.join("|"));
+    let config = config(".config/nextest.toml");
+    for entry in default_overrides(&config) {
+        let Some(group) = entry.get("test-group") else {
+            continue;
+        };
+        let filter = entry["filter"].as_str().unwrap();
+        let expr = parse(&tokens(filter)).expect("grouped filter");
+        for term in terms(&expr, false) {
+            if term
+                .iter()
+                .any(|lit| lit.name == "package" && lit.arg == "=xtask")
+            {
+                assert!(
+                    term.iter()
+                        .any(|lit| !lit.negated && lit.name == "test" && lit.arg.starts_with('=')),
+                    "xtask nightly marks must name individual tests: {term:?}"
+                );
+            }
+            let safe = term.iter().any(|lit| match (lit.name, lit.negated) {
+                ("package", false) => {
+                    lit.arg == "hylla-foundation" || lit.arg.starts_with('=') && lit.arg != "=xtask"
+                }
+                ("binary", false) => lit.arg == "=heavy_queue_service",
+                ("test", true) => lit.arg == exception,
+                _ => false,
+            });
+            assert!(safe, "{group} could take landing guards off PRs: {term:?}");
+        }
+    }
+}
+
+/// A group lost here is lost from the only run left to it. Build-only
+/// commands and the separate Tauri workspaces do not run root tests.
+#[test]
+fn nightly_runs_the_groups_outside_the_default_filter() {
+    let nightly = std::fs::read_to_string(repo().join(".github/workflows/nightly.yml")).unwrap();
+    let commands = nightly.replace("\\\n", " ");
+    let runs: Vec<_> = commands
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("cargo nextest run ") && !line.contains("--no-run"))
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for run in &runs {
+        assert!(
+            run.split_whitespace()
+                .any(|word| word == "--ignore-default-filter"),
+            "{run}"
+        );
+    }
+    assert!(
+        runs.iter()
+            .any(|run| run.contains("--exclude hylla-foundation")
+                && run.contains(
+                    "-E 'group(=deadline) | group(=real-server) | group(=real-program)'"
+                ))
+    );
+    assert!(runs.iter().any(|run| run.contains("$PACKAGES")
+        && run.contains("-E 'not group(=timing) & not package(=hylla-foundation)'")));
+    assert!(commands.contains("run: cargo xtask ci-job timing"));
+    let (_, real) = commands
+        .split_once("- name: Real programs, servers and deadlines")
+        .unwrap();
+    assert_eq!(
+        real.trim_start().lines().next(),
+        Some("if: ${{ !cancelled() }}")
+    );
+    let ci = std::fs::read_to_string(repo().join("xtask/src/ci_job.rs")).unwrap();
+    let timing = ci
+        .split_once("fn timing_steps(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(timing.contains("\"--ignore-default-filter\""));
+    assert!(timing.contains("foundation_in_workspace"));
+}
+
+/// This catches direct calls and common process fixtures, not arbitrary call chains.
+/// Constructing a Command or calculating a Duration alone is not a real edge.
+fn real_edge(body: &str) -> bool {
+    [
+        "thread::sleep(",
+        "time::sleep(",
+        "thread::park_timeout(",
+        "warm_up::admit(",
+        "build_recording_lsp_server(",
+        "spawn_fixture_server(",
+        "spawn_scripted_chat_server(",
+        "spawn_echo_embeddings_server(",
+        "spawn_recording_fixture_server(",
+        "spawn_silent_server(",
+        "spawn_bag_of_words_embeddings_server(",
+        "spawn_bag_of_words_embeddings_server_holding(",
+    ]
+    .iter()
+    .any(|call| body.contains(call))
+        || body.split("time::timeout(").skip(1).any(|tail| {
+            let expression = tail.split(';').next().unwrap_or_default();
+            expression.contains(".is_err()") || expression.contains(".expect_err(")
+        })
+        || (body.contains("Command::new(")
+            && [".spawn(", ".output(", ".status("]
+                .iter()
+                .any(|call| body.contains(call)))
+}
+
+#[test]
+fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
+    let source = concat!(
+        "#[test]\nfn plan() {\n    let _ = Command::new(\"tool\");\n    // thread::sleep(delay);\n}\n",
+        "#[test]\nfn launch() {\n    Command::new(\"tool\").output().unwrap();\n}\n",
+        "#[tokio::test(flavor = \"multi_thread\")]\nasync fn bounded() {\n",
+        "    assert!(tokio::time::timeout(limit, work).await.is_err());\n}\n",
+        "#[tokio::test]\nasync fn backstop() {\n    tokio::time::timeout(limit, work).await.unwrap();\n}\n",
+        "#[test]\nfn served() {\n    spawn_scripted_chat_server(replies);\n}\n",
+        "#[test]\nfn via_helper() {\n    arrange();\n}\n",
+        "fn arrange() {\n    start_child();\n}\n",
+        "fn start_child() {\n    Command::new(\"git\").status().unwrap();\n}\n",
+    );
+    assert_eq!(
+        direct_edges(source),
+        ["launch", "bounded", "served", "via_helper"]
+    );
+}
+
+/// Follow unqualified calls to same-file helpers, including helpers defined later.
+/// This is a source lint: it does not resolve trait dispatch or imports.
+fn direct_edges(source: &str) -> Vec<String> {
+    let test_file = !source.contains("#[cfg(test)]");
+    let mut functions = Vec::new();
+    let mut modules = Vec::new();
+    let mut test = false;
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with("//") || text.starts_with('#') {
+            test |=
+                matches!(text, "#[test]" | "#[tokio::test]") || text.starts_with("#[tokio::test(");
+            continue;
+        }
+        let is_test = std::mem::take(&mut test);
+        let indent = line.len() - line.trim_start().len();
+        // Unindented lines inside a raw fixture string do not close a module.
+        if text != "}" && !text.contains("fn ") && !text.contains("mod ") {
+            continue;
+        }
+        while modules.last().is_some_and(|(level, _)| *level >= indent) {
+            modules.pop();
+        }
+        if let Some((_, name, true)) = module_item(text) {
+            modules.push((indent, name));
+        }
+        let Some((_, rest)) = text.split_once("fn ") else {
+            continue;
+        };
+        let Some((name, _)) = rest.split_once('(') else {
+            continue;
+        };
+        if !plain(name) || text.ends_with(';') || text.starts_with('"') {
+            continue;
+        }
+        let mut body = text
+            .split_once('{')
+            .map_or(String::new(), |(_, tail)| tail.to_owned());
+        if !text.ends_with('}') {
+            for line in lines.by_ref() {
+                if line.trim() == "}" && line.len() == indent + 1 {
+                    break;
+                }
+                if !line.trim_start().starts_with("//") && !line.trim_start().starts_with('"') {
+                    body.push(' ');
+                    body.push_str(line);
+                }
+            }
+        }
+        // Production code can refuse before a launch or use a fake clock. Only
+        // propagate calls through helpers in test modules or test-only files.
+        let free_function = indent == modules.last().map_or(0, |(level, _)| level + 4);
+        if is_test
+            || free_function
+                && (modules
+                    .iter()
+                    .any(|(_, name)| name.starts_with("test") || name.ends_with("_tests"))
+                    || test_file)
+        {
+            // Ignore string literals, including examples of process calls in the lint itself.
+            let code = body.split('"').step_by(2).collect::<Vec<_>>().join(" ");
+            let path = modules
+                .iter()
+                .map(|(_, item)| *item)
+                .chain([name])
+                .collect::<Vec<_>>()
+                .join("::");
+            functions.push((name, path, is_test, code));
+        }
+    }
+    let mut helpers = std::collections::BTreeSet::new();
+    loop {
+        let before = helpers.len();
+        let mut found = Vec::new();
+        for (name, path, test, body) in &functions {
+            if real_edge(body)
+                || body
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !"_.:(".contains(c))
+                    .filter_map(|word| word.split_once('(').map(|(call, _)| call))
+                    .any(|call| helpers.contains(call))
+            {
+                if *test {
+                    found.push(path.clone());
+                } else {
+                    helpers.insert(*name);
+                }
+            }
+        }
+        if helpers.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Match the workspace's Rust module paths, including the two #[path] fixtures.
+fn xtask_scope(path: &Path) -> (String, String) {
+    let path = path.with_extension("");
+    let (binary, module) = match path.to_str().unwrap() {
+        "tests/support/constitution_board" => ("constitution", "board_install"),
+        "tests/support/constitution_harness2" => ("constitution", "board_install/harness2"),
+        "src/main" | "src/lib" => ("xtask", ""),
+        name if name.starts_with("src/bin/") => (&name[8..], ""),
+        name if name.starts_with("src/") => ("xtask", &name[4..]),
+        name => name[6..].split_once('/').unwrap_or((&name[6..], "")),
+    };
+    let module = module.strip_suffix("/mod").unwrap_or(module);
+    let prefix = if matches!(module, "" | "main") {
+        String::new()
+    } else {
+        format!("{}::", module.replace('/', "::"))
+    };
+    (binary.to_owned(), prefix)
+}
+
+/// A source lint, not a second nextest interpreter. Require the test, its module or
+/// its integration binary to be named in that package's grouped selectors.
+#[test]
+fn direct_real_edges_have_a_nightly_mark() {
+    let config = config(".config/nextest.toml");
+    let root = repo();
+    let mut crates = vec![root.join("xtask"), root.join(".hylla/launcher")];
+    crates.extend(
+        std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    let mut marks = std::collections::BTreeSet::new();
+    for entry in default_overrides(&config) {
+        let filter = entry["filter"].as_str().unwrap();
+        if entry.get("test-group").is_some() && filter.starts_with("package(=xtask)") {
+            for term in terms(&parse(&tokens(filter)).unwrap(), false) {
+                let exact = |key| {
+                    term.iter()
+                        .find(|lit| !lit.negated && lit.name == key)
+                        .unwrap()
+                        .arg
+                        .trim_start_matches('=')
+                        .to_owned()
+                };
+                marks.insert((exact("binary"), exact("test")));
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    for dir in crates {
+        let package = match dir.file_name().unwrap().to_str().unwrap() {
+            "hylla-foundation" => continue, // whole package, under the known-red ratchet
+            "launcher" => "hylla-agent-launch",
+            name => name,
+        };
+        let prefix = format!("package(={package})");
+        let filters = default_overrides(&config)
+            .into_iter()
+            .filter(|entry| entry.get("test-group").is_some())
+            .filter_map(|entry| entry["filter"].as_str())
+            .filter(|filter| filter.starts_with(&prefix))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let modules = filters
+            .lines()
+            .filter(|line| line.contains("test(/") || line.contains("binary("))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let names: std::collections::BTreeSet<_> = modules
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .collect();
+        let mut files = Vec::new();
+        for tree in [dir.join("src"), dir.join("tests")] {
+            if tree.is_dir() {
+                sources(&tree, &mut files);
+            }
+        }
+        for path in files {
+            let module = path.file_stem().unwrap().to_str().unwrap();
+            if package == "xtask" {
+                let relative = path.strip_prefix(&dir).unwrap();
+                if matches!(
+                    relative.to_str().unwrap(),
+                    "tests/heavy_queue_fixture.rs"
+                        | "tests/heavy_serve_fixture.rs"
+                        | "tests/heavy_queue_restart.rs"
+                ) {
+                    continue;
+                }
+                let (binary, prefix) = xtask_scope(relative);
+                for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                    let full = format!("{prefix}{name}");
+                    if LANDING_MODULES.iter().any(|module| {
+                        full.strip_prefix(module)
+                            .is_some_and(|rest| rest.starts_with("::"))
+                    }) {
+                        continue;
+                    }
+                    if !marks.contains(&(binary.clone(), full.clone())) {
+                        missing.push(format!("{}: {full}", path.display()));
+                    }
+                }
+                continue;
+            }
+            // Unit tests in lib.rs can live directly in `tests`; tests.rs can be
+            // the out-of-line tests module of a nested production module.
+            let unit = match module {
+                "lib" => Some("tests".to_owned()),
+                "tests" => path
+                    .strip_prefix(dir.join("src"))
+                    .ok()
+                    .map(|p| p.with_extension("").to_string_lossy().replace('/', "::")),
+                _ => None,
+            };
+            if unit.is_some_and(|name| filters.contains(&format!("test(/^{name}::[^:]+$/)"))) {
+                continue;
+            }
+            let program = path
+                .strip_prefix(dir.join("tests"))
+                .ok()
+                .and_then(|p| p.iter().next())
+                .and_then(|s| s.to_str());
+            if program == Some("it") && filters.contains("binary(=it)\n") {
+                continue;
+            }
+            if module
+                .strip_prefix("workflow_")
+                .is_some_and(|suffix| names.contains(suffix) && filters.contains("workflow_("))
+                || names.contains(module) && !matches!(module, "main" | "lib" | "tests" | "mod")
+                || module
+                    .strip_suffix("_tests")
+                    .is_some_and(|stem| names.contains(stem) && filters.contains(")_tests::"))
+                || ["serve_", "ingest_", "devserver_"]
+                    .iter()
+                    .any(|p| module.starts_with(p) && filters.contains(&format!("{p}[a-z_]+")))
+                || path.starts_with(dir.join("src/fixture_server"))
+                    && filters.contains("^fixture_server::")
+            {
+                continue;
+            }
+            for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                let name = name.rsplit("::").next().unwrap();
+                if !filters.contains(&format!("::{name})"))
+                    && !filters.contains(&format!("test(={name})"))
+                {
+                    missing.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
 /// Each argument of `call` (`binary(=`, `package(=`, `test(=`) in `filter`, up to its `)`.
@@ -1805,6 +2233,182 @@ fn test_crate(files: &[(&str, &str)]) -> tempfile::TempDir {
         std::fs::write(path, text).unwrap();
     }
     dir
+}
+
+/// Collect test declarations independently of the host cfg. Follow the modules
+/// from each target, so neither a helper nor a test in a sibling module counts.
+fn declared_tests(
+    file: &Path,
+    children: &Path,
+    prefix: &str,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(source) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let mut modules: Vec<(usize, &str)> = Vec::new();
+    let mut pending = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        let Some((attrs, text)) = attributes(line) else {
+            // A multiline cfg_attr after #[test] still decorates that same item.
+            if line.trim_start().starts_with("#[tokio::test(") {
+                pending.push("tokio::test");
+            }
+            lines.find(|part| part.trim_end().ends_with(']'));
+            continue;
+        };
+        pending.extend(attrs);
+        if text.is_empty() {
+            continue;
+        }
+        let attrs = std::mem::take(&mut pending);
+        let indent = line.len() - line.trim_start().len();
+        if text == "}" {
+            while modules.last().is_some_and(|(level, _)| *level >= indent) {
+                modules.pop();
+            }
+            continue;
+        }
+        let module = module_item(text);
+        let test = attrs
+            .iter()
+            .any(|a| *a == "test" || *a == "tokio::test" || a.starts_with("tokio::test("));
+        if module.is_none() && !test {
+            continue;
+        }
+        let mut dir = children.to_owned();
+        let mut scope = prefix.to_owned();
+        for (_, part) in &modules {
+            dir.push(unraw(part));
+            scope.push_str(part);
+            scope.push_str("::");
+        }
+        if let Some((_, part, inline)) = module {
+            if inline {
+                modules.push((indent, part));
+                continue;
+            }
+            let path = attrs.iter().find_map(|attr| {
+                let (key, value) = attr.split_once('=')?;
+                (key.trim() == "path").then(|| value.trim().trim_matches('"'))
+            });
+            let (next, subdir) = if let Some(path) = path {
+                let base = if modules.is_empty() {
+                    file.parent().unwrap()
+                } else {
+                    &dir
+                };
+                let next = base.join(path);
+                let subdir = next.parent().unwrap().to_owned();
+                (next, subdir)
+            } else {
+                let subdir = dir.join(unraw(part));
+                let flat = subdir.with_extension("rs");
+                (
+                    if flat.is_file() {
+                        flat
+                    } else {
+                        subdir.join("mod.rs")
+                    },
+                    subdir,
+                )
+            };
+            declared_tests(&next, &subdir, &format!("{scope}{part}::"), names);
+        } else if let Some((_, rest)) = text.split_once("fn ")
+            && let Some((name, _)) = rest.split_once('(')
+        {
+            names.insert(format!("{scope}{name}"));
+        }
+    }
+}
+
+fn missing_real_program_names(dir: &Path, filter: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let src = dir.join("src");
+    let mut roots = vec![src.join("lib.rs"), src.join("main.rs")];
+    for root in [src.join("bin"), dir.join("tests")] {
+        if root.is_dir() {
+            roots.extend(
+                std::fs::read_dir(root)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+    }
+    for path in roots {
+        let binary = if path.parent() == Some(&src) {
+            dir.file_name().unwrap()
+        } else {
+            path.file_stem().unwrap()
+        };
+        let file = if path.is_dir() {
+            path.join("main.rs")
+        } else {
+            path.clone()
+        };
+        if file.extension().is_some_and(|e| e == "rs") && file.is_file() {
+            let mut names = std::collections::BTreeSet::new();
+            declared_tests(&file, file.parent().unwrap(), "", &mut names);
+            targets.push((binary.to_string_lossy().into_owned(), names));
+        }
+    }
+    let mut problems = std::collections::BTreeSet::new();
+    for term in terms(&parse(&tokens(filter)).unwrap(), false) {
+        let binary = term
+            .iter()
+            .find(|l| l.name == "binary" && !l.negated)
+            .and_then(|l| l.arg.strip_prefix('='));
+        for name in term
+            .iter()
+            .filter(|l| l.name == "test")
+            .filter_map(|l| l.arg.strip_prefix('='))
+        {
+            if !targets.iter().any(|(b, tests)| {
+                binary.is_none_or(|expected| expected == b) && tests.contains(name)
+            }) {
+                problems.insert(format!("{}: no test `{name}` in {binary:?}", dir.display()));
+            }
+        }
+    }
+    problems.into_iter().collect()
+}
+
+#[test]
+fn real_program_exact_names_exist() {
+    let config = config(".config/nextest.toml");
+    let mut problems = Vec::new();
+    for filter in members(&config, "real-program") {
+        let package = exact(&filter, "package(=")[0];
+        let dir = if package == "hylla-agent-launch" {
+            repo().join(".hylla/launcher")
+        } else {
+            package_dir(package)
+        };
+        problems.extend(missing_real_program_names(&dir, &filter));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn real_program_marks_and_exceptions_must_name_tests_not_helpers() {
+    let dir = test_crate(&[(
+        "src/lib.rs",
+        concat!(
+            "mod pipeline {\n    #[test]\n    #[cfg_attr(\n        coverage, ignore\n    )]\n",
+            "    fn present() {}\n    fn helper() {}\n}\n",
+            "mod other {\n    #[test]\n    fn renamed() {}\n}\n",
+        ),
+    )]);
+    let filter = "package(=example) & (test(=pipeline::present) | test(=pipeline::helper) | (test(/^pipeline::/) & not test(=pipeline::renamed)))";
+    let problems = missing_real_program_names(dir.path(), filter);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    for name in ["pipeline::helper", "pipeline::renamed"] {
+        assert!(
+            problems.iter().any(|problem| problem.contains(name)),
+            "{problems:?}"
+        );
+    }
 }
 
 /// The name check on a filter whose names are gone, in both layouts: the control on the two

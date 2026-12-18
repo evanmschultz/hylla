@@ -20,7 +20,12 @@ import type {
 } from "../deviceDrafts";
 import { type WatchedCardRead, watchedCardRead } from "./cardRead";
 import type { CodeFlow, CodeFlowQuery } from "./codeFlow";
-import { CompactGraphReader, type GraphSource } from "./compactGraph";
+import {
+  CompactGraphReader,
+  type GraphReadTiming,
+  type GraphSource,
+  graphMark,
+} from "./compactGraph";
 import { archivedApart, boardApart, changesApart } from "./history";
 import {
   DEFAULT_FE_API_URL,
@@ -1396,6 +1401,7 @@ export const GRAPH_VIEW_GIVE_UP_MS = 300_000;
 export interface WatchedGraphView<T extends GraphSource = GraphSource> {
   /** The view, or the error; it rejects at the answer's deadline too. */
   answer: Promise<T>;
+  readonly timing?: GraphReadTiming;
   /**
    * Resolves, never rejects, when the read itself ends or is given up: with
    * its view or with its error. It holds the same parsed view `answer` gives, so a
@@ -1483,12 +1489,18 @@ class HyllaTransportClient implements HyllaClient {
       return this.jsonGraphView(query);
     }
     const controller = new AbortController();
+    const timing = { asked: graphMark("asked"), cached: false };
     const call = watchedTauriCall("hylla_graph_open", () =>
-      this.compact.read(query, controller.signal, GRAPH_VIEW_GIVE_UP_MS),
+      this.compact.read(
+        query,
+        controller.signal,
+        GRAPH_VIEW_GIVE_UP_MS,
+        timing,
+      ),
     );
     const read = this.watchGraph(call);
     void read.settled.then(() => controller.abort());
-    return read;
+    return { ...read, timing };
   }
 
   private jsonGraphView(query: GraphViewQuery): WatchedGraphView<GraphView> {

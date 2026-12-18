@@ -230,6 +230,8 @@ test("a failed link offers Retry inside the pane without a shader window", async
 test("a lost graphics context rebuilds the drawing", async ({ page }) => {
   await page.goto(GRAPH_URL);
   await awaitCosmosReady(page);
+  const summary = page.getByTestId("graph-data-summary");
+  await expect(summary).toContainText("renderer: ready");
   const loseContext = () =>
     page.evaluate(() => {
       const canvas = document.querySelector<HTMLCanvasElement>(
@@ -251,12 +253,15 @@ test("a lost graphics context rebuilds the drawing", async ({ page }) => {
     },
     await loseContext(),
   );
+  await expect(summary).toContainText("renderer: ready");
   await loseContext();
   const alert = page.getByTestId("graph-canvas-root").getByRole("alert");
   await expect(alert).toContainText("Could not draw the graph");
   await expect(page.getByText("Copy source", { exact: true })).toHaveCount(0);
+  await expect(summary).toContainText("renderer: missing");
   await alert.getByRole("button", { name: "Retry" }).click();
   await awaitCosmosReady(page);
+  await expect(summary).toContainText("renderer: ready");
 });
 
 test.describe("graph canvas render + nav (live devserver)", () => {

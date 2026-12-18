@@ -52,6 +52,7 @@ import {
   HyllaClientError,
   type Scope,
 } from "@/lib/hylla";
+import type { GraphReadTiming } from "@/lib/hylla/compactGraph";
 import { isLinkFailure, neverSent } from "@/mobile/ipc/routes";
 import { useEffect } from "react";
 import { useGraphStore } from "./store";
@@ -62,7 +63,7 @@ export const POLL_INTERVAL_MS = 2000;
 /** How a graph read ended: its view, or its error. */
 type ReadOutcome = Awaited<
   ReturnType<HyllaClient["graphViewWatched"]>["settled"]
->;
+> & { timing?: GraphReadTiming };
 
 /** A `graph_view` call the core runs now. */
 interface RunningRead {
@@ -168,7 +169,7 @@ function startRead(
     if (isDeadline(error) && !ended) markStall();
   });
   const end = call.settled.then(
-    (outcome) => outcome,
+    (outcome) => ({ ...outcome, timing: call.timing }),
     (error: unknown): ReadOutcome => ({ ok: false, error }),
   );
   const read: RunningRead = { key, since: Date.now(), stall, end };
@@ -465,7 +466,7 @@ export function useGraphData(client?: HyllaClient): void {
             );
           return;
         }
-        store().setView(outcome.view);
+        store().setView(outcome.view, outcome.timing);
       } finally {
         reading = false;
         stop();

@@ -35,6 +35,13 @@ import {
 } from "./toCosmos";
 import { type JsonGraph, toGraphology } from "./toGraphology";
 
+it("keeps a lone same-kind link visible unless its endpoint is folded", () => {
+  const graph = toGraphology(view([node("a"), node("b")], [edge("a", "b")]));
+  const both = toCosmos(graph, new Set());
+  expect(filterByKind(both, "code.function_item").hasVisibleLinks).toBe(true);
+  expect(toCosmos(graph, new Set(["b"])).hasVisibleLinks).toBe(false);
+});
+
 it("filters points and both ends of links without losing the original drawing", () => {
   const graph = toGraphology(
     view(
@@ -57,6 +64,9 @@ it("filters points and both ends of links without losing the original drawing", 
   expect(hover?.linkColors[7]).toBeGreaterThan(0);
   expect(hover?.linkColors[11]).toBe(0);
   const files = filterByKind(all, "file");
+  expect(files.hasVisibleLinks).toBe(false);
+  expect(shown.hasVisibleLinks).toBe(true);
+  expect(all.hasVisibleLinks).toBe(true);
   expect(files.pointColors[7]).toBe(0);
   expect(files.pointColors[11]).toBe(0);
   const restored = filterByKind(all, null);
