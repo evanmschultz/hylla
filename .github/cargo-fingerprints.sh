@@ -15,7 +15,10 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
-    if (/fingerprint at: /) { ++$units }
+    if (/fingerprint at: /) {
+        ++$units;
+        push @names, $1 if $ENV{ARCHIVE_UNITS} && m{/\.fingerprint/([^/]+-[0-9a-f]{16})/};
+    }
     elsif (/fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
         if ($1 eq "dirty") { ++$dirty; $first_dirty //= $2 }
         else { ++$new; $first_new //= $2 }
@@ -36,6 +39,11 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     }
     checkpoint("counts", counts());
     END {
+        if ($ENV{PHASE} eq "archive" && $ENV{ARCHIVE_UNITS}) {
+            my $out;
+            open($out, ">", "$ENV{ARCHIVE_UNITS}.tmp") && print($out map { "$_\n" } @names, "count=$units") && close($out)
+                or warn "Cannot record archive units: $!\n";
+        }
         my $report = "### Why cargo rebuilds ($ENV{PHASE})\n\n";
         $report .= counts() . "\n\n";
         $report .= "First dirty: " . ($first_dirty // "none observed") . "; first new: " . ($first_new // "none observed") . ".\n\n";
@@ -83,6 +91,13 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
         }
     }'
 status=("${PIPESTATUS[@]}")
+if [[ $phase == archive && -n ${ARCHIVE_UNITS:-} ]]; then
+    if (( status[0] == 0 && status[1] == 0 )); then
+        mv -- "$ARCHIVE_UNITS.tmp" "$ARCHIVE_UNITS" || rm -f -- "$ARCHIVE_UNITS"
+    else
+        rm -f -- "$ARCHIVE_UNITS.tmp" "$ARCHIVE_UNITS"
+    fi
+fi
 if (( status[1] != 0 )); then printf '::warning::Cargo build diagnostics incomplete; see the error above\n' >&2; fi
 printf '\nBuild exit: %s; elapsed: %ss.\n' "${status[0]}" "$SECONDS" | tee -a "$GITHUB_STEP_SUMMARY"
 exit "${status[0]}"
