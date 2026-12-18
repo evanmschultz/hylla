@@ -347,6 +347,7 @@ ASK_LIMIT_S=14400
 # The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
 # backup of fewer is not a backup.
 DBS="hylla.db settings.db audit.db work.db"
+BACKUP_CP=/bin/cp
 # The live check (LIVE CHECK above). Seconds to wait for the new app to finish opening its
 # databases, and for all the queries of the check together.
 LIVE_SETTLE_LIMIT_S=600
@@ -1014,9 +1015,9 @@ backup_database() {
   local src=$1 dst=$2 rc mode side
   live_open_ok "$src" || return 1
   for side in '' -wal -shm -journal; do ! present "$dst$side" || return 1; done
-  /usr/bin/perl -MFcntl=:DEFAULT - "$src" "$dst" <<'PERL'
+  /usr/bin/perl -MFcntl=:DEFAULT - "$src" "$dst" "$BACKUP_CP" <<'PERL'
 use strict; use warnings;
-my ($src, $dst) = @ARGV;
+my ($src, $dst, $cp) = @ARGV;
 sub lock_reader {
     my ($path) = @_;
     sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or exit 75;
@@ -1027,23 +1028,27 @@ sub lock_reader {
 }
 sub copy_file {
     my ($from, $to) = @_;
-    return if system('cp', '-c', $from, $to) == 0;
+    return if system($cp, '-c', $from, $to) == 0;
     if (-e $to) { unlink($to) or die "cannot clear partial clone: $!"; }
-    system('cp', $from, $to) == 0 or die "cannot copy $from";
+    system($cp, $from, $to) == 0 or die "cannot copy $from";
 }
 my $db = lock_reader($src);
 exit 75 if -e "$src-journal";
 my $shm = -e "$src-shm" ? lock_reader("$src-shm") : undef;
-# Without a shared-memory lock only a standalone main file can be taken.
-if (!$shm) {
-    read($db, my $header, 20) == 20 or exit 75;
-    exit 75 if substr($header, 18, 2) ne "\x01\x01" || -s "$src-wal";
-}
+# WAL format survives a clean close. No frames means the main file alone
+# suffices. A first WAL writer can still open shared memory during cp; if
+# that happens discard the potentially mixed copy and let SQLite read it.
+exit 75 if !$shm && -s "$src-wal";
 copy_file($src, $dst);
+if (!$shm && (-e "$src-shm" || -s "$src-wal")) {
+    unlink($dst) or die "cannot discard raced copy: $!";
+    exit 75;
+}
 copy_file("$src-wal", "$dst-wal") if $shm && -s "$src-wal";
 PERL
   rc=$?
   if test "$rc" = 75; then
+    if test -n "$LOG"; then say "backup: ${src##*/}: using read-only VACUUM INTO (unsafe to clone)"; fi
     sqlite3 -init /dev/null -batch -readonly "$src" "VACUUM INTO '${dst//\'/\'\'}'" </dev/null || return 1
   elif test "$rc" != 0; then return 1; fi
   # Never open a missing copy (SQLite would create an empty database), link,
@@ -1456,7 +1461,7 @@ clean_up() {
     if build_list 0 install markers; then
       tell "Backups folder: $BACKUPS_REAL"
       for ((i=0; i<D_N; i++)); do tell "${D_LINE[i]}"; done
-      tell "Nothing to remove."
+      tell "Nothing to remove. Skipped rechecking this install's backup: no older folder to remove."
       return 0
     fi
   fi

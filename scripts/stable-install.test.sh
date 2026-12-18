@@ -1542,6 +1542,79 @@ os._exit(0)
   test "$(sqlite3 -readonly "$dst" "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH 'snapshot';")" = n2 || fail 'lost the committed row'
 )
 
+# A clean close leaves WAL format in the header, but no frames to recover.
+# A VACUUM would discard the free pages, so check both the path and the result.
+t_j_clean_wal_snapshot_keeps_pages() (
+  setup
+  local src="$CASE/live.db" dst kind pages
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); CREATE TABLE extra(b); INSERT INTO extra VALUES(zeroblob(65536)); DROP TABLE extra; PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"; want_gone "$src-wal"
+  LOG="$CASE/copy.log"
+  for kind in absent empty; do
+    dst="$CASE/$kind.db"
+    if test "$kind" = empty; then : > "$src-wal"; fi
+    backup_database "$src" "$dst" || fail "$kind copy"
+    pages=$(sqlite3 -readonly "$dst" 'PRAGMA freelist_count;')
+    test "$pages" -gt 0 || fail "$kind WAL: the database was rebuilt"
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  done
+)
+
+# The first WAL writer starts while the main file is being cloned. Its new
+# shared memory invalidates the unlocked WAL view, even if cp succeeded.
+t_j_first_writer_during_snapshot() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" || exit 1
+sqlite3 "$2" '.filectrl persist_wal 1' 'INSERT INTO t VALUES(2);' >/dev/null
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed the first writer'
+  test "$(sqlite3 -readonly "$dst" 'SELECT sum(x) FROM t;')" = 3 || fail 'lost first commit'
+)
+
+t_j_snapshot_rollback_journal_uses_sqlite() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  : > "$src-journal"
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'ignored journal'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+)
+
+t_j_snapshot_wal_without_shm_never_copies_main_alone() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db" rc=0
+  sqlite3 "$src" 'CREATE TABLE t(x); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("INSERT INTO t VALUES(1)")
+os._exit(0)
+' "$src" || fail writer
+  test -s "$src-wal" || fail 'missing WAL'
+  mv "$src-shm" "$CASE/unused-index" || fail 'missing index'
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || rc=$?
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'cloned an orphan WAL'
+  # Some read-only SQLite builds cannot reconstruct a missing index. A refusal
+  # is safe; a successful snapshot must include the committed rows.
+  if test "$rc" = 0; then
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  else
+    want_gone "$dst"
+  fi
+)
+
 # A plain copy on a volume without clones must not rebuild the database or
 # discard its free pages. Simulate a failed clone that left a partial file.
 t_j_plain_snapshot_preserves_pages() (
@@ -1554,7 +1627,7 @@ t_j_plain_snapshot_preserves_pages() (
   chmod 755 "$CASE/bin/cp" || fail chmod
   mkdb "$src"
   sqlite3 "$src" 'CREATE TABLE extra(b); INSERT INTO extra VALUES (zeroblob(65536)); DROP TABLE extra;' || fail fixture
-  PATH="$CASE/bin:$PATH" backup_database "$src" "$dst" || fail copy
+  BACKUP_CP="$CASE/bin/cp" backup_database "$src" "$dst" || fail copy
   cmp "$src" "$dst" || fail 'plain copy did not preserve database pages'
   sqlite3 "$src" 'UPDATE t SET x=2;' || fail write
   test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'source write reached backup'
@@ -1971,7 +2044,8 @@ t_k_stage_seconds_end_the_log() (
   last=$(tail -n 1 "$CASE/install.log")
   grep -Eq 'STAGE SECONDS: plan=[0-9]+ quit=[0-9]+ backup=[0-9]+ swap=[0-9]+ live=[0-9]+ cleanup=[0-9]+ remove=[0-9]+ summary=[0-9]+ closed=[0-9]+ total=[0-9]+ ' <<< "$last" || fail "missing stage seconds: $last"
   grep -qF 'metadata-unchanged=3 hylla.db=same settings.db=same audit.db=same work.db=changed' <<< "$last" || fail "wrong quit snapshot: $last"
-  grep -qF 'Nothing to remove.' "$CASE/install.log" || fail 'no cleanup line'
+  grep -qF 'Nothing to remove. Skipped rechecking this install' "$CASE/install.log" || fail 'no skipped check line'
+  grep -qF "Removed this install's backup: $BK/stable-$S1" "$CASE/install.log" || fail 'no own removal line'
   want_names ''
 )
 
@@ -2835,7 +2909,10 @@ con.close()
   sums() { local f; for f in "$d"/*.db "$d"/*.db-wal; do printf '%s %s\n' "${f##*/}" "$(shasum -a 256 < "$f")"; done; }
   before=$(sums)
   files_before=$(files_beside "$d")
+  LOG="$CASE/copy.log"
   for db in $DBS; do backup_database "$d/$db" "$c/$db" </dev/null || fail copy; done
+  grep -qF 'work.db: using read-only VACUUM INTO' "$LOG" || fail 'active writer did not force SQLite snapshot'
+  LOG=''
   test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
   chmod 444 "$d"/*.db "$d"/*.db-wal || fail chmod
   live_unit
