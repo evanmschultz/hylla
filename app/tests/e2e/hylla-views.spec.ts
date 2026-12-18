@@ -196,10 +196,9 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
       page.getByRole("button", { name: "Show Hylla" }),
     ).toBeVisible();
     await expect(
-      page.locator('[data-main-view="board"]').getByText("Board", {
-        exact: true,
-      }),
+      main.getByRole("heading", { name: "Board", exact: true, level: 1 }),
     ).toHaveCount(1);
+    await expect(main.locator("[data-view-frame]")).toHaveCount(0);
     await expect(page.locator('[data-main-view="terminal"]')).toBeVisible();
     await shot(page, testInfo, "2-board-beside-the-tabs");
 
@@ -524,10 +523,11 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     // Minimize by key from inside the graph, and bring the board forward by key.
     // A click, as a person moves focus: it also ends the swap's short focus
     // hold, which a scripted focus() would lose to.
-    await inMain(page, "graph", "graph")
-      .getByText("Graph", { exact: true })
-      .click();
-    await expect(inMain(page, "graph", "graph")).toBeFocused();
+    const graph = page
+      .locator('[data-main-view="graph"]')
+      .getByRole("region", { name: "Graph", exact: true });
+    await graph.locator('[data-view-frame="Graph"] [data-panel-title]').filter({ hasText: /^Graph$/ }).click();
+    await expect(graph).toBeFocused();
     await page.keyboard.press("Control+Alt+Shift+M");
     await expect(
       page.getByRole("button", { name: "Show graph" }),
