@@ -86,6 +86,16 @@ timing = { max-threads = 1 }
 deadline = { max-threads = 1 }
 real-server = { max-threads = 1 }
 
+# These cancellation probes wait on real socket deadlines. Run in the hosted nightly.
+[[profile.default.overrides]]
+filter = '''package(=hylla-test-support) & kind(lib) & (
+    test(=fixture_server::tests::cancellation_probe_bounds_accept_and_partial_requests)
+    | test(=fixture_server::tests::cancellation_probe_observer_drop_stops_accept_and_request_drain)
+    | test(=fixture_server::tests::cancellation_probe_each_observer_drop_stops_the_worker)
+    | test(=fixture_server::tests::cancellation_probe_drop_releases_listener_and_connected_peer)
+)'''
+test-group = 'timing'
+
 # The board-size read budgets: the rows and steps each hot read and keyword search reads, on boards
 # of up to 3,500 cards. The same module's ratchets on the bytes and rows a write stores, and its
 # seed check, run in every round.
