@@ -35,9 +35,10 @@ The test starts the app, waits for `/status`, opens a session, asks the page to
 `invoke("hylla_graph_stats")`, and asserts the node count is above a floor an
 empty corpus cannot reach.
 
-## Run it
+## How the nightly on GitHub runs it
 
-Three things are needed first.
+The nightly runs `cargo xtask ci-job real-app`. The commands below describe
+its build and test inputs, not a local test procedure.
 
 **1. A corpus copy.** Never point the app at a corpus you care about.
 
@@ -75,13 +76,6 @@ cargo nextest run --manifest-path app/src-tauri/Cargo.toml \
   -E 'test(=real_app_ipc::real_app_ipc_reports_the_real_corpus)' --no-capture
 ```
 
-`pnpm -C app test:real-app` does steps 2-4 for you once
-`HYLLA_REALAPP_DATA_DIR` is set, plus two build dirs under the declared scratch
-root declared by `CASCADE_SCRATCH_ROOT` and its `.hylla-scratch-root` marker:
-`HYLLA_REALAPP_TARGET` for the
-wdio binary and `CARGO_TARGET_DIR` for the tests. It refuses to start without
-either, since cargo's default would build inside the checkout.
-
 Without `HYLLA_REALAPP_BIN` and `HYLLA_REALAPP_DATA_DIR` the test prints a named
 SKIP. It opens a window, so it is opt-in.
 
@@ -100,7 +94,7 @@ system clipboard is the person's, so a `wdio` build never writes it:
   and fails if it moved.
 
 They open a window, so they are `#[ignore]`d: a default run reports them
-SKIPPED. The local gate's `real-app` step (`cargo xtask ci-job real-app`)
+SKIPPED. The nightly's `real-app` step (`cargo xtask ci-job real-app`)
 runs `real_app_terminal_paste.rs` and `real_app_card_text.rs`.
 
 - Run them with `--run-ignored only` and `HYLLA_REALAPP_BIN` set.
@@ -121,7 +115,7 @@ is the file's generic icon.
 the escaped paths it reads. One is a staged screenshot that is removed as the
 drop returns, as macOS removes it: the path typed must be the app's kept copy
 in the project's `.hylla/drops/`, holding the screenshot's bytes. It is opt-in
-the same way, and the local gate's `real-app` step runs it too. The drop
+the same way, and the nightly's `real-app` step runs it too. The drop
 uses a private pasteboard, so it never touches the system clipboard.
 
 ## The files tier, and the gate that runs it
@@ -152,9 +146,7 @@ app it broke them. `src-tauri/tests/it/real_app_type_look.rs` runs
 `type-look.test.ts` on an app of its own too, after seeding the cards it
 measures: it changes the window's text size as it goes. A skipped spec fails
 any of them. `cargo xtask ci-job real-app` runs all three, with the rest of
-`REAL_APP_FILTER` (`xtask/src/gate_map.rs`): the local gate recipe calls it
-when the map selects the tier (`docs/constitution/gate.md`), and
-`cargo xtask ci-job nightly` calls it whatever changed. The hosted `nightly.yml` runs it on
+`REAL_APP_FILTER` (`xtask/src/gate_map.rs`). The hosted `nightly.yml` runs it on
 `macos-26` once a night and on demand, never on a pull request or a push; it holds no merge.
 
 `png.test.ts` checks the screenshot reader `type-look.test.ts` measures with.

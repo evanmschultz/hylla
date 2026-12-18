@@ -1819,6 +1819,14 @@ filter = '''package(=hylla-work) & binary(=it) & (
 )'''
 test-group = 'timing'
 
+# These board probe tests start OS children even though the probe clock is paused.
+[[profile.default.overrides]]
+filter = '''package(=hylla-harness) & (
+    test(=lagom_gate::tests::board_gate_expires_at_the_host_deadline)
+    | test(=lagom_gate::tests::board_gate_accepts_a_probe_after_the_proxy_default)
+)'''
+test-group = 'timing'
+
 # Deadline: each search must answer within 2 s while work.db is held.
 [[profile.default.overrides]]
 filter = 'package(=hylla-work) & binary(=it) & test(/^board_search_held_lock::/)'

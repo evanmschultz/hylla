@@ -2494,9 +2494,10 @@ mod tests {
     }
 
     /// The start line says where a caller's extra words go: at the first word of what guards
-    /// the first prompt, so the prompt still stands by the prompt-position rule. The shipped
-    /// claude-code profile guards it by `--append-system-prompt`, whose value it follows; the
-    /// shipped codex profile by its `--`. With no prompt given there is no place; a profile
+    /// the first prompt, so the prompt still stands by the prompt-position rule. Claude lists
+    /// two one-value guards: `--append-system-prompt` and `--system-prompt`. The shipped
+    /// claude-code profile uses the former. The shipped codex profile uses `--`.
+    /// With no prompt given there is no place; a profile
     /// with no `{prompt}` slot has no prompt place at all. Two words put at that place leave
     /// the prompt last and right after its guard. Red: in `Template::fill`, change
     /// `extra_at = Some(first_separator.or(flag).unwrap_or(here));` to

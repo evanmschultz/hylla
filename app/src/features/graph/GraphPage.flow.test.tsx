@@ -23,9 +23,12 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+import type { GraphView } from "@/lib/hylla";
+import { VIEW } from "./compactGraph.test-support";
+
 /** One read the test ends by hand. */
 interface Held {
-  answer(value: unknown): void;
+  answer(value: GraphView): void;
 }
 
 // The desktop at Tauri's IPC, answering before any module loads. The map's
@@ -46,6 +49,8 @@ const desktop = vi.hoisted(() => ({
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
+  const { graphReplies } = await import("./compactGraph.test-support");
+  const graph = graphReplies();
   mockIPC(
     (cmd, args) => {
       if (cmd === "hylla_list_artifacts")
@@ -55,12 +60,13 @@ await vi.hoisted(async () => {
             meta: { display_name: "big", latest_version: 1 },
           },
         ];
-      if (cmd === "hylla_graph_head")
+      if (cmd === "hylla_graph_published")
         return { node_count: 2, edge_count: 1, max_snapshot: 1 };
-      if (cmd === "hylla_graph_view")
-        return new Promise((resolve) =>
+      if (cmd === "hylla_graph_part") return graph.part(args);
+      if (cmd === "hylla_graph_open")
+        return new Promise<GraphView>((resolve) =>
           desktop.views.push({ answer: resolve }),
-        );
+        ).then((view) => graph.open(view));
       if (cmd === "hylla_node_detail") return new Promise(() => {});
       if (cmd === "hylla_search")
         return { items: [], next_cursor: null, truncated: false };
@@ -214,34 +220,10 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   // End every map read still running, so none holds the next test's reads.
-  for (const view of desktop.views) view.answer({ nodes: [], edges: [] });
+  for (const view of desktop.views)
+    view.answer({ ...VIEW, nodes: [], node_total: 0 });
   await act(async () => {});
 });
-
-/** A map view of one node. */
-const VIEW = {
-  nodes: [
-    {
-      id: "big@main/root",
-      name: "root",
-      kind: "code.function_item",
-      has_children: false,
-      enriched: false,
-    },
-  ],
-  edges: [],
-  node_total: 1,
-  edge_total: 0,
-  truncated: false,
-  excluded: {
-    nodes: 0,
-    nodes_by_kind: {},
-    edges_dangling_filtered: 0,
-    edges_dangling_unresolved: 0,
-    edges_left_out: 0,
-  },
-  concept_groups: [],
-};
 
 /** The flow's boxes, by name. */
 const boxes = () =>
@@ -831,7 +813,14 @@ describe("Go in, the info box's way into a box", () => {
             .contains(document.activeElement),
         ).toBe(true);
       cleanup();
-      for (const view of desktop.views) view.answer({ nodes: [], edges: [] });
+      for (const view of desktop.views)
+        view.answer({
+          ...VIEW,
+          nodes: [],
+          edges: [],
+          node_total: 0,
+          edge_total: 0,
+        });
       await act(async () => {});
     }
     expect(after[0], ways[0].name).toEqual({

@@ -2629,6 +2629,27 @@ fn real_app_steps(root: &Path, places: &RealAppPlaces) -> Vec<Step> {
     out
 }
 
+/// Check the outer command, including groups that can select an app job indirectly.
+/// A generic CI environment alone does not identify a GitHub runner.
+pub fn admit(
+    task: &str,
+    job: &str,
+    ci: bool,
+    github_actions: bool,
+) -> Result<(), (i32, &'static str)> {
+    let launches_app = matches!(
+        (task, job),
+        (
+            "ci-job",
+            "tauri-suites" | REAL_APP | NIGHTLY | "all" | "changed" | "release-check"
+        ) | ("gate-flakes", REAL_APP)
+    );
+    if launches_app && !(ci && github_actions) {
+        return Err((77, xtask::tauri_crates::NIGHTLY_ONLY));
+    }
+    Ok(())
+}
+
 /// Entry point for `cargo xtask ci-job <args>`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     // Cargo never trims its saved compile state or its old build output. Every run that builds
@@ -4331,6 +4352,41 @@ fn partition(plan: &gate_map::Plan) -> Partition {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn app_launch_jobs_are_nightly_only() {
+        for (task, job) in [
+            ("ci-job", "tauri-suites"),
+            ("ci-job", "real-app"),
+            ("ci-job", "nightly"),
+            ("ci-job", "all"),
+            ("ci-job", "changed"),
+            ("ci-job", "release-check"),
+            ("gate-flakes", "real-app"),
+        ] {
+            for (ci, github) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    admit(task, job, ci, github),
+                    Err((77, "App tests run only in the nightly on GitHub.")),
+                    "{task} {job}"
+                );
+            }
+            assert_eq!(admit(task, job, true, true), Ok(()));
+        }
+        for job in ["list", "lint", "build", "e2e", "e2e-full", "test"] {
+            assert_eq!(admit("ci-job", job, false, false), Ok(()));
+        }
+        assert_eq!(admit("gate-flakes", "note", false, false), Ok(()));
+    }
+
+    #[test]
+    fn app_launch_script_is_not_a_local_entry_point() {
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../app/package.json")).unwrap();
+        let scripts = package["scripts"].as_object().unwrap();
+        assert!(!scripts.contains_key("test:real-app"));
+        assert!(scripts.contains_key("test:e2e"));
+    }
 
     fn root() -> PathBuf {
         crate::workspace_root().expect("the test binary runs inside the workspace")
@@ -8471,7 +8527,7 @@ const UNIT_DATA = [
         for name in ["browser-build:", "browser:", "ci-job e2e-full"] {
             assert!(!gate.contains(name), "the hosted gate names {name}");
         }
-        // Each restores the hosted mac-crates job's cache as that job does, and saves none.
+        // Both browser jobs read the nightly Mac crates cache and save none.
         let step = |job: &str, yml: &str, name: &str| -> Vec<String> {
             let (_, rest) = yml
                 .split_once(&format!("\n    {job}:\n"))
@@ -8492,7 +8548,7 @@ const UNIT_DATA = [
             for name in ["Restore the build cache", "Source times"] {
                 assert_eq!(
                     step(job, &nightly, name),
-                    step("mac-crates", &gate, name),
+                    step("mac-crates", &nightly, name),
                     "{job}: {name}"
                 );
             }
@@ -10253,8 +10309,7 @@ const UNIT_DATA = [
                 None,
                 gate_map::Target::Hosted,
             );
-            let lines =
-                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
+            let lines = gate_map::github_output(&pkgs, &plan).unwrap();
             let json = lines
                 .iter()
                 .find_map(|line| line.strip_prefix("frontend_selection="))
@@ -10349,8 +10404,7 @@ const UNIT_DATA = [
         ] {
             let mut plan = plan_with_vitest(app, Vitest::None);
             plan.real_programs = real_programs;
-            let lines =
-                gate_map::github_output(&root, &pkgs, &plan, &gate_map::MacRule::Every).unwrap();
+            let lines = gate_map::github_output(&pkgs, &plan).unwrap();
             let json = lines
                 .iter()
                 .find_map(|s| s.strip_prefix("frontend_selection="))

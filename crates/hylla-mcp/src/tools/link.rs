@@ -223,6 +223,9 @@ pub enum CallsNotAnsweredDto {
         unnamed: usize,
         /// Up to ten affected declarations, the queried one first.
         examples: Vec<super::ingest::CallGapExampleDto>,
+        /// Known gaps may undercount missing calls while the server loaded.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ready_signal_warning: Option<String>,
     },
 }
 
@@ -237,7 +240,9 @@ impl From<hylla_ingest::pipeline::CallsNotAnswered> for CallsNotAnsweredDto {
                 functions,
                 unnamed,
                 examples,
+                ready_signal_warning,
             } => Self::Gaps {
+                ready_signal_warning: ready_signal_warning.map(str::to_owned),
                 functions,
                 unnamed,
                 examples: examples
@@ -922,6 +927,7 @@ mod tests {
         let rust = located("rust_target", "target.rs");
         let ts = located("ts_target", "target.ts");
         let go = located("go_target", "target.go");
+        let python = located("python_target", "target.py");
         // An unanswered caller can be outside the neighbourhood it affects.
         let rust_caller = located("rust_caller", "caller.rs");
         let ts_caller = located("ts_caller", "caller.ts");
@@ -930,7 +936,7 @@ mod tests {
         let payload_version = INGEST_RECEIPT_PAYLOAD_VERSION;
         // Exercise JSON traversal as well as the SQLite read. Only the final
         // few percent are padding; the rest are unrelated file gaps.
-        let files: Vec<_> = (0..100_000)
+        let files: Vec<_> = (0..205_000)
             .map(|i| format!("src/{i:06}/{}.rs", "x".repeat(64)))
             .collect();
         let mut receipt_seed = serde_json::to_vec(&json!({
@@ -938,7 +944,7 @@ mod tests {
             "kind": "ingest_report_seed",
             "payload": {
                 "unserved_languages": [],
-                "servers_without_ready_signal": [{"language": "go", "command": "gopls"}],
+                "servers_without_ready_signal": [{"language": "go", "command": "gopls"}, {"language": "rust", "command": "rust-analyzer"}],
                 "call_hierarchy_gaps": [
                     {"node_id": rs_id, "path": "caller.rs", "reason": "no answer"},
                     {"node_id": ts_id, "path": "caller.ts", "reason": "timed out"}
@@ -949,7 +955,8 @@ mod tests {
             }
         }))
         .unwrap();
-        receipt_seed.resize(8_300_000, b' ');
+        assert!(receipt_seed.len() <= 17_000_000);
+        receipt_seed.resize(17_000_000, b' ');
         let storage = SqliteStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         let request_digest = IngestDigest::new("a".repeat(64)).unwrap();
@@ -964,7 +971,14 @@ mod tests {
                 write_digest: IngestDigest::new("b".repeat(64)).unwrap(),
                 changes: make_changeset(
                     Scope::Artifact(artifact.clone()),
-                    vec![rust.clone(), ts.clone(), go.clone(), rust_caller, ts_caller],
+                    vec![
+                        rust.clone(),
+                        ts.clone(),
+                        go.clone(),
+                        python.clone(),
+                        rust_caller,
+                        ts_caller,
+                    ],
                 ),
                 embeddings: Vec::new(),
                 payload_version,
@@ -985,33 +999,71 @@ mod tests {
             })
             .await
             .expect("publish candidate");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
-        for (case, target, gap) in [
-            ("cold Rust", &rust, Some((&rs_id, "no answer"))),
-            ("second Rust", &rust, Some((&rs_id, "no answer"))),
-            ("TypeScript", &ts, Some((&ts_id, "timed out"))),
-            ("complete Go", &go, None),
+        let storage = Arc::new(storage);
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let rust_gap = json!({
+            "functions": 1,
+            "examples": [{"node_id": rs_id, "reason": "no answer"}],
+            "unnamed": 0,
+            "ready_signal_warning": hylla_ingest::NO_READY_SIGNAL_WARNING,
+        });
+        let ts_gap = json!({
+            "functions": 1,
+            "examples": [{"node_id": ts_id, "reason": "timed out"}],
+            "unnamed": 0,
+        });
+        let go_warning = json!({"reason": hylla_ingest::NO_READY_SIGNAL_WARNING});
+        for (case, target, expected) in [
+            ("cold Rust", &rust, Some(&rust_gap)),
+            ("second Rust", &rust, Some(&rust_gap)),
+            ("TypeScript", &ts, Some(&ts_gap)),
+            ("unready Go", &go, Some(&go_warning)),
+            ("complete Python", &python, None),
         ] {
             let mut query = nav_params(target.core.id.as_str(), &artifact, 1);
             query.direction = NavDirection::In;
             query.edge_kinds = vec!["calls".into()];
-            let started = std::time::Instant::now();
             let Json(answer) = server
                 .hylla_graph_nav_tool(Parameters(query))
                 .await
                 .expect(case);
             let wire = serde_json::to_value(answer).unwrap();
-            let elapsed = started.elapsed();
-            eprintln!("graph_nav {case}, 8,300,000-byte seed: {elapsed:?}");
-            let expected = gap.map(|(id, reason)| {
-                json!({
-                    "functions": 1,
-                    "examples": [{"node_id": id, "reason": reason}],
-                    "unnamed": 0
-                })
-            });
-            assert_eq!(wire.get("calls_not_answered"), expected.as_ref(), "{case}");
+            assert_eq!(wire.get("calls_not_answered"), expected, "{case}");
         }
+
+        // Replace the checkpoint, not the published graph. The next walk can
+        // only see the old gap if the small projection of the large seed stuck.
+        let next = Snapshot::committed(2).unwrap();
+        storage
+            .apply_ingest_candidate(IngestCandidateApply {
+                artifact: artifact.clone(),
+                expected_base: Some(candidate),
+                expected_mutation_epoch: hylla_storage::Storage::artifact_mutation_epoch(
+                    storage.as_ref(),
+                    &artifact,
+                )
+                .await
+                .unwrap(),
+                candidate: next,
+                publication_mapping: None,
+                request_digest: IngestDigest::new("c".repeat(64)).unwrap(),
+                write_digest: IngestDigest::new("d".repeat(64)).unwrap(),
+                changes: make_changeset(Scope::Artifact(artifact.clone()), vec![]),
+                embeddings: Vec::new(),
+                payload_version,
+                receipt_seed: b"{}".to_vec(),
+            })
+            .await
+            .unwrap();
+        let mut query = nav_params(rust.core.id.as_str(), &artifact, 1);
+        query.direction = NavDirection::In;
+        query.edge_kinds = vec!["calls".into()];
+        let Json(answer) = server
+            .hylla_graph_nav_tool(Parameters(query))
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(answer).unwrap();
+        assert_eq!(wire["calls_not_answered"], rust_gap);
     }
 
     /// No pin reads latest; a bound spawn with no pin reads at its own ceiling,

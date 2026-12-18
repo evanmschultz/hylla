@@ -9,6 +9,7 @@
  * + the `hylla_*` Tauri commands in `app/src-tauri/src/hylla.rs`.
  */
 
+import { boardUsesPhoneLink } from "@/mobile/ipc/routes";
 import type {
   DeleteAnswer,
   Generation,
@@ -19,6 +20,7 @@ import type {
 } from "../deviceDrafts";
 import { type WatchedCardRead, watchedCardRead } from "./cardRead";
 import type { CodeFlow, CodeFlowQuery } from "./codeFlow";
+import { CompactGraphReader, type GraphSource } from "./compactGraph";
 import { archivedApart, boardApart, changesApart } from "./history";
 import {
   DEFAULT_FE_API_URL,
@@ -33,6 +35,7 @@ import {
   type Transport,
   tauriInvoke,
   tauriInvokeRaw,
+  watchedTauriCall,
   watchedTauriInvoke,
 } from "./transport";
 import type {
@@ -1390,20 +1393,20 @@ export const GRAPH_VIEW_LIMIT_MS = HTTP_TIMEOUT_MS + HTTP_BODY_TIMEOUT_MS;
 export const GRAPH_VIEW_GIVE_UP_MS = 300_000;
 
 /** A graph read's answer, and the end of the read itself. */
-export interface WatchedGraphView {
+export interface WatchedGraphView<T extends GraphSource = GraphSource> {
   /** The view, or the error; it rejects at the answer's deadline too. */
-  answer: Promise<GraphView>;
+  answer: Promise<T>;
   /**
    * Resolves, never rejects, when the read itself ends or is given up: with
    * its view or with its error. It holds the same parsed view `answer` gives, so a
    * caller whose wait for `answer` ran out uses the late view from here.
    */
-  settled: Promise<GraphViewOutcome>;
+  settled: Promise<GraphViewOutcome<T>>;
 }
 
 /** How a graph read ended. */
-export type GraphViewOutcome =
-  | { ok: true; view: GraphView }
+export type GraphViewOutcome<T extends GraphSource = GraphSource> =
+  | { ok: true; view: T }
   | { ok: false; error: unknown };
 
 /** Every edge of a view read, in the form the rest of the app holds. */
@@ -1416,27 +1419,23 @@ function parseGraphView(view: GraphView): GraphView {
  * words, as the graph page shows it; a view that does not parse is a failure
  * too, so the promise never rejects.
  */
-function outcomeOf(raw: Promise<GraphView>): Promise<GraphViewOutcome> {
+function outcomeOf<T extends GraphSource>(
+  raw: Promise<T>,
+): Promise<GraphViewOutcome<T>> {
   return refusedInWords(() => raw).then(
-    (view): GraphViewOutcome => {
-      try {
-        return { ok: true, view: parseGraphView(view) };
-      } catch (error) {
-        return { ok: false, error };
-      }
-    },
-    (error: unknown): GraphViewOutcome => ({ ok: false, error }),
+    (view): GraphViewOutcome<T> => ({ ok: true, view }),
+    (error: unknown): GraphViewOutcome<T> => ({ ok: false, error }),
   );
 }
 
 /** The view of an outcome, or its error thrown. */
-function viewOf(outcome: GraphViewOutcome): GraphView {
+function viewOf<T extends GraphSource>(outcome: GraphViewOutcome<T>): T {
   if (outcome.ok) return outcome.view;
   throw outcome.error;
 }
 
 /** `read`, or a failure once {@link GRAPH_VIEW_GIVE_UP_MS} has passed. */
-function withinGiveUp(read: Promise<GraphView>): Promise<GraphView> {
+function withinGiveUp<T>(read: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
@@ -1469,26 +1468,56 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/artifacts");
   }
 
+  private readonly compact = new CompactGraphReader();
+
   graphView(query: GraphViewQuery): Promise<GraphView> {
-    return this.graphViewWatched(query).answer;
+    return this.jsonGraphView(query).answer;
   }
 
   graphViewWatched(query: GraphViewQuery): WatchedGraphView {
+    if (
+      this.transport.kind !== "tauri" ||
+      query.scope === "Corpus" ||
+      boardUsesPhoneLink()
+    ) {
+      return this.jsonGraphView(query);
+    }
+    const controller = new AbortController();
+    const call = watchedTauriCall("hylla_graph_open", () =>
+      this.compact.read(query, controller.signal, GRAPH_VIEW_GIVE_UP_MS),
+    );
+    const read = this.watchGraph(call);
+    void read.settled.then(() => controller.abort());
+    return read;
+  }
+
+  private jsonGraphView(query: GraphViewQuery): WatchedGraphView<GraphView> {
     const t = this.transport;
     if (t.kind !== "tauri") {
       // The request is aborted at its own deadlines, so its end is the read's
       // end here, and the answer is built from it. The abort does not reach
       // the server: it may still run the read after it.
       const settled = outcomeOf(
-        httpRequest<GraphView>(t.baseUrl, "/graph_view", { body: query }),
+        httpRequest<GraphView>(t.baseUrl, "/graph_view", { body: query }).then(
+          parseGraphView,
+        ),
       );
       return { answer: settled.then(viewOf), settled };
     }
-    const call = watchedTauriInvoke<GraphView>("hylla_graph_view", { query });
+    return this.watchGraph(
+      watchedTauriInvoke<GraphView>("hylla_graph_view", { query }),
+      parseGraphView,
+    );
+  }
+
+  private watchGraph<T extends GraphSource>(
+    call: ReturnType<typeof watchedTauriCall<T>>,
+    parse: (view: T) => T = (view) => view,
+  ): WatchedGraphView<T> {
     const settled = outcomeOf(
       withinGiveUp(
         call.settled.then((out) =>
-          out.ok ? out.value : Promise.reject(out.error),
+          out.ok ? parse(out.value) : Promise.reject(out.error),
         ),
       ),
     );
@@ -1554,7 +1583,9 @@ class HyllaTransportClient implements HyllaClient {
   async graphHead(scope: Scope | null): Promise<GraphHead> {
     const t = this.transport;
     return t.kind === "tauri"
-      ? tauriInvoke("hylla_graph_head", { scope })
+      ? scope && scope !== "Corpus" && !boardUsesPhoneLink()
+        ? tauriInvoke("hylla_graph_published", { artifact: scope.Artifact })
+        : tauriInvoke("hylla_graph_head", { scope })
       : httpRequest(t.baseUrl, "/graph_head", { query: scopeToQuery(scope) });
   }
 
