@@ -3397,6 +3397,16 @@ mod tests {
     ];
 
     #[test]
+    fn workspace_format_is_a_local_task_not_a_service_run() {
+        let d = derived(&["xtask/src/check_mine.rs"], None);
+        let check = d.checks.iter().find(|c| c.name == "fmt-workspace").unwrap();
+        assert_eq!(
+            command_line(&root(), check, "unused"),
+            "in xtask: cargo fmt --all -- --check"
+        );
+    }
+
+    #[test]
     fn each_change_gets_the_checks_the_hosted_plan_selects() {
         for case in CASES {
             let d = derived_with(&pkgs(), case.changed, case.lock, case.files, |_| {});

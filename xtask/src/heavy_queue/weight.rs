@@ -4,8 +4,8 @@
 //!
 //! | Weight | Runs |
 //! |---|---|
-//! | [`LIGHT`] 1 | `cargo fmt` (check mode is the only one admitted), `knip` |
-//! | [`ONE_CRATE`] 2 | cargo build, check, clippy, doc, test or nextest run with exactly one `-p`; `vitest` |
+//! | [`LIGHT`] 1 | `cargo fmt` (check mode is the only one admitted) |
+//! | [`ONE_CRATE`] 2 | cargo build, check, clippy, doc, test or nextest run with exactly one `-p`; `vitest`, `knip` |
 //! | [`FEW_CRATES`] 4 | the same with two or three `-p`; a `--manifest-path` (a Tauri crate); `playwright` |
 //! | [`HEAVY`] 6 | `--workspace`; no `-p`; four or more `-p`; any `cargo xtask ci-job`; anything else |
 //!
@@ -16,9 +16,9 @@
 //! not known. The service counts such folders only while a run of its own is live, since with
 //! none live no end of its own would ever lift the hold.
 
-/// `cargo fmt` and `knip`: they compile nothing.
+/// Only format checks bypass builder admission.
 pub const LIGHT: u32 = 1;
-/// One crate's build or tests, or one vitest folder.
+/// One crate's build or tests, one vitest folder or knip. Both Node tools need memory holds.
 pub const ONE_CRATE: u32 = 2;
 /// Two or three crates, a Tauri crate, or a Playwright suite.
 pub const FEW_CRATES: u32 = 4;
@@ -50,8 +50,8 @@ const CARGO_BUILDS: [&str; 5] = ["build", "check", "clippy", "doc", "test"];
 pub fn weight_of(argv: &[String]) -> u32 {
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["cargo", "fmt", ..] | ["knip", ..] => LIGHT,
-        ["vitest", ..] => ONE_CRATE,
+        ["cargo", "fmt", ..] => LIGHT,
+        ["vitest" | "knip", ..] => ONE_CRATE,
         ["playwright", ..] => FEW_CRATES,
         ["cargo", "nextest", "run", rest @ ..] => cargo_weight(rest),
         ["cargo", sub, rest @ ..] if CARGO_BUILDS.contains(sub) => cargo_weight(rest),
@@ -115,7 +115,7 @@ mod tests {
     fn each_run_weighs_what_its_argv_names() {
         let cases = [
             ("fmt check", "cargo fmt --all -- --check", LIGHT),
-            ("knip", "knip", LIGHT),
+            ("knip", "knip", ONE_CRATE),
             (
                 "nextest, one crate",
                 "cargo nextest run --locked -p a",

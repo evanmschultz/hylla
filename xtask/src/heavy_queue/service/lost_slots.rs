@@ -211,6 +211,9 @@ use super::leftovers::{Proof, proof_of};
 use super::*;
 use crate::heavy_queue::store::{Mine, PASS_MAX, ServiceId};
 
+pub(super) const LIGHT_LOST: &str =
+    "both light slots are held past the service's limits; orch checks `held` at the console";
+
 /// What every session's hold says of the claims the tick frees by itself.
 pub(super) const SLOTS_COME_BACK: &str = "their slots come back by themselves when they end";
 
@@ -621,6 +624,8 @@ impl SlotsWait {
 /// record keeps a claim, counted or not, what of the standing locks this service holds, and the
 /// search of the slot locks the read made.
 struct Claims {
+    light_lost: usize,
+    light_seen: Vec<RunId>,
     count: usize,
     lost: Vec<RunId>,
     waiting: Vec<RunId>,
@@ -1030,7 +1035,12 @@ fn waiting_start(meta: &Meta, seen: Option<u64>, now: u64) -> u64 {
 /// lock read as free for one read does not start the count again.
 fn note_seen(inner: &mut Inner, claims: &Claims, now: u64) {
     inner.claims_seen.retain(|id, _| claims.kept.contains(id));
-    for &id in claims.lost.iter().chain(&claims.waiting) {
+    for &id in claims
+        .lost
+        .iter()
+        .chain(&claims.waiting)
+        .chain(&claims.light_seen)
+    {
         let seen = inner.claims_seen.entry(id).or_insert(now);
         *seen = (*seen).min(now);
     }
@@ -1257,6 +1267,8 @@ impl Shared {
             .map(|(&id, kept)| kept.meta(id))
             .collect();
         let mut claims = Claims {
+            light_lost: 0,
+            light_seen: Vec::new(),
             count,
             lost,
             waiting: Vec::new(),
@@ -1334,6 +1346,31 @@ impl Shared {
             owned.hold(meta);
         }
         claims.owned = owned;
+        // Keep both pools in ownership and recovery. Only the capacity that a lost
+        // lock actually occupies is unavailable; a pre-upgrade fmt may own a builder slot.
+        let light = |id: &RunId| {
+            let recorded = runs
+                .metas
+                .iter()
+                .chain(&gone_kept)
+                .find(|m| m.id == *id)
+                .and_then(|m| m.slot.as_deref());
+            match recorded {
+                Some(slot) => self.slots.is_light_slot(slot),
+                None => slot_naming(&*self.slots, *id, mine)
+                    .is_some_and(|(slot, _)| self.slots.is_light_slot(&slot)),
+            }
+        };
+        claims.light_seen = claims.lost.iter().filter(|id| light(id)).copied().collect();
+        claims.light_lost = claims.light_seen.len();
+        claims
+            .light_seen
+            .extend(claims.waiting.iter().filter(|id| light(id)).copied());
+        claims.lost.retain(|id| !claims.light_seen.contains(id));
+        claims.waiting.retain(|id| !claims.light_seen.contains(id));
+        claims
+            .past_limit
+            .retain(|id| !claims.light_seen.contains(id));
         claims.lost.sort();
         Ok(Some(claims))
     }
@@ -1393,6 +1430,31 @@ impl Shared {
         self.unread_refusal(inner, now);
         let unread = inner.claims_unread.as_ref()?;
         Some(unread.line(now, self.config.waiting_limit_secs))
+    }
+
+    /// Reuse the same proof and wait limits, but never add builder locks to the light count.
+    pub(super) fn light_refusal(
+        &self,
+        inner: &mut Inner,
+        now: u64,
+    ) -> (Option<&'static str>, Option<LockNames>) {
+        let Some(claims) = self.read_claims(inner, now) else {
+            return (
+                self.unread_refusal(inner, now).then_some(CLAIMS_UNREAD),
+                None,
+            );
+        };
+        let other = self
+            .other_clocks(inner, &claims.owned, now)
+            .map_or(0, |(clocks, _)| {
+                clocks
+                    .iter()
+                    .filter(|c| c.counted() && self.slots.is_light_slot(&c.folder.slot))
+                    .count()
+            });
+        let lost =
+            claims.light_lost + other >= crate::heavy_queue::measured_slots::LIGHT_SLOTS as usize;
+        (lost.then_some(LIGHT_LOST), Some(claims.names))
     }
 
     /// The fixed reason every submit and every queued head is refused with now:
@@ -1760,7 +1822,10 @@ impl Shared {
         let Some((clocks, whole)) = self.other_clocks(inner, &claims.owned, now) else {
             return (None, false);
         };
-        let past: Vec<&OtherClock> = clocks.iter().filter(|clock| clock.counted()).collect();
+        let past: Vec<&OtherClock> = clocks
+            .iter()
+            .filter(|clock| clock.counted() && !self.slots.is_light_slot(&clock.folder.slot))
+            .collect();
         let (count, lost) = (claims.count, claims.lost.len());
         if past.is_empty() || lost >= count || lost + past.len() < count {
             return (None, whole);
