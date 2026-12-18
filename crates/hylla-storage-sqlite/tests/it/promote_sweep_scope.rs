@@ -108,6 +108,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn corpus_node(segment: &str, snapshot: i64) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(snapshot)),
         enrichment: None,
+        position: None,
     }
 }
 

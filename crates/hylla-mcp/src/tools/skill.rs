@@ -1188,6 +1188,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -4091,6 +4092,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -4764,6 +4766,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
+            position: None,
         });
 
         let storage = SqliteStorage::open_in_memory().await.expect("open");
