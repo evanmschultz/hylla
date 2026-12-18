@@ -2062,6 +2062,37 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    #[cfg(unix)]
+    #[test]
+    fn spawned_command_does_not_inherit_unlisted_parent_names() {
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let output = own_group("/usr/bin/env", &[], Setup::default())
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let has = |prefix: &[u8]| {
+            output
+                .stdout
+                .split(|b| *b == b'\n')
+                .any(|line| line.starts_with(prefix))
+        };
+        assert!(!has(b"CARGO_MANIFEST_DIR="));
+        assert!(has(b"HOME="));
+    }
+
+    #[test]
+    fn explicit_setup_wins_over_an_inherited_name() {
+        let setup = Setup {
+            env: vec![("HOME".into(), "/explicit".into())],
+            ..Setup::default()
+        };
+        let child: HashMap<_, _> = setup
+            .child_env([("HOME".into(), "/parent".into())])
+            .collect();
+        assert_eq!(child[std::ffi::OsStr::new("HOME")], "/explicit");
+    }
+
     #[test]
     fn route_two_keeps_build_paths_but_not_session_data() {
         let caller = [
