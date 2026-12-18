@@ -33,6 +33,7 @@ pub(crate) mod counting_storage;
 pub(crate) mod endpoint;
 pub mod flow_view;
 pub mod folders;
+pub mod function_text;
 pub mod god_nodes;
 pub mod graph_view;
 pub mod neighbourhood;
