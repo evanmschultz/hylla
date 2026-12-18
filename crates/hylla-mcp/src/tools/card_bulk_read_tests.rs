@@ -2170,667 +2170,686 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
         card_key: card.into(),
         item_id: item,
     };
-    let (seen, lines) = logged_while(async {
+    let (seen, lines) = logged_while(Box::pin(async {
         let mut seen: Vec<(String, &'static str, &'static str)> = Vec::new();
         let mut saw = |route: &str, expected: &'static str, actual: &'static str| {
             seen.push((route.to_owned(), expected, actual));
         };
 
-        // Reads, as the orchestrator and as the agent pinned to the key.
-        saw(
-            "card_get",
-            NOT_FOUND,
-            code_of(orch.run_card_get(get_card(MISSING)).await),
-        );
-        saw(
-            "card_get agent",
-            NOT_FOUND,
-            code_of(agent.run_card_get(get_card(MISSING)).await),
-        );
-        saw(
-            "card_children",
-            NOT_FOUND,
-            code_of(orch.run_card_children(children_of(MISSING)).await),
-        );
-        saw(
-            "card_children agent",
-            NOT_FOUND,
-            code_of(agent.run_card_children(children_of(MISSING)).await),
-        );
-        saw(
-            "board_get named",
-            NOT_FOUND,
-            code_of(orch.run_board_get(named(&[MISSING])).await),
-        );
-        saw(
-            "card_history",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_history(CardHistoryParams {
-                    card_key: MISSING.into(),
-                })
-                .await,
-            ),
-        );
-        for kind in [
-            WorkNodeKind::Comment,
-            WorkNodeKind::Question,
-            WorkNodeKind::Answer,
-            WorkNodeKind::Outcome,
-        ] {
-            let id = missing(kind);
+        // Poll each phase separately: at opt-level 0 the inline awaits otherwise
+        // reserve their temporary stack space for the entire test.
+        let mut reads = async || {
+            // Reads, as the orchestrator and as the agent pinned to the key.
             saw(
-                "board_entry_get",
-                "entry-not-found",
-                code_of(orch.run_board_entry_get(read_entry(&id)).await),
+                "card_get",
+                NOT_FOUND,
+                code_of(orch.run_card_get(get_card(MISSING)).await),
             );
             saw(
-                "board_entry_get agent",
-                "entry-not-found",
-                code_of(agent.run_board_entry_get(read_entry(&id)).await),
+                "card_get agent",
+                NOT_FOUND,
+                code_of(agent.run_card_get(get_card(MISSING)).await),
             );
-        }
-
-        // Notes, as the orchestrator and as the agent pinned to the key.
-        saw(
-            "card_comment",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_comment(note_params(MISSING, "b", Vec::new()))
-                    .await,
-            ),
-        );
-        saw(
-            "card_comment agent",
-            NOT_FOUND,
-            code_of(
-                agent
-                    .run_card_comment(CardCommentParams {
-                        body: "b".into(),
-                        ..CardCommentParams::default()
+            saw(
+                "card_children",
+                NOT_FOUND,
+                code_of(orch.run_card_children(children_of(MISSING)).await),
+            );
+            saw(
+                "card_children agent",
+                NOT_FOUND,
+                code_of(agent.run_card_children(children_of(MISSING)).await),
+            );
+            saw(
+                "board_get named",
+                NOT_FOUND,
+                code_of(orch.run_board_get(named(&[MISSING])).await),
+            );
+            saw(
+                "card_history",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_history(CardHistoryParams {
+                        card_key: MISSING.into(),
                     })
                     .await,
-            ),
-        );
-        saw(
-            "card_outcome",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_note(
-                    "hylla_card_outcome",
-                    WorkNodeKind::Outcome,
-                    CardNoteParams {
-                        card_key: Some(MISSING.into()),
-                        author: Some(ORCH.into()),
-                        body: "b".into(),
-                        ..CardNoteParams::default()
-                    },
-                )
-                .await,
-            ),
-        );
-        saw(
-            "card_outcome agent",
-            NOT_FOUND,
-            code_of(
-                agent
-                    .run_card_note(
+                ),
+            );
+            for kind in [
+                WorkNodeKind::Comment,
+                WorkNodeKind::Question,
+                WorkNodeKind::Answer,
+                WorkNodeKind::Outcome,
+            ] {
+                let id = missing(kind);
+                saw(
+                    "board_entry_get",
+                    "entry-not-found",
+                    code_of(orch.run_board_entry_get(read_entry(&id)).await),
+                );
+                saw(
+                    "board_entry_get agent",
+                    "entry-not-found",
+                    code_of(agent.run_board_entry_get(read_entry(&id)).await),
+                );
+            }
+        };
+        reads().await;
+
+        let mut notes = async || {
+            // Notes, as the orchestrator and as the agent pinned to the key.
+            saw(
+                "card_comment",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_comment(note_params(MISSING, "b", Vec::new()))
+                        .await,
+                ),
+            );
+            saw(
+                "card_comment agent",
+                NOT_FOUND,
+                code_of(
+                    agent
+                        .run_card_comment(CardCommentParams {
+                            body: "b".into(),
+                            ..CardCommentParams::default()
+                        })
+                        .await,
+                ),
+            );
+            saw(
+                "card_outcome",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_note(
                         "hylla_card_outcome",
                         WorkNodeKind::Outcome,
                         CardNoteParams {
+                            card_key: Some(MISSING.into()),
+                            author: Some(ORCH.into()),
                             body: "b".into(),
                             ..CardNoteParams::default()
                         },
                     )
                     .await,
-            ),
-        );
-        saw(
-            "card_ask agent",
-            NOT_FOUND,
-            code_of(
-                agent
-                    .run_card_ask(CardWriteParams {
-                        card_id: MISSING.into(),
-                        agent_id: "agent-a".into(),
-                        body: "b".into(),
-                        links: Vec::new(),
-                    })
-                    .await,
-            ),
-        );
-        saw(
-            "card_batch agent",
-            NOT_FOUND,
-            code_of(
-                agent
-                    .run_card_batch(CardBatchParams {
-                        card_id: MISSING.into(),
-                        agent_id: "agent-a".into(),
-                        items: vec![CardBatchItem::Comment {
-                            body: "b".into(),
-                            links: Vec::new(),
-                        }],
-                    })
-                    .await,
-            ),
-        );
-
-        // Board writes.
-        saw(
-            "card_move",
-            NOT_FOUND,
-            code_of(orch.run_card_move(move_to(MISSING, "ready", None)).await),
-        );
-        for (tool, archived) in [
-            ("hylla_card_archive", true),
-            ("hylla_card_unarchive", false),
-        ] {
+                ),
+            );
             saw(
-                tool,
+                "card_outcome agent",
                 NOT_FOUND,
                 code_of(
-                    orch.run_card_archive(
-                        tool,
-                        archived,
-                        CardArchiveParams {
-                            card_key: MISSING.into(),
-                            author: ORCH.into(),
-                            archive_reach: None,
-                        },
-                    )
+                    agent
+                        .run_card_note(
+                            "hylla_card_outcome",
+                            WorkNodeKind::Outcome,
+                            CardNoteParams {
+                                body: "b".into(),
+                                ..CardNoteParams::default()
+                            },
+                        )
+                        .await,
+                ),
+            );
+            saw(
+                "card_ask agent",
+                NOT_FOUND,
+                code_of(
+                    agent
+                        .run_card_ask(CardWriteParams {
+                            card_id: MISSING.into(),
+                            agent_id: "agent-a".into(),
+                            body: "b".into(),
+                            links: Vec::new(),
+                        })
+                        .await,
+                ),
+            );
+            saw(
+                "card_batch agent",
+                NOT_FOUND,
+                code_of(
+                    agent
+                        .run_card_batch(CardBatchParams {
+                            card_id: MISSING.into(),
+                            agent_id: "agent-a".into(),
+                            items: vec![CardBatchItem::Comment {
+                                body: "b".into(),
+                                links: Vec::new(),
+                            }],
+                        })
+                        .await,
+                ),
+            );
+        };
+        notes().await;
+
+        let mut board_writes = async || {
+            // Board writes.
+            saw(
+                "card_move",
+                NOT_FOUND,
+                code_of(orch.run_card_move(move_to(MISSING, "ready", None)).await),
+            );
+            for (tool, archived) in [
+                ("hylla_card_archive", true),
+                ("hylla_card_unarchive", false),
+            ] {
+                saw(
+                    tool,
+                    NOT_FOUND,
+                    code_of(
+                        orch.run_card_archive(
+                            tool,
+                            archived,
+                            CardArchiveParams {
+                                card_key: MISSING.into(),
+                                author: ORCH.into(),
+                                archive_reach: None,
+                            },
+                        )
+                        .await,
+                    ),
+                );
+            }
+            saw(
+                "card_pin",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_pin(CardPinParams {
+                        card_key: MISSING.into(),
+                        author: ORCH.into(),
+                        pinned: true,
+                    })
                     .await,
                 ),
             );
-        }
-        saw(
-            "card_pin",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_pin(CardPinParams {
-                    card_key: MISSING.into(),
-                    author: ORCH.into(),
-                    pinned: true,
-                })
-                .await,
-            ),
-        );
-        saw(
-            "card_edit",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_edit(CardEditParams {
-                    card_key: MISSING.into(),
-                    author: ORCH.into(),
-                    version: None,
-                    title: Some("t".into()),
-                    body: None,
-                    links: None,
-                    to: None,
-                    editors: None,
-                })
-                .await,
-            ),
-        );
-        saw(
-            "card_style",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_style(CardStyleParams {
-                    card_key: MISSING.into(),
-                    author: ORCH.into(),
-                    kind: None,
-                    colour: None,
-                })
-                .await,
-            ),
-        );
-        let reparent = |card: &str, parent: &str| CardReparentParams {
-            card_key: card.into(),
-            author: ORCH.into(),
-            parent_card_key: parent.into(),
-            version: None,
+            saw(
+                "card_edit",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_edit(CardEditParams {
+                        card_key: MISSING.into(),
+                        author: ORCH.into(),
+                        version: None,
+                        title: Some("t".into()),
+                        body: None,
+                        links: None,
+                        to: None,
+                        editors: None,
+                    })
+                    .await,
+                ),
+            );
+            saw(
+                "card_style",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_style(CardStyleParams {
+                        card_key: MISSING.into(),
+                        author: ORCH.into(),
+                        kind: None,
+                        colour: None,
+                    })
+                    .await,
+                ),
+            );
+            let reparent = |card: &str, parent: &str| CardReparentParams {
+                card_key: card.into(),
+                author: ORCH.into(),
+                parent_card_key: parent.into(),
+                version: None,
+            };
+            saw(
+                "card_reparent card",
+                NOT_FOUND,
+                code_of(orch.run_card_reparent(reparent(MISSING, "")).await),
+            );
+            saw(
+                "card_reparent parent",
+                NOT_FOUND,
+                code_of(orch.run_card_reparent(reparent("other", MISSING)).await),
+            );
+            saw(
+                "card_delete",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_delete(CardDeleteParams {
+                        card_key: MISSING.into(),
+                        version: "any".into(),
+                        thread: Vec::new(),
+                    })
+                    .await,
+                ),
+            );
+            saw(
+                "board_column_change",
+                "not-approved",
+                code_of(
+                    orch.run_board_column_change(BoardColumnChangeParams {
+                        change: ColumnChangeWire::Hide {
+                            name: "ready".into(),
+                        },
+                        approved_by: missing(WorkNodeKind::Answer),
+                        author: ORCH.into(),
+                    })
+                    .await,
+                ),
+            );
         };
-        saw(
-            "card_reparent card",
-            NOT_FOUND,
-            code_of(orch.run_card_reparent(reparent(MISSING, "")).await),
-        );
-        saw(
-            "card_reparent parent",
-            NOT_FOUND,
-            code_of(orch.run_card_reparent(reparent("other", MISSING)).await),
-        );
-        saw(
-            "card_delete",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_delete(CardDeleteParams {
-                    card_key: MISSING.into(),
-                    version: "any".into(),
-                    thread: Vec::new(),
-                })
-                .await,
-            ),
-        );
-        saw(
-            "board_column_change",
-            "not-approved",
-            code_of(
-                orch.run_board_column_change(BoardColumnChangeParams {
-                    change: ColumnChangeWire::Hide {
-                        name: "ready".into(),
-                    },
-                    approved_by: missing(WorkNodeKind::Answer),
-                    author: ORCH.into(),
-                })
-                .await,
-            ),
-        );
+        board_writes().await;
 
-        // Writes naming something besides the card.
-        saw(
-            "question_ask",
-            NOT_FOUND,
-            code_of(
-                orch.run_question_ask(QuestionAskParams {
-                    card_id: MISSING.into(),
-                    author: ORCH.into(),
-                    title: "t".into(),
-                    body: "b".into(),
-                    ..QuestionAskParams::default()
-                })
-                .await,
-            ),
-        );
-        saw(
-            "question_answer",
-            "question-not-found",
-            code_of(
-                orch.run_question_answer(QuestionAnswerParams {
-                    question_id: missing(WorkNodeKind::Question),
-                    author: ORCH.into(),
-                    body: "b".into(),
-                    follow_up: None,
-                    links: Vec::new(),
-                })
-                .await,
-            ),
-        );
-        let attach = |card: &str, target: Option<String>| CardAttachParams {
-            card_key: card.into(),
-            target_id: target,
-            author: ORCH.into(),
-            paths: vec!["/no/such/file".into()],
-        };
-        saw(
-            "card_attach card",
-            NOT_FOUND,
-            code_of(orch.run_card_attach(attach(MISSING, None)).await),
-        );
-        saw(
-            "card_attach target",
-            "attachment-target-invalid",
-            code_of(
-                orch.run_card_attach(attach("parent", Some(missing(WorkNodeKind::Comment))))
-                    .await,
-            ),
-        );
-        saw(
-            "card_create parent",
-            "parent-not-found",
-            code_of(
-                orch.run_card_create(create("fresh", "backlog", Some(MISSING)))
-                    .await,
-            ),
-        );
-        saw(
-            "card_create work_refs",
-            "ref-not-found",
-            code_of(
-                orch.run_card_create(CardCreateParams {
-                    work_refs: vec![missing(WorkNodeKind::Card)],
-                    ..create("fresh", "backlog", None)
-                })
-                .await,
-            ),
-        );
-        let link = |target| LinkWire {
-            key: "s".into(),
-            target,
-        };
-        saw(
-            "link to a card",
-            NOT_FOUND,
-            code_of(
-                orch.run_card_comment(note_params(
-                    "parent",
-                    "[x](./ref/s)",
-                    vec![link(LinkTargetWire::Card {
+        let mut linked_writes_and_batches = async || {
+            // Writes naming something besides the card.
+            saw(
+                "question_ask",
+                NOT_FOUND,
+                code_of(
+                    orch.run_question_ask(QuestionAskParams {
                         card_id: MISSING.into(),
-                    })],
-                ))
-                .await,
-            ),
-        );
-        saw(
-            "link to a comment",
-            "link-invalid",
-            code_of(
-                orch.run_card_comment(note_params(
-                    "parent",
-                    "[x](./ref/s)",
-                    vec![link(LinkTargetWire::Comment {
-                        node_id: missing(WorkNodeKind::Comment),
-                    })],
-                ))
-                .await,
-            ),
-        );
-        let to_card = || {
-            vec![link(LinkTargetWire::Card {
-                card_id: MISSING.into(),
-            })]
-        };
-        let to_comment = || {
-            vec![link(LinkTargetWire::Comment {
-                node_id: missing(WorkNodeKind::Comment),
-            })]
-        };
-        let work_ref = || vec![missing(WorkNodeKind::Card)];
-        saw(
-            "question_ask work_refs",
-            "ref-not-found",
-            code_of(
-                orch.run_question_ask(QuestionAskParams {
-                    card_id: "parent".into(),
-                    author: ORCH.into(),
-                    title: "t".into(),
-                    body: "b".into(),
-                    work_refs: work_ref(),
-                    ..QuestionAskParams::default()
-                })
-                .await,
-            ),
-        );
-        saw(
-            "question_answer follow_up work_refs",
-            "ref-not-found",
-            code_of(
-                orch.run_question_answer(QuestionAnswerParams {
-                    follow_up: Some(FollowUpParams {
-                        title: "f".into(),
-                        refs: Vec::new(),
-                        work_refs: work_ref(),
-                    }),
-                    ..answer_to(&question)
-                })
-                .await,
-            ),
-        );
-        for (route, expected, links) in [
-            ("question_answer link to a card", NOT_FOUND, to_card()),
-            (
-                "question_answer link to a comment",
+                        author: ORCH.into(),
+                        title: "t".into(),
+                        body: "b".into(),
+                        ..QuestionAskParams::default()
+                    })
+                    .await,
+                ),
+            );
+            saw(
+                "question_answer",
+                "question-not-found",
+                code_of(
+                    orch.run_question_answer(QuestionAnswerParams {
+                        question_id: missing(WorkNodeKind::Question),
+                        author: ORCH.into(),
+                        body: "b".into(),
+                        follow_up: None,
+                        links: Vec::new(),
+                    })
+                    .await,
+                ),
+            );
+            let attach = |card: &str, target: Option<String>| CardAttachParams {
+                card_key: card.into(),
+                target_id: target,
+                author: ORCH.into(),
+                paths: vec!["/no/such/file".into()],
+            };
+            saw(
+                "card_attach card",
+                NOT_FOUND,
+                code_of(orch.run_card_attach(attach(MISSING, None)).await),
+            );
+            saw(
+                "card_attach target",
+                "attachment-target-invalid",
+                code_of(
+                    orch.run_card_attach(attach("parent", Some(missing(WorkNodeKind::Comment))))
+                        .await,
+                ),
+            );
+            saw(
+                "card_create parent",
+                "parent-not-found",
+                code_of(
+                    orch.run_card_create(create("fresh", "backlog", Some(MISSING)))
+                        .await,
+                ),
+            );
+            saw(
+                "card_create work_refs",
+                "ref-not-found",
+                code_of(
+                    orch.run_card_create(CardCreateParams {
+                        work_refs: vec![missing(WorkNodeKind::Card)],
+                        ..create("fresh", "backlog", None)
+                    })
+                    .await,
+                ),
+            );
+            let link = |target| LinkWire {
+                key: "s".into(),
+                target,
+            };
+            saw(
+                "link to a card",
+                NOT_FOUND,
+                code_of(
+                    orch.run_card_comment(note_params(
+                        "parent",
+                        "[x](./ref/s)",
+                        vec![link(LinkTargetWire::Card {
+                            card_id: MISSING.into(),
+                        })],
+                    ))
+                    .await,
+                ),
+            );
+            saw(
+                "link to a comment",
                 "link-invalid",
-                to_comment(),
-            ),
-        ] {
-            let answer = orch
-                .run_question_answer(QuestionAnswerParams {
-                    links,
-                    ..answer_to(&question)
-                })
-                .await;
-            saw(route, expected, code_of(answer));
-        }
-        for (route, expected, links) in [
-            ("card_edit link to a card", NOT_FOUND, to_card()),
-            ("card_edit link to a comment", "link-invalid", to_comment()),
-        ] {
-            let answer = orch
-                .run_card_edit(CardEditParams {
-                    card_key: "parent".into(),
-                    author: ORCH.into(),
-                    version: None,
-                    title: None,
-                    body: None,
-                    links: Some(links),
-                    to: None,
-                    editors: None,
-                })
-                .await;
-            saw(route, expected, code_of(answer));
-        }
-        // An agent's link to a card it is not pinned to is a pin refusal whether or
-        // not the card is there, so only its link to a comment can be missing.
-        saw(
-            "card_ask link to a comment",
-            "link-invalid",
-            code_of(
-                own.run_card_ask(CardWriteParams {
-                    card_id: "parent".into(),
-                    agent_id: "agent-a".into(),
-                    body: "b".into(),
-                    links: to_comment(),
-                })
-                .await,
-            ),
-        );
-        saw(
-            "card_batch link to a comment",
-            "link-invalid",
-            code_of(
-                own.run_card_batch(CardBatchParams {
-                    card_id: "parent".into(),
-                    agent_id: "agent-a".into(),
-                    items: vec![CardBatchItem::Comment {
+                code_of(
+                    orch.run_card_comment(note_params(
+                        "parent",
+                        "[x](./ref/s)",
+                        vec![link(LinkTargetWire::Comment {
+                            node_id: missing(WorkNodeKind::Comment),
+                        })],
+                    ))
+                    .await,
+                ),
+            );
+            let to_card = || {
+                vec![link(LinkTargetWire::Card {
+                    card_id: MISSING.into(),
+                })]
+            };
+            let to_comment = || {
+                vec![link(LinkTargetWire::Comment {
+                    node_id: missing(WorkNodeKind::Comment),
+                })]
+            };
+            let work_ref = || vec![missing(WorkNodeKind::Card)];
+            saw(
+                "question_ask work_refs",
+                "ref-not-found",
+                code_of(
+                    orch.run_question_ask(QuestionAskParams {
+                        card_id: "parent".into(),
+                        author: ORCH.into(),
+                        title: "t".into(),
+                        body: "b".into(),
+                        work_refs: work_ref(),
+                        ..QuestionAskParams::default()
+                    })
+                    .await,
+                ),
+            );
+            saw(
+                "question_answer follow_up work_refs",
+                "ref-not-found",
+                code_of(
+                    orch.run_question_answer(QuestionAnswerParams {
+                        follow_up: Some(FollowUpParams {
+                            title: "f".into(),
+                            refs: Vec::new(),
+                            work_refs: work_ref(),
+                        }),
+                        ..answer_to(&question)
+                    })
+                    .await,
+                ),
+            );
+            for (route, expected, links) in [
+                ("question_answer link to a card", NOT_FOUND, to_card()),
+                (
+                    "question_answer link to a comment",
+                    "link-invalid",
+                    to_comment(),
+                ),
+            ] {
+                let answer = orch
+                    .run_question_answer(QuestionAnswerParams {
+                        links,
+                        ..answer_to(&question)
+                    })
+                    .await;
+                saw(route, expected, code_of(answer));
+            }
+            for (route, expected, links) in [
+                ("card_edit link to a card", NOT_FOUND, to_card()),
+                ("card_edit link to a comment", "link-invalid", to_comment()),
+            ] {
+                let answer = orch
+                    .run_card_edit(CardEditParams {
+                        card_key: "parent".into(),
+                        author: ORCH.into(),
+                        version: None,
+                        title: None,
+                        body: None,
+                        links: Some(links),
+                        to: None,
+                        editors: None,
+                    })
+                    .await;
+                saw(route, expected, code_of(answer));
+            }
+            // An agent's link to a card it is not pinned to is a pin refusal whether or
+            // not the card is there, so only its link to a comment can be missing.
+            saw(
+                "card_ask link to a comment",
+                "link-invalid",
+                code_of(
+                    own.run_card_ask(CardWriteParams {
+                        card_id: "parent".into(),
+                        agent_id: "agent-a".into(),
                         body: "b".into(),
                         links: to_comment(),
-                    }],
-                })
-                .await,
-            ),
-        );
-
-        // Acknowledgements take a channel.
-        let item = missing(WorkNodeKind::Comment);
-        saw(
-            "card_ack card",
-            NOT_FOUND,
-            code_of(listening.run_card_ack(ack(MISSING, item.clone())).await),
-        );
-        saw(
-            "card_ack agent",
-            NOT_FOUND,
-            code_of(agent.run_card_ack(ack(MISSING, item.clone())).await),
-        );
-        saw(
-            "card_ack item",
-            "item-not-on-card",
-            code_of(listening.run_card_ack(ack("parent", item.clone())).await),
-        );
-        saw(
-            "card_ack_batch card",
-            NOT_FOUND,
-            code_of(
-                listening
-                    .run_card_ack_batch(CardAckBatchParams {
-                        items: vec![ack(MISSING, item.clone())],
                     })
                     .await,
-            ),
-        );
-        saw(
-            "card_ack_batch item",
-            "item-not-on-card",
-            code_of(
-                listening
-                    .run_card_ack_batch(CardAckBatchParams {
-                        items: vec![ack("parent", item.clone())],
+                ),
+            );
+            saw(
+                "card_batch link to a comment",
+                "link-invalid",
+                code_of(
+                    own.run_card_batch(CardBatchParams {
+                        card_id: "parent".into(),
+                        agent_id: "agent-a".into(),
+                        items: vec![CardBatchItem::Comment {
+                            body: "b".into(),
+                            links: to_comment(),
+                        }],
                     })
                     .await,
-            ),
-        );
+                ),
+            );
 
-        // Every kind of batch item, stopped when it is planned.
-        let batch_create = |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Create {
-            card_key: Some("fresh".into()),
-            column: "backlog".into(),
-            title: "t".into(),
-            body: "b".into(),
-            refs: Vec::new(),
-            work_refs,
-            parent_card_key: None,
-            to: Vec::new(),
-            links,
-            ask: None,
+            // Acknowledgements take a channel.
+            let item = missing(WorkNodeKind::Comment);
+            saw(
+                "card_ack card",
+                NOT_FOUND,
+                code_of(listening.run_card_ack(ack(MISSING, item.clone())).await),
+            );
+            saw(
+                "card_ack agent",
+                NOT_FOUND,
+                code_of(agent.run_card_ack(ack(MISSING, item.clone())).await),
+            );
+            saw(
+                "card_ack item",
+                "item-not-on-card",
+                code_of(listening.run_card_ack(ack("parent", item.clone())).await),
+            );
+            saw(
+                "card_ack_batch card",
+                NOT_FOUND,
+                code_of(
+                    listening
+                        .run_card_ack_batch(CardAckBatchParams {
+                            items: vec![ack(MISSING, item.clone())],
+                        })
+                        .await,
+                ),
+            );
+            saw(
+                "card_ack_batch item",
+                "item-not-on-card",
+                code_of(
+                    listening
+                        .run_card_ack_batch(CardAckBatchParams {
+                            items: vec![ack("parent", item.clone())],
+                        })
+                        .await,
+                ),
+            );
+
+            let mut batches = async || {
+                // Every kind of batch item, stopped when it is planned.
+                let batch_create =
+                    |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Create {
+                        card_key: Some("fresh".into()),
+                        column: "backlog".into(),
+                        title: "t".into(),
+                        body: "b".into(),
+                        refs: Vec::new(),
+                        work_refs,
+                        parent_card_key: None,
+                        to: Vec::new(),
+                        links,
+                        ask: None,
+                    };
+                let batch_ask =
+                    |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Ask {
+                        card_key: "parent".into(),
+                        title: "t".into(),
+                        body: "b".into(),
+                        refs: Vec::new(),
+                        work_refs,
+                        to: Vec::new(),
+                        links,
+                    };
+                for (route, expected, item) in [
+                    (
+                        "board_batch create",
+                        "parent-not-found",
+                        BoardBatchItem::Create {
+                            card_key: Some("fresh".into()),
+                            column: "backlog".into(),
+                            title: "t".into(),
+                            body: "b".into(),
+                            refs: Vec::new(),
+                            work_refs: Vec::new(),
+                            parent_card_key: Some(MISSING.into()),
+                            to: Vec::new(),
+                            links: Vec::new(),
+                            ask: None,
+                        },
+                    ),
+                    (
+                        "board_batch move",
+                        NOT_FOUND,
+                        BoardBatchItem::Move {
+                            card_key: MISSING.into(),
+                            column: "ready".into(),
+                            position: None,
+                            ask: None,
+                        },
+                    ),
+                    (
+                        "board_batch archive",
+                        NOT_FOUND,
+                        BoardBatchItem::Archive {
+                            card_key: MISSING.into(),
+                        },
+                    ),
+                    (
+                        "board_batch unarchive",
+                        NOT_FOUND,
+                        BoardBatchItem::Unarchive {
+                            card_key: MISSING.into(),
+                        },
+                    ),
+                    (
+                        "board_batch ask",
+                        NOT_FOUND,
+                        BoardBatchItem::Ask {
+                            card_key: MISSING.into(),
+                            title: "t".into(),
+                            body: "b".into(),
+                            refs: Vec::new(),
+                            work_refs: Vec::new(),
+                            to: Vec::new(),
+                            links: Vec::new(),
+                        },
+                    ),
+                    (
+                        "board_batch comment",
+                        NOT_FOUND,
+                        BoardBatchItem::Comment {
+                            card_key: MISSING.into(),
+                            body: "b".into(),
+                            escalate: false,
+                            label: None,
+                            notify: Some(false),
+                            to: Vec::new(),
+                            links: Vec::new(),
+                        },
+                    ),
+                    (
+                        "board_batch outcome",
+                        NOT_FOUND,
+                        BoardBatchItem::Outcome {
+                            card_key: MISSING.into(),
+                            body: "b".into(),
+                            label: None,
+                            links: Vec::new(),
+                        },
+                    ),
+                    (
+                        "board_batch attach",
+                        NOT_FOUND,
+                        BoardBatchItem::Attach {
+                            card_key: MISSING.into(),
+                            target_id: None,
+                            paths: vec!["/no/such/file".into()],
+                        },
+                    ),
+                    (
+                        "board_batch attach target",
+                        "attachment-target-invalid",
+                        BoardBatchItem::Attach {
+                            card_key: "parent".into(),
+                            target_id: Some(missing(WorkNodeKind::Comment)),
+                            paths: vec!["/no/such/file".into()],
+                        },
+                    ),
+                    (
+                        "board_batch create work_refs",
+                        "ref-not-found",
+                        batch_create(work_ref(), Vec::new()),
+                    ),
+                    (
+                        "board_batch create link to a card",
+                        NOT_FOUND,
+                        batch_create(Vec::new(), to_card()),
+                    ),
+                    (
+                        "board_batch create link to a comment",
+                        "link-invalid",
+                        batch_create(Vec::new(), to_comment()),
+                    ),
+                    (
+                        "board_batch ask work_refs",
+                        "ref-not-found",
+                        batch_ask(work_ref(), Vec::new()),
+                    ),
+                    (
+                        "board_batch ask link to a card",
+                        NOT_FOUND,
+                        batch_ask(Vec::new(), to_card()),
+                    ),
+                    (
+                        "board_batch ask link to a comment",
+                        "link-invalid",
+                        batch_ask(Vec::new(), to_comment()),
+                    ),
+                ] {
+                    let answer = orch
+                        .run_board_batch(BoardBatchParams {
+                            author: ORCH.into(),
+                            items: vec![item],
+                        })
+                        .await;
+                    saw(route, expected, code_of(answer));
+                }
+            };
+            batches().await;
         };
-        let batch_ask = |work_refs: Vec<String>, links: Vec<LinkWire>| BoardBatchItem::Ask {
-            card_key: "parent".into(),
-            title: "t".into(),
-            body: "b".into(),
-            refs: Vec::new(),
-            work_refs,
-            to: Vec::new(),
-            links,
-        };
-        for (route, expected, item) in [
-            (
-                "board_batch create",
-                "parent-not-found",
-                BoardBatchItem::Create {
-                    card_key: Some("fresh".into()),
-                    column: "backlog".into(),
-                    title: "t".into(),
-                    body: "b".into(),
-                    refs: Vec::new(),
-                    work_refs: Vec::new(),
-                    parent_card_key: Some(MISSING.into()),
-                    to: Vec::new(),
-                    links: Vec::new(),
-                    ask: None,
-                },
-            ),
-            (
-                "board_batch move",
-                NOT_FOUND,
-                BoardBatchItem::Move {
-                    card_key: MISSING.into(),
-                    column: "ready".into(),
-                    position: None,
-                    ask: None,
-                },
-            ),
-            (
-                "board_batch archive",
-                NOT_FOUND,
-                BoardBatchItem::Archive {
-                    card_key: MISSING.into(),
-                },
-            ),
-            (
-                "board_batch unarchive",
-                NOT_FOUND,
-                BoardBatchItem::Unarchive {
-                    card_key: MISSING.into(),
-                },
-            ),
-            (
-                "board_batch ask",
-                NOT_FOUND,
-                BoardBatchItem::Ask {
-                    card_key: MISSING.into(),
-                    title: "t".into(),
-                    body: "b".into(),
-                    refs: Vec::new(),
-                    work_refs: Vec::new(),
-                    to: Vec::new(),
-                    links: Vec::new(),
-                },
-            ),
-            (
-                "board_batch comment",
-                NOT_FOUND,
-                BoardBatchItem::Comment {
-                    card_key: MISSING.into(),
-                    body: "b".into(),
-                    escalate: false,
-                    label: None,
-                    notify: Some(false),
-                    to: Vec::new(),
-                    links: Vec::new(),
-                },
-            ),
-            (
-                "board_batch outcome",
-                NOT_FOUND,
-                BoardBatchItem::Outcome {
-                    card_key: MISSING.into(),
-                    body: "b".into(),
-                    label: None,
-                    links: Vec::new(),
-                },
-            ),
-            (
-                "board_batch attach",
-                NOT_FOUND,
-                BoardBatchItem::Attach {
-                    card_key: MISSING.into(),
-                    target_id: None,
-                    paths: vec!["/no/such/file".into()],
-                },
-            ),
-            (
-                "board_batch attach target",
-                "attachment-target-invalid",
-                BoardBatchItem::Attach {
-                    card_key: "parent".into(),
-                    target_id: Some(missing(WorkNodeKind::Comment)),
-                    paths: vec!["/no/such/file".into()],
-                },
-            ),
-            (
-                "board_batch create work_refs",
-                "ref-not-found",
-                batch_create(work_ref(), Vec::new()),
-            ),
-            (
-                "board_batch create link to a card",
-                NOT_FOUND,
-                batch_create(Vec::new(), to_card()),
-            ),
-            (
-                "board_batch create link to a comment",
-                "link-invalid",
-                batch_create(Vec::new(), to_comment()),
-            ),
-            (
-                "board_batch ask work_refs",
-                "ref-not-found",
-                batch_ask(work_ref(), Vec::new()),
-            ),
-            (
-                "board_batch ask link to a card",
-                NOT_FOUND,
-                batch_ask(Vec::new(), to_card()),
-            ),
-            (
-                "board_batch ask link to a comment",
-                "link-invalid",
-                batch_ask(Vec::new(), to_comment()),
-            ),
-        ] {
-            let answer = orch
-                .run_board_batch(BoardBatchParams {
-                    author: ORCH.into(),
-                    items: vec![item],
-                })
-                .await;
-            saw(route, expected, code_of(answer));
-        }
+        linked_writes_and_batches().await;
         seen
-    })
+    }))
     .await;
     for (route, expected, actual) in &seen {
         assert_eq!(actual, expected, "{route}");
