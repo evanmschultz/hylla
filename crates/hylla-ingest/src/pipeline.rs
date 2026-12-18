@@ -9095,7 +9095,7 @@ mod tests {
         let at = SnapshotPredicate::At(Snapshot::committed(1).unwrap());
         let start = hylla_model::NodeIdBuilder::new(&artifact)
             .segment("bound.ts")
-            .segment("Marker")
+            .segment("l1")
             .build();
         let note = CallCoverage::new(Arc::new(storage))
             .calls_not_answered(&artifact, at, &start, |_, _| true)
