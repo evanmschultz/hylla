@@ -719,7 +719,7 @@ gh act -j fmt -W .github/workflows/ci.yml   # runs one job; needs the container 
 Hosted CI holds no merge. On a pull request it runs two light jobs, `format` and `dependencies`,
 and builds nothing and runs no test, so a green hosted run proves nothing about the tiers it does
 not run. Once a night, `.github/workflows/nightly.yml` runs the nightly jobs (`docs`,
-`hook-suites`, `timing`, `real-app`, `mac-crates`, `mac-tauri`, and the whole browser suite
+`timing`, `real-app`, `mac-crates`, `mac-tauri`, and the whole browser suite
 as six `browser` shards) on free standard runners; it is off while the repository is
 private. Running the workflow locally is how a workflow change gets
 reviewed before it lands. Where `act` substitutes its own service for a hosted one, or cannot reach a

@@ -29,7 +29,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::time::Instant;
 
 use futures::TryStreamExt;
 use futures::future::Either;
@@ -250,7 +249,7 @@ impl WorkGraph {
         after: Option<(i64, usize)>,
         steps: &SearchSteps,
     ) -> Result<BoardSearchPage, WorkError> {
-        let narrow_started = Instant::now();
+        let narrow_started = steps.start(SearchStep::NarrowRead);
         // The latest write is the pin of every read below, and the mark a
         // cursor carries, so a board changed since refuses it.
         let at = self.high_water().await?;
@@ -308,7 +307,7 @@ impl WorkGraph {
         // each hit's row.
         let listed = match (query, req.limit) {
             (Some(BoardQuery::Keyword(text)), Some(limit)) => {
-                let started = Instant::now();
+                let started = steps.start(SearchStep::KeywordPart);
                 let before = narrow.rows_read;
                 let mut listed = self
                     .walked_keyword_page(&mut narrow, text, offset, limit, &mut report)
@@ -364,7 +363,7 @@ impl WorkGraph {
             },
         };
         let shown: Vec<usize> = page.iter().map(|(idx, _, _)| *idx).collect();
-        let started = Instant::now();
+        let started = steps.start(SearchStep::PageRead);
         let before = narrow.rows_read;
         self.read_shown(&mut narrow, &shown, waiting.is_none(), &ahead)
             .await?;
@@ -401,7 +400,7 @@ impl WorkGraph {
             .collect();
         if let Some(listed) = reasons_left {
             // The keyword part's rows and time, counted with the rest of it.
-            let started = Instant::now();
+            let started = steps.start(SearchStep::KeywordPart);
             let before = narrow.rows_read;
             self.listed_reasons(narrow, listed, &mut page).await?;
             steps.add(Part::Keyword, narrow.rows_read - before);
@@ -442,7 +441,7 @@ impl WorkGraph {
         )
         .await?;
         let vector = narrow.take_meaning(meant, report);
-        let started = Instant::now();
+        let started = steps.start(SearchStep::Fuse);
         let (keyword, reasons_left) = match keyword {
             KeywordPart::Walked(walk) => {
                 let before = narrow.rows_read;
@@ -542,7 +541,7 @@ impl WorkGraph {
         report: &mut BoardSearchReport,
         steps: &SearchSteps,
     ) -> Result<super::Ranked, WorkError> {
-        let started = Instant::now();
+        let started = steps.start(SearchStep::KeywordPart);
         let before = narrow.rows_read;
         let ranked = self.narrow_keyword(narrow, text, report).await?;
         steps.read(Part::Keyword, narrow.rows_read - before);
@@ -567,7 +566,7 @@ impl WorkGraph {
         report: &mut BoardSearchReport,
         steps: &SearchSteps,
     ) -> Result<KeywordPart, WorkError> {
-        let started = Instant::now();
+        let started = steps.start(SearchStep::KeywordPart);
         let before = narrow.rows_read;
         if let Some(end) = end
             && self.walkable(narrow).await?
