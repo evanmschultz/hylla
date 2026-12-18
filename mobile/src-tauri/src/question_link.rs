@@ -12,7 +12,7 @@
 //! one is held until the webview takes it, as well as announced.
 
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::async_runtime::{channel, Receiver, Sender};
 
 use hylla_remote_link::{camera, handshake::fingerprint, link::PairingLink};
@@ -129,9 +129,31 @@ enum Source {
 
 const LIFETIME: Duration = Duration::from_secs(600);
 
+#[derive(Clone, Copy)]
+struct Moment {
+    wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            monotonic: Instant::now(),
+        }
+    }
+
+    fn within_lifetime(self, opened: Self) -> bool {
+        self.wall
+            .duration_since(opened.wall)
+            .is_ok_and(|age| age < LIFETIME)
+            && self.monotonic.duration_since(opened.monotonic) < LIFETIME
+    }
+}
+
 struct Offer {
     link: PairingLink,
-    opened: SystemTime,
+    opened: Moment,
     answer: Option<Sender<PairingLink>>,
 }
 
@@ -143,6 +165,41 @@ struct Inbox {
 }
 
 impl Inbox {
+    fn accept(
+        &mut self,
+        raw: &str,
+        scheme: &str,
+        source: Source,
+        enabled: bool,
+        now: Moment,
+    ) -> Option<u64> {
+        self.message = Some(OpenedLink::Unknown);
+        if raw.len() > camera::MAX_QR_BYTES {
+            return None;
+        }
+        if source == Source::Opened && enabled {
+            if let Some(pair) = camera::opened(raw, scheme) {
+                let id = self.id.checked_add(1)?;
+                self.id = id;
+                self.message = Some(OpenedLink::Pair {
+                    handle: id.to_string(),
+                    hosts: pair.addrs().map(|a| a.to_string()).collect(),
+                    fingerprint: fingerprint(pair.desktop_key()).ok()?,
+                });
+                self.offer = Some(Offer {
+                    link: pair,
+                    opened: now,
+                    answer: None,
+                });
+                return Some(id);
+            }
+        }
+        if let Ok(url) = Url::parse(raw) {
+            self.message = Some(parse(&url, scheme));
+        }
+        None
+    }
+
     fn clear(&mut self) -> Option<Offer> {
         let offer = self.offer.take()?;
         self.message = Some(OpenedLink::Cleared);
@@ -166,48 +223,22 @@ impl Pending {
         scheme: &str,
         source: Source,
         enabled: bool,
-        now: SystemTime,
-    ) -> Option<u64> {
+        now: Moment,
+    ) -> (Option<u64>, Option<u64>) {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        inbox.offer = None;
-        inbox.message = Some(OpenedLink::Unknown);
-        if raw.len() > camera::MAX_QR_BYTES {
-            return None;
-        }
-        if source == Source::Opened && enabled {
-            if let Some(pair) = camera::opened(raw, scheme) {
-                let id = inbox.id.checked_add(1)?;
-                inbox.id = id;
-                inbox.message = Some(OpenedLink::Pair {
-                    handle: id.to_string(),
-                    hosts: pair.addrs().map(|a| a.to_string()).collect(),
-                    fingerprint: fingerprint(pair.desktop_key()).ok()?,
-                });
-                inbox.offer = Some(Offer {
-                    link: pair,
-                    opened: now,
-                    answer: None,
-                });
-                return Some(id);
-            }
-        }
-        if let Ok(url) = Url::parse(raw) {
-            inbox.message = Some(parse(&url, scheme));
-        }
-        None
+        let dismiss = inbox.offer.take().map(|_| inbox.id);
+        let timer = inbox.accept(raw, scheme, source, enabled, now);
+        (dismiss, timer)
     }
 
-    fn ask(&self, handle: &str, now: SystemTime) -> Option<(Prompt, Receiver<PairingLink>)> {
+    fn ask(&self, handle: &str, now: Moment) -> Option<(Prompt, Receiver<PairingLink>)> {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let id = inbox.id;
         if handle != id.to_string() {
             return None;
         }
         let offer = inbox.offer.as_mut()?;
-        if !now
-            .duration_since(offer.opened)
-            .is_ok_and(|age| age < LIFETIME)
-        {
+        if !now.within_lifetime(offer.opened) {
             inbox.clear();
             return None;
         }
@@ -235,7 +266,7 @@ impl Pending {
             .is_some()
     }
 
-    fn decide(&self, id: u64, approved: bool, now: SystemTime) -> bool {
+    fn decide(&self, id: u64, approved: bool, now: Moment) -> bool {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if inbox.id != id {
             return false;
@@ -243,11 +274,7 @@ impl Pending {
         let Some(offer) = inbox.clear() else {
             return false;
         };
-        if approved
-            && now
-                .duration_since(offer.opened)
-                .is_ok_and(|age| age < LIFETIME)
-        {
+        if approved && now.within_lifetime(offer.opened) {
             if let Some(answer) = offer.answer {
                 let _ = answer.try_send(offer.link);
             }
@@ -256,7 +283,7 @@ impl Pending {
     }
 
     pub(crate) async fn confirm(&self, handle: &str) -> Option<PairingLink> {
-        let (prompt, mut result) = self.ask(handle, SystemTime::now())?;
+        let (prompt, mut result) = self.ask(handle, Moment::now())?;
         #[cfg(target_os = "ios")]
         {
             let text = std::ffi::CString::new(prompt.text).ok()?;
@@ -266,14 +293,16 @@ impl Pending {
         #[cfg(not(target_os = "ios"))]
         {
             drop(prompt.text);
-            self.decide(prompt.id, false, SystemTime::now());
+            self.decide(prompt.id, false, Moment::now());
         }
         result.recv().await
     }
 
     pub(crate) fn dismiss(&self, handle: &str) {
         if let Ok(id) = handle.parse() {
-            self.decide(id, false, SystemTime::now());
+            if self.decide(id, false, Moment::now()) {
+                dismiss_prompt(id);
+            }
         }
     }
 
@@ -293,6 +322,7 @@ pub(crate) fn page_allowed(url: &Url, scheme: Option<&str>) -> bool {
 #[cfg(target_os = "ios")]
 extern "C" {
     fn hylla_prompt_pair(id: u64, text: *const std::ffi::c_char);
+    fn hylla_dismiss_pair(id: u64);
     fn hylla_expire_pair(id: u64, seconds: u64);
 }
 
@@ -320,10 +350,7 @@ pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
     extern "C" fn decide(id: u64, approved: bool) {
         let _ = std::panic::catch_unwind(|| {
             if let Some(app) = APP.get() {
-                if app
-                    .state::<Pending>()
-                    .decide(id, approved, SystemTime::now())
-                {
+                if app.state::<Pending>().decide(id, approved, Moment::now()) {
                     let _ = app.emit(EVENT, ());
                 }
             }
@@ -364,15 +391,28 @@ pub fn on_tapped<R: Runtime>(app: &tauri::AppHandle<R>, link: &str) {
     receive(app, link, Source::Push);
 }
 
+fn dismiss_prompt(id: u64) {
+    #[cfg(target_os = "ios")]
+    // SAFETY: only the superseded id crosses to the main queue.
+    unsafe {
+        hylla_dismiss_pair(id)
+    };
+    #[cfg(not(target_os = "ios"))]
+    let _ = id;
+}
+
 fn receive<R: Runtime>(app: &tauri::AppHandle<R>, raw: &str, source: Source) {
     let scheme = scheme_of(app.config()).unwrap_or_default();
-    let timer = app.state::<Pending>().receive(
+    let (dismiss, timer) = app.state::<Pending>().receive(
         raw,
         &scheme,
         source,
         EXTERNAL_PAIRING_ENABLED,
-        SystemTime::now(),
+        Moment::now(),
     );
+    if let Some(id) = dismiss {
+        dismiss_prompt(id);
+    }
     #[cfg(target_os = "ios")]
     if let Some(id) = timer {
         // SAFETY: only integers passed, callback registered before delivery.
@@ -427,7 +467,10 @@ mod tests {
         let link = PairingLink::parse(&http).unwrap();
         let raw = camera::encode(&link, "hylla").unwrap();
         let pending = Pending::default();
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let now = Moment {
+            wall: SystemTime::UNIX_EPOCH + Duration::from_secs(1000),
+            monotonic: Instant::now(),
+        };
         pending.receive(&raw, "hylla", Source::Opened, EXTERNAL_PAIRING_ENABLED, now);
         assert_eq!(pending.take(), Some(OpenedLink::Unknown));
         for source in [Source::Event, Source::Push] {
@@ -463,7 +506,14 @@ mod tests {
         assert!(pending.ask(&second, now).is_none());
         assert!(answer.try_recv().is_err());
         let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
-        pending.decide(prompt.id, true, now + Duration::from_secs(600));
+        pending.decide(
+            prompt.id,
+            true,
+            Moment {
+                wall: now.wall + LIFETIME,
+                ..now
+            },
+        );
         assert!(answer.try_recv().is_err());
         assert_eq!(pending.take(), Some(OpenedLink::Cleared));
         let backgrounded = open();
@@ -475,12 +525,49 @@ mod tests {
         assert!(pending.ask(&backgrounded, now).is_none());
         let stale = open();
         assert!(pending
-            .ask(&stale, now + Duration::from_secs(86400))
+            .ask(
+                &stale,
+                Moment {
+                    wall: now.wall + Duration::from_secs(86400),
+                    ..now
+                }
+            )
             .is_none());
-        assert!(pending.ask(&open(), now - Duration::from_secs(1)).is_none());
+        assert!(pending
+            .ask(
+                &open(),
+                Moment {
+                    wall: now.wall - Duration::from_secs(1),
+                    ..now
+                }
+            )
+            .is_none());
+        let stepped_back = Moment {
+            wall: now.wall + Duration::from_secs(550),
+            monotonic: now.monotonic + LIFETIME,
+        };
+        assert!(pending.ask(&open(), stepped_back).is_none());
+        let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
+        pending.decide(prompt.id, true, stepped_back);
+        assert!(answer.try_recv().is_err());
+        for source in [Source::Push, Source::Event] {
+            let (prompt, mut answer) = pending.ask(&open(), now).unwrap();
+            let (dismiss, timer) = pending.receive(&raw, "hylla", source, true, now);
+            assert_eq!(dismiss, Some(prompt.id));
+            assert_eq!(timer, None);
+            assert!(!pending.decide(prompt.id, true, now));
+            assert!(answer.try_recv().is_err());
+        }
         let last = open();
         let (prompt, mut answer) = pending.ask(&last, now).unwrap();
-        pending.decide(prompt.id, true, now + Duration::from_secs(599));
+        pending.decide(
+            prompt.id,
+            true,
+            Moment {
+                wall: now.wall + Duration::from_secs(599),
+                monotonic: now.monotonic + Duration::from_secs(599),
+            },
+        );
         assert_eq!(answer.try_recv().unwrap().to_link_string(), http);
         assert!(pending.ask(&last, now).is_none());
     }

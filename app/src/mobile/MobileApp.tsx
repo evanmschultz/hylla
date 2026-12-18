@@ -571,7 +571,7 @@ export function MobileApp({
       }
     }
     // Scans keep their preflight. An external offer has not yet had native
-    // consent and must not touch the removal mark until the new pin exists.
+    // consent. Native code saves the cleared mark before it writes the pin.
     try {
       if (typeof link === "string") await clearRemoved();
     } catch (e) {
@@ -597,12 +597,6 @@ export function MobileApp({
       if (!isPaired(desktop)) {
         throw new Error(
           `link_pair answered without a pinned desktop: ${JSON.stringify(desktop)}`,
-        );
-      }
-      if (typeof link !== "string") {
-        // The new pin is durable. A stale marker must not send us back to Pair.
-        await clearRemoved().catch(() =>
-          console.warn("Could not clear the previous removal mark."),
         );
       }
       // The computer's owner allowed this phone: that is the check, so the

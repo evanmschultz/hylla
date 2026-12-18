@@ -58,6 +58,7 @@ pub const LINK_ID_HEADER: &str = "x-hylla-link-id";
 
 #[derive(Debug)]
 pub enum LinkCommandError {
+    RemovalMark,
     Identity(IdentityError),
     BadLink,
     Client(ClientError),
@@ -89,6 +90,7 @@ pub enum LinkCommandError {
 impl std::fmt::Display for LinkCommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RemovalMark => f.write_str("Could not save the cleared removal mark. Scan again."),
             Self::Identity(e) => write!(f, "{e}"),
             Self::BadLink => f.write_str("That is not a valid Hylla pairing code."),
             Self::Client(e) => f.write_str(&chain(e)),
@@ -186,6 +188,7 @@ impl LinkCommandError {
                 status: ERR_SEC_INTERACTION_NOT_ALLOWED,
             }) => "identity-not-ready",
             Self::Identity(_) => "identity",
+            Self::RemovalMark => "removal-mark",
             Self::BadLink => "bad-link",
             Self::Crypto(_) => "crypto",
             Self::NotPaired => "not-paired",
@@ -573,6 +576,38 @@ fn scan<R: tauri::Runtime>(
     hylla_remote_link::camera::scan(raw, &scheme).ok_or(LinkCommandError::BadLink)
 }
 
+trait RemovalMark {
+    fn clear_and_save(&self) -> Result<(), LinkCommandError>;
+}
+
+impl<R: tauri::Runtime> RemovalMark for tauri::AppHandle<R> {
+    fn clear_and_save(&self) -> Result<(), LinkCommandError> {
+        use tauri_plugin_store::StoreExt;
+        let store = self
+            .store(crate::phone_lock::STORE)
+            .map_err(|_| LinkCommandError::RemovalMark)?;
+        store.delete("link.removed_by");
+        // Save even if absent: a prior attempt may have deleted only in memory.
+        store.save().map_err(|_| LinkCommandError::RemovalMark)
+    }
+}
+
+fn save_pair_pin(
+    store: &dyn SecretStore,
+    encoded: &[u8],
+    camera: Option<&dyn RemovalMark>,
+) -> Result<(), LinkCommandError> {
+    if let Some(mark) = camera {
+        // Clear and save first, then write the pin. The worst cut leaves a
+        // device unpaired and unmarked, which is only a second scan.
+        mark.clear_and_save()?;
+    }
+    // The pin holds no secret and link_status reads it at every launch.
+    store
+        .write(PIN_ACCOUNT, encoded, AccessPolicy::DeviceUnlocked)
+        .map_err(LinkCommandError::Identity)
+}
+
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
 /// serves the link on; the handshake binds it, so it must match byte for byte. `on_code` gets
 /// the match code once the phone is waiting: the desktop lists this phone under the same code,
@@ -645,14 +680,11 @@ pub async fn link_pair<R: tauri::Runtime>(
     if cancelled.is_closed() || (external && read_pin(store)?.is_some()) {
         return Err(LinkCommandError::Cancelled);
     }
-    store
-        // The pin holds no secret and `link_status` reads it at every launch, so it never prompts.
-        .write(
-            PIN_ACCOUNT,
-            &encode_pin(&pin)?,
-            AccessPolicy::DeviceUnlocked,
-        )
-        .map_err(LinkCommandError::Identity)?;
+    save_pair_pin(
+        store,
+        &encode_pin(&pin)?,
+        external.then_some(&app as &dyn RemovalMark),
+    )?;
     // The key just enrolled becomes the cached one, so the next resume needs no second prompt.
     lock.recache(Some(device));
     describe(&pin)
@@ -1052,6 +1084,52 @@ mod tests {
     use crate::link_identity::{self, MemoryStore, StoreOp};
     use crate::phone_lock::{self, LockDeclaration, SHIPPED_DEFAULT};
     mod pace;
+
+    #[test]
+    fn camera_pin_never_survives_with_an_old_removal_even_across_a_crash() {
+        use std::cell::Cell;
+        struct Mark {
+            saved: Cell<bool>,
+            fail: Cell<bool>,
+        }
+        impl RemovalMark for Mark {
+            fn clear_and_save(&self) -> Result<(), LinkCommandError> {
+                if self.fail.get() {
+                    return Err(LinkCommandError::RemovalMark);
+                }
+                self.saved.set(false);
+                Ok(())
+            }
+        }
+        let mark = Mark {
+            saved: Cell::new(true),
+            fail: Cell::new(true),
+        };
+        let store = MemoryStore::default();
+        let commit = || save_pair_pin(&store, b"new pin", Some(&mark));
+        assert!(matches!(commit(), Err(LinkCommandError::RemovalMark)));
+        assert!(mark.saved.get());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        mark.fail.set(false);
+        store.crash_after(Some(0));
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&commit)).unwrap_err();
+        assert!(crash.is::<link_identity::Crash>());
+        assert!(!mark.saved.get());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        store.crash_after(None);
+        store.break_writes_to(Some(PIN_ACCOUNT));
+        assert!(commit().is_err());
+        assert_eq!(store.get(PIN_ACCOUNT), None);
+        store.break_writes_to(None);
+        mark.saved.set(true);
+        commit().unwrap();
+        // State at restart, without any webview cleanup.
+        assert!(!mark.saved.get());
+        assert_eq!(
+            store.get(PIN_ACCOUNT).as_deref(),
+            Some(b"new pin".as_slice())
+        );
+    }
 
     fn refusal(response: Result<InvokeResponseBody, Value>) -> Value {
         response.expect_err("the command was refused")

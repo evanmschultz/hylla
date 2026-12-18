@@ -11,6 +11,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileApp } from "./MobileApp";
 import { mockPhoneShell, stubBrowserGaps } from "./phoneShell.test-support";
+import { markRemoved } from "./removedMark";
 
 afterEach(() => {
   cleanup();
@@ -33,9 +34,8 @@ it("shows all addresses before the first tap and sends only the selected handle"
   mockPhoneShell({ link, files: { "hylla-mobile.json": disk } });
   const view = render(<MobileApp cameraOffer={offer} />);
   await screen.findByText(offer.fingerprint);
-  expect(document.activeElement).toBe(
-    screen.getByRole("heading", { name: /aaaa:bbbb/ }),
-  );
+  const first = screen.getByRole("heading", { name: "Review pairing link" });
+  expect(document.activeElement).toBe(first);
   for (const address of offer.hosts)
     expect(screen.getByText(address)).toBeTruthy();
   expect(document.body.textContent).not.toContain(offer.handle);
@@ -46,6 +46,10 @@ it("shows all addresses before the first tap and sends only the selected handle"
     />,
   );
   expect(screen.queryByText(offer.fingerprint)).toBeNull();
+  const second = screen.getByRole("heading", { name: "Review pairing link" });
+  expect(second).not.toBe(first);
+  expect(document.activeElement).toBe(second);
+  expect(screen.getByText("cccc:dddd")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Use pairing link" }));
   await screen.findByText("482 913");
   expect(disk["link.removed_by"]).toBe("old");
@@ -85,19 +89,28 @@ it("keeps a Camera offer behind unlock and refuses to replace a saved computer",
   expect(screen.queryByText(/already linked to/i)).toBeNull();
 });
 
-it("clears the old removal mark only after the Camera pairing succeeds", async () => {
+it("does not erase a newer removal reported after native Camera pairing", async () => {
   stubBrowserGaps();
   const link = new FakeNativeLink();
-  const disk = { "link.removed_by": link.pairAnswer.fingerprint };
+  const disk: Record<string, unknown> = {};
   mockPhoneShell({
     link,
     files: { "hylla-mobile.json": disk },
-    answer: (cmd) => (cmd === "push_device_token" ? null : undefined),
+    answer: (cmd, args) => {
+      if (cmd === "push_device_token") return null;
+      if (cmd !== "link_pair") return undefined;
+      return (async () => {
+        const paired = await link.handle(cmd, args);
+        await markRemoved(link.pairAnswer.fingerprint);
+        return paired;
+      })();
+    },
   });
   render(<MobileApp cameraOffer={offer} />);
   fireEvent.click(
     await screen.findByRole("button", { name: "Use pairing link" }),
   );
-  await waitFor(() => expect(disk["link.removed_by"]).toBeUndefined());
+  await waitFor(() => expect(screen.queryByText("Connecting…")).toBeNull());
+  expect(disk["link.removed_by"]).toBe(link.pairAnswer.fingerprint);
   expect(link.paired).toEqual(link.pairAnswer);
 });
