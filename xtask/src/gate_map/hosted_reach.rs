@@ -879,11 +879,6 @@ fn the_hosted_plan_leaves_out_local_tools() {
             Want::LocalChecks,
         ),
         (
-            "a contributor hook, which xtask's tests and lint's hook suites read",
-            &[".claude/hooks/signal_guard.py"],
-            Want::LocalChecks,
-        ),
-        (
             "a skill, which the case guard reads",
             &[".claude/skills/handoff/SKILL.md"],
             Want::LocalChecks,
@@ -1019,7 +1014,6 @@ fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
     }
     let mixed: Vec<String> = [
         ".config/wt.toml",
-        ".claude/hooks/signal_guard.py",
         request.as_str(),
         "crates/hylla-sessions/src/lib.rs",
     ]
