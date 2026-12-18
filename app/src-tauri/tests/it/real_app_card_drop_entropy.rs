@@ -209,8 +209,8 @@ async fn shot(app: &RealApp, name: &str) {
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_card_drop_entropy() {
     let bin = wdio_bin("real_app_card_drop_entropy");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
-    let person = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("person's dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
+    let person = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("person's dir");
     let finder = std::fs::canonicalize(person.path())
         .expect("resolved")
         .join("Desktop");
@@ -244,7 +244,7 @@ async fn real_app_card_drop_entropy() {
 
     // One home for both launches, kept past the first: the relaunch restores
     // the first launch's tabs, and their folder is in this home.
-    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home_dir = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("app's home");
     let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
 
     let card = seed_card(data.path()).await;
