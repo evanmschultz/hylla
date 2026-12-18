@@ -85,7 +85,7 @@ fn ingest_logs_local_file_facts_at_entry_and_each_phase() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
+async fn missing_terminal_key_refuses_cli_ingest_before_corpus_creation() {
     let env = crate::serve_embed::env();
     crate::serve_embed::declare_content_embedding(&env.data_dir, "http://127.0.0.1:1/v1");
     let ingest_mode = |mode| {
@@ -108,27 +108,13 @@ async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
             .output()
             .expect("run ingest")
     };
-    let has_nodes = || async {
-        let db = env.data_dir.join("hylla.db");
-        if !db.exists() {
-            return false;
-        }
-        let store = hylla_storage_sqlite::SqliteStorage::open_read_only(db)
-            .await
-            .expect("open fixture corpus");
-        !store
-            .nodes_page(Default::default(), 1.try_into().unwrap(), None)
-            .await
-            .expect("read corpus nodes")
-            .items
-            .is_empty()
-    };
+    let db = env.data_dir.join("hylla.db");
     let refused = ingest_mode("embeddings");
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "{stderr}");
     assert!(
-        !has_nodes().await,
-        "key refusal left corpus nodes: {stderr}"
+        !db.try_exists().unwrap(),
+        "key refusal left a corpus file: {stderr}"
     );
     assert!(stderr.contains(crate::serve_embed::KEY_VAR), "{stderr}");
 
@@ -141,7 +127,17 @@ async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
         String::from_utf8_lossy(&structural.stderr)
     );
     assert!(String::from_utf8_lossy(&structural.stderr).contains(START));
-    assert!(has_nodes().await, "structural ingest must publish nodes");
+    let store = hylla_storage_sqlite::SqliteStorage::open_read_only(db)
+        .await
+        .expect("open fixture corpus");
+    let nodes = store
+        .nodes_page(Default::default(), 1.try_into().unwrap(), None)
+        .await
+        .expect("read corpus nodes");
+    assert!(
+        !nodes.items.is_empty(),
+        "structural ingest must publish nodes"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
