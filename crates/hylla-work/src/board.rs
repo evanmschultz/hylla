@@ -94,9 +94,11 @@ pub enum BoardControlError {
     #[error(
         "Only {maker}, who made this card, {}can change its title or text{}. Add a comment instead. Nothing was changed",
         named_editors(editors),
-        if maker == crate::DEVELOPER { "" } else { " unless the writer is an orch" }
+        if *between_agents { " unless the writer is an orch" } else { "" }
     )]
     NotTheAuthor {
+        /// Whether the orch exception applies to this kind of edit.
+        between_agents: bool,
         /// Who made the card, by the name it goes by now.
         maker: String,
         /// Who else the card names to edit it, by current name.
@@ -523,6 +525,7 @@ pub struct RecipientsSet {
 
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
+    claim: Option<&'a hylla_settings::BoardNameClaim>,
     work: &'a WorkGraph,
     settings: &'a SettingsDb,
 }
@@ -531,7 +534,21 @@ impl<'a> Board<'a> {
     /// The board over `work` and the declarations in `settings`.
     #[must_use]
     pub fn new(work: &'a WorkGraph, settings: &'a SettingsDb) -> Self {
-        Self { work, settings }
+        Self {
+            work,
+            settings,
+            claim: None,
+        }
+    }
+
+    /// Binds the live board name for edits. Without a claim (CLI `--author`, pinned
+    /// helpers and serves without a channel), no orch rights apply.
+    #[must_use]
+    pub fn with_claim(self, claim: &'a hylla_settings::BoardNameClaim) -> Self {
+        Self {
+            claim: Some(claim),
+            ..self
+        }
     }
 
     /// "Your order" of every column, with the archived cards.
@@ -613,7 +630,14 @@ impl<'a> Board<'a> {
     /// Only the exact name the launcher record holds grants its type's rights,
     /// not an alias or a name the record once held.
     async fn is_orch(&self, by: &Author) -> Result<bool, SettingsError> {
-        let Some(record) = self.settings.agent_record_holding_name(by.as_str()).await? else {
+        let Some(claim) = self.claim.filter(|claim| claim.name() == by.as_str()) else {
+            return Ok(false);
+        };
+        let Some(record) = self
+            .settings
+            .agent_record_holding_name(claim.name())
+            .await?
+        else {
             return Ok(false);
         };
         Ok(self
@@ -638,20 +662,13 @@ impl<'a> Board<'a> {
         let person = names.current(crate::DEVELOPER);
         let maker_name = names.current(maker.as_str());
         let writer = names.current(by.as_str());
-        let personal = maker.is_developer() || maker_name == person;
-        if !personal
-            && writer != person
-            && (editors.iter().any(|e| e == writer) || self.is_orch(by).await?)
-        {
+        let between_agents = !maker.is_developer() && maker_name != person && writer != person;
+        if between_agents && (editors.iter().any(|e| e == writer) || self.is_orch(by).await?) {
             return Ok(());
         }
         Err(BoardControlError::NotTheAuthor {
-            maker: if personal {
-                crate::DEVELOPER
-            } else {
-                maker_name
-            }
-            .to_owned(),
+            between_agents,
+            maker: maker_name.to_owned(),
             editors,
         })
     }

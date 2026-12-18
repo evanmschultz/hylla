@@ -1114,7 +1114,6 @@ async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name()
     let s = stores().await;
     let db = &s.settings;
     db.seed_default_agent_types().await.expect("types");
-    let board = Board::new(&s.work, db);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let maker = living_writer(db, "aaaaaa", "scribe", "builder").await;
     let made = card_by(&s, "made", "ready", Author::new("scribe").expect("author")).await;
@@ -1123,6 +1122,8 @@ async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name()
         .await
         .expect("ended");
     let holder = living_writer(db, "bbbbbb", "napier", "orch").await;
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("hold");
+    let board = Board::new(&s.work, db).with_claim(&claim);
     let orch = Author::new("napier").expect("author");
     let edited = board
         .edit(&made, &orch, Some("Updated".into()), None, &limits)
@@ -1162,15 +1163,67 @@ async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name()
         refused.to_string(),
         "Only developer, who made this card, can change its title or text. Add a comment instead. Nothing was changed"
     );
+    db.seed_default_board_settled().await.expect("settled");
+    let drop_open = board
+        .edit_with_links(
+            &linked,
+            &orch,
+            None,
+            Some("No".into()),
+            Some(hylla_work::ItemLinks::none()),
+            &limits,
+        )
+        .await
+        .expect_err("open link");
+    assert!(matches!(drop_open, BoardControlError::LinkDropOpen { .. }));
+    let delegate = board
+        .set_editors(&linked, &orch, vec!["reader".into()])
+        .await
+        .expect_err("only maker");
+    assert!(matches!(delegate, BoardControlError::EditorsRefused { .. }));
     db.agent_record_mark_ended(&holder, ended)
         .await
         .expect("ended orch");
+    board
+        .edit(&linked, &orch, None, Some("No".into()), &limits)
+        .await
+        .expect_err("ended even with claim");
+    assert_eq!(lines(&s, &made).await.len(), 2);
+}
+
+#[tokio::test]
+async fn only_the_exact_held_name_and_exact_orch_type_grant_edits() {
+    let s = stores().await;
+    let db = &s.settings;
+    db.seed_default_agent_types().await.expect("types");
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let made = card_by(
+        &s,
+        "another",
+        "ready",
+        Author::new("scribe").expect("maker"),
+    )
+    .await;
+    let mut kind = db
+        .agent_type_get_by_name("orch")
+        .await
+        .expect("read")
+        .expect("orch")
+        .declaration;
+    kind.name = "Orch".into();
+    kind.profile.clear();
+    db.agent_type_upsert(None, &kind.stated())
+        .await
+        .expect("case variant");
+    living_writer(db, "eeeeee", "upper", "Orch").await;
     living_writer(db, "cccccc", "napier", "builder").await;
     living_writer(db, "dddddd", "orch9", "builder").await;
-    for name in ["napier", "orch9", "unrecorded"] {
+    for name in ["napier", "orch9", "unrecorded", "upper"] {
+        let claim = hylla_settings::claim_board_name(s._dir.path(), name).expect("hold");
+        let board = Board::new(&s.work, db).with_claim(&claim);
         let by = Author::new(name).expect("writer");
         let refused = board
-            .edit(&linked, &by, None, Some("No".into()), &limits)
+            .edit(&made, &by, None, Some("No".into()), &limits)
             .await
             .expect_err(name);
         assert_eq!(
@@ -1178,13 +1231,39 @@ async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name()
             "Only scribe, who made this card, can change its title or text unless the writer is an orch. Add a comment instead. Nothing was changed"
         );
     }
-    assert_eq!(lines(&s, &made).await.len(), 2);
+    living_writer(db, "ffffff", "lead", "orch").await;
+    db.setting_set(
+        hylla_settings::BOARD_ALIASES_KEY,
+        &serde_json::json!({"aliases": {"old": "lead"}}),
+    )
+    .await
+    .expect("alias");
+    let lead = Author::new("lead").expect("writer");
+    let old = Author::new("old").expect("alias");
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "lead").expect("hold");
+    let board = Board::new(&s.work, db).with_claim(&claim);
+    board
+        .edit(&made, &old, None, Some("No".into()), &limits)
+        .await
+        .expect_err("alias not held");
+    Board::new(&s.work, db)
+        .edit(&made, &lead, None, Some("No".into()), &limits)
+        .await
+        .expect_err("no claim");
+    let other = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("builder hold");
+    Board::new(&s.work, db)
+        .with_claim(&other)
+        .edit(&made, &lead, None, Some("No".into()), &limits)
+        .await
+        .expect_err("another claim");
+    assert!(lines(&s, &made).await.is_empty());
 }
 
 #[tokio::test]
 async fn an_orch_cannot_edit_the_persons_card_under_their_current_name() {
     let s = stores().await;
     s.settings.seed_default_agent_types().await.expect("types");
+    let original = card_by(&s, "before", "ready", developer()).await;
     s.settings
         .setting_set(
             hylla_settings::BOARD_ALIASES_KEY,
@@ -1200,19 +1279,25 @@ async fn an_orch_cannot_edit_the_persons_card_under_their_current_name() {
         Author::new("person").expect("author"),
     )
     .await;
-    let board = Board::new(&s.work, &s.settings);
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("hold");
+    let board = Board::new(&s.work, &s.settings).with_claim(&claim);
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
-    let refused = board
-        .edit(
-            &personal,
-            &Author::new("napier").expect("author"),
-            None,
-            Some("No".into()),
-            &limits,
-        )
-        .await
-        .expect_err("still the person's card");
-    assert!(matches!(refused, BoardControlError::NotTheAuthor { .. }));
+    for card in [&original, &personal] {
+        let refused = board
+            .edit(
+                card,
+                &Author::new("napier").expect("author"),
+                None,
+                Some("No".into()),
+                &limits,
+            )
+            .await
+            .expect_err("still the person's card");
+        assert_eq!(
+            refused.to_string(),
+            "Only person, who made this card, can change its title or text. Add a comment instead. Nothing was changed"
+        );
+    }
     board
         .edit(&personal, &developer(), None, Some("Yes".into()), &limits)
         .await
@@ -1251,6 +1336,7 @@ async fn the_person_and_an_agent_cannot_rewrite_each_others_cards() {
             )),
             "{refused}"
         );
+        assert!(!refused.to_string().contains("unless the writer"));
         let with_links = board
             .edit_with_links(
                 &now(&s, shown).await,
@@ -2889,7 +2975,7 @@ async fn an_agent_without_an_orch_record_needs_to_be_named_to_edit_anothers_text
         .await
         .expect_err("named by no one yet");
     assert!(
-        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors, .. }
             if maker == "orchestrator" && editors.is_empty()),
         "{refused:?}"
     );
@@ -2951,7 +3037,7 @@ async fn an_agent_without_an_orch_record_needs_to_be_named_to_edit_anothers_text
         .await
         .expect_err("another agent, named nowhere");
     assert!(
-        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors, .. }
             if maker == "orchestrator" && *editors == ["librarian"]),
         "{refused:?}"
     );
@@ -2984,7 +3070,7 @@ async fn nobody_but_the_person_edits_the_persons_card() {
         .await
         .expect_err("never the person's words");
     assert!(
-        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors }
+        matches!(&refused, BoardControlError::NotTheAuthor { maker, editors, .. }
             if maker == hylla_work::DEVELOPER && editors.is_empty()),
         "{refused:?}"
     );

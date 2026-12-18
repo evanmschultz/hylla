@@ -8155,6 +8155,7 @@ mod tests {
         for (refusal, words) in [
             (
                 B::NotTheAuthor {
+                    between_agents: true,
                     maker: "orchestrator".into(),
                     editors: vec!["librarian".into()],
                 },
