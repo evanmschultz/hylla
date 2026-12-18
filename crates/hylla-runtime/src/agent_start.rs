@@ -220,10 +220,12 @@ pub enum AgentStartError {
         tries: u32,
     },
     /// Board ownership was unreadable before a take-over. No record changed.
-    #[error("who holds the name {name:?} on the board could not be read. Nothing was saved")]
+    #[error("who holds the name {name:?} on the board could not be read: {why}. Nothing was saved")]
     BoardUnreadable {
         /// The requested name.
         name: String,
+        /// Which board lock check failed and why.
+        why: String,
     },
     /// Who holds a spelling of the saved name could not be read, so the name is not proven
     /// free. The record was removed. When a run was prepared, it was dropped, and its tree with
@@ -1120,7 +1122,7 @@ impl RecordStore for SettingsDb {
                 .await?
             {
                 NameSave::BoardHeld => TakeOver::BoardHeld,
-                NameSave::BoardUnreadable => TakeOver::BoardUnreadable,
+                NameSave::BoardUnreadable(why) => TakeOver::BoardUnreadable(why),
                 NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
                 NameSave::HeldByAnotherType {
                     holder,
@@ -1171,7 +1173,7 @@ struct Naming<'a> {
 #[derive(Debug)]
 enum TakeOver {
     BoardHeld,
-    BoardUnreadable,
+    BoardUnreadable(String),
     /// Saved; the short id of the record it ended, if any.
     Saved(Option<ShortId>),
     /// A record of another type holds the name; nothing was saved.
@@ -1271,7 +1273,9 @@ where
                     by: TakenBy::BoardBeforeSave,
                 });
             }
-            Ok(TakeOver::BoardUnreadable) => return Err(AgentStartError::BoardUnreadable { name }),
+            Ok(TakeOver::BoardUnreadable(why)) => {
+                return Err(AgentStartError::BoardUnreadable { name, why });
+            }
             Ok(TakeOver::Saved(took_over_from)) => took_over_from,
             Ok(TakeOver::HeldByAnotherType {
                 holder,

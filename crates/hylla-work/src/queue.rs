@@ -2981,21 +2981,25 @@ mod look_tests {
                 .clone()
         }
 
-        async fn card(&self, key: &str, column: &str) -> WorkNode {
-            self.work
-                .create_card(
-                    NewCard {
-                        key: key.to_owned(),
-                        author: orch(),
-                        title: key.to_owned(),
-                        column: column.to_owned(),
-                        body: "body".to_owned(),
-                        to: Vec::new(),
-                    },
-                    &columns(),
-                )
-                .await
-                .expect("card")
+        // Box repeated fixture calls so their unoptimized callers do not reserve
+        // stack space for a full write future at every await site.
+        fn card(&self, key: &str, column: &str) -> impl Future<Output = WorkNode> {
+            Box::pin(async move {
+                self.work
+                    .create_card(
+                        NewCard {
+                            key: key.to_owned(),
+                            author: orch(),
+                            title: key.to_owned(),
+                            column: column.to_owned(),
+                            body: "body".to_owned(),
+                            to: Vec::new(),
+                        },
+                        &columns(),
+                    )
+                    .await
+                    .expect("card")
+            })
         }
 
         /// A card in the column the queue hands work out of.
@@ -3056,37 +3060,51 @@ mod look_tests {
         }
 
         /// A row with no offer on `on`, which `who` has heard nothing of.
-        async fn row(&self, on: &WorkNode, who: &str, blocked_by: Vec<NodeId>) -> Assignment {
-            self.work
-                .assignment_set(
-                    self.set(
-                        &on.id,
-                        who,
-                        self.state(QueueStateMeans::Waiting),
-                        blocked_by,
-                    ),
-                    None,
-                    self.quiet_rules(),
-                    &[who.to_owned()],
-                    &self.limits,
-                )
-                .await
-                .expect("row")
+        fn row(
+            &self,
+            on: &WorkNode,
+            who: &str,
+            blocked_by: Vec<NodeId>,
+        ) -> impl Future<Output = Assignment> {
+            Box::pin(async move {
+                self.work
+                    .assignment_set(
+                        self.set(
+                            &on.id,
+                            who,
+                            self.state(QueueStateMeans::Waiting),
+                            blocked_by,
+                        ),
+                        None,
+                        self.quiet_rules(),
+                        &[who.to_owned()],
+                        &self.limits,
+                    )
+                    .await
+                    .expect("row")
+            })
         }
 
-        async fn report(&self, who: &str, row: &Assignment, means: QueueStateMeans) -> Assignment {
-            self.work
-                .assignment_report(
-                    who,
-                    &row.id,
-                    row.version,
-                    &self.state(means),
-                    None,
-                    self.quiet_rules(),
-                    &self.limits,
-                )
-                .await
-                .expect("reported")
+        fn report(
+            &self,
+            who: &str,
+            row: &Assignment,
+            means: QueueStateMeans,
+        ) -> impl Future<Output = Assignment> {
+            Box::pin(async move {
+                self.work
+                    .assignment_report(
+                        who,
+                        &row.id,
+                        row.version,
+                        &self.state(means),
+                        None,
+                        self.quiet_rules(),
+                        &self.limits,
+                    )
+                    .await
+                    .expect("reported")
+            })
         }
 
         /// What the queue has written on `on`'s thread.
