@@ -36,8 +36,8 @@
  * FOLD (NO SILENT CAPS): hidden (folded-subtree)
  * nodes are rendered SIZE-0 — kept in every point array so `total` and every
  * point index are preserved (ZERO nodes dropped; index never shifts on a fold
- * toggle). {@link CosmosInput.visibleCount} = `total − hiddenCount` is EXACT and
- * HUD-renderable as `rendered == total`. Links with a hidden endpoint are
+ * toggle). {@link CosmosInput.visibleCount} counts positive sizes after folds,
+ * pins and the kind filter. Links with a folded endpoint are
  * omitted from the link array (they'd draw to an invisible point) — that drops
  * EDGES only, never nodes, and the count is reported via `linkCount`.
  */
@@ -159,6 +159,9 @@ export interface LegendEntry {
  * All typed arrays are index-aligned by point index (0..total-1).
  */
 export interface CosmosInput {
+  /** Each point keeps its index when the reader filters by kind. */
+  readonly pointKinds: Uint32Array;
+  readonly kindNames: readonly string[];
   /** `setPointPositions` payload — flat `[x0,y0,x1,y1,…]`, length `2*total`. */
   readonly pointPositions: Float32Array;
   /** `setPointColors` payload — flat RGBA `[r0,g0,b0,a0,…]`, length `4*total`. */
@@ -193,7 +196,7 @@ export interface CosmosInput {
   readonly indexToId: readonly string[];
   /** Total nodes — ALWAYS `graph.order`; equals `pointSizes.length` (no drop). */
   readonly total: number;
-  /** Nodes rendered visibly — EXACT `total − hiddenCount − pinnedOutCount`. */
+  /** Nodes still visible after all filters. */
   readonly visibleCount: number;
   /** Nodes rendered size-0 by fold (hidden ⊆ graph nodes). */
   readonly hiddenCount: number;
@@ -201,7 +204,7 @@ export interface CosmosInput {
   readonly pinnedOutCount: number;
   /** The pin filter applied: only the chain's points and links are emitted. */
   readonly pinned: boolean;
-  /** Links emitted (both endpoints visible) — `links.length / 2`. */
+  /** Links uploaded, including links hidden by kind — `links.length / 2`. */
   readonly linkCount: number;
   /** Every node kind present with its count and canvas colour, commonest
    * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
@@ -212,6 +215,42 @@ export interface CosmosInput {
   /** Edge count per point index. Ranks which points are worth naming when
    * there is room for a handful of labels and not four thousand. */
   readonly pointDegrees: Int32Array;
+}
+
+/** Keep point indices and positions stable, even when no links survive. */
+export function filterByKind(
+  input: CosmosInput,
+  kind: string | null,
+): CosmosInput {
+  if (kind === null) return input;
+  const wanted = input.kindNames.indexOf(kind);
+  const pointSizes = input.pointSizes.slice();
+  const pointColors = input.pointColors.slice();
+  let visibleCount = 0;
+  for (let i = 0; i < input.total; i++) {
+    if (input.pointKinds[i] !== wanted) {
+      pointSizes[i] = 0;
+      pointColors[i * 4 + 3] = 0;
+    } else if (pointSizes[i] > 0) visibleCount++;
+  }
+  // Replacing links also rebuilds both force tables. Keep the topology and
+  // make each link to a filtered point transparent instead.
+  const linkColors = input.linkColors.slice();
+  for (let i = 0; i < input.linkCount; i++) {
+    const from = input.links[i * 2];
+    const to = input.links[i * 2 + 1];
+    if (!pointSizes[from] || !pointSizes[to]) linkColors[i * 4 + 3] = 0;
+  }
+  const filtered = {
+    ...input,
+    pointSizes,
+    pointColors,
+    visibleCount,
+    linkColors,
+  };
+  const table = hoverTables.get(input);
+  if (table) hoverTables.set(filtered, table);
+  return filtered;
 }
 
 /** Labels drawn at once. A screenful of names is a wall of text; this is the
@@ -365,6 +404,31 @@ export function pickLabelSites(
       b.degree - a.degree ||
       a.index - b.index,
   );
+  return pickRankedLabelSites(ranked, budget);
+}
+
+/** Degrees do not change with the viewport. Preserve point order within ties. */
+export function rankedPointIndices(degrees: Int32Array): Uint32Array {
+  let max = 0;
+  for (const degree of degrees) max = Math.max(max, degree);
+  const offsets = new Uint32Array(max + 1);
+  for (const degree of degrees) offsets[degree]++;
+  let start = 0;
+  for (let degree = max; degree >= 0; degree--) {
+    const count = offsets[degree];
+    offsets[degree] = start;
+    start += count;
+  }
+  const order = new Uint32Array(degrees.length);
+  for (let i = 0; i < degrees.length; i++) order[offsets[degrees[i]]++] = i;
+  return order;
+}
+
+/** Selected first, then decreasing degree. Stop projecting when the budget fills. */
+export function pickRankedLabelSites(
+  ranked: Iterable<LabelSite>,
+  budget: number,
+): LabelSite[] {
   const kept: LabelSite[] = [];
   const spoken = new Set<string>();
   for (const site of ranked) {
@@ -445,14 +509,17 @@ export function toCosmos(
   let i = 0;
   let hiddenCount = 0;
   const kindCounts = new Map<string, number>();
-  const kindAt: string[] = new Array<string>(total);
+  const pointKinds = new Uint32Array(total);
+  const kindIds = new Map<string, number>();
   const enrichedAt: boolean[] = new Array<boolean>(total);
   const pointLabels: string[] = new Array<string>(total);
   const pointDegrees = new Int32Array(total);
   graph.forEachNode((node, attrs) => {
     idToIndex.set(node, i);
     indexToId[i] = node;
-    kindAt[i] = attrs.kind;
+    const kind = kindIds.get(attrs.kind) ?? kindIds.size;
+    if (kind === kindIds.size) kindIds.set(attrs.kind, kind);
+    pointKinds[i] = kind;
     enrichedAt[i] = attrs.enriched;
     pointLabels[i] = nodeName(attrs.label, node);
     kindCounts.set(attrs.kind, (kindCounts.get(attrs.kind) ?? 0) + 1);
@@ -509,6 +576,7 @@ export function toCosmos(
 
   // Colour is a SECOND pass: the palette ranks kinds against each other, so it
   // cannot be assigned before every kind in the scope has been counted.
+  const kindNames = [...kindIds.keys()];
   const palette = kindPalette(kindCounts, colors);
   for (let index = 0; index < total; index += 1) {
     const node = indexToId[index];
@@ -518,10 +586,10 @@ export function toCosmos(
       node === effectiveSelection
         ? colors.primary
         : [
-            ...(palette.get(kindAt[index])?.rgba ?? colors.otherRgba).slice(
-              0,
-              3,
-            ),
+            ...(
+              palette.get(kindNames[pointKinds[index]])?.rgba ??
+              colors.otherRgba
+            ).slice(0, 3),
             enrichedAt[index] ? ENRICHED_ALPHA : UNENRICHED_ALPHA,
           ];
     pointColors[index * 4] = r;
@@ -650,6 +718,8 @@ export function toCosmos(
   const linkWidths = Float32Array.from(linkWidthValues);
 
   const input: CosmosInput = {
+    pointKinds,
+    kindNames,
     pointPositions,
     pointColors,
     pointSizes,
@@ -727,8 +797,9 @@ function hoverLinkEdges(
     const s = input.idToIndex.get(source);
     const t = input.idToIndex.get(target);
     if (s === undefined || t === undefined) return;
-    if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
-    if (link >= input.linkCount) {
+    // Folded links are absent; a kind filter keeps their slots transparent.
+    if (input.links[link * 2] !== s || input.links[link * 2 + 1] !== t) {
+      if (!(input.pointSizes[s] > 0) || !(input.pointSizes[t] > 0)) return;
       fits = false;
       return;
     }
@@ -822,7 +893,12 @@ export function hoverLinks(
     linkColors[o] = onChain ? pr : mr;
     linkColors[o + 1] = onChain ? pg : mg;
     linkColors[o + 2] = onChain ? pb : mb;
-    linkColors[o + 3] = onChain ? LIT_LINK_ALPHA : OFF_CHAIN_LINK_ALPHA;
+    linkColors[o + 3] =
+      input.linkColors[o + 3] === 0
+        ? 0
+        : onChain
+          ? LIT_LINK_ALPHA
+          : OFF_CHAIN_LINK_ALPHA;
     linkWidths[link] = onChain ? LIT_LINK_WIDTH : LINK_WIDTH;
   }
   return { linkColors, linkWidths };

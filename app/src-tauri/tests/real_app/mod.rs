@@ -22,6 +22,22 @@ pub fn manifest_dir() -> std::path::PathBuf {
     background::manifest_dir()
 }
 
+/// Drop fixtures must be outside system temp: files in temp are copied on
+/// drop. Hosted builds can use Cargo's local folder, external lanes cannot.
+pub fn fixture_root() -> &'static Path {
+    let cargo = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    #[cfg(target_os = "macos")]
+    if !background::internal_path(cargo) {
+        let dir = background::shared_dir();
+        assert!(
+            !dir.starts_with(std::env::temp_dir()),
+            "set CASCADE_SCRATCH_ROOT to internal test storage outside system temp"
+        );
+        return dir;
+    }
+    cargo
+}
+
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
 
@@ -144,6 +160,7 @@ impl RealApp {
         quit: bool,
         extra_env: &[(&'static str, String)],
     ) -> Self {
+        let started = Instant::now();
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
@@ -183,6 +200,7 @@ impl RealApp {
             .build()
             .expect("client");
         wait_for_status(&client, &base, &mut app).await;
+        let session_requested = started.elapsed();
         let url = format!("{base}/session");
         let response = client
             .post(&url)
@@ -212,7 +230,14 @@ impl RealApp {
             .unwrap_or_else(|error| panic!("POST {url} -> {text}: {error}"));
         let session = session["value"]["sessionId"]
             .as_str()
-            .unwrap_or_else(|| panic!("no sessionId in {session}"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no sessionId in {session}; requested {session_requested:?} after launch began, \
+                     answered at {:?}\napp output:\n{}",
+                    started.elapsed(),
+                    app.output()
+                )
+            })
             .to_owned();
         let mut real = Self {
             app,

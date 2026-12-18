@@ -81,10 +81,10 @@ async fn real_app_adds_files_dropped_on_a_card() {
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
         .map(std::path::PathBuf::from);
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     // Outside the system's temporary folders, as a person's own files are,
     // and outside the app's data folder, whose files it never attaches.
-    let person = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("person's dir");
+    let person = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("person's dir");
     let finder = std::fs::canonicalize(person.path())
         .expect("resolved person's dir")
         .join("Desktop");
@@ -95,7 +95,7 @@ async fn real_app_adds_files_dropped_on_a_card() {
     std::fs::write(&on_body, b"# dropped on the card\n").expect("file for the card");
 
     let card = seed_card(data.path()).await;
-    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("the app's home");
+    let home = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("the app's home");
     std::fs::create_dir_all(home.path().join("workspace/.git")).expect("the launch repository");
     let workspace =
         std::fs::canonicalize(home.path().join("workspace")).expect("the app's launch folder");
@@ -239,8 +239,8 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
         .map(std::path::PathBuf::from);
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
-    let person = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("person's dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
+    let person = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("person's dir");
     let finder = std::fs::canonicalize(person.path())
         .expect("resolved person's dir")
         .join("Desktop");
@@ -249,7 +249,7 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
     std::fs::write(&late, b"dropped mid-send\n").expect("file to drop");
 
     let card = seed_card(data.path()).await;
-    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("the app's home");
+    let home = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("the app's home");
     std::fs::create_dir_all(home.path().join("workspace/.git")).expect("the launch repository");
     let workspace =
         std::fs::canonicalize(home.path().join("workspace")).expect("the app's launch folder");
