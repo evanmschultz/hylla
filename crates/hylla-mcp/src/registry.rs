@@ -229,7 +229,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shortest_path",
-        summary: "Finds the fewest-hops directed path between two nodes, scope-filtered.",
+        summary: "Finds the shortest directed path at the snapshot. If path is null, reason says whether the search finished or hit a limit.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
