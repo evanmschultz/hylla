@@ -2800,7 +2800,9 @@ where
             servers_without_ready_signal.is_empty(),
             unserved_languages.is_empty(),
             source.is_committed_tree(),
-            implements_gaps.is_empty(),
+            implements_gaps.iter().all(|gap| {
+                gap.reason == crate::report::ImplementsGapReason::NothingDeclaredImplementable
+            }),
         ) {
             checkpoint_receipt::gap_files(
                 &cs.nodes,
@@ -8968,9 +8970,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_call_hierarchy_gap_stores_its_declarations_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-call", "main").unwrap();
-        let lib = format!(
-            "{LOADING_LIB}\npub trait Marker {{}}\npub fn hidden () -> i32 {{\n    2\n}}\n"
-        );
+        let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
             &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, ""),
@@ -8995,7 +8995,7 @@ mod tests {
         let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
             .with_language_requirements(shipped_requirements());
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("bound.ts", "interface Marker {}\nlet l1 = () => 2;\n")],
+            &[("bound.ts", "let l1 = () => 2;\n")],
             servers,
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
@@ -9010,6 +9010,31 @@ mod tests {
         assert_eq!(
             stored_gap_files(&storage, &artifact).await,
             Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unnamed_impl_block_stores_only_its_file_in_the_receipt() {
+        let artifact = ArtifactRef::new("fixture/unnamed-impl", "main").unwrap();
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[
+                ("lib.rs", LOADING_LIB),
+                ("body.rs", "trait SizedBody { const SIZE: usize; }\nstruct Body;\nimpl SizedBody for Body { const SIZE: usize = 1; }\n"),
+            ],
+            loading_server(std::time::Duration::ZERO, ""),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+            true,
+        )
+        .await;
+        let report = outcome.expect("ingest");
+        assert!(report.call_hierarchy_gaps.is_empty(), "{report:?}");
+        assert!(report.unresolved_imports.is_empty(), "{report:?}");
+        assert!(report.declared_body_gaps.is_empty(), "{report:?}");
+        assert!(report.re_export_gaps.is_empty(), "{report:?}");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("body.rs")]))
         );
     }
 
@@ -10091,9 +10116,8 @@ mod tests {
             "take(v)",
             &[2],
         ));
-        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("lib.rs", &lib)],
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
             scripted_server(&args, quiescent_signal),
             bounds,
             &artifact,
@@ -10286,9 +10310,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unresolved_import_stores_its_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
-        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("lib.rs", &lib)],
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
             loading_server(std::time::Duration::ZERO, ""),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
