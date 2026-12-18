@@ -1,4 +1,6 @@
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
+import { expectCanvasFillsItsArea } from "./graph-frame";
 import { pickCandidateNode } from "./hover-sweep";
 import { expect, type Page, test } from "./protocol-capture";
 import {
@@ -106,6 +108,89 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
 }
 
+/** Native selects can clip the selected word without reporting overflow. */
+async function expectSmallBar(page: Page): Promise<void> {
+  const bar = page.getByTestId("graph-bar");
+  const kind = bar.getByRole("combobox", { name: "Filter by kind" });
+  await expect(kind.locator("option:checked")).toHaveText("Any");
+  const room = await kind.evaluate((select: HTMLSelectElement) => {
+    const style = getComputedStyle(select);
+    const context = document.createElement("canvas").getContext("2d");
+    if (!context) throw new Error("Cannot measure the filter label");
+    context.font = style.font;
+    const word = context.measureText(select.selectedOptions[0].text).width;
+    // Leave one em for the native disclosure arrow as well as both paddings.
+    return (
+      select.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight) -
+      parseFloat(style.fontSize) -
+      word
+    );
+  });
+  expect(
+    room,
+    "space left after the selected word and arrow",
+  ).toBeGreaterThanOrEqual(0);
+
+  const search = bar.getByRole("searchbox");
+  const reload = bar.getByRole("button", { name: "Reload graph" });
+  const graph = bar.getByRole("radio", { name: "Graph" });
+  const flow = bar.getByRole("radio", { name: "Flow" });
+  const buttons = bar.getByRole("toolbar").getByRole("button");
+  await expect(buttons).toHaveCount(5);
+  const boxes = await buttons.all();
+  // The switch's whole label is a touch target, not only the thumb.
+  for (const control of [
+    search,
+    reload,
+    kind,
+    graph,
+    flow,
+    bar.getByTestId("graph-packages"),
+    ...boxes,
+  ]) {
+    const box = await control.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(24);
+    expect(box?.height).toBeGreaterThanOrEqual(24);
+    await expect(control).toBeInViewport({ ratio: 1 });
+    expect(
+      await control.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
+      ),
+    ).toBe(true);
+  }
+  await expect(bar.getByTestId("graph-bar-not-drawn")).toBeInViewport({
+    ratio: 1,
+  });
+  for (const target of [
+    search,
+    reload,
+    kind,
+    graph,
+    bar.getByRole("switch"),
+    ...boxes,
+  ]) {
+    await pressTab(page);
+    await expect(target).toBeFocused();
+    if (target === graph) {
+      await page.keyboard.press("ArrowRight");
+      await expect(flow).toBeFocused();
+    }
+    if (target === kind) {
+      expect(
+        await kind.evaluate(
+          (el) =>
+            el.matches(":focus-visible") &&
+            getComputedStyle(el).outlineStyle !== "none",
+        ),
+      ).toBe(true);
+    }
+  }
+}
+
 // Serial within each project worker: the desktop/tablet nav tests fetch the
 // 65,275-declaration hylla@main graph_view; concurrent runs saturate the single-conn
 // devserver and tips the 30s per-test budget (ENV-2 lineage). The 3-viewport
@@ -136,13 +221,11 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
       fullPage: true,
     });
 
-    // A real WebGL canvas is mounted + fills the viewport (no letterboxing).
-    expect(await root.locator("canvas").count()).toBeGreaterThan(0);
-    const box = await root.boundingBox();
-    const vp = page.viewportSize();
-    if (box && vp) {
-      expect(box.width).toBeGreaterThanOrEqual(vp.width - 1);
-      expect(box.height).toBeGreaterThanOrEqual(vp.height - 1);
+    await expectCanvasFillsItsArea(page, root);
+    if (testInfo.project.name === "mobile-375x667") {
+      await page.setViewportSize({ width: 360, height: 640 });
+      await expectSmallBar(page);
+      await expectCanvasFillsItsArea(page, root);
     }
     // Head marker is live (the poll target); happy path = clean surface.
     expect(

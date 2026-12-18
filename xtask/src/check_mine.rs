@@ -308,7 +308,7 @@ fn vitest_folders(project: &str, files: &BTreeSet<String>) -> (Vec<String>, Vec<
     (kept, outside)
 }
 
-/// The checks `p` (the plan of `changed`) asks for, in `root`. `mac` is what the hosted
+/// The checks `p` (the plan of `changed`) asks for, in `root`. `mac` is what the nightly's
 /// `mac-crates` job would test, by package name. `read` gives a changed file's text, when it has one.
 pub fn derive(
     root: &Path,
@@ -721,7 +721,7 @@ pub fn derive(
             &mut left,
             "tauri-suites",
             format!(
-                "{}: GitHub's macOS runner runs them (mac-tauri); their rustdoc: only the \
+                "{}: only the nightly's macOS job runs them (mac-tauri); their rustdoc: only the \
                  nightly's docs job builds it",
                 not_here.join(", ")
             ),
@@ -774,7 +774,6 @@ fn lint_rest(parts: &mut Vec<&str>, rust_changed: bool, cargo_changed: bool) -> 
     if !cargo_changed {
         parts.push("the duplicate scans");
     }
-    parts.push("the hook suites when their inputs changed");
     parts.join(", ")
 }
 
@@ -3396,6 +3395,16 @@ mod tests {
             left: &["lint", "frontend-static", "frontend-unit", "e2e"],
         },
     ];
+
+    #[test]
+    fn workspace_format_is_a_local_task_not_a_service_run() {
+        let d = derived(&["xtask/src/check_mine.rs"], None);
+        let check = d.checks.iter().find(|c| c.name == "fmt-workspace").unwrap();
+        assert_eq!(
+            command_line(&root(), check, "unused"),
+            "in xtask: cargo fmt --all -- --check"
+        );
+    }
 
     #[test]
     fn each_change_gets_the_checks_the_hosted_plan_selects() {

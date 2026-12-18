@@ -487,7 +487,7 @@ async fn search_board_reading(
     call: &BoardSearchCall,
     steps: &crate::SearchSteps,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    let started = std::time::Instant::now();
+    let started = steps.start(crate::SearchStep::Setup);
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
     // A row that cannot be read is the board embedding declaration's fault,
     // so keyword search, which needs none, reads past it as undeclared, and

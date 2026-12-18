@@ -7693,7 +7693,7 @@ impl HyllaServer {
                 .board_holes(
                     Some(declared.rules()),
                     &developer,
-                    time::OffsetDateTime::now_utc,
+                    self.holes_clock,
                     |assignment, head, now| {
                         let Some(assignee) = assignment.record.assignee.as_deref() else {
                             return Ok(hylla_work::HoleEvidence::default());
@@ -11372,6 +11372,66 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[tokio::test]
+    async fn oversized_archived_board_is_refused_and_the_same_session_keeps_serving() {
+        use serde_json::json;
+
+        const MAX_FRAME: usize = 16 * 1024 * 1024;
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["running"]).expect("columns");
+        let author = Author::new("orchestrator").expect("author");
+        // Each body travels in both the text and the structured result.
+        for n in 0..128 {
+            let card = hylla_work::NewCard {
+                key: format!("old-{n}"),
+                author: author.clone(),
+                title: "Archived".into(),
+                column: "running".into(),
+                body: "a".repeat(64 * 1024),
+                to: Vec::new(),
+            };
+            let created = work.create_card(card, &cols).await.expect("create");
+            work.archive_card(&created, author.clone())
+                .await
+                .expect("archive");
+        }
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let bound = server(Some(work), None).await.with_settings(settings);
+        let (running, mut client) = crate::tests_session_end::serve_fixture(bound, 64 * 1024).await;
+        for (id, arguments) in [
+            (1, json!({"columns":["running"], "include_archived":true})),
+            (2, json!({"card_ids":[CARD]})),
+        ] {
+            client
+                .send(&json!({
+                    "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                    "params":{"name":"hylla_board_get", "arguments":arguments}
+                }))
+                .await;
+            let (bytes, reply) = client.frame().await.expect("board answered");
+            assert_eq!(reply["id"], id);
+            assert!(bytes <= MAX_FRAME, "client disconnects at {bytes} bytes");
+            if id == 1 {
+                let error = &reply["error"];
+                assert_eq!(error["data"]["hylla_error"], "board-reply-too-large");
+                assert_eq!(error["data"]["max_wire_bytes"], MAX_FRAME);
+                assert!(error["data"]["wire_bytes"].as_u64().unwrap() > MAX_FRAME as u64);
+                let message = error["message"].as_str().unwrap();
+                assert!(message.contains("limit") && message.contains("card_ids"));
+            } else {
+                assert_eq!(
+                    reply["result"]["structuredContent"]["cards"][0]["card_id"],
+                    CARD
+                );
+            }
+        }
+        drop(client);
+        running.waiting().await.expect("serve joined");
     }
 
     #[tokio::test]

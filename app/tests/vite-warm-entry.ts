@@ -16,6 +16,7 @@ import {
   ownedPlaywrightFailure,
 } from "./fixture-bound";
 import { withinBound } from "./owned-process";
+import { WarmTiming } from "./warm-timing";
 
 // Setup owns this budget; it does not borrow a case's or server's startup budget.
 export const VITE_WARMUP_BOUND_MS = 30_000;
@@ -27,12 +28,16 @@ export function warmEntryErrorDetail(error: unknown): string {
   return fixtureErrorDetail(error);
 }
 
-async function prepare(page: Page, entry: Entry): Promise<void> {
+async function prepare(
+  page: Page,
+  entry: Entry,
+  timing: WarmTiming,
+): Promise<void> {
   if (entry === "phone") {
     await installTauriStub(page);
     await answerCommands(page, { link_status: null, question_link_take: null });
   } else {
-    await installTauriShellBridge(page, BACKEND, {});
+    await installTauriShellBridge(page, BACKEND, {}, null, timing);
     if (entry === "phone-desktop") {
       // Phone-local store calls bypass the remote invoker. Use the fresh-store
       // native replies from openPairedSettings, not the shell bridge's null.
@@ -47,18 +52,20 @@ async function prepare(page: Page, entry: Entry): Promise<void> {
         "plugin:store|has": false,
       });
       // Mobile mode redirects desktop IPC too. Use its public seam, not a fake link.
-      await page.route(/\/src\/main\.tsx(\?|$)/, async (route) => {
-        if (new URL(route.request().url()).searchParams.has("warm-entry")) {
-          await route.continue();
-          return;
-        }
-        await route.fulfill({
-          contentType: "application/javascript",
-          body: `import { setRemoteInvoker } from '/src/mobile/ipc/routes.ts';
+      await page.route(/\/src\/main\.tsx(\?|$)/, (route) =>
+        timing.route(async () => {
+          if (new URL(route.request().url()).searchParams.has("warm-entry")) {
+            await route.continue();
+            return;
+          }
+          await route.fulfill({
+            contentType: "application/javascript",
+            body: `import { setRemoteInvoker } from '/src/mobile/ipc/routes.ts';
 setRemoteInvoker((cmd, args, options) => window.__TAURI_INTERNALS__.invoke(cmd, args, options));
 await import('/src/main.tsx?warm-entry');`,
-        });
-      });
+          });
+        }),
+      );
     }
   }
 }
@@ -117,7 +124,18 @@ export class ViteWarmupOwner {
       return Promise.reject(
         new Error("warmup owner requires sequential entries"),
       );
-    const operation = this.warmEntry(origin, entry, signal, ready);
+    const timing = new WarmTiming();
+    const operation = this.warmEntry(
+      origin,
+      entry,
+      timing,
+      signal,
+      ready,
+    ).finally(() => {
+      timing.finish(process.env.HYLLA_E2E_WARM_TIMING === "1", (line) =>
+        console.info(`[vite-warm-entry] ${entry} timing: ${line}`),
+      );
+    });
     this.active = operation;
     return operation.finally(() => {
       this.active = undefined;
@@ -200,6 +218,7 @@ export class ViteWarmupOwner {
   private async warmEntry(
     origin: string,
     entry: Entry,
+    timing: WarmTiming,
     signal?: AbortSignal,
     ready?: () => Promise<void>,
   ): Promise<void> {
@@ -225,6 +244,7 @@ export class ViteWarmupOwner {
     let opening: Promise<BrowserContext> | undefined;
     const operation = (async () => {
       const browser = await this.acquire(remaining);
+      timing.mark("browser acquired");
       remaining();
       opening = browser.newContext({
         viewport:
@@ -233,9 +253,17 @@ export class ViteWarmupOwner {
             : { width: 375, height: 667 },
       });
       context = await opening;
+      timing.mark("context opened");
       remaining();
+      context.once("close", () => timing.mark("context closed"));
+      context.on("request", (request) => timing.request(request));
+      context.on("requestfinished", (request) => timing.ended(request));
+      context.on("requestfailed", (request) => timing.ended(request));
       const page = await context.newPage();
-      await prepare(page, entry);
+      timing.mark("page opened");
+      page.once("close", () => timing.mark("page closed"));
+      await prepare(page, entry, timing);
+      timing.mark("bridge prepared");
       page.on("pageerror", (error) => errors.push(error));
       const modulePath =
         entry === "phone" ? "/src/mobile/main.tsx" : "/src/main.tsx";
@@ -262,15 +290,18 @@ export class ViteWarmupOwner {
           timeout: remaining(),
         },
       );
+      timing.mark("document");
       if (!document?.ok())
         throw new Error(`document HTTP ${document?.status() ?? "no response"}`);
       stage = "entry module response";
       const loaded = await module;
       if (!loaded.response) throw loaded.error;
+      timing.mark("entry response received");
       if (!loaded.response.ok())
         throw new Error(`entry HTTP ${loaded.response.status()}`);
       const unfinished = await loaded.response.finished();
       if (unfinished) throw unfinished;
+      timing.mark("entry response finished");
       stage = "shell readiness";
       const shell =
         entry === "phone"
@@ -285,9 +316,11 @@ export class ViteWarmupOwner {
                 exact: true,
               });
       await shell.waitFor({ state: "visible", timeout: remaining() });
+      timing.mark("shell visible");
       if (ready) {
         stage = "caller readiness";
         await ready();
+        timing.mark("caller ready");
       }
       remaining();
     })().catch((error: unknown) => {
@@ -314,8 +347,12 @@ export class ViteWarmupOwner {
     }
     const report = `[vite-warm-entry] ${entry} ${origin}: ${failure === undefined ? "ready" : "FAILED"}; stage=${stage}; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_BOUND_MS}ms`;
     // Operation evidence must survive even if the browser cannot be reaped.
-    if (failure === undefined) console.info(report);
-    else console.error(report, failure);
+    const readyBeforeCleanup = failure === undefined;
+    if (readyBeforeCleanup) console.info(report);
+    else {
+      timing.failed(context?.pages().length ?? 0);
+      console.error(report, failure);
+    }
     try {
       await withinBound(
         (async () => {
@@ -327,11 +364,16 @@ export class ViteWarmupOwner {
             /* The operation owns context acquisition errors. */
           });
           this.mark("cleanup context close");
-          await withinBound(
-            context?.close() ?? Promise.resolve(),
-            5_000,
-            "warm-entry context close",
-          );
+          if (context) {
+            timing.closing(context.pages().length);
+            await withinBound(
+              context
+                .close()
+                .finally(() => timing.mark("close promise settled")),
+              5_000,
+              "warm-entry context close",
+            );
+          }
           this.mark("cleanup context closed");
           await operation.catch(() => {
             /* The operation failure is reported above. */
@@ -341,6 +383,7 @@ export class ViteWarmupOwner {
         "warm-entry cleanup",
       );
     } catch (error) {
+      timing.failed(context?.pages().length ?? 0);
       this.mark("cleanup context FAILED");
       failure =
         failure === undefined
@@ -355,7 +398,9 @@ export class ViteWarmupOwner {
     );
     if (failure !== undefined) {
       if (signal?.aborted && failure === signal.reason) throw failure;
-      throw fixtureFailure(report, failure);
+      throw fixtureFailure(timing.failureReport(report), failure, {
+        cleanup: readyBeforeCleanup,
+      });
     }
   }
 }

@@ -6,82 +6,18 @@
 #
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
-#   changes     `cargo xtask gate-plan --github-output`: the gate map's job selection for the
-#               change, the same map the local gate uses: on a pull request the change from its
-#               base, less what THE CARRY below takes from an earlier run; on a push to main the
-#               change since the newest green push run of main (THE PUSH below), less the macOS
-#               jobs the merged pull request's run passed (THE MERGED PULL REQUEST below). A run by hand
-#               runs every job (`--event` other than `pull_request` and `push`). A change to
-#               local tools alone (the map's `LocalTool` rules) selects only the checks that
-#               still read them: lint, xtask's tests, the phone suite's team-id search and docs
-#               (xtask on a pull request, the workspace when a main push selects lint).
-#   quick      The format checks and the locked reads that `ci-job lint` runs first
-#               (`first_steps` in xtask/src/ci_job.rs, named `format-and-locks`; it has no entry
-#               point of its own), and `ci-job deps-security` when the map selects it.
+#   changes     Pull requests use scripts/ci/scope.sh on the whole diff, with no carry.
+#               Changes to CI itself or an unreadable diff force every job. Main pushes
+#               still use the newest green push (THE PUSH below); manual runs do everything.
+#   quick       Test the path script. Check formatting and locked manifests for Rust changes
+#               and non-PR events. Run dependency scans when selected.
 #   lint        `ci-job lint-no-doc` on PRs and main pushes; full `ci-job lint` on demand.
-#   docs        The hosted gate's own docs job, not `ci-job docs` (the nightly's, which also
-#               documents the Tauri crates). On a pull request, when the change reaches a
-#               package: `cargo xtask ci-job
-#               rustdoc-packages` over the plan's `test_packages`, the rustdoc check of the
-#               packages the change reaches, under lint's flags. Main's push run and the nightly
-#               build every package's docs.
-#   rust-build  One nextest archive: the selected packages plus helper programs, or the whole
-#               workspace for a full plan or a push to main.
-#   rust-tests  Hashed partitions of that archive side by side, each with nextest's whole
-#               20-minute run ceiling: one when the plan selects at most
-#               `gate_map::ONE_PART_MAX_PACKAGES` packages, else six (`gate_map::hosted_test_parts`).
+#   docs        Check workspace rustdoc on Rust pull requests and main pushes selecting lint.
+#   rust-build  One nextest archive for the workspace on Rust pull requests.
+#   rust-tests  Six hashed partitions on Rust pull requests. Main keeps its planned split.
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
-#   mac-crates  The tests of the workspace crates whose code, tests or manifest hold a gate that
-#               sets macOS apart from Linux (`gate_map::MAC_PACKAGES`, which an xtask test keeps
-#               whole), on the one runner that has it, as `gate_map::TEST_PARTITIONS` hashed
-#               partitions one after another, each with nextest's whole 20-minute run ceiling.
-#               On a pull request and on a push to main
-#               it runs only when the change reaches one of them and a changed file holds
-#               macOS-specific code (`gate_map::mac_specific_change`): a platform gate in the
-#               file now or at the base, so a removed gate counts; rust-toolchain.toml or
-#               .cargo/config.toml; a deleted file in one of those crates; this file; or a path
-#               the check cannot read. Cargo.lock and the Cargo.toml files do not count by
-#               themselves: every builder builds a dependency change on macOS, on the developer's
-#               Mac, before the pull request, and the nightly runs the job whole. A push is
-#               judged on the change since its base (THE PUSH), or, when every other job runs,
-#               on `before..HEAD` itself; a `before` that names no commit runs every package.
-#               A push skips it when the merged pull request's run passed it on the same files
-#               (THE MERGED PULL REQUEST). Otherwise nightly.yml's mac-crates job runs it, for every package (the
-#               developer's ruling on card 8ea1e833). What no file check can see goes to the
-#               nightly too: a change outside a gated file that breaks code inside a gate
-#               elsewhere, and the platform's run-time checks. A run by hand runs it for every
-#               package.
-#   mac-tauri   `ci-job tauri-suites`: the two Tauri crates, which build only for Apple here. A
-#               push skips it when the merged pull request's run passed it on the same files
-#               (THE MERGED PULL REQUEST).
 #   gate        The fan-in.
-# THE CARRY. A push to a pull request runs only what changed since an earlier run passed it. The
-# changes job reads, with its own token (`actions: read`), this workflow's completed runs of the
-# pull request's branch, newest first, only those whose head is an ancestor of the new head, at
-# most ten. A job, a group that passes together (rust build, lsp tools and every partition of
-# the run's split, all green), or one of frontend's two steps (each run by its own output, judged by the
-# step's own conclusion), is carried when its newest verdict in those runs is a pass on head E and
-# the map's plan of the change from E to the tree under test does not select it; main's changes
-# since E are in that change. A failure ends the walk; a skip, or a cancel together with its whole
-# run, says nothing, so a job carried once can be carried again from the run where it truly ran. A
-# pass on a run's second or later attempt is never carried, since every rerun is named on landing;
-# nor is a lint pass from a run that started on an earlier UTC day, since lint fails an advisory
-# ignore whose date has come. A carried job is skipped, and `gate` names it, or its half, in the
-# run's summary with E and the run. A job that runs runs its whole pull request scope. Never carried: `quick` (its scans judge advisories that
-# change with the world, and it takes a minute), `docs` (it runs whenever the plan reaches a
-# package, since a carry never changes `test_packages`), anything on a run by hand, anything on a push to
-# main but the macOS jobs THE MERGED PULL REQUEST names, and
-# anything after a change to this file, to the gate's own code in xtask or to a path the map
-# cannot place, since the map
-# selects every job for those. The plan is the pull request's own code, so the map's word is not
-# the only guard: before the plan is trusted, the changes job reads the changed paths with plain
-# git, and a change under .github/ or to a file the plan is built from (the Plan step names each),
-# or a git error, runs every job as a run by hand does, carries nothing and checks that each
-# selection is true. Any doubt carries nothing: a failed or partial API read, a force
-# push, a tree under test that is not the pull request's head merged into main, a main that changed
-# a file and changed it back (every commit of main's first-parent chain since E's merge-base, a
-# merge's own resolution included). xtask/src/gate_map/carry.rs holds the rule and its tests.
 # THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
 # as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
 # same token, this workflow's completed push runs of main, newest first, at most twenty, and plans
@@ -95,58 +31,23 @@
 # that names no commit or is no ancestor (a force push), a failed API read, no green run among
 # the twenty, a change that cannot be measured. `gate` names the base in the run's summary.
 # xtask/src/gate_map/push_base.rs holds the rule and its tests.
-# THE MERGED PULL REQUEST. A push to main skips `mac-crates` or `mac-tauri` when the run of the
-# pull request it merged already passed that job on the same files. The changes job reads, with
-# the same token, the pushed head M and this workflow's pull request runs of M's second parent H,
-# in every status, and skips a job the push's plan selects only when all of these hold. THE PUSH
-# found a green base G, and no path changed from G to M is the plan's own code (the Plan step's
-# `plan_code`, which merged.rs reads from this file): with no green base nothing is skipped. M is
-# a merge of exactly two parents; M's first parent is an ancestor of H; M's tree is H's tree (main
-# takes no force push, so the pull request's run tested H's own tree). Every run of H is completed,
-# is this repository's own and names the same head branch, and the newest by id is the newest by
-# creation time: a run still queued or running, a rerun included, runs the job. A run's
-# `pull_requests`, which GitHub empties once the pull request is merged, names when not empty one
-# pull request into main with head H on M's first parent. In the newest run the job passed on its
-# first attempt and on its latest, and `gate` passed on its latest: a job green only by a rerun
-# runs again. For `mac-crates`, which runs only the plan's packages and hand-over tests, two more.
-# That run was created strictly after every push run of main for M's first parent (every push to
-# main starts one; none, an unreadable time or an equal one runs the job), so its base was M's first
-# parent and its own plan covered the change to M; this assumes GitHub forms a run from main as it
-# stood at the event, created after it. And G is M's first parent, or the plan of the change from
-# G to M's first parent selects neither the job nor its hand-over tests: an earlier merge's macOS
-# work that no run of main passed is never hidden behind this one. `mac-tauri` needs neither: it
-# runs both Tauri crates whole, so the tested tree alone decides it. A job the pull request's run
-# did not run runs as the push's plan says. Before any plan code runs, a merge that itself brings a
-# file of the plan's own code, or whose changed paths git cannot read, skips nothing (the Plan
-# step's guard); merged.rs refuses such a file anywhere from G to M. Any doubt runs the job: a
-# failed or partial read, a missing field, runs that disagree. `gate` names each skipped job in
-# the run's summary with H and the run. xtask/src/gate_map/merged.rs holds the rule and its tests.
 #
+# The macOS crate tests and Tauri suites run in nightly.yml, not in this workflow.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
 # coverage and the foundation ratchet. nightly.yml runs some of them; the local gate runs the rest.
 #
 # THE BUILD CACHE. Each Rust job that builds restores a cache of ~/.cargo's downloads and its
-# build folders (target/, and each Tauri crate's own target/ in mac-tauri), keyed by the
-# toolchain, the lock files and the commit, falling back to the newest entry of the same lock files,
-# then of any. Only a push to main (`SAVE_CACHE`), mac-cache.yml and nightly.yml's mac-crates and
-# mac-tauri jobs save one. A pull request can restore main's build but never saves one.
-# A push saves only for the jobs it runs. A skipped job keeps its newest entry for the fallback key.
-# A push skips mac-tauri when the merged pull request's run passed it (THE MERGED PULL REQUEST), so nightly.yml's mac-tauri, which saves every
-# night, is that cache's main saver. A job saves only when its own build or
-# test step succeeded (the step its save names): a failed or cancelled step can stop a build half
-# done, and a half-built target/ recorded as built on its commit would test stale code, since
-# "Source times" then gives an old time to the sources of a crate that run never rebuilt. For the
-# same reason a job saves only a complete build: changes (xtask), lint (the whole workspace,
-# without docs), docs (the whole workspace on main), rust-build (only a
-# whole-workspace archive) and mac-tauri
-# (both Tauri crates whole). mac-crates tests only the
-# packages a change reaches, so it never saves: a commit recorded over a build of some packages
-# would give old times to another package's newer change. Two writers build every package and save
-# that cache: mac-cache.yml after each push to main that changes a file the build reads, and
-# nightly.yml's mac-crates job once a night. mac-cache.yml is a workflow of its own, so its long
-# build never holds back this workflow's push runs, which wait for each other, and its result never
-# decides which push run is green (THE PUSH). PR docs prefers main's docs cache, then lint's
-# cache, and never saves. Only the main docs job saves its complete workspace build.
+# build folder (target/), keyed by the toolchain, the lock files and the commit, falling back to
+# the newest entry of the same lock files, then of any. Only a push to main (`SAVE_CACHE`) saves
+# one. A pull request can restore main's build but never saves one. A push saves only for the jobs
+# it runs. A skipped job keeps its newest entry for the fallback key. A job saves only when its
+# own build or test step succeeded (the step its save names): a failed or cancelled step can stop
+# a build half done, and a half-built target/ recorded as built on its commit would test stale
+# code, since "Source times" then gives an old time to the sources of a crate that run never
+# rebuilt. For the same reason a job saves only a complete build: changes (xtask), lint (the whole
+# workspace, without docs), docs (the whole workspace on main) and rust-build (only a
+# whole-workspace archive). PR docs prefers main's docs cache, then lint's cache, and never saves.
+# Only the main docs job saves its complete workspace build.
 # The test parts (rust-tests) build nothing, so they restore no build cache. Each restores only
 # ~/.cargo's downloads (`cargo-home-v1-`, keyed by the system and Cargo.lock, falling back to the
 # newest entry of any lock). A successful rust-build on a push to main saves those downloads
@@ -160,7 +61,7 @@
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
 # name a larger runner: larger runners are billed, also for a public repository. ubuntu-24.04 has 4
-# cores, 16 GB and GitHub's stated minimum of 14 GB disk (df shows far more free); macos-26 has 3 Apple M1 cores and 7 GB.
+# cores, 16 GB and GitHub's stated minimum of 14 GB disk (df shows far more free).
 #
 # EVERY PINNED THING IS EXACT: each action by full commit SHA with its release beside it, each tool
 # by exact version, each download by its published digest. `fallback: none` on install-action: a
@@ -214,8 +115,7 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
-            # The carry reads this workflow's earlier runs of the pull request and their jobs, and a
-            # push reads main's earlier push runs.
+            # A push reads main's earlier push runs.
             actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
@@ -224,12 +124,6 @@ jobs:
             test_packages: ${{ steps.plan.outputs.test_packages }}
             archive_packages: ${{ steps.plan.outputs.archive_packages }}
             test_filter: ${{ steps.plan.outputs.test_filter }}
-            mac_crates: ${{ steps.plan.outputs.mac_crates }}
-            mac_packages: ${{ steps.plan.outputs.mac_packages }}
-            mac_in_nightly: ${{ steps.plan.outputs.mac_in_nightly }}
-            mac_handover: ${{ steps.plan.outputs.mac_handover }}
-            mac_handover_filter: ${{ steps.plan.outputs.mac_handover_filter }}
-            tauri_suites: ${{ steps.plan.outputs.tauri_suites }}
             frontend_static: ${{ steps.plan.outputs.frontend_static }}
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
             frontend_selection: ${{ steps.plan.outputs.frontend_selection }}
@@ -241,7 +135,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
-                  # The map diffs against the merge-base with the pull request's base.
+                  # Diff against the merge-base with the pull request's base.
                   fetch-depth: 0
 
             - name: Install Rust toolchain
@@ -279,83 +173,20 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
-            # The map's report goes to stderr, into this log; only its key=value lines reach stdout.
-            # A pull request's plan is the branch's own code, so a change to that code does not judge
-            # itself (THE CARRY): every job runs, nothing is carried, and each selection must say so.
-            # The paths, each a file whose bug could shrink the plan:
-            #   .github/                          this workflow, this guard and the verdict;
-            #   .cargo/config.toml                the `cargo xtask` alias that runs the plan;
-            #   xtask/Cargo.toml                  the plan program's dependencies and features;
-            #   xtask/src/main.rs, lib.rs         the crate's roots and the `gate-plan` command;
-            #   every other file below            each non-test file a hosted `cargo xtask` command
-            #                                     reaches, the map, the carry, the push base and the
-            #                                     merged skip among
-            #                                     them. xtask's test `the_plan_guard_names_every_reached_file`
-            #                                     holds this list to that reach. The four run-service
-            #                                     files the gate's code names (heavy_queue/config,
-            #                                     operator_job, service, fixture_runner) are not listed:
-            #                                     the map runs every job for a change to them.
+            # Do not let a changed path script narrow its own checks. Use the manual
+            # full plan for CI changes and unreadable diffs, and verify its outputs.
             - name: Plan
               id: plan
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-                  # Main's commit before the push: a push with no green run of main to plan from
-                  # judges mac-crates against it.
+                  # THE PUSH: the commit before the push is checked before trusting a green base.
                   BEFORE_SHA: ${{ github.event.before }}
-                  # THE CARRY: the pull request's head; THE CARRY and THE PUSH: the token `gh api`
-                  # reads earlier runs with.
-                  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  plan_code='^(\.github/|\.cargo/config\.toml$|xtask/Cargo\.toml$|xtask/src/main\.rs$'
-                  plan_code+='|xtask/src/lib\.rs$|xtask/src/advisory_ignores\.rs$'
-                  plan_code+='|xtask/src/board_open_sites\.rs$|xtask/src/size\.rs$'
-                  plan_code+='|xtask/src/build_trim\.rs$|xtask/src/cargo_delta\.rs$'
-                  plan_code+='|xtask/src/case_guard\.rs$|xtask/src/ci_job\.rs$'
-                  plan_code+='|xtask/src/ci_job/reruns\.rs$|xtask/src/constitution\.rs$'
-                  plan_code+='|xtask/src/constitution/agents_section\.rs$'
-                  plan_code+='|xtask/src/constitution/board_export\.rs$'
-                  plan_code+='|xtask/src/constitution/board_folder\.rs$'
-                  plan_code+='|xtask/src/constitution/board_pipeline\.rs$'
-                  plan_code+='|xtask/src/constitution/board_source\.rs$|xtask/src/dep_hygiene\.rs$'
-                  plan_code+='|xtask/src/doc_counts\.rs$|xtask/src/doc_foundation\.rs$|xtask/src/doctests\.rs$'
-                  plan_code+='|xtask/src/env_guard\.rs$|xtask/src/exact_pins\.rs$'
-                  plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
-                  plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
-                  plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
-                  plan_code+='|xtask/src/gate_map/mac_scope\.rs$|xtask/src/gate_map/merged\.rs$'
-                  plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
-                  plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
-                  plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
-                  plan_code+='|xtask/src/licences\.rs$'
-                  plan_code+='|xtask/src/no_fonts\.rs$|xtask/src/object_prune\.rs$'
-                  plan_code+='|xtask/src/owned_pins\.rs$|xtask/src/pinned_python\.rs$'
-                  plan_code+='|xtask/src/self_ingest_shape\.rs$'
-                  plan_code+='|xtask/src/stand_ins\.rs$'
-                  plan_code+='|xtask/src/tauri_crates\.rs$|xtask/src/test_doubles_guard\.rs$'
-                  plan_code+='|xtask/src/test_apps_left\.rs$'
-                  plan_code+='|xtask/src/tree_leaks\.rs$|xtask/src/ts_imports\.rs$'
-                  plan_code+='|xtask/src/version_bump\.rs$'
-                  plan_code+=')'
+                  plan_code='^(\.github/|scripts/ci/)'
                   own=
-                  # A push skips no macOS job by the merged pull request's run when the merge itself
-                  # brings a file of the plan's own code, or git cannot tell, before that code runs;
-                  # merged.rs refuses one changed anywhere since the green base (THE MERGED PULL REQUEST).
-                  merged=()
-                  if [ "$EVENT" = push ]; then
-                      if changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
-                          mine="$(grep -E -m 1 "$plan_code" <<< "$changed" || true)"
-                          if [ -n "$mine" ]; then
-                              echo "::notice::every macOS job runs as the plan says: the merge brings $mine, the plan's own code"
-                          else
-                              merged=(--merged)
-                          fi
-                      else
-                          echo "::notice::every macOS job runs as the plan says: git cannot read the merge's changed paths"
-                      fi
-                  fi
                   if [ "$EVENT" = pull_request ]; then
                       if mb="$(git merge-base "$BASE_SHA" HEAD)" && changed="$(git diff --name-only --no-renames "$mb" HEAD)"; then
                           own="$(grep -E -m 1 "$plan_code" <<< "$changed" || true)"
@@ -364,9 +195,9 @@ jobs:
                       fi
                   fi
                   if [ -n "$own" ]; then
-                      echo "::notice::every job runs and nothing is carried: $own is the plan's own code"
+                      echo "::notice::every job runs: CI changed or the diff was unreadable"
                       cargo xtask gate-plan --github-output --event workflow_dispatch > "$RUNNER_TEMP/plan"
-                      for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do
+                      for job in lint test frontend_static frontend_unit deps_security; do
                           grep -qx "$job=true" "$RUNNER_TEMP/plan" || { echo "::error::the plan of every job left out $job"; exit 1; }
                       done
                       # Docs, the archive and the shards each consume a different plan output.
@@ -382,9 +213,9 @@ jobs:
                           exit 1
                       fi
                   elif [ "$EVENT" = pull_request ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BASE_SHA" --carry "$HEAD_SHA" > "$RUNNER_TEMP/plan"
+                      bash scripts/ci/scope.sh <<< "$changed" > "$RUNNER_TEMP/plan"
                   elif [ "$EVENT" = push ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green "${merged[@]}" > "$RUNNER_TEMP/plan"
+                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -416,13 +247,19 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
+        env:
+            CHECK_RUST: ${{ github.event_name != 'pull_request' || needs.changes.outputs.lint == 'true' }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
 
+            - name: Test pull request scope
+              run: bash scripts/ci/test_scope.sh
+
             - name: Install Rust toolchain
+              if: ${{ env.CHECK_RUST == 'true' }}
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.100.1
@@ -430,27 +267,28 @@ jobs:
 
             # Three cargo workspaces; each check runs even when another failed, as in `first_steps`.
             - name: Format, root workspace
+              if: ${{ env.CHECK_RUST == 'true' }}
               run: cargo fmt --all -- --check
 
             - name: Format, phone app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo fmt --manifest-path mobile/src-tauri/Cargo.toml -- --check
 
             - name: Format, desktop app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
 
             # A lock file out of step with its manifest fails here in seconds.
             - name: Locked read, root workspace
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path Cargo.toml > /dev/null
 
             - name: Locked read, phone app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path mobile/src-tauri/Cargo.toml > /dev/null
 
             - name: Locked read, desktop app
-              if: ${{ !cancelled() }}
+              if: ${{ !cancelled() && env.CHECK_RUST == 'true' }}
               run: cargo metadata --locked --format-version 1 --manifest-path app/src-tauri/Cargo.toml > /dev/null
 
             - name: Install cargo-deny and osv-scanner
@@ -872,6 +710,7 @@ jobs:
                       selection=()
                       for package in "${packages[@]}"; do selection+=(-p "$package"); done
                   fi
+                  export ARCHIVE_UNITS="$RUNNER_TEMP/archive-units"
                   bash .github/cargo-fingerprints.sh archive cargo nextest archive --timings --locked --all-features "${selection[@]}" \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
@@ -889,11 +728,11 @@ jobs:
                   compression-level: 0
                   if-no-files-found: error
 
-            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            # Reuse the archive's own binary: cargo run would build a separate dev dependency graph.
             - name: Trim before the save
               if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
               run: |
-                  cargo xtask build-trim target --delete
+                  target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete
                   rm -rf -- target/cargo-timings
 
             # Main only: a pull request reads main's build and never writes one.
@@ -1322,508 +1161,9 @@ jobs:
               if: ${{ steps.unit.outcome == 'success' && fromJSON(needs.changes.outputs.frontend_selection).app == 'full' && fromJSON(needs.changes.outputs.frontend_selection).mobile == 'full' && fromJSON(needs.changes.outputs.frontend_selection).real_programs }}
               run: echo 'Both projects and the real-programs tests passed.'
 
-    mac-crates:
-        name: mac crates
-        needs: changes
-        # Off while the repository is private: then every runner minute is billed.
-        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.mac_crates == 'true' }}
-        runs-on: macos-26
-        timeout-minutes: 150
-        permissions:
-            contents: read
-        env:
-            # As the gate's push recipe sets them: a missing pdfium library or a file system that
-            # ignores permission bits fails its tests instead of skipping them.
-            PDFIUM_TEST_REQUIRED: "1"
-            FILE_MODES_TEST_REQUIRED: "1"
-        steps:
-            - name: Checkout
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-                  # Tests that diff against origin/main need its history and a merge-base.
-                  fetch-depth: 0
-
-            - name: Disk space
-              run: df -h /
-
-            - name: Install Python
-              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-              with:
-                  python-version: 3.14.11
-
-            # Tests that commit need an identity. The runner is thrown away after the job.
-            - name: Git identity
-              run: |
-                  git config --global user.name ci
-                  git config --global user.email ci@example.invalid
-
-            - name: Install Rust toolchain
-              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
-              with:
-                  toolchain: 1.100.1
-                  components: rust-analyzer, rust-src
-
-            - name: Install cargo-nextest
-              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
-              with:
-                  tool: cargo-nextest@0.9.146
-                  fallback: none
-
-            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
-            # setup-node's pnpm cache asks pnpm where its store is.
-            # Its failure does not end the job: the next step finishes the switch or fails.
-            - name: Install pnpm
-              id: pnpm
-              continue-on-error: true
-              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-              with:
-                  package_json_file: app/package.json
-
-            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
-            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
-            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
-            # again; a release that does not match its signature or checksum, and every other failure,
-            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
-            # rewrite the pin.
-            - name: Switch pnpm to its pin
-              run: |
-                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
-                  test -n "$want"
-                  cd ~/setup-pnpm
-                  for try in 1 2 3 4 5; do
-                      hash -r
-                      if [ "$(pnpm --version)" = "$want" ]; then
-                          exit 0
-                      fi
-                      if out=$(pnpm self-update "$want" 2>&1); then
-                          echo "$out"
-                          continue
-                      fi
-                      echo "$out"
-                      case "$out" in
-                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
-                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
-                              exit 1
-                              ;;
-                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
-                          *)
-                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
-                              exit 1
-                              ;;
-                      esac
-                      if [ "$try" = 5 ]; then
-                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
-                          exit 1
-                      fi
-                      sleep $((try * 10))
-                  done
-                  hash -r
-                  test "$(pnpm --version)" = "$want"
-
-            - name: Install Node, with the pnpm store cache
-              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-              with:
-                  node-version: 26.8.2
-                  cache: pnpm
-                  cache-dependency-path: |
-                      app/pnpm-lock.yaml
-                      mobile/pnpm-lock.yaml
-
-            # xtask's tests probe pnpm in app/ and run app's playwright and mobile's vitest.
-            - name: Install app dependencies
-              working-directory: app
-              run: pnpm install --frozen-lockfile
-
-            - name: Install mobile dependencies
-              working-directory: mobile
-              run: pnpm install --frozen-lockfile
-
-            # The language servers the test job's prerequisites name (`TEST` in xtask/src/ci_job.rs):
-            # TypeScript 7, whose `tsc --lsp` the seeded TS server is, and pyright. rust-analyzer comes
-            # with the toolchain.
-            - name: Install TypeScript 7 and pyright
-              run: npm install --global --no-fund --no-audit typescript@7.0.2 pyright@1.1.414
-
-            # gopls needs Go 1.27; GOTOOLCHAIN makes the runner's own go fetch that exact toolchain,
-            # checked against Go's checksum database, and gopls's module is checked the same way.
-            - name: Install gopls
-              run: |
-                  set -euo pipefail
-                  go_bin="$(command -v go || find "$RUNNER_TOOL_CACHE/go" -path '*/bin/go' -type f | sort -V | tail -n 1)"
-                  mkdir -p "$RUNNER_TEMP/lsp/bin"
-                  GOTOOLCHAIN=go1.27.4 GOBIN="$RUNNER_TEMP/lsp/bin" "$go_bin" install golang.org/x/tools/gopls@v0.24.0
-                  echo "$RUNNER_TEMP/lsp/bin" >> "$GITHUB_PATH"
-
-            # The pdfium release crates/hylla-doc/src/loader.rs names, checked against its published
-            # digest. The tests require it, as the gate's push recipe does: a missing library fails
-            # instead of passing as a skip.
-            - name: Install pdfium
-              run: |
-                  set -euo pipefail
-                  dir="$RUNNER_TEMP/pdfium"
-                  mkdir -p "$dir"
-                  curl --fail --location --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --output "$dir/pdfium.tgz" \
-                      https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/7934/pdfium-mac-arm64.tgz
-                  echo "24815e8986a85e1ce5553027fc2e038c21d61310665ffdf849625994cc43819c  $dir/pdfium.tgz" | shasum -a 256 --check -
-                  tar -xzf "$dir/pdfium.tgz" -C "$dir"
-                  test -f "$dir/lib/libpdfium.dylib"
-                  echo "PDFIUM_TEST_LIB_DIR=$dir/lib" >> "$GITHUB_ENV"
-
-            - name: Restore the build cache
-              id: cache
-              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-              with:
-                  path: |
-                      ~/.cargo/registry/index/
-                      ~/.cargo/registry/cache/
-                      ~/.cargo/git/db/
-                      target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
-                  restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
-
-            # See "Source times" in the header.
-            - name: Source times
-              run: |
-                  set -euo pipefail
-                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
-                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
-                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
-                      && git cat-file -e "$base^{commit}"; then
-                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
-                          | xargs -0 -r touch -h -m --
-                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
-                  else
-                      git ls-files -z | xargs -0 touch -h -m --
-                      echo "no usable cached build: every file marked changed"
-                  fi
-
-            # A test gives /usr/bin/python3 two seconds to answer; its first start on a new runner may
-            # take longer, so it starts once here.
-            - name: Start Python once
-              run: /usr/bin/python3 --version
-
-            - name: Check mac fingerprint report privacy
-              run: python3 -I .github/test-mac-fingerprint-report.py
-
-            # Why cargo rebuilds what the restored cache holds. It runs the Tests step's own build,
-            # with cargo's fingerprint log on, so the Tests step finds that build done. The summary
-            # gives the count of fresh, dirty and new units, each dirty reason's kind with its count
-            # and first unit, and the fingerprint entries of PROBES, big dependencies that every
-            # macOS package reaches and no commit of ours changes. It prints counts, reason kinds,
-            # crate names and repository paths only: never a command line, a value or a
-            # fingerprint's contents. It changes no coverage, and it never fails the job.
-            - name: Why cargo rebuilds
-              continue-on-error: true
-              env:
-                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
-                  PROBES: aws-lc-sys libsqlite3-sys tokio
-              run: |
-                  set -uo pipefail
-                  if [ -z "$PACKAGES" ]; then
-                      echo "no packages: the Tests step stops the job"
-                      exit 0
-                  fi
-                  log="$RUNNER_TEMP/fingerprint.log"
-                  entries() { python3 -I .github/count-fingerprint-dirs.py "$@" || printf 'unknown\n'; }
-                  folders="$(entries) fingerprint directories after restore"
-                  before=""
-                  for crate in $PROBES; do before="$before $crate=$(entries "$crate")"; done
-                  start=$SECONDS
-                  # Include both Cargo log targets so a module rename does not hide rebuilds.
-                  # Debug level adds one "fingerprint at" line per unit, which counts the units.
-                  # shellcheck disable=SC2046,SC2086
-                  CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::fingerprint=debug \
-                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate --no-run \
-                      > /dev/null 2> "$log"
-                  built=$?
-                  after=""
-                  for crate in $PROBES; do after="$after $crate=$(entries "$crate")"; done
-                  {
-                      echo "### Why cargo rebuilds"
-                      echo
-                      echo "packages: $PACKAGES"
-                      echo "build: exit $built after $((SECONDS - start)) s; $(grep -cE '^ *Compiling ' "$log" || true) packages compiled"
-                      if [ "$built" != 0 ]; then
-                          echo "the build failed: the Tests step builds again and shows the errors"
-                      fi
-                      echo "$folders"
-                      # Only the reason's kind is printed, and for a stale file its repository path.
-                      BEFORE="$before" AFTER="$after" WS="$GITHUB_WORKSPACE" perl -e '
-                          use strict; use warnings;
-                          my $ws = ($ENV{WS} // "") . "/";
-                          my %at = (before => {}, after => {});
-                          for my $when (qw(before after)) {
-                              for (split " ", $ENV{uc $when} // "") { my ($c, $n) = split /=/; $at{$when}{$c} = $n; }
-                          }
-                          my %probe = map { $_ => 1 } split " ", $ENV{PROBES} // "";
-                          my ($units, $dirty, $new) = (0, 0, 0);
-                          my (%count, %first, %why, $unit);
-                          sub rel { my $p = shift; index($p, $ws) == 0 ? substr($p, length $ws) : "(outside the checkout)" }
-                          sub note {
-                              my ($cat, $where) = @_;
-                              $count{$cat}++;
-                              $first{$cat} //= $unit . ($where ? ", $where" : "");
-                              my ($name) = $unit =~ /^(\S+)/;
-                              $why{$name} //= $cat if $probe{$name};
-                              undef $unit;
-                          }
-                          while (my $line = <>) {
-                              if ($line =~ /fingerprint at: /) { $units++; next; }
-                              if ($line =~ /fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
-                                  my ($kind, $name) = ($1, $2);
-                                  my ($mode) = $line =~ m{ for .*?/(RunCustomBuild|Build|Test|Check|Doctest|Docscrape|Doc)\b};
-                                  $unit = "$name (" . ($mode // "unit") . ")";
-                                  if ($kind eq "error") { $new++; note("FreshBuild (no earlier fingerprint)", ""); }
-                                  else { $dirty++; }
-                                  next;
-                              }
-                              next unless defined $unit && $line =~ /:\s+dirty: ([A-Za-z]+)(.*)$/;
-                              my ($cat, $rest) = ($1, $2);
-                              if ($cat eq "FsStatusOutdated" && $rest =~ /^\(StaleItem\(([A-Za-z]+)/) { $cat .= "(StaleItem($1))"; }
-                              elsif ($cat eq "FsStatusOutdated" && $rest =~ /^\(([A-Za-z]+)/) { $cat .= "($1)"; }
-                              elsif ($cat eq "EnvVarChanged" && $rest =~ /^\s*\{\s*name: "([A-Za-z_][A-Za-z0-9_]*)"\s*,/) { $cat .= "($1)"; }
-                              my $where = "";
-                              if ($cat =~ /StaleItem/ && $rest =~ /\b(?:stale|path|source): "([^"]*)"/) { $where = rel($1); }
-                              note($cat, $where);
-                          }
-                          printf "units: %d; fresh: %d; dirty: %d; new, with no earlier fingerprint: %d\n",
-                              $units, $units - $dirty - $new, $dirty, $new;
-                          print "no unit lines in the log: cargo logs its fingerprints under another name\n" unless $units;
-                          print "\n| reason | units | first unit |\n| --- | --- | --- |\n";
-                          for my $cat (sort { $count{$b} <=> $count{$a} || $a cmp $b } keys %count) {
-                              print "| $cat | $count{$cat} | $first{$cat} |\n";
-                          }
-                          print "\n| probe | fingerprint entries after restore | after this build | first reason |\n| --- | --- | --- | --- |\n";
-                          for my $p (split " ", $ENV{PROBES} // "") {
-                              printf "| %s | %s | %s | %s |\n", $p, $at{before}{$p} // "?", $at{after}{$p} // "?", $why{$p} // "fresh, or not in this build";
-                          }
-                      ' "$log" || echo "the fingerprint log could not be read"
-                  } | tee -a "$GITHUB_STEP_SUMMARY"
-
-            # The stand-in programs some tests start (`STAND_INS` in
-            # crates/hylla-test-support/src/lib.rs), built with the very command a test asks cargo
-            # for, so no test compiles one inside its time limit (xtask/src/stand_ins.rs). The
-            # writers of this cache build them too (THE BUILD CACHE), so it holds them.
-            - name: Stand-in programs
-              run: cargo xtask stand-ins
-
-            # The packages of `gate_map::MAC_PACKAGES` the change reached; all of them on a run by
-            # hand. The job runs only when there is one. PARTITIONS is `gate_map::TEST_PARTITIONS`.
-            # The session hand-over's tests run only when the plan says the change touches the
-            # hand-over (`gate_map::mac_scope`); the nightly runs them every night.
-            - name: Tests
-              id: tests
-              env:
-                  PACKAGES: ${{ needs.changes.outputs.mac_packages }}
-                  HANDOVER: ${{ needs.changes.outputs.mac_handover }}
-                  HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}
-                  PARTITIONS: 2
-              run: |
-                  set -euo pipefail
-                  if [ -z "$PACKAGES" ]; then
-                      echo "::error::mac_crates is true but mac_packages is empty"
-                      exit 1
-                  fi
-                  echo "packages: $PACKAGES"
-                  filter='not group(=timing)'
-                  if [ "$HANDOVER" = false ]; then
-                      filter="$filter & $HANDOVER_FILTER"
-                      echo "hand-over tests left out: this change does not touch the hand-over" | tee -a "$GITHUB_STEP_SUMMARY"
-                  fi
-                  echo "filter: $filter"
-                  # nextest's run ceiling (`global-timeout`) is per run, so each hashed partition has the
-                  # whole of it. The first run builds what "Why cargo rebuilds" left unbuilt; the later
-                  # ones reuse its build. A red partition
-                  # stops none after it, as in `ci-job changed`, and fails the step at the end.
-                  failed=0
-                  for part in $(seq 1 "$PARTITIONS"); do
-                      echo "partition $part of $PARTITIONS"
-                      # shellcheck disable=SC2046,SC2086
-                      cargo nextest run --locked --all-features $(printf -- '-p %s ' $PACKAGES) --profile gate \
-                          -E "$filter" --partition "hash:$part/$PARTITIONS" \
-                          --no-tests=warn --no-fail-fast || failed=1
-                  done
-                  exit "$failed"
-
-            # No save: this job tests only the packages the change reached. mac-cache.yml and the
-            # nightly save this cache (THE BUILD CACHE).
-
-    mac-tauri:
-        name: mac tauri
-        needs: changes
-        # Off while the repository is private: then every runner minute is billed.
-        if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.tauri_suites == 'true' }}
-        runs-on: macos-26
-        timeout-minutes: 150
-        permissions:
-            contents: read
-        steps:
-            - name: Checkout
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: Disk space
-              run: df -h /
-
-            - name: Install Rust toolchain
-              uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
-              with:
-                  toolchain: 1.100.1
-                  components: rustfmt, clippy
-
-            - name: Install cargo-nextest
-              uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
-              with:
-                  tool: cargo-nextest@0.9.146
-                  fallback: none
-
-            # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
-            # setup-node's pnpm cache asks pnpm where its store is.
-            # Its failure does not end the job: the next step finishes the switch or fails.
-            - name: Install pnpm
-              id: pnpm
-              continue-on-error: true
-              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-              with:
-                  package_json_file: app/package.json
-
-            # The action switches its own pnpm to the pin with `pnpm self-update`, which reads npm's
-            # registry to check the release's signature. This step checks the switch and finishes it when it failed.
-            # A registry that could not be read (ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE) is tried
-            # again; a release that does not match its signature or checksum, and every other failure,
-            # stops the job at once. It runs in the action's folder: in the checkout, self-update would
-            # rewrite the pin.
-            - name: Switch pnpm to its pin
-              run: |
-                  want=$(sed -n 's/.*"packageManager": *"pnpm@\([^+"]*\).*/\1/p' app/package.json)
-                  test -n "$want"
-                  cd ~/setup-pnpm
-                  for try in 1 2 3 4 5; do
-                      hash -r
-                      if [ "$(pnpm --version)" = "$want" ]; then
-                          exit 0
-                      fi
-                      if out=$(pnpm self-update "$want" 2>&1); then
-                          echo "$out"
-                          continue
-                      fi
-                      echo "$out"
-                      case "$out" in
-                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_MISMATCH* | *ERR_PNPM_TARBALL_INTEGRITY*)
-                              echo "::error::pnpm $want does not match its signed npm release: the job stops without trying again"
-                              exit 1
-                              ;;
-                          *ERR_PNPM_PNPM_ENGINE_IDENTITY_UNVERIFIABLE*) ;;
-                          *)
-                              echo "::error::pnpm $want could not be installed, and not because the registry could not be read: see the lines above"
-                              exit 1
-                              ;;
-                      esac
-                      if [ "$try" = 5 ]; then
-                          echo "::error::pnpm $want could not be installed after 5 tries: the runner could not read npm's registry"
-                          exit 1
-                      fi
-                      sleep $((try * 10))
-                  done
-                  hash -r
-                  test "$(pnpm --version)" = "$want"
-
-            - name: Install Node, with the pnpm store cache
-              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-              with:
-                  node-version: 26.8.2
-                  cache: pnpm
-                  cache-dependency-path: |
-                      app/pnpm-lock.yaml
-                      mobile/pnpm-lock.yaml
-
-            # The link and markup contract tests run the phone's TypeScript clients with app's vitest.
-            - name: Install app dependencies
-              working-directory: app
-              run: pnpm install --frozen-lockfile
-
-            - name: Install mobile dependencies
-              working-directory: mobile
-              run: pnpm install --frozen-lockfile
-
-            # Each Tauri crate embeds a built front end (frontendDist in its tauri.conf.json) and does not
-            # compile without it: the same two builds `ci-job frontend-static` makes.
-            - name: Front-end builds the apps embed
-              working-directory: app
-              run: |
-                  node_modules/.bin/vite build
-                  node_modules/.bin/vite build --mode mobile
-
-            - name: Restore the build cache
-              id: cache
-              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-              with:
-                  path: |
-                      ~/.cargo/registry/index/
-                      ~/.cargo/registry/cache/
-                      ~/.cargo/git/db/
-                      target/
-                      app/src-tauri/target/
-                      mobile/src-tauri/target/
-                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
-                  restore-keys: |
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-
-
-            # See "Source times" in the header.
-            - name: Source times
-              run: |
-                  set -euo pipefail
-                  git ls-files -z | xargs -0 env TZ=UTC touch -h -m -t 200101010000.00 --
-                  base="$(cat target/.ci-cache-marker 2>/dev/null || true)"
-                  if [ -n "$base" ] && git fetch --quiet --depth=1 --no-tags origin "$base" \
-                      && git cat-file -e "$base^{commit}"; then
-                      git diff -z --name-only --no-renames --diff-filter=d "$base" HEAD \
-                          | xargs -0 -r touch -h -m --
-                      echo "files marked changed since the cached build's commit $base: $(git diff --name-only --no-renames --diff-filter=d "$base" HEAD | wc -l)"
-                  else
-                      git ls-files -z | xargs -0 touch -h -m --
-                      echo "no usable cached build: every file marked changed"
-                  fi
-
-            - name: Tauri suites
-              id: suites
-              run: cargo xtask ci-job tauri-suites
-
-            # What the cache keeps stays inside its size limit: xtask's own trim of old build output,
-            # in each of the three build folders.
-            - name: Trim before the save
-              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
-              run: |
-                  cargo xtask build-trim target --delete
-                  cargo xtask build-trim app/src-tauri/target --delete
-                  cargo xtask build-trim mobile/src-tauri/target --delete
-
-            # Main only: a pull request reads main's build and never writes one.
-            - name: Record the built commit
-              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
-              run: git rev-parse HEAD > target/.ci-cache-marker
-
-            - name: Save the build cache
-              if: ${{ steps.suites.outcome == 'success' && env.SAVE_CACHE == 'true' }}
-              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-              with:
-                  path: |
-                      ~/.cargo/registry/index/
-                      ~/.cargo/registry/cache/
-                      ~/.cargo/git/db/
-                      target/
-                      app/src-tauri/target/
-                      mobile/src-tauri/target/
-                  key: ${{ steps.cache.outputs.cache-primary-key }}
-
     gate:
         name: gate
-        needs: [changes, quick, lint, docs, rust-build, lsp-tools, rust-tests, frontend, mac-crates, mac-tauri]
+        needs: [changes, quick, lint, docs, rust-build, lsp-tools, rust-tests, frontend]
         # Always, so a failed or cancelled job above still gives this check a verdict.
         if: ${{ always() && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
         runs-on: ubuntu-24.04
@@ -1841,9 +1181,6 @@ jobs:
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
                   TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
-                  TAURI: ${{ needs.changes.outputs.tauri_suites }}
-                  MAC: ${{ needs.changes.outputs.mac_crates }}
-                  MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
                   CARRIED: ${{ needs.changes.outputs.carried }}
@@ -1863,12 +1200,8 @@ jobs:
                       echo "- $line" >> "$GITHUB_STEP_SUMMARY"
                   fi
                   # `<job>:<commit>:<run>` per carried job, space-separated.
-                  if [ -n "${CARRIED:-}" ]; then
-                      if [ "$EVENT" = push ]; then
-                          echo "### Passed by the merged pull request's run on the same files" >> "$GITHUB_STEP_SUMMARY"
-                      else
-                          echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
-                      fi
+                  if [ "$EVENT" = pull_request ] && [ -n "${CARRIED:-}" ]; then
+                      echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
                       for item in $CARRIED; do
                           job="${item%%:*}"
                           rest="${item#*:}"
@@ -1911,14 +1244,4 @@ jobs:
                   check lsp-tools "$(selected "$TEST")"
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
-                  check mac-crates "$(selected "$MAC")"
-                  # When the merged pull request's run passed mac-crates, the flag is that of the merges
-                  # before it since the green run of main (THE MERGED PULL REQUEST).
-                  if [ "$MAC_IN_NIGHTLY" = true ]; then
-                      case "$EVENT ${CARRIED:-} " in
-                          push*" mac-crates:"*) echo "::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833." ;;
-                          *) echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833." ;;
-                      esac
-                  fi
-                  check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"

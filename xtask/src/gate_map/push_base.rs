@@ -16,7 +16,7 @@
 //! Why a green run is enough: it passed every job its own change reached, and each job it left out
 //! had passed on its own base, back to a run that ran every job. So every job passed on a green
 //! run's tree, and a job the change since does not reach reads only files that are the same as
-//! there. What the map leaves to the nightly (`mac_in_nightly`) stays there. Two kinds of job
+//! there. Two kinds of job
 //! judge more than the files ([`DAY_BOUND`]): lint fails an advisory ignore whose date has come
 //! ([`gate_stamp::DATED`]), and the dependency scans judge advisories that change with the world.
 //! When the base run started on an earlier UTC day than today, or either day cannot be read, they
@@ -518,15 +518,12 @@ mod tests {
         let lines: Vec<String> = [
             "lint=false",
             "test=false",
-            "tauri_suites=false",
             "frontend_static=false",
             "frontend_unit=true",
             "e2e=false",
             "deps_security=false",
             "test_packages=",
-            "mac_crates=false",
             "mac_packages=",
-            "mac_in_nightly=false",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -613,11 +610,8 @@ mod tests {
         assert_eq!(cancels.len(), 1, "one concurrency rule: {cancels:?}");
     }
 
-    /// A pull request that changes the plan's own code or the workflow does not let that code
-    /// judge itself: before the plan's outputs are written, plain git reads the changed paths, and
-    /// any of those paths, or a git error, runs the plan of every job with nothing carried and
-    /// checks that each selection is `true`. xtask files no hosted command runs, and test code, are
-    /// not in the list (`hosted_reach::the_plan_guard_names_every_reached_file`).
+    /// A change to CI itself, or a failed diff, must run every job. Other pull requests
+    /// feed both sides of renames to the path script without narrowing its outputs.
     #[test]
     fn a_pull_request_that_changes_the_plans_own_code_runs_every_job() {
         let root = crate::workspace_root().unwrap();
@@ -649,13 +643,11 @@ mod tests {
         let every = at(
             "cargo xtask gate-plan --github-output --event workflow_dispatch > \"$RUNNER_TEMP/plan\"",
         );
-        let check = at(
-            "for job in lint test tauri_suites frontend_static frontend_unit deps_security mac_crates; do",
-        );
-        let carry = at("--carry \"$HEAD_SHA\"");
+        let check = at("for job in lint test frontend_static frontend_unit deps_security; do");
+        let scope = at(r#"bash scripts/ci/scope.sh <<< "$changed" > "$RUNNER_TEMP/plan""#);
         let written = at("cat \"$RUNNER_TEMP/plan\" >> \"$GITHUB_OUTPUT\"");
         assert!(at("plan_code='") < read && read < unread && unread < every);
-        assert!(every < check && check < carry && carry < written);
+        assert!(every < check && check < scope && scope < written);
         let guards = &step[step[check..].find("done\n").unwrap() + check + 5
             ..at("if [[ \"$(grep '^frontend_selection='")];
         let dir = tempfile::tempdir().unwrap();
@@ -695,22 +687,15 @@ mod tests {
         let re = |path: &str| grep_finds(&pattern, path);
         for path in [
             ".github/workflows/hosted-gate.yml",
-            ".cargo/config.toml",
-            "xtask/Cargo.toml",
-            "xtask/src/main.rs",
-            "xtask/src/lib.rs",
-            "xtask/src/gate_map.rs",
-            "xtask/src/gate_map/carry.rs",
-            "xtask/src/gate_map/merged.rs",
-            "xtask/src/gate_stamp.rs",
-            "xtask/src/ci_job.rs",
-            "xtask/src/ci_job/reruns.rs",
-            "xtask/src/cargo_delta.rs",
-            "xtask/src/ts_imports.rs",
+            "scripts/ci/scope.sh",
+            "scripts/ci/test_scope.sh",
         ] {
             assert!(re(path), "{path} is the plan's own code");
         }
         for path in [
+            ".cargo/config.toml",
+            "xtask/Cargo.toml",
+            "xtask/src/gate_map.rs",
             "xtask/src/check_mine.rs",
             "xtask/src/heavy_run.rs",
             "xtask/src/heavy_queue/request.rs",
@@ -744,14 +729,8 @@ mod tests {
     /// A job saves its build cache, and records the commit it was built on, only when its own
     /// build or test step passed: a half build recorded as built on its commit makes "Source
     /// times" give old times to sources the run never rebuilt, and cargo then tests stale code.
-    /// For the same reason a saving job builds the same set in every run: the hosted mac-crates
-    /// job tests only the packages a change reaches, so it never saves or records; mac-cache.yml's
-    /// job, which only builds, and the nightly's, which also tests, build every package and write
-    /// that cache. The nightly's saves key on its build-only step and run after a red test too
-    /// (`!cancelled()`): a red test leaves a whole build, and pull requests build from it. Its
-    /// mac-tauri saves the same way; the hosted push run saves it only when it runs the suites,
-    /// which a merge whose pull request's run passed them on the same files skips
-    /// (`super::merged`).
+    /// Mac-cache and nightly build every macOS package in their shared cache. Nightly can save
+    /// after a red suite because its build-only step still leaves a whole build.
     #[test]
     fn a_build_cache_is_saved_only_when_its_jobs_main_step_passed() {
         let root = crate::workspace_root().unwrap();
@@ -770,7 +749,6 @@ mod tests {
                     ("lint", "lint", None),
                     ("docs", "rustdoc", None),
                     ("rust-build", "build", None),
-                    ("mac-tauri", "suites", None),
                 ],
             ),
             (
@@ -996,35 +974,12 @@ mod tests {
         }
     }
 
-    /// Both `mac-crates` jobs build the stand-in programs their tests start before the tests run,
-    /// with `cargo xtask stand-ins` (xtask/src/stand_ins.rs): the hosted one in a step before its
-    /// Tests step, so no test compiles one inside its time limit, and the nightly one in its Build
-    /// step, after the test programs, so the cache it saves holds them. The nightly job needs no
-    /// drop step: a red test leaves no build its Build step did not make.
+    /// Build the stand-ins before tests so the cache holds them and tests need not compile them.
     #[test]
-    fn both_mac_crates_jobs_build_the_stand_ins_before_the_tests() {
+    fn nightly_mac_crates_builds_the_stand_ins_before_the_tests() {
         let root = crate::workspace_root().unwrap();
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
-        let runs_stand_ins = |s: &Vec<&str>| {
-            s.iter()
-                .any(|l| l.trim().trim_start_matches("run: ") == "cargo xtask stand-ins")
-        };
         let has_id = |s: &Vec<&str>, id: &str| s.iter().any(|l| l.trim() == format!("id: {id}"));
-
-        let hosted = read(super::super::HOSTED_GATE_WORKFLOW);
-        let steps = job_steps(&hosted, "mac-crates");
-        let stand_ins = steps
-            .iter()
-            .position(runs_stand_ins)
-            .expect("hosted mac-crates: a step runs cargo xtask stand-ins");
-        let tests = steps
-            .iter()
-            .position(|s| has_id(s, "tests"))
-            .expect("hosted mac-crates: a Tests step");
-        assert!(
-            stand_ins < tests,
-            "hosted mac-crates: the stand-ins are built before the tests"
-        );
 
         let nightly = read(NIGHTLY_WORKFLOW);
         let steps = job_steps(&nightly, "mac-crates");
@@ -1058,72 +1013,13 @@ mod tests {
         );
     }
 
-    /// A nightly job that saves a hosted job's build cache restores it as that job does, and
-    /// saves it as that job does where that job saves: the same paths, the same key and fallback
-    /// keys, so the pull request's restore finds it, and the same "Source times" step, so the
-    /// commit it records means the same thing. Comment lines and a save's `if:` aside, the steps
-    /// match line for line.
-    #[test]
-    fn a_nightly_job_saves_its_hosted_jobs_cache_as_that_job_does() {
-        let root = crate::workspace_root().unwrap();
-        let read = |w: &str| std::fs::read_to_string(root.join(w)).unwrap();
-        let (hosted, nightly) = (
-            read(super::super::HOSTED_GATE_WORKFLOW),
-            read(NIGHTLY_WORKFLOW),
-        );
-        // The hosted mac-crates job restores and never saves (THE BUILD CACHE).
-        let restore = ["Restore the build cache", "Source times"];
-        let both = [
-            "Restore the build cache",
-            "Source times",
-            "Save the build cache",
-        ];
-        for (job, shared) in [("mac-crates", &restore[..]), ("mac-tauri", &both[..])] {
-            for step in shared {
-                let lines = |yml: &str, workflow: &str| -> Vec<String> {
-                    let (_, rest) = yml
-                        .split_once(&format!("\n    {job}:\n"))
-                        .unwrap_or_else(|| panic!("{workflow} has no job {job}"));
-                    let end = rest
-                        .match_indices("\n    ")
-                        .map(|(at, _)| at)
-                        .find(|at| !rest[at + 5..].starts_with([' ', '#']))
-                        .unwrap_or(rest.len());
-                    let (_, body) = rest[..end]
-                        .split_once(&format!("- name: {step}\n"))
-                        .unwrap_or_else(|| panic!("{workflow}'s {job} has no step {step:?}"));
-                    body.split("\n            - name: ")
-                        .next()
-                        .unwrap()
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("if: "))
-                        .map(str::to_owned)
-                        .collect()
-                };
-                assert_eq!(
-                    lines(&nightly, NIGHTLY_WORKFLOW),
-                    lines(&hosted, super::super::HOSTED_GATE_WORKFLOW),
-                    "{job}'s step {step:?} differs between the nightly and the hosted gate"
-                );
-            }
-        }
-    }
-
-    /// mac-cache.yml saves the hosted mac-crates job's cache after a push to main as the nightly's
-    /// mac-crates job saves it: the same restore, "Source times", build, trim, record and save,
-    /// line for line (comment lines and `if:` aside), over every macOS package. It runs with the
-    /// hosted gate's cargo settings, since a different one rebuilds every unit a pull request
-    /// restores.
+    /// Mac-cache and nightly can reuse each other's builds only when they use the same package
+    /// list, cache steps and Cargo settings.
     #[test]
     fn the_push_saver_of_the_mac_crates_cache_builds_and_saves_as_the_nightly_does() {
         let root = crate::workspace_root().unwrap();
         let read = |w: &str| std::fs::read_to_string(root.join(w)).unwrap();
-        let (hosted, nightly, push) = (
-            read(super::super::HOSTED_GATE_WORKFLOW),
-            read(NIGHTLY_WORKFLOW),
-            read(MAC_CACHE_WORKFLOW),
-        );
+        let (nightly, push) = (read(NIGHTLY_WORKFLOW), read(MAC_CACHE_WORKFLOW));
         let body = |yml: &str, workflow: &str, name: &str| -> Vec<String> {
             let steps = job_steps(yml, "mac-crates");
             let step = steps
@@ -1170,8 +1066,8 @@ mod tests {
         };
         assert_eq!(
             cargo_env(&push),
-            cargo_env(&hosted),
-            "mac-cache.yml's env differs from the hosted gate's"
+            cargo_env(&nightly),
+            "mac-cache.yml's env differs from nightly.yml's"
         );
     }
 }

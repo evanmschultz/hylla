@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   type IpcPage,
@@ -249,18 +250,18 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
       await page.keyboard.press("Enter");
       await expect(form.getByLabel("Model id", { exact: true })).toBeFocused();
       await page.keyboard.type(model);
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       await expect(
         form.getByLabel("Embedding match", { exact: true }),
       ).toBeFocused();
       await page.keyboard.type("0.35");
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       await expect(
         form.getByLabel("Judge confidence", { exact: true }),
       ).toBeFocused();
       await page.keyboard.type("0.8");
       if (before === null) {
-        await page.keyboard.press("Tab");
+        await pressTab(page);
         await expect(
           form.getByLabel("Pair budget", { exact: true }),
         ).toBeFocused();
@@ -405,9 +406,9 @@ test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)"
           for (const a of el.getAnimations()) a.finish();
           return getComputedStyle(el).boxShadow;
         });
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       const resting = await ring();
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page, true);
       await expect(modelField).toBeFocused();
       expect(await ring()).not.toBe(resting);
       await shoot("refused-field-focused");

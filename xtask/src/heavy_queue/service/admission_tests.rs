@@ -1504,6 +1504,94 @@ fn an_admission_whose_failure_cannot_be_recorded_still_ends_and_frees_its_holder
 }
 
 #[test]
+fn holder_fifo_lists_predecessors_and_runs_after_failure_without_blocking_others() {
+    let h = Harness::start(&["ada", "bo"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let b = h.submit("ada", "k2");
+    let c = h.submit("ada", "k3");
+    let d = h.submit("ada", "k4");
+    assert!(matches!(submit_reply(&h, "k4"), Reply::Submitted { id, dedup: true, .. } if id == d));
+    assert!(
+        matches!(submit_reply(&h, "k5"), Reply::Denied { reason } if reason.contains("3 waiting"))
+    );
+    let other = h.submit("bo", "k1");
+    assert_eq!(h.wait_starts(2), vec![a, other]);
+    let rows = h.list_as("ada").queued;
+    assert_eq!(rows.len(), 3);
+    for (row, (id, prior)) in rows.iter().zip([(b, a), (c, b), (d, c)]) {
+        assert_eq!(row.id, id);
+        assert_eq!(
+            row.reason,
+            Some(format!("queued behind run {prior} of this holder"))
+        );
+    }
+    h.runner.take(a).exited_released(1);
+    assert_eq!(h.wait_starts(3), vec![a, other, b]);
+    h.runner.finish(other);
+    h.runner.finish(b);
+    assert_eq!(h.wait_starts(4), vec![a, other, b, c]);
+    h.runner.finish(c);
+    assert_eq!(h.wait_starts(5), vec![a, other, b, c, d]);
+    h.runner.finish(d);
+    assert!(matches!(
+        h.wait("ada", d),
+        Reply::End {
+            state: State::Ok,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn holder_fifo_does_not_queue_behind_an_unreadable_run() {
+    let h = Harness::start(&["ada"]);
+    let a = h.submit("ada", "k1");
+    assert_eq!(h.wait_starts(1), vec![a]);
+    let path = h
+        .service
+        .as_ref()
+        .unwrap()
+        .shared
+        .lock()
+        .store
+        .run_dir(a)
+        .join("meta.json");
+    let record = fs::read(&path).unwrap();
+    fs::write(&path, b"{").unwrap();
+    let reply = submit_reply(&h, "k2");
+    fs::write(path, record).unwrap();
+    h.runner.finish(a);
+    assert!(
+        matches!(&reply, Reply::Denied {reason} if reason.contains("record does not parse")),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn holder_fifo_restart_ends_waiters_without_replaying_their_keys() {
+    let mut h = Harness::start(&["ada"]);
+    h.slots.state.lock().unwrap().hold = Some("occupied".into());
+    let a = h.submit("ada", "k1");
+    let b = h.submit("ada", "k2");
+    let c = h.submit("ada", "k3");
+    assert!(
+        matches!(submit_reply(&h, "k4"), Reply::Denied { reason } if reason.contains("3 waiting"))
+    );
+    h.restart_after_crash();
+    for (key, id) in [("k1", a), ("k2", b), ("k3", c)] {
+        assert_eq!(h.submit("ada", key), id);
+        assert!(
+            matches!(h.wait("ada", id), Reply::End { state: State::Cancelled, reason: Some(reason), .. } if reason == "service restarted")
+        );
+    }
+    h.slots.state.lock().unwrap().hold = None;
+    let fresh = h.submit("ada", "k4");
+    assert_eq!(h.wait_starts(1), vec![fresh]);
+    h.runner.finish(fresh);
+}
+
+#[test]
 fn a_second_key_from_the_same_holder_is_queued_and_runs_once_the_first_ended_ok() {
     let h = Harness::start(&["ada"]);
     let a = h.submit("ada", "k1");

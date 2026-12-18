@@ -1223,6 +1223,14 @@ impl Storage for Faulty {
         self.inner.edges(q)
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        if q.from.is_none() && q.to.is_none() {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.edges_without_calls(q)
+    }
+
     async fn edges_page(
         &self,
         q: EdgeQuery,
@@ -1242,6 +1250,15 @@ impl Storage for Faulty {
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
         self.inner.graph_head(scope).await
+    }
+
+    async fn visit_graph(
+        &self,
+        artifact: &ArtifactRef,
+        at: Snapshot,
+        visitor: Arc<dyn hylla_storage::GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        self.inner.visit_graph(artifact, at, visitor).await
     }
 
     async fn node_counts(

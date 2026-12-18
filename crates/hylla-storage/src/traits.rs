@@ -3612,6 +3612,15 @@ pub trait Storage: Send + Sync {
     /// cursor-drained-by-default contract this mirrors.
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>>;
 
+    /// As [`Storage::edges`], excluding calls already read through a sibling.
+    /// Filter before streaming so duplicates cannot exhaust the caller's scan.
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        use futures::StreamExt;
+        Box::pin(self.edges(q).filter(|row| {
+            futures::future::ready(!matches!(row, Ok(edge) if edge.label() == "calls"))
+        }))
+    }
+
     /// Reads one bounded page of edges matching `q` — see
     /// [`Storage::nodes_page`] for the explicit-limit/`truncated` contract
     /// this mirrors.
@@ -3900,6 +3909,33 @@ pub trait Storage: Send + Sync {
     /// supports vector search — this is how they check before relying on
     /// it, rather than getting a runtime "unsupported" error).
     fn vector(&self) -> Option<&dyn VectorIndex>;
+
+    /// Visits the graph at the caller's published pin in one read transaction.
+    /// Nodes precede edges, each in the order of `graph_nodes` and `graph_edges`.
+    /// Use the visitor's result only after this call succeeds.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported adapters, corrupt rows or a failed read.
+    async fn visit_graph(
+        &self,
+        _artifact: &ArtifactRef,
+        _at: Snapshot,
+        _visitor: Arc<dyn GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Backend(
+            "visit_graph is not supported by this storage adapter".into(),
+        ))
+    }
+}
+
+/// Receives borrowed drawing data from [`Storage::visit_graph`].
+pub trait GraphVisitor: Send + Sync {
+    /// Reset all accumulated data before each attempt, including retries.
+    fn begin(&self);
+    /// One visible node and whether it has stored enrichment.
+    fn node(&self, id: &str, kind: &str, name: &str, enriched: bool);
+    /// One visible edge and its optional verb.
+    fn edge(&self, from: &str, to: &str, family: EdgeFamily, relation: Option<&str>);
 }
 
 /// One terminal result from the provider-authoritative embedding guard.

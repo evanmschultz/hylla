@@ -33,6 +33,8 @@ const desktop = vi.hoisted(() => ({
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
+  const { graphReplies, VIEW } = await import("./compactGraph.test-support");
+  const graph = graphReplies();
   mockIPC(
     (cmd, args) => {
       if (cmd === "hylla_list_artifacts")
@@ -42,35 +44,14 @@ await vi.hoisted(async () => {
             meta: { display_name: "big", latest_version: 1 },
           },
         ];
-      if (cmd === "hylla_graph_head")
+      if (cmd === "hylla_graph_published")
         return { node_count: 1, edge_count: 0, max_snapshot: 1 };
-      if (cmd === "hylla_graph_view") {
+      if (cmd === "hylla_graph_part") return graph.part(args);
+      if (cmd === "hylla_graph_open") {
         desktop.views.push(
           (args as { query: { include_packages?: boolean } }).query,
         );
-        return {
-          nodes: [
-            {
-              id: "big@main/root",
-              name: "root",
-              kind: "code.function_item",
-              has_children: false,
-              enriched: false,
-            },
-          ],
-          edges: [],
-          node_total: 1,
-          edge_total: 0,
-          truncated: false,
-          excluded: {
-            nodes: 0,
-            nodes_by_kind: {},
-            edges_dangling_filtered: 0,
-            edges_dangling_unresolved: 0,
-            edges_left_out: 0,
-          },
-          concept_groups: [],
-        };
+        return graph.open(VIEW);
       }
       if (cmd === "hylla_node_detail") return new Promise(() => {});
       if (cmd === "hylla_flow_view") return new Promise(() => {});

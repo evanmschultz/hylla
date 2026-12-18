@@ -302,6 +302,28 @@ mod tests {
         );
     }
 
+    /// Ingest refuses every dirty tree, so no flag lets one through.
+    #[test]
+    fn ingest_repo_refuses_allow_dirty() {
+        let error = Cli::try_parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+            "--allow-dirty",
+        ])
+        .expect_err("--allow-dirty is no flag of ingest repo");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{error}"
+        );
+    }
+
     #[test]
     fn parses_ingest_repo_with_all_flags() {
         let cli = Cli::parse_from([
@@ -316,7 +338,6 @@ mod tests {
             "1.2.3",
             "--release-label",
             "rc.1",
-            "--allow-dirty",
             "--doi",
             "10.1/x",
             "--type",
@@ -333,7 +354,6 @@ mod tests {
                 assert_eq!(args.artifact_id.as_deref(), Some("github.com/me/foo"));
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
-                assert!(args.allow_dirty);
                 assert_eq!(args.doi.as_deref(), Some("10.1/x"));
             }
             other => panic!("expected Ingest/Repo, got {other:?}"),
@@ -819,18 +839,36 @@ mod tests {
     /// before any command runs — wherever the flag sits on the line.
     #[tokio::test]
     async fn a_config_file_is_refused_naming_settings_db() {
+        let dir = tempfile::tempdir().expect("data root");
+        let env = super::common::HostEnv::from_pairs([(
+            "HYLLA_DATA_DIR",
+            dir.path().to_str().expect("path"),
+        )]);
+        let file = dir.path().join("old-board.toml");
+        std::fs::write(
+            &file,
+            "[board.channel]\npoll_interval_ms = 2000\nenabled = true\n",
+        )
+        .expect("retired config");
         for argv in [
             &["hylla", "--config", "/c.toml", "config", "show"][..],
             &["hylla", "config", "show", "--config=/c.toml"][..],
-            &["hylla", "serve", "--config", "/c.toml"][..],
+            &["hylla", "serve", "--config", file.to_str().expect("path")][..],
         ] {
             let cli =
                 Cli::try_parse_from(argv).expect("the flag still parses, so it can be refused");
-            let err = run(cli).await.expect_err("a settings file is refused");
+            let err = super::run_in(cli, &env)
+                .await
+                .expect_err("a settings file is refused");
+            assert!(
+                !format!("{err:#}").contains("--board-channel <author>"),
+                "{err:#}"
+            );
             let refused = err
                 .downcast_ref::<SettingsFileRefused>()
                 .unwrap_or_else(|| panic!("{argv:?}: not the typed refusal: {err:#}"));
             assert!(refused.to_string().contains("settings.db"), "{refused}");
+            assert!(refused.to_string().contains("HYLLA_DATA_DIR"), "{refused}");
         }
     }
 

@@ -1,5 +1,5 @@
 //! Holds the xtask files [`super::RULES`] narrows to xtask alone, or marks local tools, to the code
-//! the hosted jobs run. A hosted workflow starts xtask only as `cargo xtask <command>`. Each such
+//! the hosted jobs run. Workflows use `cargo xtask <command>` except the archive trim below. Each
 //! command's module, and every module its code names through `crate::`, `xtask::` or a top-level
 //! `super::`, is the gate's own code: none of its files may be narrowed or local. Test code is left
 //! out, since it runs only in xtask's own suite, which a narrowed change still runs. The run service
@@ -11,9 +11,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Effect, MacRule, Packages, Pat, READS, RULES, RootDelta, Target, github_output,
-    hosted_mac_paths, is_local_tool, job_selection, mac_rule, plan, plan_with, rule_for,
-    test_packages,
+    Effect, Packages, Pat, READS, RULES, RootDelta, Target, github_output, is_local_tool,
+    job_selection, plan, plan_with, rule_for, test_packages,
 };
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
@@ -29,7 +28,7 @@ const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
 /// their files is a local tool in [`RULES`], but the run service's files the gate takes items
 /// from ([`RUN_SERVICE_ITEMS`]). `bin` is the folder of xtask's other programs.
-const LOCAL_TOOL_MODULES: [&str; 17] = [
+const LOCAL_TOOL_MODULES: [&str; 18] = [
     "bin",
     "board_db_report",
     "build_empty",
@@ -44,6 +43,7 @@ const LOCAL_TOOL_MODULES: [&str; 17] = [
     "lane_cleanup",
     "mutant_watch",
     "nightly_timer",
+    "nightly_verdict",
     "reclaim",
     "scratch",
     "version_set",
@@ -369,6 +369,28 @@ fn reach(root: &Path) -> Reach {
     }
 }
 
+// Only the archive job can reuse the binary it just built. No other path invocation
+// is traceable. Leave the job on any sibling or shallower non-comment line.
+fn workflow_commands(file: &str, text: &str) -> Result<Vec<String>, String> {
+    const TRIM: &str = r#"target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete"#;
+    let mut out = Vec::new();
+    let mut archive = false;
+    for line in text.lines() {
+        if !line.starts_with("     ")
+            && !line.trim().is_empty()
+            && !line.trim_start().starts_with('#')
+        {
+            archive = file == "hosted-gate.yml" && line == "    rust-build:";
+        }
+        if archive && line.trim() == TRIM {
+            out.push("build-trim".to_owned());
+        } else {
+            out.extend(xtask_commands_in(line).map_err(|why| format!("{why}: {line}"))?);
+        }
+    }
+    Ok(out)
+}
+
 /// The `cargo xtask` commands the hosted workflows run, read line by line by
 /// [`xtask_commands_in`]. A line it cannot read fails the check.
 fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
@@ -379,15 +401,11 @@ fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for line in text.lines() {
-            match xtask_commands_in(line) {
-                Ok(commands) => out.extend(commands),
-                Err(why) => panic!(
-                    "{}: {why}, which this check cannot trace: {line}",
-                    path.display()
-                ),
-            }
-        }
+        let file = path.file_name().unwrap().to_str().unwrap();
+        out.extend(
+            workflow_commands(file, &text)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display())),
+        );
     }
     out
 }
@@ -438,6 +456,38 @@ fn xtask_commands_in(line: &str) -> Result<Vec<String>, &'static str> {
         }
     }
     Ok(out)
+}
+
+#[test]
+fn archive_trim_path_is_only_traced_in_the_hosted_rust_build() {
+    let line = r#"target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete"#;
+    for (workflow, job, command, allowed) in [
+        ("hosted-gate.yml", "rust-build", line.to_owned(), true),
+        ("hosted-gate.yml", "lint", line.to_owned(), false),
+        ("nightly.yml", "rust-build", line.to_owned(), false),
+        ("hosted-gate.yml", "rust-build", format!("./{line}"), false),
+        (
+            "hosted-gate.yml",
+            "rust-build",
+            format!("{line}; true"),
+            false,
+        ),
+    ] {
+        let previous = if job == "lint" {
+            "    rust-build:\n        steps: []\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "jobs:\n{previous}    {job}:\n        steps:\n            - run: |\n                  {command}\n"
+        );
+        let got = workflow_commands(workflow, &text);
+        if allowed {
+            assert_eq!(got.unwrap(), ["build-trim"]);
+        } else {
+            assert!(got.is_err(), "{text}");
+        }
+    }
 }
 
 /// Each spelling of a workflow line [`xtask_commands_in`] reads, and each it refuses.
@@ -521,6 +571,12 @@ fn a_workflow_line_names_its_xtask_commands_in_any_spelling() {
             "cargo test # cargo xtask nope",
             Some(&[]),
         ),
+        (
+            "alternate path",
+            "./target/debug/xtask build-trim target --archive-units list --delete",
+            None,
+        ),
+        ("different command", "target/debug/xtask ci-job", None),
         ("a program by its path", "./target/debug/xtask ci-job", None),
         ("a program path before ;", "./target/debug/xtask;", None),
         (
@@ -679,6 +735,7 @@ fn a_narrowed_xtask_file_runs_xtask_alone() {
         ("xtask/src/bin/heavy.rs", false),
         ("xtask/src/gate_proof.rs", false),
         ("xtask/src/nightly_timer.rs", false),
+        ("xtask/src/nightly_verdict.rs", false),
         ("xtask/src/lane_cleanup.rs", false),
         ("xtask/tests/constitution.rs", false),
         ("xtask/src/heavy_queue/config.rs", true),
@@ -787,39 +844,13 @@ fn every_xtask_module_has_one_class() {
     );
 }
 
-/// The pieces of the hosted gate's `plan_code`, the paths whose change runs every job and carries
-/// nothing, read as the merged skip reads them at run time (`super::merged::plan_code`), so the
-/// workflow's pattern is the one list of them.
-fn plan_guard(workflow: &str) -> Vec<String> {
-    super::merged::plan_code(workflow).unwrap()
-}
-
-/// The hosted gate's Plan step names every file the plan's code is built from: each file a hosted
-/// command reaches, `main.rs`, `lib.rs` and xtask's manifest, beside the workflows and the
-/// `cargo xtask` alias. A change to one runs every job and carries nothing.
+/// Only changes to CI itself bypass path selection and force the full plan.
 #[test]
-fn the_plan_guard_names_every_reached_file() {
-    let root = root();
-    let workflow = std::fs::read_to_string(root.join(super::HOSTED_GATE_WORKFLOW)).unwrap();
-    let named: BTreeSet<String> = plan_guard(&workflow).into_iter().collect();
-    let mut want: BTreeSet<String> = reach(&root).files.into_iter().map(|(f, _)| f).collect();
-    want.extend(
-        [
-            ".github/",
-            ".cargo/config.toml",
-            "xtask/Cargo.toml",
-            "xtask/src/main.rs",
-            "xtask/src/lib.rs",
-        ]
-        .map(str::to_owned),
-    );
+fn the_plan_guard_names_both_ci_directories() {
+    let workflow = std::fs::read_to_string(root().join(super::HOSTED_GATE_WORKFLOW)).unwrap();
     assert_eq!(
-        named,
-        want,
-        "the plan_code of {}: missing {:?}, extra {:?}",
-        super::HOSTED_GATE_WORKFLOW,
-        want.difference(&named).collect::<Vec<_>>(),
-        named.difference(&want).collect::<Vec<_>>()
+        super::merged::plan_code(&workflow).unwrap(),
+        [".github/", "scripts/ci/"]
     );
 }
 
@@ -855,11 +886,10 @@ fn the_hosted_plan_leaves_out_local_tools() {
             target,
         )
     };
-    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every).unwrap();
+    let out = |p: &super::Plan| github_output(&pkgs, p).unwrap();
     let local_checks = [
         "lint=true",
         "test=true",
-        "tauri_suites=false",
         "frontend_static=false",
         "frontend_unit=true",
         "e2e=false",
@@ -876,11 +906,6 @@ fn the_hosted_plan_leaves_out_local_tools() {
         (
             "the run service's tests",
             &["xtask/tests/heavy_queue_service.rs"],
-            Want::LocalChecks,
-        ),
-        (
-            "a contributor hook, which xtask's tests and lint's hook suites read",
-            &[".claude/hooks/signal_guard.py"],
             Want::LocalChecks,
         ),
         (
@@ -992,44 +1017,4 @@ fn the_hosted_plan_leaves_out_local_tools() {
             }
         }
     }
-}
-
-/// On GitHub a local xtask file that holds macOS code still brings the Mac job for xtask, whose
-/// macOS modules only that job compiles; a local tool outside xtask never names the reason.
-#[test]
-fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
-    let root = root();
-    let pkgs = Packages::load(&root).expect("cargo metadata over the three graphs");
-    let request = "xtask/src/heavy_queue/request.rs".to_owned();
-    let changed = vec![request.clone()];
-    let p = plan_with(
-        &pkgs,
-        &changed,
-        READS,
-        &RootDelta::unknown("no base"),
-        None,
-        Target::Hosted,
-    );
-    match mac_rule(&root, &pkgs, None, &p, &hosted_mac_paths(&changed)) {
-        MacRule::Changed { reached, why } => {
-            assert_eq!(reached, "xtask");
-            assert_eq!(why.as_deref(), Some(request.as_str()));
-        }
-        MacRule::Every => panic!("a pull request's rule is never Every"),
-    }
-    let mixed: Vec<String> = [
-        ".config/wt.toml",
-        ".claude/hooks/signal_guard.py",
-        request.as_str(),
-        "crates/hylla-sessions/src/lib.rs",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    assert_eq!(
-        hosted_mac_paths(&mixed),
-        [
-            request.clone(),
-            "crates/hylla-sessions/src/lib.rs".to_owned()
-        ]
-    );
 }

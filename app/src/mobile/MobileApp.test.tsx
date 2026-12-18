@@ -330,6 +330,11 @@ describe("mobile entry", () => {
   // test's app.
   it.each<[string, string | object, RegExp]>([
     [
+      "no answer to a scan",
+      { kind: "approval-timeout", message: "expired" },
+      /^The computer did not answer\. Scan again\.$/,
+    ],
+    [
       "a link that is not one",
       { kind: "bad-link", message: "pairing link has no # fragment" },
       /isn't a Hylla pairing code/,

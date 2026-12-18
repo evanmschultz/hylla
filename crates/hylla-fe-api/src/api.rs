@@ -71,6 +71,18 @@ pub trait FeApi: Send + Sync {
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
+    /// Schedule background preparation of compact graph data for the desktop.
+    fn warm_graph(&self);
+
+    /// Read the published counts and snapshot, never staging rows.
+    async fn graph_published(&self, artifact: ArtifactRef) -> Result<GraphHead, String>;
+
+    /// Open one artifact's compact graph and return its binary header.
+    async fn graph_open(&self, q: GraphViewQuery) -> Result<Vec<u8>, String>;
+
+    /// Read a part of the compact graph identified by the header's token.
+    async fn graph_part(&self, token: String, offset: usize) -> Result<Vec<u8>, String>;
+
     /// What calls one node and what it calls, in columns, at the scope's head:
     /// [`hylla_search::analytics::flow_view_at_head()`], forwarded unchanged.
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError>;
@@ -193,19 +205,15 @@ impl IntoResponse for FeError {
             | FeError::Search(hylla_search::SearchError::InvalidStep(_)) => StatusCode::BAD_REQUEST,
             // The caller fixes these: check out a branch, name the id the core
             // could not decide, or leave out a branch an older client sent.
-            // A git folder it cannot read stays 500; a main checkout whose real
-            // path it cannot read does not, as naming the artifact fixes it.
+            // A git folder it cannot read stays 500.
             FeError::CheckoutArtifact(
                 hylla_ingest::CheckoutArtifactError::DetachedHead { .. }
                 | hylla_ingest::CheckoutArtifactError::NotOnABranch { .. }
-                | hylla_ingest::CheckoutArtifactError::RealPathUnreadable { .. }
+                | hylla_ingest::CheckoutArtifactError::NoName { .. }
                 | hylla_ingest::CheckoutArtifactError::SentBranchDiffers { .. }
                 | hylla_ingest::CheckoutArtifactError::Invalid(_)
                 | hylla_ingest::CheckoutArtifactError::Repository {
-                    source:
-                        hylla_ingest::RepositoryIdError::UnreadableRemote { .. }
-                        | hylla_ingest::RepositoryIdError::NoMainCheckout { .. }
-                        | hylla_ingest::RepositoryIdError::MainCheckoutUnreadable { .. },
+                    source: hylla_ingest::RepositoryIdError::UnreadableRemote { .. },
                     ..
                 },
             ) => StatusCode::BAD_REQUEST,
@@ -886,6 +894,7 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
 /// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
+    compact_graph: hylla_search::compact_graph::CompactGraph,
     content_embedding: ContentEmbedding,
     weights: hylla_search::BlendWeights,
     /// The host's declared vector-retrieval mode; absent declaration is EXACT,
@@ -917,6 +926,7 @@ impl LiveFeApi {
     /// having already called `storage.ensure_schema()`.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
         Self {
+            compact_graph: hylla_search::compact_graph::CompactGraph::new(Arc::clone(&storage)),
             storage,
             content_embedding: ContentEmbedding::NotDeclared,
             weights: *SEARCH_BLEND_WEIGHTS,
@@ -1464,6 +1474,34 @@ impl FeApi for LiveFeApi {
             GraphViewError::Storage(error) => FeError::Storage(error),
             GraphViewError::ConceptGroups(error) => FeError::Search(error),
         })
+    }
+
+    fn warm_graph(&self) {
+        self.compact_graph.warm();
+    }
+
+    async fn graph_published(&self, artifact: ArtifactRef) -> Result<GraphHead, String> {
+        checked_artifact(&artifact).map_err(|error| error.to_string())?;
+        self.compact_graph.published(&artifact).await
+    }
+
+    async fn graph_open(&self, q: GraphViewQuery) -> Result<Vec<u8>, String> {
+        checked_scope(&q.scope).map_err(|error| error.to_string())?;
+        let Scope::Artifact(artifact) = q.scope else {
+            return Err("A compact graph requires one artifact, not the whole corpus.".into());
+        };
+        self.compact_graph
+            .header(
+                &artifact,
+                &q.kinds,
+                q.include_packages,
+                q.include_concept_groups,
+            )
+            .await
+    }
+
+    async fn graph_part(&self, token: String, offset: usize) -> Result<Vec<u8>, String> {
+        self.compact_graph.part(&token, offset).await
     }
 
     async fn flow_view(&self, q: FlowViewQuery) -> Result<FlowView, FeError> {
@@ -4000,41 +4038,35 @@ mod tests {
         assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
-    /// A checkout whose real path cannot be read, a plain folder or the main
-    /// checkout of a repository with no `origin`, is the caller's to fix by
-    /// naming the artifact: a 400 whose message says so.
-    #[test]
-    fn a_checkout_whose_real_path_cannot_be_read_is_a_400_that_asks_for_the_artifact() {
-        let root = Utf8PathBuf::from("/work/r");
-        let cases = [
-            (
-                "a plain folder",
-                hylla_ingest::CheckoutArtifactError::RealPathUnreadable {
-                    root: root.clone(),
-                    cause: "no such folder".into(),
-                },
+    /// A folder with no git origin and no name is refused before anything is
+    /// stored, as the caller's to fix: a typed 400 that names the folder and
+    /// says to give a name. A place on this disk is never an id.
+    #[tokio::test]
+    async fn ingest_start_refuses_a_folder_with_no_git_origin_and_no_name() {
+        let dir = TempDir::new().expect("tempdir");
+        let plain =
+            Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
+        std::fs::create_dir_all(&plain).expect("the plain folder");
+        std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
+        let error = LiveFeApi::new(store().await)
+            .ingest_start(naming(plain.clone(), crate::dto::IngestArtifact::default()))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                FeError::CheckoutArtifact(hylla_ingest::CheckoutArtifactError::NoName {
+                    cause: hylla_ingest::NoOriginCause::NotAGitRepo,
+                    ..
+                })
             ),
-            (
-                "the main checkout of a repository with no origin",
-                hylla_ingest::CheckoutArtifactError::Repository {
-                    root: root.clone(),
-                    source: hylla_ingest::RepositoryIdError::MainCheckoutUnreadable {
-                        path: "/work/main".into(),
-                        cause: "no such folder".into(),
-                    },
-                },
-            ),
-        ];
-        for (name, error) in cases {
-            let error = FeError::CheckoutArtifact(error);
-            let shown = error.to_string();
-            assert!(shown.contains("name the artifact"), "{name}: {shown}");
-            assert_eq!(
-                error.into_response().status(),
-                StatusCode::BAD_REQUEST,
-                "{name}"
-            );
+            "{error:?}"
+        );
+        let shown = error.to_string();
+        for want in [plain.as_str(), "give the ingest a name"] {
+            assert!(shown.contains(want), "{want:?} not in {shown}");
         }
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
     }
 
     /// An older client may still send a branch. The one the checkout has is
@@ -4050,39 +4082,48 @@ mod tests {
             Utf8PathBuf::from_path_buf(dir.path().join("plain-folder")).expect("utf8 folder");
         std::fs::create_dir_all(&plain).expect("the plain folder");
         std::fs::write(plain.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").expect("a file");
-        // A folder outside git is stored under its real path, the home
-        // folder written as `~`.
-        let plain_id = hylla_ingest::CheckoutReader::local_path(&hylla_ingest::GitCheckout, &plain)
-            .expect("the plain folder's id");
-        // (name, folder, the id it stores under, the branch sent, whether it is stored)
+        // A folder outside git has no origin, so it is named.
+        let plain_id = "github.com/hylla-io/plain-folder";
+        // (name, folder, the id named, the id it stores under, the branch sent,
+        // whether it is stored)
         let cases = [
             (
                 "the checkout's branch",
                 &checkout,
+                None,
                 "github.com/a/b",
                 "feature-x",
                 true,
             ),
-            ("another branch", &checkout, "github.com/a/b", "main", false),
+            (
+                "another branch",
+                &checkout,
+                None,
+                "github.com/a/b",
+                "main",
+                false,
+            ),
             (
                 "a plain folder, main",
                 &plain,
-                plain_id.as_str(),
+                Some(plain_id),
+                plain_id,
                 "main",
                 true,
             ),
             (
                 "a plain folder, another",
                 &plain,
-                plain_id.as_str(),
+                Some(plain_id),
+                plain_id,
                 "dev",
                 false,
             ),
         ];
-        for (name, folder, id, sent, stored) in cases {
+        for (name, folder, named, id, sent, stored) in cases {
             let request: IngestRequest = serde_json::from_value(serde_json::json!({
                 "repo": folder,
-                "artifact": {"branch": sent},
+                "artifact": {"artifact_id": named, "branch": sent},
                 "version": "0.0.1",
                 "artifact_type": "code",
                 "prompt_profile": "default",

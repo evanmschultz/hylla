@@ -498,6 +498,29 @@ async fn build_parts(
     env: &common::HostEnv,
     args: &ServeArgs,
 ) -> anyhow::Result<(HyllaServer, Option<BoardEmbedStart>)> {
+    let started = std::time::Instant::now();
+    let mut previous = None;
+    let mut slowest = ("", std::time::Duration::ZERO);
+    let mut mark = |phase: &'static str, ready: bool| {
+        let now = std::time::Instant::now();
+        if let Some((name, since)) = previous.replace((phase, now)) {
+            let duration = now.duration_since(since);
+            if duration > slowest.1 {
+                slowest = (name, duration);
+            }
+        }
+        let elapsed_ms = now.duration_since(started).as_millis();
+        tracing::debug!(phase, elapsed_ms = elapsed_ms as u64, "serve startup");
+        if ready {
+            eprintln!(
+                "serve startup: {phase}; total_ms={elapsed_ms} slowest_phase=\"{}\" slowest_ms={}",
+                slowest.0,
+                slowest.1.as_millis()
+            );
+        }
+    };
+    let mut phase = |name| mark(name, false);
+    phase("validate scope and channel");
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
         args.branch.clone(),
@@ -530,12 +553,14 @@ async fn build_parts(
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
+    phase("compose settings and open corpus");
     let common::ServeCorpus {
         storage,
         cascade,
         width,
         unreadable,
     } = common::open_corpus_for_serve(env, scope.published_graph).await?;
+    phase("resolve pins, embedding and search settings");
     // Every location below comes off the same declarations the corpus opened
     // under, so a `storage` row cannot split one serve across two roots.
     let dirs = hylla_config::resolve_data_dirs(&cascade, None)
@@ -582,6 +607,7 @@ async fn build_parts(
     // opened handles onto the same file would drift under WAL and waste an fd,
     // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
     // shared connection) and `with_settings` gets the original.
+    phase("open and seed settings");
     let settings = common::open_settings_db(env).await?;
     if scope.published_graph {
         // Query bounds come from settings. No board, edit recovery or worker
@@ -599,10 +625,12 @@ async fn build_parts(
                 .with_vector_search(vector_search.mode)
                 .with_unreadable_declarations(unreadable)
                 .with_settings(settings);
+        mark("published graph ready", true);
         return Ok((server, None));
     }
     // A fresh install gets our default process as editable rows. The seed never reverts a user's
     // edit, and never resurrects a composite they deleted.
+    phase("seed workflow and harness defaults");
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
@@ -615,6 +643,7 @@ async fn build_parts(
     for row in &routes.edited_kept {
         tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
     }
+    phase("review settings");
     let ready = hylla_runtime::settings_ready(&settings)
         .await
         .context("make the settings store ready")?;
@@ -623,16 +652,15 @@ async fn build_parts(
     }
     // An agent record whose host process is gone is marked lost. A failure is logged and never
     // stops the serve.
-    match settings
-        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
-        .await
-    {
+    phase("check agent records");
+    match hylla_runtime::check_agent_hosts(&settings, &dirs).await {
         Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
         Ok(pass) => tracing::info!("{pass}"),
         Err(e) => tracing::warn!(error = %e, "agent records whose host is gone were not checked"),
     }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
+    phase("load enrichment and notice policies");
     settings
         .seed_default_enrichment_claim_policy()
         .await
@@ -675,7 +703,9 @@ async fn build_parts(
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(&cascade)?;
+    phase("open audit");
     let audit = open_audit_db(&dirs, &cascade).await?;
+    phase("open work graph");
     // Every item an agent writes through this serve stores its writer's id.
     let work = open_work_graph(&dirs, &cascade)
         .await?
@@ -692,6 +722,7 @@ async fn build_parts(
     // finished before any agent reads the board, so the agent that asked is
     // answered. It is tried once: a failure is logged and never stops the
     // serve, because every board read shows the decision from settings.db.
+    phase("reconcile decided settings requests");
     match hylla_work::settings_request::finish_decided(
         &work,
         &settings,
@@ -721,6 +752,7 @@ async fn build_parts(
     // meaning search on this serve says it could not get ready and why; a
     // held lock is another writer at work, which may make it. Keyword search
     // works either way.
+    phase("prepare board search index");
     let board_index_failed =
         match hylla_work::ready_declared_board_search(&work, &settings, Some(&cascade)).await {
             Ok(_) => None,
@@ -739,6 +771,7 @@ async fn build_parts(
     // The desktop's terminals: the service on this data root, under the reply
     // bound the desktop declared for it. Undeclared, the terminal tools refuse
     // by name.
+    phase("bind terminal and board channel");
     let terminal_bounds = settings
         .terminal_sessions()
         .await
@@ -776,6 +809,7 @@ async fn build_parts(
     };
     // Resolved before serving so a broken sink declaration refuses startup
     // rather than surfacing on the first question.
+    phase("resolve notices, embeddings and workflow host");
     let notify =
         hylla_config::resolve_notify_config(&cascade).context("resolve the notify declaration")?;
     if notify.declares_ntfy() {
@@ -933,6 +967,7 @@ async fn build_parts(
     // process's `gdd_adopted_bands` starts EMPTY, so the first GDD edit against a
     // stranded band is refused (`StaleWorkingBand` → resume|abandon) rather than
     // silently continued (the universal crash-recovery rule).
+    phase("recover GDD edit-session WAL");
     let recovery = server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
@@ -940,6 +975,7 @@ async fn build_parts(
     for kept in &recovery.kept {
         eprintln!("hylla serve: {kept}");
     }
+    mark("server parts ready", true);
     Ok((server, board_embed))
 }
 
@@ -1892,6 +1928,42 @@ mod tests {
     /// [`serve_root`] over an in-memory corpus with the embedding declared.
     async fn serve_config(dir: &std::path::Path, gdd: serde_json::Value) -> common::HostEnv {
         serve_root(dir, ":memory:", gdd, true).await
+    }
+
+    #[tokio::test]
+    async fn a_padded_author_refuses() {
+        let temp = tempfile::tempdir().expect("data root");
+        let env =
+            common::HostEnv::from_pairs([("HYLLA_DATA_DIR", temp.path().to_str().expect("path"))]);
+        let mut args = unrestricted_args();
+        args.board_channel = Some("  a".into());
+        let error = build_server(&env, &args).await.expect_err("invalid author");
+        assert!(
+            format!("{error:#}").contains("non-blank and unpadded"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retired_key_in_env_refuses_naming_the_variable() {
+        let temp = tempfile::tempdir().expect("data root");
+        for (key, value) in [
+            ("HYLLA_BOARD__CHANNEL__ENABLED", "true"),
+            ("HYLLA_BOARD__CHANNEL__AUTHOR", "orchestrator"),
+        ] {
+            let env = common::HostEnv::from_pairs([
+                ("HYLLA_DATA_DIR", temp.path().to_str().expect("path")),
+                (key, value),
+            ]);
+            let mut args = unrestricted_args();
+            args.board_channel = Some("orch".into());
+            let refused = build_server(&env, &args).await.expect_err("retired key");
+            let said = format!("{refused:#}");
+            assert!(
+                said.contains("--board-channel <author>") && said.contains(key),
+                "{said}"
+            );
+        }
     }
 
     fn unrestricted_args() -> ServeArgs {

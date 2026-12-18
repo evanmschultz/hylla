@@ -29,7 +29,8 @@ use hylla_settings::{
 };
 
 use crate::launch_in_tab::{
-    AgentStarts, CallRefusal, LaunchRequest, RemovalFailed, SaveRefused, Saved, StartRefused,
+    AgentStarts, CallRefusal, LaunchRequest, Removal, RemovalFailed, SaveRefused, Saved,
+    StartRefused,
 };
 
 /// One call's work, as the runner gets it.
@@ -171,6 +172,8 @@ pub struct SettingsStarts {
     settings: SettingsDb,
     /// Taken by the one save.
     admission: Mutex<Option<AdmissionRead>>,
+    // A successful save transfers the claim from its job to this one-shot opener.
+    handoff: Mutex<Option<hylla_settings::TabHandoff>>,
     type_id: String,
     /// `None` when the request's start folder is not UTF-8, which the launch refuses first.
     start_folder: Option<String>,
@@ -202,6 +205,7 @@ impl SettingsStarts {
         Self {
             settings,
             admission: Mutex::new(Some(admission)),
+            handoff: Mutex::new(None),
             type_id: request.agent_type.clone(),
             start_folder: request.start_folder.to_str().map(str::to_owned),
             hylla_made_start_folder,
@@ -277,6 +281,7 @@ impl AgentStarts for SettingsStarts {
         let call = call.clone();
         let fits = self.ask(async move {
             let ask = LaunchAsk {
+                artifact_id: None,
                 settings,
                 dirs,
                 who: LaunchWho::Type {
@@ -308,6 +313,11 @@ impl AgentStarts for SettingsStarts {
         let Some(admission) = taken else {
             return Err(SaveRefused::Other);
         };
+        let handoff = hylla_settings::TabHandoff::claim(
+            self.preview.dirs.agent_hosts().path.as_std_path(),
+            session,
+        )
+        .map_err(|_| SaveRefused::Other)?;
         let input = DrawAgent {
             settings: self.settings.clone(),
             admission,
@@ -319,28 +329,31 @@ impl AgentStarts for SettingsStarts {
             working_folder: self.working_folder.clone(),
             started_at: SystemTime::now(),
             host: self.host.clone(),
-            take_over: None,
+            take_over: Some(self.preview.dirs.clone()),
         };
         let settings = self.settings.clone();
         let tell = Arc::clone(&self.unheard);
         let (reply, wait) = answer_ends();
         let handed = self.hand(Box::pin(async move {
-            if let Err(Ok(drawn)) = reply.send(draw_agent(input).await) {
+            if let Err((Ok(drawn), _guard)) = reply.send((draw_agent(input).await, handoff)) {
                 // The caller heard a refusal, so only this job can take the record back.
                 take_back(&settings, drawn, &*tell).await;
             }
         }));
         match wait.within(handed, self.wait) {
-            Some(Ok(drawn)) => Ok(Saved {
-                short_id: drawn.short_id.as_str().to_owned(),
-                name: drawn.name,
-            }),
-            Some(Err(refusal)) => Err(refused(&refusal)),
+            Some((Ok(drawn), guard)) => {
+                *self.handoff.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
+                Ok(Saved {
+                    short_id: drawn.short_id.as_str().to_owned(),
+                    name: drawn.name,
+                })
+            }
+            Some((Err(refusal), _)) => Err(refused(&refusal)),
             None => Err(SaveRefused::Other),
         }
     }
 
-    fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed> {
+    fn remove_unstarted(&self, short_id: &str) -> Result<Removal, RemovalFailed> {
         let Ok(short_id) = ShortId::parse(short_id) else {
             return Err(RemovalFailed);
         };
@@ -348,23 +361,22 @@ impl AgentStarts for SettingsStarts {
         let tell = Arc::clone(&self.unheard);
         let (reply, wait) = answer_ends();
         let handed = self.hand(Box::pin(async move {
-            let removed = settings
-                .agent_record_remove_failed_start(&short_id)
-                .await
-                .is_ok();
-            if reply.send(removed).is_err() {
+            let removal = match settings.agent_record_remove_failed_start(&short_id).await {
+                Ok(()) => Ok(Removal::Removed),
+                Err(hylla_settings::SettingsError::AgentRecordNotFound { .. }) => {
+                    Ok(Removal::AlreadyGone)
+                }
+                Err(_) => Err(RemovalFailed),
+            };
+            if reply.send(removal).is_err() {
                 // The caller heard a failure, so only this job can say how the removal ended.
                 tell(&Unheard::Removal {
                     short_id: short_id.as_str().to_owned(),
-                    removed,
+                    removed: removal.is_ok(),
                 });
             }
         }));
-        if wait.within(handed, self.wait) == Some(true) {
-            Ok(())
-        } else {
-            Err(RemovalFailed)
-        }
+        wait.within(handed, self.wait).unwrap_or(Err(RemovalFailed))
     }
 }
 
@@ -373,7 +385,9 @@ impl AgentStarts for SettingsStarts {
 /// and every other refusal is another reason.
 fn refused(refusal: &AgentStartError) -> SaveRefused {
     match refusal {
-        AgentStartError::NameTaken { .. } => SaveRefused::NameTaken,
+        AgentStartError::NameTaken { .. }
+        | AgentStartError::NameHeldByAnotherType { .. }
+        | AgentStartError::BoardUnreadable { .. } => SaveRefused::NameTaken(refusal.to_string()),
         AgentStartError::GivenNameInvalid { .. } => SaveRefused::GivenNameInvalid,
         AgentStartError::GivenNameHyphen { .. } => SaveRefused::GivenNameHyphen,
         _ => SaveRefused::Other,
@@ -553,7 +567,7 @@ mod tests {
         CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
         SystemClock,
     };
-    use hylla_runtime::{GateProgram, board_admission};
+    use hylla_runtime::{GateProgram, agent_end::test_board};
     use hylla_settings::launcher_arguments::VALUE_LIMIT;
     use hylla_settings::{LaunchCall, ProfileName, SettingsDb, StartEntry, StartPart};
 
@@ -882,7 +896,7 @@ mod tests {
             let unheard: TellUnheard = Arc::new(|_: &Unheard| {});
             let one = OneStart {
                 settings: self.settings.clone(),
-                admission: board_admission(&self.dirs).expect("the board sessions folder"),
+                admission: test_board::admit_all(),
                 hylla_made_start_folder: false,
                 working_folder: None,
                 host: None,
@@ -1197,5 +1211,151 @@ mod tests {
             );
         }
         assert_eq!(store.given(&exec), 0);
+    }
+    #[test]
+    fn a_typed_tab_keeps_the_handoff_until_the_daemon_lists_it() {
+        use hylla_sessions::proto::{self, Listed, Tag};
+        use hylla_settings::TabHandoff;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        for visible in [false, true] {
+            let place = Place::new();
+            let exec = Exec::new();
+            let store = Store::new(&exec, &place.root);
+            let mut request = place.request(&store.type_id);
+            request.name = Some("pending".into());
+            let starts = store.starts(exec.runner(), &place.with_program, &request);
+            let socket = request.socket.clone();
+            let hosts = store.dirs.agent_hosts().path;
+            let listener = UnixListener::bind(&socket).expect("listener");
+            let peer = std::thread::spawn(move || {
+                let mut typed = false;
+                let mut protected = false;
+                loop {
+                    let (mut stream, _) = listener.accept().expect("accept");
+                    stream.set_read_timeout(Some(BOUND)).expect("bound");
+                    let Some((hello, _)) = proto::read_frame(&mut stream).expect("hello") else {
+                        break;
+                    };
+                    assert_eq!(hello, Tag::Hello);
+                    let (tag, _) = proto::read_frame(&mut stream)
+                        .expect("request")
+                        .expect("frame");
+                    match tag {
+                        Tag::Watch => proto::write_frame(&mut stream, Tag::Watching, &[])
+                            .expect("watch then disconnect"),
+                        Tag::Create => {
+                            let attached = hylla_sessions::Attached {
+                                pid: 1,
+                                created: true,
+                                truncated: false,
+                                replay_bytes: 1,
+                                cols: 80,
+                                rows: 24,
+                                offset: 1,
+                                resumed: false,
+                                sizes: Vec::new(),
+                                input_timeout_ms: None,
+                                space: Some("space-7".into()),
+                            };
+                            proto::write_json(&mut stream, Tag::Attached, &attached)
+                                .expect("attach");
+                            proto::write_frame(&mut stream, Tag::Replay, b"$").expect("prompt");
+                            let (tag, mut line) = proto::read_frame(&mut stream)
+                                .expect("input")
+                                .expect("line");
+                            assert_eq!(tag, Tag::Input);
+                            line.push(b'\n');
+                            proto::write_frame(&mut stream, Tag::Output, &line).expect("echo");
+                            typed = true;
+                        }
+                        Tag::List => {
+                            protected =
+                                typed && TabHandoff::claim(hosts.as_std_path(), SESSION).is_err();
+                            let session = if visible { SESSION } else { "other" };
+                            proto::write_json(
+                                &mut stream,
+                                Tag::Listing,
+                                &[Listed {
+                                    session: session.into(),
+                                    ..Listed::default()
+                                }],
+                            )
+                            .expect("listing");
+                        }
+                        _ => panic!("unexpected {tag:?}"),
+                    }
+                }
+                protected
+            });
+            let result = crate::launch_in_tab(request, &starts);
+            drop(starts);
+            let end = UnixStream::connect(socket).expect("end");
+            end.shutdown(std::net::Shutdown::Write).expect("send EOF");
+            assert!(
+                peer.join().expect("peer"),
+                "unprotected before visibility: {result:?}"
+            );
+            assert!(matches!(
+                (visible, result),
+                (true, crate::Launch::Typed(_)) | (false, crate::Launch::Unknown(_, _))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_saved_tab_keeps_its_handoff_until_the_opener_finishes() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        starts
+            .save_starting(Some("pending"), SESSION)
+            .expect("save");
+        let hosts = store.dirs.agent_hosts().path;
+        let try_claim = || hylla_settings::TabHandoff::claim(hosts.as_std_path(), SESSION);
+        assert!(try_claim().is_err(), "still opening");
+        drop(starts);
+        assert!(try_claim().is_ok(), "opener finished");
+    }
+
+    #[test]
+    fn a_tab_exit_can_take_back_the_start_before_undo() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        let saved = starts
+            .save_starting(Some("pending"), SESSION)
+            .expect("save");
+        let settings = store.settings.clone();
+        exec.block("terminal end", async move {
+            settings
+                .agent_record_end_holding_terminal(
+                    SESSION,
+                    SystemTime::now().into(),
+                    hylla_settings::AgentExit::Signalled(1),
+                )
+                .await
+                .expect("end");
+        });
+        let removal = starts.remove_unstarted(&saved.short_id);
+        assert_eq!(removal, Ok(crate::Removal::AlreadyGone));
+        let reply = crate::Undone {
+            why: crate::Unstarted::NotTyped(crate::Reason::ShellEnded),
+            receipt: crate::Receipt {
+                short_id: saved.short_id,
+                name: saved.name,
+                session: SESSION.into(),
+            },
+            removal,
+            prompt_file_removed: true,
+        };
+        assert!(
+            reply
+                .to_string()
+                .contains("the start was already taken back")
+        );
     }
 }

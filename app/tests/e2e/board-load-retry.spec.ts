@@ -1,6 +1,7 @@
 import type { Locator, Page, Route, TestInfo } from "@playwright/test";
 import { assertClean, scanWithTargets } from "./a11y-scan";
 import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { picture } from "./picture";
 import { expect, test } from "./strict-page";
 
@@ -132,7 +133,7 @@ test.describe("the standalone board page that fails to load", () => {
       if (!(await tryAgain.evaluate((el) => el === document.activeElement))) {
         focusBy = "tab";
         for (let i = 0; i < 5; i++) {
-          await page.keyboard.press("Tab");
+          await pressTab(page);
           if (await tryAgain.evaluate((el) => el === document.activeElement))
             break;
         }

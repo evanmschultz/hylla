@@ -202,7 +202,9 @@ test.describe("artifact pane (live devserver)", () => {
       await expect(pane).toBeVisible();
       // The box's own Close button closes it and hands focus back to the
       // button that opened it.
-      await pane.getByRole("button", { name: "Close", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Close Artifacts", exact: true })
+        .click();
       await expect(pane).toBeHidden();
       await expect(artifactsButton).toHaveAttribute("aria-expanded", "false");
       await expect(artifactsButton).toBeFocused();

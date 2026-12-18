@@ -522,15 +522,14 @@ where
         /// Always empty: ingest never sweeps working rows.
         reconcile: hylla_storage::ReconcileReport,
     },
-    /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
-    /// the caller did not pass `allow_dirty` (ratified default-reject for
-    /// dirty-tree ingest). A dirty tree matches no commit, so ingesting
-    /// it would record a snapshot↔version mapping carrying a HEAD hash the tree
-    /// does not match — a provenance lie. Raised BEFORE any walk/build/apply, so
-    /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
-    /// `allow_dirty` to ingest anyway (which records NO mapping row).
+    /// The repo's git work tree is DIRTY (uncommitted/untracked changes to
+    /// files the ingest does not leave out). A dirty tree matches no commit, so
+    /// ingesting it would record a snapshot↔version mapping carrying a HEAD
+    /// hash the tree does not match — a provenance lie. No caller can override
+    /// it. Raised BEFORE any walk/build/apply, so a rejected ingest is a pure
+    /// no-op (no rows, no mapping).
     #[error(
-        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the branch without recording a snapshot↔version mapping",
+        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, then ingest again",
         paths.len(),
         paths.join(", ")
     )]
@@ -690,9 +689,6 @@ struct IngestRunOptions<'a> {
     /// bage-file build fan-out bound; clamped to at least 1. `1` = the forced
     /// serial baseline the parallel-vs-serial equivalence test drives.
     concurrency: usize,
-    /// `false` (every entry point but `ingest_allow_dirty`) rejects a dirty git
-    /// work tree up front, since a dirty tree matches no commit.
-    allow_dirty: bool,
     /// Typed snapshot↔release publication intent; `None` = publish no mapping.
     publication_mapping: Option<SnapshotVersion>,
     /// Caller-owned idempotency dimension folded into the request digest —
@@ -765,6 +761,7 @@ where
     B: BlobStore,
 {
     storage: Arc<S>,
+    corpus_file: Option<Utf8PathBuf>,
     doc_loader: Option<Arc<L>>,
     blobs: Arc<B>,
     parser: Arc<FileParser>,
@@ -847,6 +844,7 @@ where
     pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {
         Self {
             storage,
+            corpus_file: None,
             doc_loader: doc_loader.map(Arc::new),
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
@@ -871,6 +869,15 @@ where
             #[cfg(test)]
             server_start_ended: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// Include path-free file identities and lengths in the local ingest log.
+    #[must_use]
+    pub fn with_corpus_file_log(mut self, corpus: &hylla_config::ResolvedPath) -> Self {
+        if corpus.provenance != hylla_config::PathProvenance::Memory {
+            self.corpus_file = Some(corpus.path.clone());
+        }
+        self
     }
 
     /// Declares this ingest STRUCTURAL-ONLY: nodes and
@@ -1161,46 +1168,6 @@ where
             .await
     }
 
-    /// Ingests `repo` with an explicit `allow_dirty` override — the
-    /// dirty-tree-aware entry point the CLI/`--allow-dirty` drives.
-    ///
-    /// `allow_dirty == false` (the default every other entry point here passes)
-    /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
-    /// walk/build/apply. `allow_dirty == true` admits the dirty tree: ingest
-    /// and its servers read the checked-out branch's objects, so neither an
-    /// untracked file nor an edit to a tracked one reaches the graph. A
-    /// non-git root has no dirtiness notion and is always admitted regardless
-    /// of this flag.
-    ///
-    /// # Errors
-    /// See [`IngestError`] — adds [`IngestError::DirtyTree`] on top of
-    /// [`Self::ingest`]'s failure modes when `allow_dirty` is `false`.
-    pub async fn ingest_allow_dirty(
-        &self,
-        repo: &Utf8Path,
-        artifact: ArtifactRef,
-        version: Snapshot,
-        allow_dirty: bool,
-    ) -> Result<IngestReport, IngestError<L::Error>>
-    where
-        S: 'static,
-    {
-        self.ingest_inner(
-            repo,
-            artifact,
-            version,
-            IngestRunOptions {
-                cancel: &CancelToken::new(),
-                concurrency: default_concurrency(),
-                allow_dirty,
-                publication_mapping: None,
-                operation_identity: None,
-                request_trace: None,
-            },
-        )
-        .await
-    }
-
     /// Ingests `repo` at `artifact`/`version`, aborting cooperatively if
     /// `cancel` is (or becomes) cancelled. A cancelled run never reaches the
     /// candidate structural apply.
@@ -1225,7 +1192,6 @@ where
             IngestRunOptions {
                 cancel,
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: None,
                 request_trace: None,
@@ -1257,7 +1223,6 @@ where
             IngestRunOptions {
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: Some(operation_identity),
                 request_trace: None,
@@ -1294,7 +1259,6 @@ where
             IngestRunOptions {
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping,
                 operation_identity: None,
                 request_trace: None,
@@ -1325,7 +1289,6 @@ where
             IngestRunOptions {
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping,
                 operation_identity: None,
                 request_trace,
@@ -1352,11 +1315,15 @@ where
     where
         S: 'static,
     {
+        let timings = Timings {
+            corpus_file: self.corpus_file.clone(),
+            ..Timings::default()
+        };
+        timings.log_files("entry");
         let request_trace_path = options.request_trace.map(|declared| declared.path.clone());
         let mut trace = crate::lsp::trace::RunTrace::open(None)?;
         let mut lease = None;
         let mut left_out = LeftOut::default();
-        let timings = Timings::default();
         let outcome = self
             .ingest_in_sessions(
                 repo,
@@ -1558,7 +1525,6 @@ where
         let IngestRunOptions {
             cancel,
             concurrency,
-            allow_dirty,
             publication_mapping,
             operation_identity,
             request_trace,
@@ -1620,9 +1586,9 @@ where
 
         // The branch and dirty checks and the read of every committed blob.
         let source_phase = PhaseClock::start(timings, &artifact, "source");
-        // Independent of `allow_dirty`: a dirty tree is still the declared
-        // branch's work, another branch's tree never is. A non-git root carries
-        // no branch and is admitted, exactly as the dirty check admits it.
+        // Another branch's tree is never the declared branch's work. A non-git
+        // root carries no branch and is admitted, exactly as the dirty check
+        // admits it.
         let git_root = match crate::git::checked_out_branch(repo) {
             Ok(checked_out) if checked_out.is_branch(&artifact.branch) => true,
             Ok(checked_out) => {
@@ -1641,28 +1607,37 @@ where
             }
         };
 
-        // Dirty-tree default-reject (ratified): a dirty git work tree matches no
-        // commit, so ingesting it without `allow_dirty` would later record a
-        // provenance-lying mapping. Checked BEFORE the forward guard and the
-        // walk so a rejected ingest is a pure no-op. A non-git root has no
-        // dirtiness notion (`NotAGitRepo`) and is admitted; any OTHER git error
-        // is fail-loud (never silently treated as clean).
-        if !allow_dirty {
-            match crate::git::dirty_paths(repo) {
-                Ok(paths) if !paths.is_empty() => {
-                    return Err(IngestError::DirtyTree {
-                        repo: repo.to_owned(),
-                        paths,
-                    });
-                }
-                Ok(_) => {}
-                Err(crate::git::GitError::NotAGitRepo { .. }) => {}
-                Err(source) => {
-                    return Err(IngestError::Git {
-                        repo: repo.to_owned(),
-                        source,
-                    });
-                }
+        // Only the committed `.hylla/ingest-ignore` blob is read here, so a refused
+        // ingest reads no other blob. Rules that cannot be read leave the
+        // dirty check with none, and `SourceTree::open` below reports why.
+        let committed_ignore = SourceTree::committed_ignore(repo, &artifact.branch).ok();
+        // A dirty git work tree matches no commit, so ingesting it would record
+        // a provenance-lying mapping: it is always refused. A path the ingest
+        // leaves out (the call's ignore list, the branch's committed
+        // `.hylla/ingest-ignore`) never reaches the graph, so it is not counted. Checked BEFORE the
+        // forward guard and the walk so a rejected ingest is a pure no-op. A
+        // non-git root has no dirtiness notion (`NotAGitRepo`) and is admitted;
+        // any OTHER git error is fail-loud (never silently treated as clean).
+        let ignored_by_ingest = |path: &Utf8Path, is_dir: bool| {
+            self.call_ignore.ignores_entry(path, is_dir)
+                || committed_ignore
+                    .as_ref()
+                    .is_some_and(|rules| rules.ignores_path(path, is_dir))
+        };
+        match crate::git::dirty_paths_except(repo, &ignored_by_ingest) {
+            Ok(paths) if !paths.is_empty() => {
+                return Err(IngestError::DirtyTree {
+                    repo: repo.to_owned(),
+                    paths,
+                });
+            }
+            Ok(_) => {}
+            Err(crate::git::GitError::NotAGitRepo { .. }) => {}
+            Err(source) => {
+                return Err(IngestError::Git {
+                    repo: repo.to_owned(),
+                    source,
+                });
             }
         }
 
@@ -1998,6 +1973,7 @@ where
                 projects,
                 session: Some(session),
             }) => {
+                timings.log_files("lsp.start");
                 *start = Some(ServerStart::spawn(
                     &artifact,
                     ServerStartPlan {
@@ -2825,7 +2801,9 @@ where
             servers_without_ready_signal.is_empty(),
             unserved_languages.is_empty(),
             source.is_committed_tree(),
-            implements_gaps.is_empty(),
+            implements_gaps.iter().all(|gap| {
+                gap.reason == crate::report::ImplementsGapReason::NothingDeclaredImplementable
+            }),
         ) {
             checkpoint_receipt::gap_files(
                 &cs.nodes,
@@ -3615,6 +3593,7 @@ struct PhaseClock<'t> {
 impl<'t> PhaseClock<'t> {
     fn start(timings: &'t Timings, artifact: &ArtifactRef, phase: &'static str) -> Self {
         let artifact = artifact.to_string();
+        timings.log_files(phase);
         tracing::info!(artifact = %artifact, phase, "ingest phase started");
         Self {
             timings,
@@ -3720,11 +3699,48 @@ impl Drop for PhaseClock<'_> {
 /// Hylla building the graph, and a total that hid it in one number would make
 /// neither honest.
 #[derive(Default)]
-struct Timings(std::sync::Mutex<Vec<(&'static str, u64)>>);
+struct Timings {
+    phases: std::sync::Mutex<Vec<(&'static str, u64)>>,
+    corpus_file: Option<Utf8PathBuf>,
+}
+
+fn file_facts(path: &Utf8Path) -> String {
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => return format!("{:?}", error.kind()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "dev:{} ino:{} len:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len()
+        )
+    }
+    #[cfg(not(unix))]
+    format!("len:{}", metadata.len())
+}
 
 impl Timings {
+    // Observe directory entries without opening another handle to a locked file.
+    // They can differ from the files already open if a name was replaced.
+    fn log_files(&self, phase: &'static str) {
+        let Some(path) = &self.corpus_file else {
+            return;
+        };
+        tracing::info!(
+            phase,
+            graph = %file_facts(path),
+            wal = %file_facts(Utf8Path::new(&format!("{path}-wal"))),
+            shm = %file_facts(Utf8Path::new(&format!("{path}-shm"))),
+            "ingest file facts"
+        );
+    }
+
     fn record(&self, phase: &'static str, elapsed_ms: u64) {
-        self.0
+        self.phases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((phase, elapsed_ms));
@@ -3733,7 +3749,7 @@ impl Timings {
     /// The phases summed into what they spent time on.
     fn summary(&self) -> TimingSummary {
         let phases = self
-            .0
+            .phases
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -4350,6 +4366,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::lsp::peer::{ImportAnswer, Script};
     use crate::testing::{
         LOADING_LIB, calls, implementations, loading_server_candidate, quiescent_signal, refuse,
         resolves, scripted_server, scripted_server_as, scripted_server_program,
@@ -4846,7 +4863,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 1,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: None,
@@ -4907,7 +4923,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 1,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: Some(&declaration),
@@ -4944,7 +4959,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 1,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: None,
@@ -4963,7 +4977,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 8,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: None,
@@ -5018,14 +5031,13 @@ mod tests {
         );
     }
 
-    /// A dirty git work tree (untracked file present) with the default
-    /// `allow_dirty = false` is REJECTED with [`IngestError::DirtyTree`] BEFORE
-    /// any write — the artifact is never recorded (no apply, so structurally no
-    /// mapping row a CLI caller would record afterwards). Without the guard a
-    /// dirty tree would ingest and record a provenance-lying HEAD-hash
-    /// mapping.
+    /// A dirty git work tree (untracked file present) is REJECTED with
+    /// [`IngestError::DirtyTree`] BEFORE any write — the artifact is never
+    /// recorded (no apply, so structurally no mapping row a CLI caller would
+    /// record afterwards). Without the guard a dirty tree would ingest and
+    /// record a provenance-lying HEAD-hash mapping.
     #[tokio::test]
-    async fn dirty_git_tree_without_allow_dirty_is_rejected_before_any_write() {
+    async fn dirty_git_tree_is_rejected_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         gix::init(root.as_std_path()).expect("gix init");
@@ -5062,7 +5074,7 @@ mod tests {
     }
 
     /// A detached HEAD is on no branch, so no artifact's branch can match it; the
-    /// refusal names the commit and writes nothing, `allow_dirty` or not.
+    /// refusal names the commit and writes nothing.
     #[tokio::test]
     async fn detached_head_is_refused_naming_it_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
@@ -5091,12 +5103,7 @@ mod tests {
             .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect_err("detached HEAD must be refused");
         match &err {
@@ -5122,8 +5129,8 @@ mod tests {
         );
     }
 
-    /// A git work tree on `main` whose head commits `files` flat at the root,
-    /// every file checked out. Returns the head commit.
+    /// A clean git work tree on `main` whose head commits `files` flat at the
+    /// root, every file checked out and indexed. Returns the head commit.
     fn commit_main(root: &Utf8Path, files: &[(&str, &str)]) -> gix::ObjectId {
         let repo = gix::init(root.as_std_path()).expect("gix init");
         std::fs::write(
@@ -5147,53 +5154,221 @@ mod tests {
             email: "t@t.test".into(),
             time: "1700000000 +0000",
         };
-        repo.commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
+        let head = repo
+            .commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
             .expect("commit")
-            .detach()
+            .detach();
+        index_main_head(root);
+        head
     }
 
-    /// The explicit `allow_dirty` override admits a tree dirty only with
-    /// untracked files, and ingest reads the checked-out branch's objects: the
-    /// untracked file is not part of `main` and never reaches the graph.
+    /// A checkout that differs from its branch is refused before any write,
+    /// naming each dirty file: an untracked file and an edited tracked file
+    /// alike. Nothing can let it through, since the graph would carry a commit
+    /// the tree does not match.
     #[tokio::test]
-    async fn allow_dirty_override_ingests_the_branch_and_ignores_untracked_files() {
-        use futures::StreamExt;
+    async fn a_dirty_checkout_is_refused_naming_its_files_before_any_write() {
+        let cases: [(&str, &str, &str); 2] = [
+            (
+                "untracked file",
+                "extra.rs",
+                "fn untracked_only() -> i32 {\n    2\n}\n",
+            ),
+            (
+                "edited tracked file",
+                "lib.rs",
+                "fn tracked() -> i32 {\n    1\n}\n\nfn worktree_only() {}\n",
+            ),
+        ];
+        for (case, path, body) in cases {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            commit_main(&root, &[("lib.rs", "fn tracked() -> i32 {\n    1\n}\n")]);
+            std::fs::write(root.join(path).as_std_path(), body).expect("dirty the checkout");
 
+            let artifact = ArtifactRef::new("github.com/me/dirty", "main").unwrap();
+            let storage = store().await;
+            let (blobs, _bd) = blob_store();
+            let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_language_servers(crate::testing::serverless_languages());
+
+            let err = p
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await
+                .expect_err(case);
+            match &err {
+                IngestError::DirtyTree { paths, .. } => {
+                    assert_eq!(paths, &vec![path.to_owned()], "{case}");
+                }
+                other => panic!("{case}: expected DirtyTree, got {other:?}"),
+            }
+            assert!(err.to_string().contains(path), "{case}: {err}");
+            let read = Storage::get_artifact(&storage, &artifact).await;
+            assert!(
+                matches!(read, Err(StorageError::ArtifactNotFound(_))),
+                "{case}: a refused ingest must write nothing, got {read:?}"
+            );
+        }
+    }
+
+    /// The tree must be clean except for files the ingest itself leaves out:
+    /// a path the branch's committed `.hylla/ingest-ignore` or the call's ignore list
+    /// excludes never reaches the graph, so it never refuses the ingest. A
+    /// dirty path the ingest would read still refuses, named.
+    #[tokio::test]
+    async fn a_dirty_path_the_ingest_ignores_does_not_refuse_it() {
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            &'static [(&'static str, &'static str)],
+            Option<&'static [&'static str]>,
+        );
+        let cases: [Case; 6] = [
+            (
+                "untracked, left out by the committed .ignore",
+                &[],
+                &[("scratch.log", "x\n")],
+                None,
+            ),
+            (
+                "untracked folder, left out by the committed .ignore",
+                &[],
+                &[("build/out.rs", "fn out() {}\n")],
+                None,
+            ),
+            (
+                "untracked, left out by --ignore",
+                &["*.tmp"],
+                &[("notes.tmp", "x\n")],
+                None,
+            ),
+            (
+                "untracked, left out by neither",
+                &["*.tmp"],
+                &[("notes.tmp", "x\n"), ("extra.rs", "fn extra() {}\n")],
+                Some(&["extra.rs"]),
+            ),
+            (
+                "untracked folder, only partly left out",
+                &["*.tmp"],
+                &[("drafts/a.tmp", "x\n"), ("drafts/b.rs", "fn b() {}\n")],
+                Some(&["drafts"]),
+            ),
+            (
+                "edited file the ingest reads",
+                &["*.tmp"],
+                &[("lib.rs", "fn kept() -> i32 {\n    2\n}\n")],
+                Some(&["lib.rs"]),
+            ),
+        ];
+        for (case, call_ignore, dirty, refused) in cases {
+            let dir = TempDir::new().expect("tempdir");
+            let root = utf8_root(&dir);
+            commit_files(
+                &root,
+                &[
+                    ("lib.rs", "fn kept() -> i32 {\n    1\n}\n"),
+                    (".hylla/ingest-ignore", "*.log\nbuild/\n"),
+                ],
+            );
+            for (path, body) in dirty {
+                let full = root.join(path);
+                std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+                std::fs::write(full.as_std_path(), body).expect("dirty the checkout");
+            }
+            let artifact = ArtifactRef::new("github.com/me/ignored-dirt", "main").unwrap();
+            let storage = embedding_store().await;
+            let (blobs, _bd) = blob_store();
+            let p = embedding_pipeline(storage.clone(), blobs)
+                .with_call_ignore(CallIgnore::new(call_ignore).expect("pattern"));
+
+            let result = p
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+                .await;
+            match (refused, &result) {
+                (None, Ok(_)) => {}
+                (Some(named), Err(IngestError::DirtyTree { paths, .. })) => {
+                    assert_eq!(paths.as_slice(), named, "{case}");
+                    let read = Storage::get_artifact(&storage, &artifact).await;
+                    assert!(
+                        matches!(read, Err(StorageError::ArtifactNotFound(_))),
+                        "{case}: a refused ingest must write nothing, got {read:?}"
+                    );
+                }
+                (_, other) => panic!("{case}: expected refusal {refused:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// A staged rename counts both its sides: a file the ingest reads, moved
+    /// to a name the committed `.hylla/ingest-ignore` leaves out, still leaves the tree
+    /// without the file the branch holds, so the ingest refuses and names it.
+    #[tokio::test]
+    async fn a_staged_rename_to_an_ignored_name_refuses_naming_its_source() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        commit_main(&root, &[("lib.rs", "fn tracked() -> i32 {\n    1\n}\n")]);
-        std::fs::write(
-            root.join("extra.rs").as_std_path(),
-            "fn untracked_only() -> i32 {\n    2\n}\n",
+        let body = "fn kept() -> i32 {\n    1\n}\n";
+        let rules = "*.log\n";
+        let (hylla_dir, ignore_name) = crate::committed_ignore::IGNORE_FILE
+            .split_once('/')
+            .expect("the ignore file sits in a folder");
+        commit_files(
+            &root,
+            &[
+                ("lib.rs", body),
+                (crate::committed_ignore::IGNORE_FILE, rules),
+            ],
+        );
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let mut hylla = gix::objs::Tree::empty();
+        hylla.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: ignore_name.into(),
+            oid: repo.write_blob(rules.as_bytes()).expect("blob").detach(),
+        });
+        let hylla = repo.write_object(&hylla).expect("tree").detach();
+        let mut staged = gix::objs::Tree::empty();
+        staged.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: "scratch.log".into(),
+            oid: repo.write_blob(body.as_bytes()).expect("blob").detach(),
+        });
+        staged.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Tree.into(),
+            filename: hylla_dir.into(),
+            oid: hylla,
+        });
+        staged.entries.sort();
+        let staged = repo.write_object(&staged).expect("tree").detach();
+        repo.index_from_tree(staged.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default(), Default::default())
+            .expect("write index");
+        std::fs::rename(
+            root.join("lib.rs").as_std_path(),
+            root.join("scratch.log").as_std_path(),
         )
-        .expect("write untracked file");
+        .expect("git mv lib.rs scratch.log");
 
-        let artifact = ArtifactRef::new("github.com/me/dirty-ok", "main").unwrap();
+        let artifact = ArtifactRef::new("github.com/me/renamed", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
-
-        let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
+        let err = p
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
-            .expect("allow_dirty admits untracked-only dirt");
-        assert_eq!(report.files_walked, 1, "only the tracked file: {report:?}");
-        assert!(report.reconcile.is_clean(), "first ingest sweeps nothing");
-        let names: Vec<String> = storage
-            .nodes(NodeQuery {
-                scope: Some(Scope::Artifact(artifact.clone())),
-                ..Default::default()
-            })
-            .map(|n| n.expect("node").core.name.to_string())
-            .collect()
-            .await;
-        assert!(names.iter().any(|n| n == "tracked"), "{names:?}");
-        assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
+            .expect_err("a staged rename of a read file must refuse");
+        match &err {
+            IngestError::DirtyTree { paths, .. } => {
+                assert_eq!(paths, &vec!["lib.rs".to_owned()]);
+            }
+            other => panic!("expected DirtyTree, got {other:?}"),
+        }
+        let read = Storage::get_artifact(&storage, &artifact).await;
+        assert!(
+            matches!(read, Err(StorageError::ArtifactNotFound(_))),
+            "a refused ingest must write nothing, got {read:?}"
+        );
     }
 
     /// A file the branch's committed `.hylla/ingest-ignore` comes to leave out
@@ -5222,14 +5397,9 @@ mod tests {
                 .collect()
         };
 
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first ingest");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
         assert_eq!(
             open_files(node_rows(&storage, &scope, None).await),
             BTreeSet::from(["dropped.rs".to_owned(), "lib.rs".to_owned()]),
@@ -5245,12 +5415,7 @@ mod tests {
             ],
         );
         let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
         assert_eq!(report.files_walked, 1, "{report:?}");
@@ -5305,14 +5470,9 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first");
         let first = node_rows(&storage, &scope, None).await;
         assert_eq!(
             open_file_roots(&artifact, &first),
@@ -5333,14 +5493,9 @@ mod tests {
         );
 
         commit_removing(&root, &["gone.rs", "empty.md"]);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(2).unwrap(),
-            true,
-        )
-        .await
-        .expect("second");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("second");
         let open = node_rows(&storage, &scope, None).await;
         assert_eq!(
             open_file_roots(&artifact, &open),
@@ -5410,14 +5565,9 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first");
         assert!(
             open_file_roots(&artifact, &node_rows(&storage, &scope, None).await)
                 .contains("notes.md"),
@@ -5433,12 +5583,7 @@ mod tests {
             ],
         );
         let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("an ingest that only drops a file publishes");
         let open = node_rows(&storage, &scope, None).await;
@@ -5458,57 +5603,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|l| l.file_path == "notes.md")),
             "and every located row of it"
-        );
-    }
-
-    /// Ingest and its language servers both read the checked-out branch's
-    /// objects, so a tracked file edited on disk changes
-    /// nothing the graph holds: under `allow_dirty` the edit is admitted and
-    /// the graph carries the committed bytes, never the edit.
-    #[tokio::test]
-    async fn tracked_file_edited_on_disk_is_admitted_and_the_branch_bytes_are_ingested() {
-        use futures::StreamExt;
-
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        commit_main(
-            &root,
-            &[
-                ("a.rs", "fn a() -> i32 {\n    1\n}\n"),
-                ("b.rs", "fn b() -> i32 {\n    2\n}\n"),
-            ],
-        );
-        std::fs::write(
-            root.join("b.rs").as_std_path(),
-            "fn b() -> i32 {\n    2\n}\n\nfn worktree_only() {}\n",
-        )
-        .expect("edit tracked file");
-
-        let artifact = ArtifactRef::new("github.com/me/diverged", "main").unwrap();
-        let storage = embedding_store().await;
-        let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
-
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("an edited tracked file never refuses a branch-true ingest");
-        let names: Vec<String> = storage
-            .nodes(NodeQuery {
-                scope: Some(Scope::Artifact(artifact.clone())),
-                ..Default::default()
-            })
-            .map(|n| n.expect("node").core.name.to_string())
-            .collect()
-            .await;
-        assert!(names.iter().any(|n| n == "b"), "{names:?}");
-        assert!(
-            !names.iter().any(|n| n == "worktree_only"),
-            "the disk edit reached the graph: {names:?}"
         );
     }
 
@@ -5556,7 +5650,7 @@ mod tests {
     }
 
     /// Writes an index matching `main`'s head tree, so the work tree reads
-    /// as clean to the publication path's dirty check.
+    /// as clean to ingest's dirty check.
     fn index_main_head(root: &Utf8Path) {
         let repo = gix::open(root.as_std_path()).expect("open repo");
         let tree = repo
@@ -5579,7 +5673,6 @@ mod tests {
         let root = utf8_root(&dir);
         let c1 = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
         commit_next(&root, &[("lib.rs", "fn f() -> i32 {\n    2\n}\n")]);
-        index_main_head(&root);
         let repo = gix::open(root.as_std_path()).expect("open repo");
         let c2 = repo.head_id().expect("head").detach().to_string();
         let artifact = ArtifactRef::new("github.com/me/amended", "main").unwrap();
@@ -5675,19 +5768,6 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
-        // `commit_main` writes no index; a clean tree needs one, since the
-        // publication path refuses a dirty tree.
-        let repo = gix::open(root.as_std_path()).expect("open repo");
-        let tree = repo
-            .find_commit(head)
-            .expect("head commit")
-            .tree_id()
-            .expect("head tree")
-            .detach();
-        repo.index_from_tree(tree.as_ref())
-            .expect("index from tree")
-            .write(gix::index::write::Options::default(), Default::default())
-            .expect("write index");
         let head = head.to_string();
         let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
         let storage = embedding_store().await;
@@ -6797,7 +6877,9 @@ mod tests {
         let (blobs, _bd) = blob_store();
         // Go declared as needing no server: the one way its code ingests with
         // none. Only Go is declared, so the call leaves `go.mod` out.
-        let pl = embedding_pipeline(storage, blobs)
+        let pl = pipeline(storage, blobs)
+            .with_structural_only()
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
             )
@@ -7354,9 +7436,9 @@ mod tests {
         shipped_rust_declared(declare)
     }
 
-    /// The shipped rust declaration, `declare` applied to each candidate, for
-    /// a test that starts no server: its project refuses at the locate step,
-    /// which runs before any server spawns.
+    /// The shipped rust declaration with `declare` applied to each candidate.
+    /// Tests without a real analyzer either refuse at project lookup or
+    /// substitute a peer before the plan probes a candidate.
     fn shipped_rust_declared(
         declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
     ) -> LanguageServers {
@@ -7406,6 +7488,7 @@ mod tests {
     /// A settings candidate as the one ingest launches, every member carried.
     fn as_declared(c: &hylla_settings::LspCandidate) -> crate::lsp::detect::ServerCandidate {
         crate::lsp::detect::ServerCandidate {
+            peer: None,
             command: c.command.clone(),
             args: c.args.clone(),
             install_hint: c.install_hint.clone(),
@@ -7542,7 +7625,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
@@ -7559,7 +7643,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// A declared server that never answers `initialize` refuses the ingest
@@ -7663,7 +7747,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
             );
@@ -7679,7 +7764,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// Two ingests of one branch through one shared pool reuse one server,
@@ -7711,14 +7796,8 @@ mod tests {
                 .with_language_servers(declared.clone())
                 .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_session_pool(pool.clone());
-            // `commit_main` writes no index, so git reports the tree dirty.
             let error = pl
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(1).unwrap(),
-                    true,
-                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
                 .await
                 .expect_err("vectorless eligible content refuses after sessions open");
             assert!(
@@ -7758,7 +7837,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(server("sleep", &["3600"]));
+            .with_language_servers(Script::Ready.rust());
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
             .await
@@ -7771,7 +7850,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// A served language the host passed no unit declarations for is refused
@@ -7861,7 +7940,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_root_markers([("Rust".to_owned(), markers.clone())])
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
@@ -7905,7 +7985,7 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -7940,7 +8020,8 @@ mod tests {
         requirements.remove("go");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_language_requirements(requirements)
                     .with_root_markers([("rust".to_owned(), markers)])
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
@@ -7968,7 +8049,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -8028,6 +8109,15 @@ mod tests {
             .in_workspace_root(workspace)
             .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
             .with_session_pool_policy(policy)
+    }
+
+    /// The in-memory peer, ready at once, declared whole for a single ingest.
+    fn peer_at(workspace: Utf8PathBuf) -> LanguageServers {
+        Script::Ready
+            .rust()
+            .in_workspace_root(workspace)
+            .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+            .with_session_pool_policy(warm(std::time::Duration::ZERO))
     }
 
     /// The servers start while the parse still runs: the parse's end waits
@@ -8337,7 +8427,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: default_concurrency(),
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: declaration.as_ref(),
@@ -8495,7 +8584,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_language_servers(peer_at(workspace))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest_with_publication_and_trace(
                 &root,
@@ -8537,7 +8626,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_language_servers(peer_at(workspace))
             .with_embedding_units(crate::testing::shipped_embedding_units());
         let artifact = ArtifactRef::new("github.com/me/held-burst", "main").unwrap();
         let source = Arc::new(SourceTree::open(&root, &artifact.branch).expect("source"));
@@ -8799,7 +8888,6 @@ mod tests {
                     IngestRunOptions {
                         cancel: &cancel,
                         concurrency: 1,
-                        allow_dirty: false,
                         publication_mapping: None,
                         operation_identity: None,
                         request_trace: None,
@@ -8971,7 +9059,7 @@ mod tests {
         let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_lib_with_server(
             &lib,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -8995,12 +9083,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_call_hierarchy_gap_stores_its_declarations_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-call", "main").unwrap();
-        let lib = format!(
-            "{LOADING_LIB}\npub trait Marker {{}}\npub fn hidden () -> i32 {{\n    2\n}}\n"
-        );
+        let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
             &[("lib.rs", &lib)],
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
             true,
@@ -9018,11 +9104,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unnamed_call_unit_stores_its_file_in_the_receipt() {
         let artifact = ArtifactRef::new("fixture/unnamed-gap", "main").unwrap();
-        let candidate = quiescent_signal(loading_server_candidate(&["0".into(), String::new()]));
-        let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
-            .with_language_requirements(shipped_requirements());
+        let servers = Script::Ready.servers("typescript");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("bound.ts", "interface Marker {}\nlet l1 = () => 2;\n")],
+            &[("bound.ts", "let l1 = () => 2;\n")],
             servers,
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
@@ -9041,7 +9125,7 @@ mod tests {
         let at = SnapshotPredicate::At(Snapshot::committed(1).unwrap());
         let start = hylla_model::NodeIdBuilder::new(&artifact)
             .segment("bound.ts")
-            .segment("Marker")
+            .segment("l1")
             .build();
         let note = CallCoverage::new(Arc::new(storage))
             .calls_not_answered(&artifact, at, &start, |_, _| true)
@@ -9060,11 +9144,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn an_unnamed_impl_block_stores_only_its_file_in_the_receipt() {
+        let artifact = ArtifactRef::new("fixture/unnamed-impl", "main").unwrap();
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[
+                ("lib.rs", LOADING_LIB),
+                ("body.rs", "trait SizedBody { const SIZE: usize; }\nstruct Body;\nimpl SizedBody for Body { const SIZE: usize = 1; }\n"),
+            ],
+            Script::Ready.rust(),
+            session_bounds(std::time::Duration::from_secs(30)),
+            &artifact,
+            true,
+        )
+        .await;
+        let report = outcome.expect("ingest");
+        assert!(report.call_hierarchy_gaps.is_empty(), "{report:?}");
+        assert!(report.unresolved_imports.is_empty(), "{report:?}");
+        assert!(report.declared_body_gaps.is_empty(), "{report:?}");
+        assert!(report.re_export_gaps.is_empty(), "{report:?}");
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("body.rs")]))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_directory_ingest_leaves_artifact_gap_files_unknown() {
         let artifact = ArtifactRef::new("fixture/directory-gaps", "main").unwrap();
         let (storage, outcome) = ingest_lib_with_server(
             LOADING_LIB,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -9110,7 +9219,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/gap-file-serverless", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let report = embedding_pipeline(storage.clone(), blobs)
+        let report = pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("ingest");
@@ -9118,7 +9229,8 @@ mod tests {
         assert_eq!(stored_gap_files(&storage, &artifact).await, None);
     }
 
-    /// Commits `files` on `main` on top of its head, checking them out too.
+    /// Commits `files` on `main` on top of its head, checking them out and
+    /// indexing them too.
     fn commit_next(root: &Utf8Path, files: &[(&str, &str)]) {
         let repo = gix::open(root.as_std_path()).expect("open");
         let head = repo.head_commit().expect("head");
@@ -9142,11 +9254,13 @@ mod tests {
         };
         repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
             .expect("commit");
+        index_main_head(root);
     }
 
     /// Commits exactly `files`, whose paths may name directories, as `main`'s
     /// next head, starting the repository on the first call, and checks them
-    /// out. A server kept warm then follows each new head, as it does for a
+    /// out; a file the head held that `files` leaves out is removed from the
+    /// checkout too, as `git rm` and a commit would. A server kept warm then follows each new head, as it does for a
     /// person's checkout; a plain directory is never reused.
     fn commit_files(root: &Utf8Path, files: &[(&str, &str)]) {
         #[derive(Default)]
@@ -9182,6 +9296,23 @@ mod tests {
             .expect("HEAD on main");
             repo
         });
+        if let Ok(head) = repo.head_commit() {
+            let kept: BTreeSet<&str> = files.iter().map(|(path, _)| *path).collect();
+            let held = head
+                .tree()
+                .expect("tree")
+                .traverse()
+                .breadthfirst
+                .files()
+                .expect("list head");
+            for entry in held.into_iter().filter(|entry| !entry.mode.is_tree()) {
+                let path = entry.filepath.to_string();
+                if !kept.contains(path.as_str()) {
+                    std::fs::remove_file(root.join(&path).as_std_path())
+                        .expect("remove from checkout");
+                }
+            }
+        }
         let mut top = Dir::default();
         for (path, body) in files {
             let full = root.join(path);
@@ -9206,6 +9337,7 @@ mod tests {
         };
         repo.commit_as(sig, sig, "HEAD", "commit", tree, parent)
             .expect("commit");
+        index_main_head(root);
     }
 
     /// Commits the head tree less `names` onto `main`, and removes them from
@@ -9233,6 +9365,7 @@ mod tests {
         };
         repo.commit_as(sig, sig, "HEAD", "remove", tree, [head.id])
             .expect("commit");
+        index_main_head(root);
     }
 
     /// A server kept warm across a commit answers from the new head:
@@ -9266,10 +9399,13 @@ mod tests {
         let pool = crate::LspSessionPool::new();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let declared = rust_analyzer()
-            .in_workspace_root(workspace)
-            .with_session_bounds(bounds)
-            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        let declared = shipped_rust_declared(|real| crate::lsp::detect::ServerCandidate {
+            restart_on: real.restart_on,
+            ..quiescent_signal(Script::Warm.candidate())
+        })
+        .in_workspace_root(workspace)
+        .with_session_bounds(bounds)
+        .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
         let ingest = |snapshot: i64| {
             let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
             let root = root.clone();
@@ -9278,19 +9414,13 @@ mod tests {
                 let (blobs, _bd) = blob_store();
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
                     .with_language_servers(crate::testing::serverless_languages())
-                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_structural_only()
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(declared)
                     .with_session_pool(pool)
-                    // `commit_main` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(
-                        &root,
-                        artifact,
-                        Snapshot::committed(snapshot).unwrap(),
-                        true,
-                    )
+                    .ingest(&root, artifact, Snapshot::committed(snapshot).unwrap())
                     .await
-                    .expect("ingest with rust-analyzer");
+                    .expect("ingest with a warm peer");
             }
         };
         ingest(1).await;
@@ -9308,7 +9438,7 @@ mod tests {
         );
         ingest(2).await;
         assert_eq!(
-            pool.spawned().len(),
+            pool.starts(),
             1,
             "the server was started over for a commit that reshapes nothing"
         );
@@ -9356,9 +9486,7 @@ mod tests {
     async fn a_server_with_no_declared_ready_signal_is_named_in_the_report() {
         let artifact = ArtifactRef::new("github.com/me/unsignalled", "main").unwrap();
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server_declared(std::time::Duration::from_secs(3600), "", |candidate| {
-                candidate
-            }),
+            Script::Loading.servers("rust"),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -9368,7 +9496,7 @@ mod tests {
             report.servers_without_ready_signal,
             [crate::report::ServerWithoutReadySignal {
                 language: "rust".to_owned(),
-                command: scripted_server_program(),
+                command: Script::COMMAND.to_owned(),
             }]
         );
         assert_eq!(
@@ -9449,7 +9577,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_structural_only()
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 servers
@@ -9464,17 +9592,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn missing_tool_refuses_ingest_with_server_remedy_and_no_publication() {
-        let mut candidate = loading_server_candidate(
-            &[
-                ["0".to_owned(), String::new()].as_slice(),
-                &refuse(
-                    "textDocument/definition",
-                    "",
-                    "needed [compiler-tool] missing",
-                ),
-            ]
-            .concat(),
-        );
+        let mut candidate = Script::Missing("textDocument/definition", "").candidate();
         candidate.install_hint = Some("install-custom-toolchain".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
             prefix: "needed [".into(),
@@ -9492,7 +9610,7 @@ mod tests {
         let error = outcome.expect_err("missing tool refuses ingest");
         assert!(
             matches!(&error, IngestError::CallEdges(CallEdgeError::MissingExecutable(missing))
-            if missing.command == scripted_server_program() && missing.executable == "compiler-tool")
+            if missing.command == Script::COMMAND && missing.executable == "compiler-tool")
         );
         assert!(
             error.to_string().contains("install-custom-toolchain"),
@@ -9816,7 +9934,8 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/bounded-imports", "main").unwrap();
         let source = format!(
             "use std::mem::take;\npub fn caller(v: &mut Vec<i32>) {{\n{}}}\n",
-            "    take(v);\n".repeat(12)
+            // Separate scopes keep the lookups independent across batches.
+            "    { take(v); }\n".repeat(12)
         );
         let mut args = vec!["0".to_owned()];
         args.extend(crate::testing::hold(
@@ -9946,6 +10065,36 @@ mod tests {
         );
     }
 
+    // The retained summary needs an embedded graph, but not an HTTP provider.
+    fn fixed_vectors() -> ContentEmbeddingRuntime {
+        struct Fixed;
+        #[async_trait::async_trait]
+        impl hylla_llm::Embedder for Fixed {
+            async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+                Ok(vec![crate::testing::expected_vector(); inputs.len()])
+            }
+            fn model_id(&self) -> &str {
+                crate::testing::MODEL
+            }
+        }
+        ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_double_for_tests(
+                Arc::new(Fixed),
+                std::time::Duration::from_secs(5),
+            ),
+            GuardConfig {
+                max_input_tokens: 8192,
+                margin: 0,
+                batch: crate::testing::one_request_limits(),
+            },
+            TokenCounter::resolve(CL100K_BASE).unwrap(),
+            crate::testing::MODEL,
+            crate::testing::dimension(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_import_keeps_only_an_unchanged_units_surviving_targets() {
         for case in [
@@ -10001,15 +10150,6 @@ mod tests {
             };
             let target = unit("b.rs", "target");
             for snapshot in 1..=4 {
-                let mut args = vec!["0".to_owned()];
-                args.extend(resolves(&[]));
-                if snapshot == 4 {
-                    args.extend(crate::testing::refuse(
-                        "textDocument/definition",
-                        "+ target()",
-                        "no target",
-                    ));
-                }
                 if matches!(snapshot, 2 | 3) {
                     match case {
                         "file import" | "module import" => std::fs::write(
@@ -10041,21 +10181,21 @@ mod tests {
                         .unwrap(),
                         _ => {}
                     }
-                    args.extend(crate::testing::hold(
-                        "textDocument/definition",
-                        "+ target()",
-                        &[2],
-                    ));
                 }
-                let mut bounds = session_bounds(std::time::Duration::from_secs(30));
-                bounds.call_timeout = std::time::Duration::from_millis(300);
-                bounds.query_deadline = bounds.call_timeout;
+                let bounds = session_bounds(std::time::Duration::from_secs(30));
                 let pipeline = || {
-                    let servers = scripted_server(&args, quiescent_signal)
-                        .in_workspace_root(workspace.clone())
-                        .with_session_bounds(bounds.clone())
-                        .with_session_pool_policy(warm(std::time::Duration::ZERO));
-                    embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                    let servers = Script::Imports(match snapshot {
+                        1 => ImportAnswer::Found,
+                        2 | 3 => ImportAnswer::Silent,
+                        _ => ImportAnswer::Refused,
+                    })
+                    .rust()
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(bounds.clone())
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO));
+                    pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                        .with_content_embedding(fixed_vectors())
+                        .with_embedding_units(crate::testing::shipped_embedding_units())
                         .with_language_servers(servers)
                 };
                 let version = Snapshot::committed(snapshot).unwrap();
@@ -10137,9 +10277,8 @@ mod tests {
             "take(v)",
             &[2],
         ));
-        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("lib.rs", &lib)],
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
             scripted_server(&args, quiescent_signal),
             bounds,
             &artifact,
@@ -10332,10 +10471,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unresolved_import_stores_its_file_as_a_gap_file() {
         let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
-        let lib = format!("{PACKAGE_ONLY_LIB}\npub trait Marker {{}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
-            &[("lib.rs", &lib)],
-            loading_server(std::time::Duration::ZERO, ""),
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
             true,
@@ -10357,7 +10495,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/packages-only-signalled", "main").unwrap();
         let (_storage, outcome) = ingest_lib_with_server(
             PACKAGE_ONLY_LIB,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -10826,7 +10964,7 @@ mod tests {
             .with_session_pool(pool.clone());
         let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
         let result = pipeline
-            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
             .await;
         let error = result.expect_err("server refuses");
         assert_eq!(error.missing_server_executable().is_some(), missing);
@@ -10850,16 +10988,10 @@ mod tests {
 
     async fn missing_tool_at(
         files: &[(&str, &str)],
-        method: &str,
-        at: &str,
+        method: &'static str,
+        at: &'static str,
     ) -> IngestError<<PdfiumDocLoader as DocLoader>::Error> {
-        let mut candidate = quiescent_signal(loading_server_candidate(
-            &[
-                ["0".to_owned(), String::new()].as_slice(),
-                &refuse(method, at, "needed [compiler-tool] missing"),
-            ]
-            .concat(),
-        ));
+        let mut candidate = quiescent_signal(Script::Missing(method, at).candidate());
         candidate.install_hint = Some("install-server".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
             prefix: "needed [".into(),
@@ -11175,8 +11307,7 @@ mod tests {
             let artifact = artifact.clone();
             async move {
                 pipeline
-                    // `commit_files` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(&root, artifact, Snapshot::committed(at).unwrap(), true)
+                    .ingest(&root, artifact, Snapshot::committed(at).unwrap())
                     .await
                     .expect("ingest")
             }
@@ -11524,14 +11655,8 @@ mod tests {
             Some(runtime) => pipeline.with_content_embedding(runtime),
         };
 
-        // `commit_files` writes no index, so git reports the tree dirty.
         pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("first ingest");
         let calls: BTreeSet<(String, String)> =
@@ -11550,12 +11675,7 @@ mod tests {
         fixture[3].1 = "pub fn g() -> i32 {\n    2\n}\n";
         commit_files(&root, &fixture);
         let second = pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
         assert_eq!(
@@ -11567,12 +11687,7 @@ mod tests {
             let summary = format!("{name} returns the new g");
             summarize(&storage, &scope, &dependant_unit(&artifact, name), &summary).await;
             let replayed = pipeline
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(2).unwrap(),
-                    true,
-                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
                 .await
                 .expect("an exact retry of the finalized candidate replays it");
             assert_eq!(replayed.nodes_written, second.nodes_written, "{replayed:?}");
@@ -11743,7 +11858,8 @@ mod tests {
             )
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                warm_rust_server(&[&calls(answer)])
+                Script::Calls(answer)
+                    .rust()
                     .in_workspace_root(workspace.clone())
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     // Closed at release: the next ingest starts its own.
@@ -11754,8 +11870,7 @@ mod tests {
             let artifact = artifact.clone();
             async move {
                 pipeline
-                    // `commit_files` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(&root, artifact, at(snapshot), true)
+                    .ingest(&root, artifact, at(snapshot))
                     .await
                     .expect("ingest")
             }
@@ -11945,14 +12060,8 @@ mod tests {
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             )
             .with_session_pool(crate::LspSessionPool::new());
-        // `commit_files` writes no index, so git reports the tree dirty.
         pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("first ingest");
         let mut nodes = Vec::new();
@@ -12015,12 +12124,7 @@ mod tests {
         }
         commit(&tree);
         pipeline
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
         (storage, scope, artifact, first)
@@ -12203,6 +12307,52 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    const FETCH_BEFORE: &str =
+        "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}";
+    const FETCH_AFTER: &str =
+        "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}";
+    const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_same_file_reference_restates_the_reader_of_a_changed_constant() {
+        const LIB: &str = "rust/src/lib.rs";
+        let (storage, scope, _, first) = ingested_twice(
+            warm_rust_server(&[&calls(&[])]),
+            vec![
+                (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
+                (LIB, format!("{FETCH_BEFORE}{LONE_FN}")),
+            ],
+            &[],
+            &[
+                (LIB, "pub const MAX_RETRIES"),
+                (LIB, "pub fn fetch"),
+                (LIB, "pub fn lone"),
+            ],
+            &[(LIB, format!("{FETCH_AFTER}{LONE_FN}"))],
+        )
+        .await;
+        let fetch = &first["pub fn fetch"].core.id;
+        let mut edges = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        let mut references = Vec::new();
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge row");
+            if edge.from == *fetch && edge.relation_kind.as_deref() == Some("references") {
+                references.push(edge.to);
+            }
+        }
+        assert_eq!(references, [first["pub const MAX_RETRIES"].core.id.clone()]);
+        let reader = storage.get_node(&scope, fetch).await.unwrap();
+        assert!(reader.enrichment.is_none());
+        let lone = storage
+            .get_node(&scope, &first["pub fn lone"].core.id)
+            .await
+            .unwrap();
+        assert_eq!(lone.enrichment.unwrap().summary, "about pub fn lone");
+    }
+
     /// A use in the same file that no edge carries reaches nothing (card
     /// 7aee5793-16d3-4d8a-845d-aef9c115e398: the missing same-file edge): each row
     /// edits what a unit reads, names or holds, and that unit keeps its
@@ -12214,7 +12364,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_same_file_use_with_no_edge_is_not_restated() {
         const LIB: &str = "rust/src/lib.rs";
-        const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
         let rust = |case,
                     server,
                     before: &str,
@@ -12246,12 +12395,12 @@ mod tests {
             untouched: vec![],
         };
         let rows = [
-            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            // Without a server, spelling the constant alone gives no edge.
             rust(
-                "a const changed and a same-file fn that reads it",
-                true,
-                "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
-                "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                "a const changed and a same-file fn that reads it without a server",
+                false,
+                FETCH_BEFORE,
+                FETCH_AFTER,
                 vec![(LIB, "pub const MAX_RETRIES")],
                 vec![(LIB, "pub fn fetch")],
             ),
@@ -13672,10 +13821,10 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/go-no-call-kinds", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let server = scripted_server_as("go", &[]);
+        let server = Script::Ready.servers("go");
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_structural_only()
             .with_embedding_units(units)
             .with_language_servers(
                 server
@@ -14338,18 +14487,17 @@ mod tests {
                 .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_structural_only()
                 .with_language_servers(
-                    scripted_server_as("rust", &[&calls(&[("f", callee)])])
-                        .in_workspace_root(workspace.clone())
-                        .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
-                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                    Script::Calls(if callee == "g" {
+                        &[("f", "g")]
+                    } else {
+                        &[("f", "h")]
+                    })
+                    .rust()
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
                 )
-                // `commit_files` writes no index, so git reports the tree dirty.
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(at).unwrap(),
-                    true,
-                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(at).unwrap())
                 .await
                 .unwrap_or_else(|e| panic!("ingest {at}: {e}"));
             let calls = open_calls(&storage, &artifact).await;
@@ -15106,7 +15254,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: BOUND,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                     request_trace: None,

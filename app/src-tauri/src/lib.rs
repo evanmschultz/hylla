@@ -1303,6 +1303,7 @@ impl<R: tauri::Runtime> RemoteHost<R> {
         Ok(PairingView::On {
             link: pairing.link(),
             qr_svg: pairing.qr_svg().to_owned(),
+            camera: pairing.camera_qr(),
             expires_at_unix: unix_secs(pairing.expires_at())?,
             fingerprint: pairing.fingerprint().to_owned(),
             devices: pairing
@@ -1536,6 +1537,7 @@ enum PairingView {
         expires_at_unix: u64,
         /// `link` as a QR code, SVG markup.
         qr_svg: String,
+        camera: remote::CameraQr,
         /// The desktop key's fingerprint, as a paired phone shows it.
         fingerprint: String,
         devices: Vec<DeviceView>,
@@ -1555,6 +1557,7 @@ enum PairingView {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceView {
+    has_resumed: Option<bool>,
     id: String,
     label: String,
     enrolled_at: u64,
@@ -1613,6 +1616,7 @@ impl DeviceView {
         Ok(Self {
             id: device.id.clone(),
             label: device.label.clone(),
+            has_resumed: device.has_resumed,
             enrolled_at: unix_secs(device.enrolled_at)?,
             expires_at: unix_secs(device.expires_at)?,
             fingerprint: device.fingerprint.clone(),
@@ -2929,6 +2933,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         history::history_list,
         hylla::hylla_list_artifacts,
         hylla::hylla_graph_view,
+        hylla::hylla_graph_published,
+        hylla::hylla_graph_open,
+        hylla::hylla_graph_part,
         hylla::hylla_flow_view,
         hylla::hylla_graph_step,
         hylla::hylla_search,
@@ -3319,9 +3326,18 @@ mod remote_host_tests {
     /// Reads the panel's QR back from the SVG it ships, not from the encoder,
     /// so the oracle sees exactly what a camera would.
     fn scanned(view: &PairingView) -> String {
-        let PairingView::On { qr_svg, .. } = view else {
-            panic!("the server is off: {view:?}");
+        let PairingView::On {
+            qr_svg,
+            camera: remote::CameraQr::Address,
+            ..
+        } = view
+        else {
+            panic!("loopback offers only the HTTP code");
         };
+        decode_svg(qr_svg)
+    }
+
+    fn decode_svg(qr_svg: &str) -> String {
         let attr = |name: &str| -> usize {
             let at = qr_svg.find(name).expect("the attribute") + name.len();
             qr_svg[at..]
@@ -3361,6 +3377,62 @@ mod remote_host_tests {
         grids[0].decode().expect("the QR decodes").1
     }
 
+    // This server listens on loopback. Advertise a private address for the
+    // same offer without binding a real interface or dialing that address.
+    async fn camera_offer(host: &Host, view: &PairingView) -> PairingLink {
+        let PairingView::On {
+            expires_at_unix, ..
+        } = view
+        else {
+            panic!("off")
+        };
+        let slot = host.server.lock().await;
+        let server = slot.server.as_ref().unwrap();
+        let offer = server.test_listing(
+            "10.0.0.1:4953".parse().unwrap(),
+            &["[fd00::1]:4953".parse().unwrap()],
+        );
+        let remote::CameraQr::Ready { svg } = offer.camera_qr() else {
+            panic!("missing Camera QR")
+        };
+        let private = "10.0.0.1:4953".parse().unwrap();
+        let mixed = server.test_listing(private, &["203.0.113.1:4953".parse().unwrap()]);
+        assert!(matches!(mixed.camera_qr(), remote::CameraQr::Address));
+        assert!(decode_svg(mixed.qr_svg()) == mixed.link());
+        let many: Vec<SocketAddr> = (1..=42)
+            .map(|i| {
+                format!("[fd00:abcd:abcd:abcd:abcd:abcd:abcd:{i}]:4953")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        // This fits the transport, but not the panel's module budget.
+        let dense = server.test_listing(private, &many[..8]);
+        let dense_link = PairingLink::parse(&dense.link()).unwrap();
+        assert!(hylla_remote_link::camera::encode(&dense_link, "hylla").is_some());
+        assert!(matches!(dense.camera_qr(), remote::CameraQr::TooLong));
+        assert!(decode_svg(dense.qr_svg()) == dense.link());
+        let long = server.test_listing(private, &many);
+        assert!(matches!(long.camera_qr(), remote::CameraQr::TooLong));
+        assert!(!long.qr_svg().is_empty());
+        let wrapped = decode_svg(&svg);
+        let opened = hylla_remote_link::camera::opened(&wrapped, "hylla").expect("Camera opens it");
+        assert!(opened.to_link_string() == offer.link());
+        assert!(decode_svg(offer.qr_svg()) == offer.link());
+        assert_eq!(unix_secs(offer.expires_at()).unwrap(), *expires_at_unix);
+        let local = parsed(view);
+        assert!(opened.secret().as_bytes() == local.secret().as_bytes());
+        assert_eq!(opened.desktop_key(), local.desktop_key());
+        // Exercise the decoded credentials only against the test listener.
+        PairingLink::new(
+            local.addr(),
+            *opened.desktop_key(),
+            opened.secret().clone(),
+            opened.handshake_timeout(),
+        )
+        .unwrap()
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_pairing_qr_decodes_to_exactly_the_link_the_panel_shows() {
         let _fresh = crate::modules::remote::testing::fresh();
@@ -3369,10 +3441,16 @@ mod remote_host_tests {
         host.start().await.expect("the server starts");
         let first_view = host.view().await.expect("a pairing");
         let first_scan = scanned(&first_view);
+        let first_camera = camera_offer(&host, &first_view).await;
         let (open, _) = pair(&parsed(&first_view)).await;
         open.expect("the pairing admits");
         let after_view = host.view().await.expect("a fresh pairing");
+        assert_eq!(pair(&first_camera).await.1, Auth::Refused);
         let after_scan = scanned(&after_view);
+        let after_camera = camera_offer(&host, &after_view).await;
+        host.rotate().await.expect("rotate the temporary identity");
+        assert_eq!(pair(&parsed(&after_view)).await.1, Auth::Refused);
+        assert_eq!(pair(&after_camera).await.1, Auth::Refused);
         let first_link = link(first_view);
         let after_link = link(after_view);
 

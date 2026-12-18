@@ -13,7 +13,7 @@ import {
 import { SectionHeader } from "@/settings/components/SectionHeader";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { type JSX, useEffect, useRef, useState } from "react";
+import { type JSX, useEffect, useId, useRef, useState } from "react";
 import {
   type NetworkCheckClient,
   NetworkCheckSetting,
@@ -80,6 +80,7 @@ const HELD_OFF_NOW: Reason = {
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
+  hasResumed?: boolean | null;
   id: string;
   label: string;
   enrolledAt: number;
@@ -120,6 +121,7 @@ export type PairingView =
       link: string;
       /** `link` as a QR code, SVG markup. */
       qrSvg: string;
+      camera: { kind: "ready"; svg: string } | { kind: "address" | "tooLong" };
       expiresAtUnix: number;
       /** The desktop key's fingerprint, which a paired phone shows for it. */
       fingerprint: string;
@@ -258,26 +260,67 @@ function Problem({ text }: { text: string }): JSX.Element {
  */
 function ScanCode({
   qrSvg,
+  camera,
   onCopy,
   copied,
 }: {
   qrSvg: string;
+  camera: Extract<PairingView, { state: "on" }>["camera"];
   onCopy: () => void;
   copied: boolean;
 }): JSX.Element {
+  const group = useId();
+  const [useCamera, setUseCamera] = useState(false);
+  const showingCamera = camera.kind === "ready" && useCamera;
+  useEffect(() => {
+    if (camera.kind !== "ready") setUseCamera(false);
+  }, [camera.kind]);
   return (
     <div
       data-testid="pairing-qr-block"
       className="flex flex-col items-start gap-3"
     >
+      {camera.kind === "ready" ? (
+        <fieldset className="flex min-w-0 flex-col gap-1">
+          <legend className="text-label">How will you scan the code?</legend>
+          {[
+            { value: false, label: "Scan in Hylla (including older versions)" },
+            { value: true, label: "Scan with Camera (requires updated Hylla)" },
+          ].map(({ value, label }) => (
+            <label
+              key={label}
+              className="flex min-h-8 items-center gap-2 text-body"
+            >
+              <input
+                type="radio"
+                name={group}
+                checked={useCamera === value}
+                onChange={() => setUseCamera(value)}
+                className="size-5 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
       <img
         data-testid="pairing-qr"
-        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSvg)}`}
-        alt="Pairing QR code for this computer"
+        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(showingCamera ? camera.svg : qrSvg)}`}
+        alt={
+          showingCamera
+            ? "Pairing QR code for iPhone or iPad Camera"
+            : "Pairing QR code for Hylla’s scanner"
+        }
         className="size-56 rounded-lg bg-white p-3"
       />
-      <p className="text-body">
-        On your iPhone or iPad, open Hylla and tap Scan QR code.
+      <p role="status" data-testid="scan-instructions" className="text-body">
+        {camera.kind === "address" &&
+          "Camera is unavailable because one or more addresses are outside the supported local and Tailscale networks. "}
+        {camera.kind === "tooLong" &&
+          "Camera is unavailable. There are too many addresses for a Camera code. "}
+        {showingCamera
+          ? "On your iPhone or iPad, open Camera, scan the code and tap Open in Hylla. Review the link before you pair."
+          : "On your iPhone or iPad, open Hylla and tap Scan QR code."}
       </p>
       <p className="flex flex-wrap items-center gap-x-2 text-body text-muted-foreground">
         <span>No camera?</span>
@@ -418,6 +461,8 @@ export function PairingPanel({
   /** Every device id seen, so a new one is told apart from a reconnect. */
   const known = useRef<Set<string> | null>(null);
 
+  const confirmed = useRef(new Set<string>());
+
   const adopt = (view: PairingView) => {
     if (view.state === "on") {
       const seen = known.current;
@@ -431,6 +476,9 @@ export function PairingPanel({
       // A revoke, a rotation or an expiry takes the phone away, and its line with it.
       const ids = new Set(view.devices.map((d) => d.id));
       setJustPaired((was) => (was !== null && !ids.has(was.id) ? null : was));
+      confirmed.current = new Set(
+        view.devices.filter((d) => d.hasResumed).map((d) => d.id),
+      );
       known.current = ids;
       // The next scan is a new question; the last Deny is not news any more.
       if (view.requests.length > 0) setDenied(false);
@@ -541,7 +589,7 @@ export function PairingPanel({
   useEffect(() => {
     const seen = known.current;
     if (seen === null || onLink === "") return;
-    if (!onLink.split(",").some((id) => !seen.has(id))) return;
+    if (!onLink.split(",").some((id) => !confirmed.current.has(id))) return;
     let live = true;
     client.show().then(
       (view) => live && adoptRef.current(view),
@@ -747,16 +795,17 @@ export function PairingPanel({
             </Fold>
           </div>
         ))}
-        {on !== null && justPaired !== null && (
-          <p
-            role="status"
-            data-testid="pairing-just-paired"
-            className="text-body"
-          >
-            <span aria-hidden="true">✓ </span>
-            {justPaired.label} is paired.
-          </p>
-        )}
+        {on !== null &&
+          justPaired !== null &&
+          !on.devices.some((d) => d.id === justPaired.id && d.hasResumed) && (
+            <p
+              role="status"
+              data-testid="pairing-just-paired"
+              className="text-body"
+            >
+              {justPaired.label}: Allowed, waiting for the device.
+            </p>
+          )}
         {scopeFor !== null && (
           <div className="rounded-lg border border-primary/40 p-4">
             <PhoneScopeAsk
@@ -774,39 +823,43 @@ export function PairingPanel({
           </div>
         )}
         {on !== null && (
-          <div aria-live="polite" className="flex flex-col gap-3">
-            {asking.length > 0 ? (
+          <>
+            <div aria-live="polite" className="flex flex-col gap-3">
+              {asking.length > 1 && (
+                <p
+                  data-testid="pairing-request-count"
+                  // Devices wait on the person: bold, at the body size.
+                  className="text-body font-bold"
+                >
+                  {asking.length} devices are waiting. Allow only yours.
+                </p>
+              )}
+              {asking.map((request, i) => (
+                <Ask
+                  key={request.id}
+                  request={request}
+                  busy={busy}
+                  first={i === 0}
+                  onAnswer={(allow) => void answer(request.id, allow)}
+                />
+              ))}
+            </div>
+            <p
+              role="status"
+              data-testid="pairing-code-status"
+              className={
+                denied && asking.length === 0 ? "text-body" : "sr-only"
+              }
+            >
+              {asking.length === 0 &&
+                showCode &&
+                another &&
+                (denied
+                  ? "Denied. New code shown."
+                  : "Pairing code shown for another device.")}
+            </p>
+            {asking.length > 0 ? null : showCode ? (
               <>
-                {asking.length > 1 && (
-                  <p
-                    data-testid="pairing-request-count"
-                    // Devices wait on the person: bold, at the body size.
-                    className="text-body font-bold"
-                  >
-                    {asking.length} devices are waiting. Allow only yours.
-                  </p>
-                )}
-                {asking.map((request, i) => (
-                  <Ask
-                    key={request.id}
-                    request={request}
-                    busy={busy}
-                    first={i === 0}
-                    onAnswer={(allow) => void answer(request.id, allow)}
-                  />
-                ))}
-              </>
-            ) : showCode ? (
-              <>
-                {denied && (
-                  <p
-                    role="status"
-                    data-testid="pairing-denied"
-                    className="text-body"
-                  >
-                    Denied. New code shown.
-                  </p>
-                )}
                 {routes !== null ? (
                   <RouteChoice
                     legend="The device you pair next connects on"
@@ -819,6 +872,7 @@ export function PairingPanel({
                 ) : null}
                 <ScanCode
                   qrSvg={on.qrSvg}
+                  camera={on.camera}
                   copied={copiedLink === on.link}
                   onCopy={() => void onCopy()}
                 />
@@ -837,11 +891,11 @@ export function PairingPanel({
                 </Button>
               </div>
             )}
-          </div>
+          </>
         )}
         {on !== null && on.devices.length > 0 && (
           <div className="flex flex-col gap-2">
-            <h2 className="text-section">Paired devices</h2>
+            <h2 className="text-section">Allowed devices</h2>
             <ul className="flex flex-col gap-2">
               {on.devices.map((device) => (
                 <li
@@ -877,6 +931,19 @@ export function PairingPanel({
                         </span>
                       ) : null}
                     </span>
+                    <span role="status">
+                      {device.hasResumed == null
+                        ? "Allowed before this update. Open Hylla on the device to check the connection."
+                        : device.hasResumed
+                          ? "Linked"
+                          : "Allowed, not connected yet."}
+                    </span>
+                    {device.hasResumed === false && (
+                      <span>
+                        If the device did not connect, revoke access and scan
+                        again.
+                      </span>
+                    )}
                     {device.lastFault ? (
                       <DeviceFault fault={device.lastFault} paused={paused} />
                     ) : null}
@@ -914,7 +981,7 @@ export function PairingPanel({
                         {device.fingerprint}
                       </code>
                       <span className="block">
-                        Paired {when(device.enrolledAt)}; expires{" "}
+                        Allowed {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
                     </Fold>

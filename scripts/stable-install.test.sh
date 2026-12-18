@@ -39,6 +39,8 @@
 # of input, near-yes answers). Flow tests stand in for the person by replacing `stdin_is_terminal`
 # (answers then come from a file) or `confirm` itself (to change the disk between list and yes).
 # The clean-up an install runs asks nothing: its tests give it no terminal and no answer.
+# `sh` on macOS disables process substitution, which the sourced installer uses.
+if shopt -oq posix; then exec /bin/bash "$0" "$@"; fi
 set -uo pipefail
 
 case "$(uname -s)" in
@@ -70,6 +72,8 @@ ONLY="${1:-}"
 set --
 # shellcheck source=stable-install.sh
 . "$SCRIPT"
+# Never put a window on the test machine.
+NOTICE=/usr/bin/true
 # The script's own Launch Services read, kept under another name for the test of its parsing.
 # Every test stands in for it (setup), so none reaches the real Launch Services.
 eval "$(declare -f app_ls_pids | sed '1s/app_ls_pids/script_app_ls_pids/')"
@@ -895,6 +899,20 @@ t_g_install_never_touches_an_unmarked_folder() (
   want_here "$BK/stable-$S2/work.db"
 )
 
+t_g_install_no_candidate_uses_only_markers() (
+  setup
+  complete_backup "$S2" "$ID2"
+  unmarked "$S0"
+  incomplete_pair "$S3" "$ID3"
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 0
+  want_out "Nothing to remove."
+  want_out "[not sized]  unmarked; origin unproven; left alone"
+  want_no_out "This install's backup, checked:"
+  want_here "$BK/stable-$S2/work.db"
+  want_here "$BK/prev-$S3"
+)
+
 # The new backup fails a check when it is read again from disk: nothing is removed.
 t_g_install_backup_failing_its_check_removes_nothing() (
   setup
@@ -915,7 +933,7 @@ t_g_install_candidate_changed_after_the_list_removes_nothing() (
   pair "$S1" "$ID1"
   complete_backup "$S2" "$ID2"
   eval "$(declare -f build_list | sed '1s/build_list/real_build_list/')"
-  build_list() { real_build_list "$@"; touch "$BK/stable-$S1/added"; }
+  build_list() { real_build_list "$@" || return $?; touch "$BK/stable-$S1/added"; }
   no_answers
   run_install_cleanup "$S2" "$ID2"
   want_rc "$RC" 9
@@ -1504,8 +1522,138 @@ SQL
 # fault a copy that renumbers rows would make. The update trigger does not fire for rowid.
 renumber() { sqlite3 "$1" 'UPDATE nodes SET rowid = rowid + 1000;' </dev/null; }
 
-# copy_as_install <from> <to>: the copy an install makes.
-copy_as_install() { sqlite3 -readonly "$1" "VACUUM INTO '$2'" </dev/null; }
+# Leave a committed change only in the WAL. The restored file alone must keep it,
+# including its index entry, even after a new write and checkpoint on the source.
+t_j_wal_snapshot_survives_later_writes() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db" before
+  mkboard "$src" || fail board
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("UPDATE nodes SET content=? WHERE node_id=?", ("snapshot", "n2"))
+os._exit(0)
+' "$src" || fail writer
+  test -s "$src-wal" || fail 'missing WAL'
+  before=$(shasum -a 256 "$src" "$src-wal")
+  backup_database "$src" "$dst" || fail snapshot
+  test "$(shasum -a 256 "$src" "$src-wal")" = "$before" || fail 'live bytes changed'
+  sqlite3 "$src" "UPDATE nodes SET content='later'; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || fail write
+  want_gone "$dst-wal"; want_gone "$dst-shm"
+  text_index_check "$dst" || fail "index: $WHY"
+  test "$TI" = checked || fail "not checked"
+  test "$(sqlite3 -readonly "$dst" "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH 'snapshot';")" = n2 || fail 'lost the committed row'
+)
+
+# A clean close leaves WAL format in the header, but no frames to recover.
+# A VACUUM would discard the free pages, so check both the path and the result.
+t_j_clean_wal_snapshot_keeps_pages() (
+  setup
+  local src="$CASE/live.db" dst kind pages
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); CREATE TABLE extra(b); INSERT INTO extra VALUES(zeroblob(65536)); DROP TABLE extra; PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"; want_gone "$src-wal"
+  LOG="$CASE/copy.log"
+  for kind in absent empty; do
+    dst="$CASE/$kind.db"
+    if test "$kind" = empty; then : > "$src-wal"; fi
+    backup_database "$src" "$dst" || fail "$kind copy"
+    pages=$(sqlite3 -readonly "$dst" 'PRAGMA freelist_count;')
+    test "$pages" -gt 0 || fail "$kind WAL: the database was rebuilt"
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  done
+)
+
+# The first WAL writer starts while the main file is being cloned. Its new
+# shared memory invalidates the unlocked WAL view, even if cp succeeded.
+t_j_first_writer_during_snapshot() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" || exit 1
+sqlite3 "$2" 'INSERT INTO t VALUES(2);' >/dev/null || exit 1
+# Without the main lock the last writer can checkpoint and remove the WAL.
+test -s "$2-wal" && test -f "$2-shm"
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed the first writer'
+  test "$(sqlite3 -readonly "$dst" 'SELECT sum(x) FROM t;')" = 3 || fail 'lost first commit'
+)
+
+t_j_snapshot_main_mtime_changes_without_sidecars() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" && touch -mt 200001010000 "$2"
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed changed mtime'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+)
+
+t_j_snapshot_rollback_journal_uses_sqlite() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  : > "$src-journal"
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'ignored journal'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+)
+
+t_j_snapshot_wal_without_shm_never_copies_main_alone() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db" rc=0
+  sqlite3 "$src" 'CREATE TABLE t(x); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("INSERT INTO t VALUES(1)")
+os._exit(0)
+' "$src" || fail writer
+  test -s "$src-wal" || fail 'missing WAL'
+  mv "$src-shm" "$CASE/unused-index" || fail 'missing index'
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || rc=$?
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'cloned an orphan WAL'
+  # Some read-only SQLite builds cannot reconstruct a missing index. A refusal
+  # is safe; a successful snapshot must include the committed rows.
+  if test "$rc" = 0; then
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  else
+    want_gone "$dst"
+  fi
+)
+
+# A plain copy on a volume without clones must not rebuild the database or
+# discard its free pages. Simulate a failed clone that left a partial file.
+t_j_plain_snapshot_preserves_pages() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdir "$CASE/bin" || fail mkdir
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/bin/bash' 'if test "$1" = -c; then printf partial > "$3"; exit 1; fi' \
+    'exec /bin/cp "$@"' > "$CASE/bin/cp"
+  chmod 755 "$CASE/bin/cp" || fail chmod
+  mkdb "$src"
+  sqlite3 "$src" 'CREATE TABLE extra(b); INSERT INTO extra VALUES (zeroblob(65536)); DROP TABLE extra;' || fail fixture
+  BACKUP_CP="$CASE/bin/cp" backup_database "$src" "$dst" || fail copy
+  cmp "$src" "$dst" || fail 'plain copy did not preserve database pages'
+  sqlite3 "$src" 'UPDATE t SET x=2;' || fail write
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'source write reached backup'
+)
 
 # seen <folder>: the copy's and its folder's inode, size and times, and the copy's bytes.
 seen() {
@@ -1517,7 +1665,7 @@ t_j_sound_board_copy_passes_and_is_left_as_it_was() (
   setup
   local before after
   mkdir "$CASE/b" || fail "the fixture failed"
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/b/copy.db"; }; then
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/b/copy.db"; }; then
     fail "the fixture failed"
   fi
   before="$(seen "$CASE/b")"
@@ -1535,7 +1683,7 @@ t_j_start_up_file_of_the_person_is_not_read() (
   setup
   local before after
   mkdir "$CASE/b" "$CASE/home" || fail "the fixture failed"
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/b/copy.db"; }; then
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/b/copy.db"; }; then
     fail "the fixture failed"
   fi
   printf '.headers on\nPRAGMA journal_mode=wal;\n' > "$CASE/home/.sqliterc"
@@ -1577,7 +1725,7 @@ t_j_renumbered_rows_fail_the_check_and_only_that_check() (
   setup
   local rc
   # The copy is renumbered after it is made, and the plain integrity check does not see it.
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/copy.db" &&
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/copy.db" &&
     renumber "$CASE/copy.db"; }; then
     fail "the fixture failed"
   fi
@@ -1684,7 +1832,7 @@ t_j_kept_backup_with_a_broken_check_refuses_all() (
 # board_as_work_db <stamp>: the kept backup's work.db becomes a made-up board.
 board_as_work_db() {
   rm "$BK/stable-$1/work.db" && mkboard "$CASE/board.db" &&
-    copy_as_install "$CASE/board.db" "$BK/stable-$1/work.db"
+    backup_database "$CASE/board.db" "$BK/stable-$1/work.db"
 }
 
 # The control: a kept backup whose board copy passes the check is still the same after the
@@ -1748,7 +1896,7 @@ t_j_install_checks_each_copy_before_the_backup_is_complete() (
   # shellcheck disable=SC2016
   call="$(grep -nF 'text_index_check "$B/$n"' "$SCRIPT" | cut -d: -f1)"
   # shellcheck disable=SC2016
-  loop="$(grep -nF "VACUUM INTO '\$B/\$n'" "$SCRIPT" | cut -d: -f1)"
+  loop="$(grep -nF 'backup_database "$f" "$B/$n"' "$SCRIPT" | cut -d: -f1)"
   # shellcheck disable=SC2016
   published="$(grep -nF 'publish_complete "$B" "$INSTALL_ID"' "$SCRIPT" | cut -d: -f1)"
   test "$loop" -lt "$call" && test "$call" -lt "$published" ||
@@ -1905,6 +2053,239 @@ run_install() {
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
 }
 
+fake_notice() {
+  NOTICE="$CASE/notice"
+  cat > "$NOTICE" <<'FAKE'
+#!/bin/bash
+root=${0%/*}
+if { : <&9; } 2>/dev/null; then touch "$root/lock-leaked"; fi
+printf '%s\n' "${!#}" >> "$root/notices"
+FAKE
+  chmod +x "$NOTICE"
+}
+
+t_k_update_notice_uses_measured_minutes() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  mkdir -p "$LOGS"
+  printf '12:00:00Z STAGE SECONDS: plan=30 quit=10 backup=450 swap=20 live=600 closed=480 total=1110\n' > "$LOGS/$ID1.log"
+  fake_notice
+  run_install
+  want_rc "$RC" 0
+  grep -Fq 'Hylla is updating. It opens again by itself. Please do not open it. The last update took 8 minutes to reopen Hylla.' "$CASE/notices" || fail 'no measured warning'
+  want_gone "$CASE/lock-leaked"
+)
+
+t_k_notice_unanswered_closes_when_back() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  cat >> "$NOTICE" <<'FAKE'
+case "${!#}" in
+  'Hylla is updating.'*)
+    exec /usr/bin/perl -e '$SIG{TERM}=sub { print "closed\n"; exit }; print "started\n"; sleep 20' >> "$root/notices" ;;
+  'Hylla is back.'*)
+    # Hold the result alert open until the live check has looked for the first alert.
+    for ((i=0; i<200; i++)); do
+      test -f "$root/looked" && break
+      sleep 0.02
+    done ;;
+esac
+FAKE
+  # The shell that launched the warning is still alive when lsof runs.
+  eval "$(declare -f lsof | sed '1s/lsof/fixture_lsof/')"
+  lsof() {
+    (want_stop_notice 'Hylla is back.' && want_stop_notice closed) >/dev/null && touch "$CASE/closed-before-live"
+    touch "$CASE/looked"
+    fixture_lsof "$@"
+  }
+  run_install
+  want_rc "$RC" 0
+  want_here "$CASE/closed-before-live"
+  want_stop_notice closed
+  want_gone "$CASE/lock-leaked"
+)
+
+t_k_notice_failure_does_not_stop_install() (
+  setup
+  install_fixture
+  signed_release 12
+  NOTICE=/usr/bin/false
+  run_install
+  want_rc "$RC" 0
+  grep -Fq 'could not show the update notice' "$CASE/install.log" || fail 'notice failure not logged'
+)
+
+t_k_notice_when_back() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  mkboard "$DATA/work.db" || fail 'board fixture'
+  run_install
+  want_rc "$RC" 0
+  grep -Eq 'backup ok: work.db .*text index checked' "$CASE/install.log" || fail 'missing index check'
+  grep -Fq 'Hylla is back' "$CASE/notices" || fail 'no return notice'
+)
+
+want_stop_notice() {
+  local i
+  for ((i=0; i<100; i++)); do
+    grep -Fq "$1" "$CASE/notices" 2>/dev/null && return 0
+    command sleep 0.01
+  done
+  fail "missing stop notice: $1"
+}
+
+t_k_notice_stop_does_not_claim_failed_reopen() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  ditto() { return 1; }
+  open() { return 1; }
+  run_install
+  want_rc "$RC" 8
+  want_stop_notice 'The update stopped. Hylla could not be confirmed open.'
+  ! grep -Fq 'open again as it was' "$CASE/notices" || fail 'claimed a reopen'
+)
+
+fake_integrity_check() {
+  REAL_SQLITE=$(command -v sqlite3) || fail sqlite3
+  export REAL_SQLITE FAKE_ROOT="$CASE" FAKE_MODE="$1"
+  cat > "$CASE/sqlite3" <<'FAKE'
+#!/bin/bash
+if test "${!#}" = 'PRAGMA integrity_check;'; then
+  touch "$FAKE_ROOT/running"
+  if test "$FAKE_MODE" = instant; then exec "$REAL_SQLITE" "$@"; fi
+  exec /usr/bin/perl -e 'sleep 6; open my $f, ">", "$ENV{FAKE_ROOT}/finished" or die; print "ok\n"'
+fi
+exec "$REAL_SQLITE" "$@"
+FAKE
+  chmod +x "$CASE/sqlite3"
+  PATH="$CASE:$PATH"
+}
+
+t_k_notice_reopened_during_first_integrity_check() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  stamp_is "$S1"
+  fake_integrity_check instant
+  run_install
+  want_rc "$RC" 3
+  want_old_parts_in_place
+  want_here "$BK/stable-$S1/hylla.db"
+  want_gone "$BK/stable-$S1/settings.db"
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  local seen
+  seen=$(awk '/ABORT: the app was opened again/{print $1}' "$CASE/install.log")
+  test -n "$seen" || fail 'no observation time'
+  want_stop_notice "The update did not go through; Hylla is open again as it was. Seen at $seen."
+  grep -Fq "STOPPED: backup: hylla.db integrity check; seen at $seen" <<< "$(tail -1 "$CASE/install.log")" || fail 'last line lost the stage or observation time'
+)
+
+t_k_notice_interrupts_long_integrity_check() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  fake_integrity_check slow
+  run_install
+  want_rc "$RC" 3
+  want_gone "$CASE/finished"
+  want_here "$BK/stable-$S1/hylla.db"
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  want_old_parts_in_place
+)
+
+# A child still alive after the installer exits could keep the lock. Look for
+# TERM from inside the fake reopen, not after the shell has closed all its fds.
+held_backup_command() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  REAL_SQLITE=$(command -v sqlite3) || fail sqlite3
+  export REAL_SQLITE FAKE_ROOT="$CASE" FAKE_MODE="$1"
+  case "$1" in
+    vacuum) touch "$DATA/hylla.db-journal" ;;
+    index) mkboard "$DATA/hylla.db" || fail board ;;
+  esac
+  cat > "$CASE/sqlite3" <<'FAKE'
+#!/bin/bash
+case "$FAKE_MODE:${0##*/}:${!#}" in
+  vacuum:sqlite3:VACUUM*|index:sqlite3:INSERT*nodes_fts*|rsync:rsync:*)
+    exec /usr/bin/perl -e '
+      sub mark { open my $f, ">", "$ENV{FAKE_ROOT}/$_[0]" or die; }
+      $SIG{TERM}=sub { mark("cancelled"); exit 1 };
+      mark("running"); sleep 8; exit 1' ;;
+  *) exec "$REAL_SQLITE" "$@" ;;
+esac
+FAKE
+  chmod +x "$CASE/sqlite3"
+  if test "$1" = rsync; then ln "$CASE/sqlite3" "$CASE/rsync"; fi
+  PATH="$CASE:$PATH"
+  open() {
+    local i
+    for ((i=0; i<150; i++)); do
+      if test -f "$CASE/cancelled"; then touch "$CASE/stopped-before-exit"; return 0; fi
+      command sleep 0.02
+    done
+    return 1
+  }
+  run_install
+  want_here "$CASE/stopped-before-exit"
+  want_rc "$RC" 3
+  if grep -Eq 'CHECK BROKEN|BACKUP FAILED' "$CASE/install.log"; then fail 'interruption blamed on the backup'; fi
+  want_gone "$BK/stable-$S1/$COMPLETE_NAME"
+  want_old_parts_in_place
+)
+
+t_k_held_backup_vacuum() { held_backup_command vacuum; }
+t_k_held_backup_rsync() { held_backup_command rsync; }
+t_k_held_backup_index() { held_backup_command index; }
+
+t_k_notice_unknown_during_read() (
+  setup
+  install_fixture
+  signed_release 12
+  fake_notice
+  fake_integrity_check slow
+  app_state() {
+    if test -f "$CASE/running" && test -d "$BK/stable-$S1" && ! test -f "$CASE/opened"; then return 2; fi
+    test -f "$CASE/running"
+  }
+  stamp_is "$S1"
+  run_install
+  want_rc "$RC" 3
+  grep -Fq 'could not tell whether the app is open' "$CASE/install.log" || fail 'unknown reported as reopened'
+  want_stop_notice 'could not tell whether the app is open'
+  if grep -E 'app was opened again|Seen at|seen at' "$CASE/install.log" "$CASE/notices"; then fail 'false sighting'; fi
+)
+
+t_k_stage_seconds_end_the_log() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  guard
+  # A last write on quit changes only work.db and its WAL.
+  (ask_app() { live_sqlite "$DATA/work.db" 'INSERT INTO t VALUES (2);' && rm -- "$CASE/running"; }
+   main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || fail install
+  local last
+  last=$(tail -n 1 "$CASE/install.log")
+  grep -Eq 'STAGE SECONDS: plan=[0-9]+ quit=[0-9]+ backup=[0-9]+ swap=[0-9]+ live=[0-9]+ cleanup=[0-9]+ remove=[0-9]+ summary=[0-9]+ closed=[0-9]+ total=[0-9]+ ' <<< "$last" || fail "missing stage seconds: $last"
+  grep -qF 'metadata-unchanged=3 hylla.db=same settings.db=same audit.db=same work.db=changed' <<< "$last" || fail "wrong quit snapshot: $last"
+  grep -qF 'Nothing to remove. Skipped rechecking this install' "$CASE/install.log" || fail 'no skipped check line'
+  grep -qF "Removed this install's backup: $BK/stable-$S1" "$CASE/install.log" || fail 'no own removal line'
+  want_names ''
+)
+
 # After a passed install whose live databases pass their checks, the backups folder holds no
 # folder of ours, and the old app and program are held nowhere. The older marked pair goes first,
 # with no terminal, and this install's backup after it.
@@ -2036,7 +2417,12 @@ t_k_every_stop_before_the_swap_opens_the_old_app_again() (
           backup-not-marked-complete)
             publish_complete() { return 1; }; want=4 line="cannot mark the backup complete" ;;
           opened-during-the-backup)
-            rsync() { command rsync "$@" && touch "$CASE/running"; }
+            export FAKE_ROOT="$CASE"
+            # Expand the arguments in the stand-in, not here.
+            # shellcheck disable=SC2016
+            printf '%s\n' '#!/bin/bash' '/usr/bin/rsync "$@" && touch "$FAKE_ROOT/running"' > "$CASE/rsync"
+            chmod +x "$CASE/rsync"
+            PATH="$CASE:$PATH"
             want=3 line="ABORT: the app was opened again during the backup" ;;
           staging-fails) ditto() { return 1; }; want=5 line="ABORT: cannot stage the new parts; nothing changed" ;;
           opened-while-staging)
@@ -2271,8 +2657,10 @@ t_k_app_not_seen_running_holds_the_old_parts_and_removes_nothing() (
   eval "$(declare -f open | sed '1s/open/real_open/')"
   OPEN_FAILS=1
   open() { if test "$OPEN_FAILS" = 1; then return 1; fi; real_open "$@"; }
+  fake_notice
   run_install
   want_rc "$RC" 8
+  want_stop_notice 'The update is installed, but Hylla could not be opened.'
   local app_old=("$CASE"/.hylla-update-*/old) cli_old=("$CASE"/.hylla-cli-update-*/old)
   test "$(<"${app_old[0]}/Contents/MacOS/Hylla")" = old-app || fail 'the old app is not held'
   test "$(<"${cli_old[0]}")" = old-cli || fail 'the old program is not held'
@@ -2762,11 +3150,14 @@ con.close()
   for ((i = 0; i < 500; i++)); do test -f "$d/held" && break; command sleep 0.01; done
   test -f "$d/held" || fail 'the holder did not start'
   test -s "$d/work.db-wal" || fail 'the committed rows are not in the write-ahead log'
-  for db in $DBS; do sqlite3 -readonly "$d/$db" "VACUUM INTO '$c/$db'" </dev/null || fail copy; done
-  test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
   sums() { local f; for f in "$d"/*.db "$d"/*.db-wal; do printf '%s %s\n' "${f##*/}" "$(shasum -a 256 < "$f")"; done; }
   before=$(sums)
   files_before=$(files_beside "$d")
+  LOG="$CASE/copy.log"
+  for db in $DBS; do backup_database "$d/$db" "$c/$db" </dev/null || fail copy; done
+  grep -qF 'work.db: using read-only VACUUM INTO' "$LOG" || fail 'active writer did not force SQLite snapshot'
+  LOG=''
+  test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
   chmod 444 "$d"/*.db "$d"/*.db-wal || fail chmod
   live_unit
   for db in $DBS; do
@@ -2800,8 +3191,8 @@ con.execute("INSERT INTO t VALUES (1), (2)")
 os._exit(0)
 ' "$d/work.db" || fail 'the writer failed'
   test -s "$d/work.db-wal" || fail 'the rows are not in the write-ahead log'
-  sqlite3 -readonly "$d/work.db" "VACUUM INTO '$c/work.db'" </dev/null || fail copy
   before=$(shasum -a 256 "$d/work.db" "$d/work.db-wal")
+  backup_database "$d/work.db" "$c/work.db" </dev/null || fail copy
   live_unit
   live_check_db work.db "$d/work.db" "$c/work.db" || fail "$LF_CHECK: $LF_WHY"
   test "$(shasum -a 256 "$d/work.db" "$d/work.db-wal" 2>/dev/null)" = "$before" || fail 'the check changed the database or its log'
@@ -3471,9 +3862,11 @@ t_k_program_only_install_removes_older_folders_and_keeps_its_own() (
   stamp_is "$S1"
   local app_inode rc=0
   app_inode=$(stat -f %i "$APP_BIN")
+  fake_notice
   guard
   (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || rc=$?
   want_rc "$rc" 0
+  want_gone "$CASE/notices"
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" || fail 'the app was touched'
   test "$(<"$CLI")" = "$(<"$new_cli")" || fail 'the program was not swapped'
   grep -qF "LIVE CHECK not run: no new app was started; the backup is kept: $BK/stable-$S1" "$CASE/install.log" ||

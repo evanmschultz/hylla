@@ -452,6 +452,23 @@ describe("a card row's column", () => {
   });
 });
 
+describe("the filter row's list budget", () => {
+  it.each([
+    { phone: false, row: "(2rem + 0.5rem)" },
+    { phone: true, row: "(var(--touch-target) + 0.5rem)" },
+  ])("reserves one control and both padding edges (phone=$phone)", async ({
+    phone,
+    row,
+  }) => {
+    openPicker({ phone });
+    await screen.findByRole("option", { name: /^Alpha/ });
+    const list = screen.getByRole("listbox", { name: "What you can link" });
+    openRow();
+    await screen.findByRole("combobox", { name: "Column" });
+    expect(list.style.maxHeight).toBe(`calc(min(18rem, 300px) - ${row})`);
+  });
+});
+
 describe("the picker's filters on the phone", () => {
   it("are finger size, and the open row takes one list row's room", async () => {
     openPicker({ phone: true });

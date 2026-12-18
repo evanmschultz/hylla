@@ -14,9 +14,9 @@
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
 //! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
 //! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
-//! job of [`PATH_JOBS`] when its paths change. The hosted gate
-//! (`.github/workflows/hosted-gate.yml`) selects its jobs with this map too (`--github-output`),
-//! and its `gate` check is the merge gate. `.github/workflows/ci.yml` ([`GITHUB_JOBS`]) runs no
+//! job of [`PATH_JOBS`] when its paths change. The hosted gate uses this map on pushes to
+//! main and full runs. Pull requests use `scripts/ci/scope.sh` unless CI itself changes.
+//! Its `gate` check is the merge gate. `.github/workflows/ci.yml` ([`GITHUB_JOBS`]) runs no
 //! tier, only the format check and the dependency scans, and holds no merge; nor does the nightly
 //! workflow (`.github/workflows/nightly.yml`), which runs the nightly jobs on a schedule.
 
@@ -29,7 +29,7 @@ use anyhow::{Context, Result, bail};
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
 mod carry;
-pub mod mac_scope;
+#[cfg(test)]
 mod merged;
 mod push_base;
 
@@ -479,6 +479,11 @@ pub const RULES: &[Rule] = &[
         why: "the mutant watchdog, which no hosted job runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/nightly_verdict.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "the local reader of hosted nightly results",
+    },
+    Rule {
         pat: Pat::File("xtask/src/nightly_timer.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
@@ -602,11 +607,6 @@ pub const RULES: &[Rule] = &[
         pat: Pat::Under(".github/"),
         effects: &[Everything],
         why: "hosted CI's definition",
-    },
-    Rule {
-        pat: Pat::Under(".claude/hooks/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
-        why: "contributor hooks reach the native gate's configuration checks",
     },
     Rule {
         pat: Pat::Under(".githooks/"),
@@ -1550,9 +1550,9 @@ pub enum Target {
 }
 
 /// What the hosted plan selects for a local tool's path. Hosted lint still compiles the whole
-/// workspace and runs the hook suites, the guards that read every tracked file still read the
-/// path, and xtask's tests (on Linux and, for its macOS modules, on the Mac runner) still compile
-/// and read the local tools. So the path keeps those checks: as a path that is neither prose nor
+/// workspace, the guards that read every tracked file still read the
+/// path, and xtask's hosted Linux tests still compile and read the local tools. So the path keeps
+/// those checks: as a path that is neither prose nor
 /// front end it selects lint, xtask's tests and the phone suite's team-id search, and an xtask
 /// file reaches xtask. It reaches no other package and never every job.
 pub fn hosted_local_effects(path: &str) -> &'static [Effect] {
@@ -1561,16 +1561,6 @@ pub fn hosted_local_effects(path: &str) -> &'static [Effect] {
     } else {
         &[]
     }
-}
-
-/// The changed paths whose macOS code a hosted job can build: `changed` less each local tool's
-/// path outside xtask, which no hosted macOS job compiles.
-pub fn hosted_mac_paths(changed: &[String]) -> Vec<String> {
-    changed
-        .iter()
-        .filter(|p| p.starts_with("xtask/") || !is_local_tool(p))
-        .cloned()
-        .collect()
 }
 
 /// Whether `path`'s rule marks it a local tool ([`Effect::LocalTool`]). A path no rule names is
@@ -1860,12 +1850,6 @@ pub const NOT_MAPPED: &[(&str, &str)] = &[
     (
         "timing",
         "never in a round: by name, in `ci-job nightly` and in the hosted nightly workflow",
-    ),
-    (
-        "hook-suites",
-        "by name, in `ci-job nightly` and in the hosted nightly workflow; `lint` runs the suites when a path under \
-         `.claude/` or one of `xtask/src/ci_job.rs`, `xtask/src/gate_map.rs` and \
-         `xtask/src/pinned_python.rs` changed, or the plan runs everything",
     ),
     (
         "docs",
@@ -2175,7 +2159,7 @@ fn hosted_test_parts(count: usize) -> String {
 
 /// The workspace packages whose sources or manifest hold a platform gate that sets macOS apart
 /// from Linux (`MAC_GATES`). The hosted gate's Linux partitions run only the Linux side of such a
-/// gate, so its `mac-crates` job runs these packages' tests on macOS.
+/// gate, so the nightly `mac-crates` job runs these packages' tests on macOS.
 /// `every_package_with_a_macos_gate_runs_on_macos` keeps the list whole: a new gate in a package
 /// left off it fails xtask's own tests.
 pub const MAC_PACKAGES: &[&str] = &[
@@ -2216,7 +2200,7 @@ pub fn mac_packages(pkgs: &Packages, p: &Plan) -> String {
         .join(" ")
 }
 
-/// The hosted gate's workflow. A change to it runs its macOS job on the pull request.
+/// The hosted merge gate's workflow path.
 pub const HOSTED_GATE_WORKFLOW: &str = ".github/workflows/hosted-gate.yml";
 
 /// Whether `text`, with its spaces removed, holds one of [`MAC_GATES`].
@@ -2651,22 +2635,15 @@ fn gated_at(root: &Path, base: &str, path: &str) -> bool {
     }
 }
 
-/// How `--github-output` selects the `mac-crates` job (the developer's ruling on card 8ea1e833).
+/// The macOS packages reached by a local check, and the path that makes it platform-specific.
 pub enum MacRule {
-    /// A run by hand or the nightly: the job runs for every [`MAC_PACKAGES`] package the plan
-    /// reaches.
-    Every,
-    /// A pull request or a push to main: the job runs for the [`MAC_PACKAGES`] packages the
-    /// change reaches (`reached`, as [`mac_packages`] gives them), only when `why` names a changed
-    /// file that holds macOS-specific code; otherwise the nightly runs them.
     Changed {
         reached: String,
         why: Option<String>,
     },
 }
 
-/// The [`MacRule::Changed`] for a change: `change` is the plan of the `changed` paths alone,
-/// read in `root`'s working tree and at `base`, the revision the change is measured from.
+/// The scope of a local macOS check, using the working tree and the revision it is compared to.
 pub fn mac_rule(
     root: &Path,
     pkgs: &Packages,
@@ -2678,32 +2655,6 @@ pub fn mac_rule(
         reached: mac_packages(pkgs, change),
         why: mac_specific_change(root, pkgs, base, changed),
     }
-}
-
-/// The [`MacRule`] of a push to main with no green run to plan from: the change `before..HEAD`
-/// itself, not from a merge-base, so a force push that drops a commit is judged too. A `before`
-/// that names no commit here (GitHub's all-zero id, or a commit a force push left out of the
-/// fetch) runs every macOS package.
-pub fn push_mac_rule(root: &Path, pkgs: &Packages, before: Option<&str>) -> Result<MacRule> {
-    let resolved = match before {
-        Some(rev) => commit_of(root, rev)?,
-        None => None,
-    };
-    let Some(before) = resolved.filter(|c| !c.is_empty()) else {
-        eprintln!(
-            "gate-plan: mac-crates: no commit before the push to compare against; \
-             it runs every macOS package"
-        );
-        return Ok(MacRule::Every);
-    };
-    let (changed, change) = plan_between(root, pkgs, &before)?;
-    Ok(mac_rule(
-        root,
-        pkgs,
-        Some(&before),
-        &change,
-        &hosted_mac_paths(&changed),
-    ))
 }
 
 /// The paths changed from the commit `from` to HEAD itself, not from a merge-base, and their plan,
@@ -2721,22 +2672,12 @@ fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
     ci_job::git(root, &["rev-parse", "--verify", "--quiet", &spec])
 }
 
-/// `gate-plan --github-output`: `<job>=true|false` per mapped job, with hyphens replaced by
-/// underscores, then the test matrix, archive packages, shard filter and selected test packages,
-/// `frontend_selection`, `mac_crates`, `mac_packages` and `mac_in_nightly`
-/// for the `mac-crates` job, then that job's hand-over scope in checkout `root`
-/// ([`mac_scope::github_output`]). `mac_in_nightly` is true when `rule` leaves reached macOS
-/// packages to the nightly.
-/// `.github/workflows/hosted-gate.yml` selects its jobs by these lines, and nightly.yml takes
-/// `mac_packages` from them.
-pub fn github_output(
-    root: &Path,
-    pkgs: &Packages,
-    p: &Plan,
-    rule: &MacRule,
-) -> Result<Vec<String>> {
+/// The hosted merge gate's job selection, test matrix, archive packages, shard filter,
+/// selected test packages and front-end scope. Nightly and mac-cache also read `mac_packages`.
+pub fn github_output(pkgs: &Packages, p: &Plan) -> Result<Vec<String>> {
     let mut out: Vec<String> = job_selection(p)
         .into_iter()
+        .filter(|(job, _)| *job != "tauri-suites")
         .map(|(job, r)| format!("{}={}", job.replace('-', "_"), r.is_ok()))
         .collect();
     let tests = test_packages(pkgs, p);
@@ -2749,15 +2690,7 @@ pub fn github_output(
         "frontend_selection={}",
         FrontendSelection::from(p).hosted_json()
     ));
-    let (mac, specific) = match rule {
-        MacRule::Every => (mac_packages(pkgs, p), true),
-        MacRule::Changed { reached, why } => (reached.clone(), why.is_some()),
-    };
-    let reached = !mac.is_empty();
-    out.push(format!("mac_crates={}", reached && specific));
-    out.push(format!("mac_packages={mac}"));
-    out.push(format!("mac_in_nightly={}", reached && !specific));
-    out.extend(mac_scope::github_output(root, p, rule));
+    out.push(format!("mac_packages={}", mac_packages(pkgs, p)));
     Ok(out)
 }
 
@@ -3289,13 +3222,14 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
 /// The nextest test group a gate round leaves out: the root workspace's `timing` group, the board
 /// cost and speed tests, the `hylla` program's three measures and the other scale measures
 /// (`.config/nextest.toml` names each with its reason). `cargo xtask ci-job timing` and
-/// `cargo xtask ci-job nightly` run it by name. The `deadline` group, the tests of behaviour with
-/// a time limit, stays in every round.
+/// `cargo xtask ci-job nightly` run it by name. This filter leaves out no other group. The
+/// profile's `default-filter` leaves out three more, which the nightly runs: `deadline`,
+/// `real-server` and `real-program`.
 pub const OFF_GATE_GROUP: &str = "timing";
 
 /// The filterset a gate round's nextest runs take: the packages `names` holds, or every package
 /// when it is empty, less [`OFF_GATE_GROUP`]. nextest intersects it with the profile's
-/// `default-filter`, so the foundation stays out as well.
+/// `default-filter`, so the foundation and the nightly's groups stay out as well.
 pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
     let off = format!("not group(={OFF_GATE_GROUP})");
     match package_filterset(names) {
@@ -3316,8 +3250,7 @@ pub const REAL_APP_FILTER: &str = "package(=hylla-app) & binary(=it) & test(/^re
 
 /// How many nextest partitions a whole-workspace test run is split into: the gate recipe's
 /// `GATE_PARTITIONS`, the runs `ci-job changed` makes of its test job one after another, and
-/// the runs of the hosted `mac-crates` job's test step (its `PARTITIONS`, in hosted-gate.yml and
-/// nightly.yml).
+/// the nightly `mac-crates` job's test step (`PARTITIONS`).
 /// nextest's run ceiling (`global-timeout`, 20 m) is per run, and two keep each run far inside
 /// it. Each partition lists every test binary again, so each one more costs time.
 pub const TEST_PARTITIONS: u32 = 2;
@@ -3537,7 +3470,7 @@ fn untracked_warning(path: &str) -> String {
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
      [--shell [--heavy <tier,...|all>] [--no-stamps] \
-     | --github-output [--event <github event>] [--carry <pull request head> | --since-green [--merged]]] \
+     | --github-output [--event <github event>] [--carry <pull request head> | --since-green]] \
      | --backend [--path <p>...] \
      | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
      --flakes <the run's flake dir>";
@@ -3595,13 +3528,7 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// plans the change from the head of the newest green push run of main to HEAD, as a pull request
 /// is planned, and adds the `push_base` line, `<head>:<run>`, empty when every job runs
 /// (`push_base`); a base run that did not start today also selects the day-bound jobs
-/// (`push_base::day_bound`); `--merged` with it also skips each macOS job the merged pull
-/// request's run passed on the same files (`merged`). `mac-crates` follows [`MacRule`]:
-/// `pull_request` judges the change from its merge-base, a push planned from a green run judges
-/// the change since its head, and any other
-/// `push` with `--base` naming main's commit before the push judges `<base>..HEAD` itself
-/// ([`push_mac_rule`]); every other event, or a push whose base does not resolve, runs every
-/// macOS package.
+/// (`push_base::day_bound`).
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -3624,7 +3551,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut flakes_run: Option<PathBuf> = None;
     let mut carry_head: Option<String> = None;
     let mut since_green = false;
-    let mut merged_skip_on = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -3706,7 +3632,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 )
             }
             "--since-green" => since_green = true,
-            "--merged" => merged_skip_on = true,
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
@@ -3773,12 +3698,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
              --github-output --event push --base <before> and no --path\n{USAGE}"
         );
     }
-    if merged_skip_on && !since_green {
-        bail!(
-            "gate-plan: --merged skips the macOS jobs the merged pull request's run passed, on a \
-             push planned with --since-green\n{USAGE}"
-        );
-    }
     if backend {
         if base_arg.is_some() || shell_out {
             bail!("gate-plan: --backend takes only --path\n{USAGE}");
@@ -3805,8 +3724,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
-        // A push is judged on main's commit before it, which may not resolve (an all-zero id, or
-        // a commit a force push dropped); `push_mac_rule` then runs every macOS package.
+        // A push's before commit may not resolve. The green-base lookup then runs every job.
         Some(rev) if event.as_deref() == Some("push") => commit_of(root, rev)?.unwrap_or_default(),
         Some(rev) => {
             ci_job::git(root, &["merge-base", "HEAD", rev])?.context("gate-plan: no merge-base")?
@@ -3830,8 +3748,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         Some(g) => format!("push_base={}:{}", g.head, g.run),
         None => "push_base=".to_owned(),
     });
-    let green_head = green.as_ref().map(|g| g.head.clone());
-    let green_changed = green.as_ref().map(|g| g.changed.clone());
     let target = if github {
         Target::Hosted
     } else {
@@ -3956,35 +3872,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     if github {
-        let rule = match event.as_deref() {
-            Some("pull_request") => {
-                let base = (!resolved_base.is_empty()).then_some(resolved_base.as_str());
-                mac_rule(root, &pkgs, base, &p, &hosted_mac_paths(&changed))
-            }
-            Some("push") => match &green_head {
-                Some(head) => mac_rule(root, &pkgs, Some(head), &p, &hosted_mac_paths(&changed)),
-                None => push_mac_rule(root, &pkgs, base_arg.as_deref())?,
-            },
-            _ => MacRule::Every,
-        };
-        if let MacRule::Changed { reached, why } = &rule {
-            match why {
-                _ if reached.is_empty() => {
-                    eprintln!("gate-plan: mac-crates: the change reaches no macOS package")
-                }
-                Some(path) => eprintln!("gate-plan: mac-crates: {path} holds macOS-specific code"),
-                None => eprintln!(
-                    "gate-plan: mac-crates: no changed file holds macOS-specific code; \
-                     it runs in the nightly"
-                ),
-            }
-        }
         for path in changed.iter().filter(|p| is_local_tool(p)) {
             eprintln!(
                 "gate-plan: {path}: a local tool; it keeps only the hosted checks that still read it"
             );
         }
-        let mut lines = github_output(root, &pkgs, &p, &rule)?;
+        let mut lines = github_output(&pkgs, &p)?;
         if let Some(head) = carry_head {
             lines = carried(root, &pkgs, head, &lines);
         }
@@ -3992,13 +3885,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             let jobs: Vec<&str> = push_base::day_bound().collect();
             eprintln!("gate-plan: push: {} run: {why}", jobs.join(" and "));
             lines = push_base::select_day_bound(lines);
-        }
-        if merged_skip_on {
-            let green = green_head
-                .as_deref()
-                .zip(green_changed.as_deref())
-                .map(|(head, changed)| merged::Green { head, changed });
-            lines = merged_skip(root, &pkgs, green, &lines);
         }
         lines.extend(push_base_line);
         for line in lines {
@@ -4035,40 +3921,6 @@ fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<
         eprintln!("gate-plan: {note}");
     }
     eprintln!("gate-plan: carry: {} job(s) carried", outcome.carried.len());
-    outcome.lines
-}
-
-/// The push's `lines` less each macOS job the merged pull request's run passed on the same files
-/// (`merged`). `green` is the push's green base and the paths changed since it. The repository
-/// comes from the job's `GITHUB_REPOSITORY`; with it missing, every macOS job runs as the plan says.
-fn merged_skip(
-    root: &Path,
-    pkgs: &Packages,
-    green: Option<merged::Green<'_>>,
-    lines: &[String],
-) -> Vec<String> {
-    let Some(repo) = std::env::var("GITHUB_REPOSITORY")
-        .ok()
-        .filter(|v| !v.is_empty())
-    else {
-        eprintln!(
-            "gate-plan: merged: every macOS job as the plan says: GITHUB_REPOSITORY is unset"
-        );
-        return lines
-            .iter()
-            .cloned()
-            .chain(["carried=".to_owned()])
-            .collect();
-    };
-    let edges = merged::GitHub { root, pkgs, repo };
-    let outcome = merged::skip(&edges, green, lines);
-    for note in &outcome.notes {
-        eprintln!("gate-plan: {note}");
-    }
-    eprintln!(
-        "gate-plan: merged: {} macOS job(s) skipped",
-        outcome.carried.len()
-    );
     outcome.lines
 }
 
@@ -4166,6 +4018,7 @@ pub(crate) fn stamp_scope_with(
         "CARGO_ENCODED_RUSTFLAGS",
         "CARGO_BUILD_TARGET",
         "CARGO_PROFILE_TEST_DEBUG",
+        "CARGO_PROFILE_TEST_OPT_LEVEL",
         "CARGO_INCREMENTAL",
         "NEXTEST_PROFILE",
         "CI",
@@ -5126,11 +4979,7 @@ mod tests {
     #[test]
     fn contributor_configuration_runs_lint_and_native_gate_tests() {
         let pkgs = real();
-        for f in [
-            ".claude/hooks/signal_guard.py",
-            ".claude/settings.json",
-            ".githooks/pre-commit",
-        ] {
+        for f in [".claude/settings.json", ".githooks/pre-commit"] {
             let p = of(&pkgs, &[f]);
             assert!(p.everything.is_none(), "{f}: {:?}", p.everything);
             let runs = run_set(&p);
@@ -5281,11 +5130,12 @@ mod tests {
             .collect()
     }
 
-    /// A round leaves out the off-gate group and no other: every test the root config puts in
-    /// `timing` is out of the round, and every test it puts in `deadline` is in it. Each group the
-    /// config declares is checked against the filterset a whole round and a narrowed round take.
+    /// A round's own filterset names the off-gate group and no other: each group the config
+    /// declares is checked against the filterset a whole round and a narrowed round take. What the
+    /// profile's `default-filter` leaves out besides is not read here:
+    /// `xtask/tests/nextest_groups.rs` holds that.
     #[test]
-    fn a_round_leaves_out_the_timing_group_and_keeps_the_deadline_group() {
+    fn a_rounds_own_filterset_names_only_the_timing_group() {
         let text = std::fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
         let config: toml::Table = text.parse().expect("the nextest config parses");
         let groups: Vec<&str> = config["test-groups"]
@@ -5509,6 +5359,7 @@ mod tests {
             "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_BUILD_TARGET",
             "CARGO_PROFILE_TEST_DEBUG",
+            "CARGO_PROFILE_TEST_OPT_LEVEL",
             "CARGO_INCREMENTAL",
             "NEXTEST_PROFILE",
             "CI",
@@ -7151,45 +7002,56 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// The `mac-crates` test step, in the hosted gate and in the nightly, runs every package it
+    #[test]
+    fn full_mac_jobs_belong_to_nightly_not_the_pull_request_gate() {
+        let hosted = std::fs::read_to_string(root().join(HOSTED_GATE_WORKFLOW)).unwrap();
+        let nightly =
+            std::fs::read_to_string(root().join(".github/workflows/nightly.yml")).unwrap();
+        for job in ["mac-crates", "mac-tauri"] {
+            let header = format!("\n    {job}:\n");
+            assert_eq!(nightly.matches(&header).count(), 1, "nightly owns {job}");
+            assert!(!hosted.contains(&header), "PR gate still runs {job}");
+        }
+    }
+
+    /// The nightly `mac-crates` test step runs every package it
     /// names as [`TEST_PARTITIONS`] hashed partitions one after another: nextest's run ceiling is
     /// per run, and one run of every macOS package outlasts it. A red partition stops none after it.
     #[test]
     fn the_mac_test_step_runs_every_partition_of_test_partitions() {
-        for workflow in [HOSTED_GATE_WORKFLOW, ".github/workflows/nightly.yml"] {
-            let yml = std::fs::read_to_string(root().join(workflow)).unwrap();
-            let (_, job) = yml
-                .split_once("\n    mac-crates:\n")
-                .unwrap_or_else(|| panic!("{workflow} has a mac-crates job"));
-            let end = job
-                .match_indices("\n    ")
-                .map(|(at, _)| at)
-                .find(|at| !job[at + 5..].starts_with([' ', '#']))
-                .unwrap_or(job.len());
-            let job = &job[..end];
-            let (_, step) = job
-                .split_once("- name: Tests\n")
-                .unwrap_or_else(|| panic!("{workflow}'s mac-crates job has a Tests step"));
-            let step = step.split("\n            - name: ").next().unwrap();
-            let count = format!("PARTITIONS: {TEST_PARTITIONS}\n");
-            for want in [
-                count.as_str(),
-                r#"for part in $(seq 1 "$PARTITIONS"); do"#,
-                r#"--partition "hash:$part/$PARTITIONS""#,
-                "--no-fail-fast || failed=1",
-                r#"exit "$failed""#,
-            ] {
-                assert!(
-                    step.contains(want),
-                    "{workflow}'s mac Tests step lacks {want:?}"
-                );
-            }
-            assert_eq!(
-                step.matches("cargo nextest run").count(),
-                1,
-                "{workflow}'s mac Tests step runs nextest only inside its partition loop"
+        let workflow = ".github/workflows/nightly.yml";
+        let yml = std::fs::read_to_string(root().join(workflow)).unwrap();
+        let (_, job) = yml
+            .split_once("\n    mac-crates:\n")
+            .unwrap_or_else(|| panic!("{workflow} has a mac-crates job"));
+        let end = job
+            .match_indices("\n    ")
+            .map(|(at, _)| at)
+            .find(|at| !job[at + 5..].starts_with([' ', '#']))
+            .unwrap_or(job.len());
+        let job = &job[..end];
+        let (_, step) = job
+            .split_once("- name: Tests\n")
+            .unwrap_or_else(|| panic!("{workflow}'s mac-crates job has a Tests step"));
+        let step = step.split("\n            - name: ").next().unwrap();
+        let count = format!("PARTITIONS: {TEST_PARTITIONS}\n");
+        for want in [
+            count.as_str(),
+            r#"for part in $(seq 1 "$PARTITIONS"); do"#,
+            r#"--partition "hash:$part/$PARTITIONS""#,
+            "--no-fail-fast || failed=1",
+            r#"exit "$failed""#,
+        ] {
+            assert!(
+                step.contains(want),
+                "{workflow}'s mac Tests step lacks {want:?}"
             );
         }
+        assert_eq!(
+            step.matches("cargo nextest run").count(),
+            1,
+            "{workflow}'s mac Tests step runs nextest only inside its partition loop"
+        );
     }
 
     /// `GITHUB_JOBS` is what `.github/workflows/ci.yml` runs: the same job ids, each mirroring a
@@ -7319,11 +7181,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     fn outputs(pkgs: &Packages, p: &Plan) -> BTreeMap<String, String> {
-        outputs_by(pkgs, p, &MacRule::Every)
-    }
-
-    fn outputs_by(pkgs: &Packages, p: &Plan, rule: &MacRule) -> BTreeMap<String, String> {
-        github_output(&root(), pkgs, p, rule)
+        github_output(pkgs, p)
             .unwrap()
             .into_iter()
             .map(|l| {
@@ -7355,7 +7213,10 @@ GATE_FLAKES=/owned/flakes
             ".hylla/explain/site/option-1-learn/index.html",
         ] {
             let docs = outputs(&pkgs, &of(&pkgs, &[path]));
-            for job in mapped_jobs() {
+            for job in mapped_jobs()
+                .into_iter()
+                .filter(|job| *job != "tauri-suites")
+            {
                 let key = job.replace('-', "_");
                 assert_eq!(
                     docs.get(&key).map(String::as_str),
@@ -7364,7 +7225,6 @@ GATE_FLAKES=/owned/flakes
                 );
             }
             assert_eq!(docs["test_packages"], "", "{path}");
-            assert_eq!(docs["mac_crates"], "false", "{path}");
             assert_eq!(docs["mac_packages"], "", "{path}");
             // A blank package list is the wide split; the test job itself is skipped.
             assert_eq!(docs["test"], "false", "{path}");
@@ -7374,6 +7234,7 @@ GATE_FLAKES=/owned/flakes
         assert!(
             mapped_jobs()
                 .iter()
+                .filter(|j| **j != "tauri-suites")
                 .all(|j| unknown[&j.replace('-', "_")] == "true"),
             "{unknown:?}"
         );
@@ -7382,7 +7243,15 @@ GATE_FLAKES=/owned/flakes
             unknown["frontend_selection"],
             r#"{"app":"full","mobile":"full","real_programs":true}"#
         );
-        assert_eq!(unknown["mac_crates"], "true", "{unknown:?}");
+        for removed in [
+            "mac_crates",
+            "mac_in_nightly",
+            "mac_handover",
+            "mac_handover_filter",
+            "tauri_suites",
+        ] {
+            assert!(!unknown.contains_key(removed), "{removed}: {unknown:?}");
+        }
         assert_eq!(
             unknown["mac_packages"],
             MAC_PACKAGES.join(" "),
@@ -7412,7 +7281,6 @@ GATE_FLAKES=/owned/flakes
         }
         let tool = outputs(&pkgs, &of(&pkgs, &[".config/wt.toml"]));
         assert_eq!(tool["test"], "true");
-        assert_eq!(tool["tauri_suites"], "false", "{tool:?}");
         assert_eq!(tool["test_packages"], "xtask", "{tool:?}");
         let mapeq = outputs(&pkgs, &of(&pkgs, &["crates/mapeq/src/lib.rs"]));
         let names: BTreeSet<&str> = mapeq["test_packages"].split(' ').collect();
@@ -7565,11 +7433,6 @@ GATE_FLAKES=/owned/flakes
                 .filter(|n| reached.contains(n))
                 .collect();
             assert_eq!(mac, want, "{path}: {o:?}");
-            assert_eq!(
-                o["mac_crates"],
-                (!mac.is_empty()).to_string(),
-                "{path}: {o:?}"
-            );
             for name in *must {
                 assert!(mac.contains(name), "{path}: {name} missing from {o:?}");
             }
@@ -7608,11 +7471,9 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(gated, listed, "gated packages against MAC_PACKAGES");
     }
 
-    /// On a pull request and on a push to main `mac-crates` runs only when a changed file holds
-    /// macOS-specific code, for the macOS packages the change reaches; otherwise `mac_in_nightly`
-    /// leaves them to the nightly. A run by hand, like the nightly, runs every macOS package.
+    /// The local macOS check looks for platform code in changed files.
     #[test]
-    fn mac_crates_runs_for_a_change_only_when_it_holds_macos_specific_code() {
+    fn the_local_mac_scope_finds_a_platform_specific_change() {
         let pkgs = real();
         let tree = tempfile::tempdir().unwrap();
         let files: &[(&str, &str)] = &[
@@ -7652,12 +7513,7 @@ GATE_FLAKES=/owned/flakes
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
-        // A push to main with no green run of main to plan from runs every other job, so its plan
-        // is the every-job plan; its macOS rule still judges the change alone. A push planned from
-        // a green run is a pull request's case (`a_push_from_a_green_run_runs_only_what_it_reaches`
-        // below).
-        let every = every_job_plan(&pkgs, "push");
-        // (case, changed paths, mac_crates on a pull request and on a push, mac_in_nightly)
+        // (case, changed paths, selects a local macOS check, reaches macOS packages without a check)
         let cases: &[(&str, &[&str], bool, bool)] = &[
             (
                 "no changed file holds a gate",
@@ -7729,33 +7585,18 @@ GATE_FLAKES=/owned/flakes
                 false,
             ),
         ];
-        for (case, changed, runs, in_nightly) in cases {
+        for (case, changed, runs, without_check) in cases {
             let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
             let change = plan(&pkgs, &changed);
-            let reached = mac_packages(&pkgs, &change);
-            let rule = mac_rule(tree.path(), &pkgs, None, &change, &changed);
-            let pr = outputs_by(&pkgs, &change, &rule);
-            let push = outputs_by(&pkgs, &every, &rule);
-            for (event, o) in [("pull request", &pr), ("push", &push)] {
-                assert_eq!(o["mac_crates"], runs.to_string(), "{case}, {event}: {o:?}");
-                assert_eq!(
-                    o["mac_in_nightly"],
-                    in_nightly.to_string(),
-                    "{case}, {event}: {o:?}"
-                );
-                assert_eq!(o["mac_packages"], reached, "{case}, {event}");
-            }
-            assert_eq!(push["test_packages"], "--workspace", "{case}: {push:?}");
+            let MacRule::Changed { reached, why } =
+                mac_rule(tree.path(), &pkgs, None, &change, &changed);
+            assert_eq!(!reached.is_empty() && why.is_some(), *runs, "{case}");
+            assert_eq!(
+                !reached.is_empty() && why.is_none(),
+                *without_check,
+                "{case}"
+            );
         }
-        let by_hand = every_job_plan(&pkgs, "workflow_dispatch");
-        let by_hand = outputs_by(&pkgs, &by_hand, &MacRule::Every);
-        assert_eq!(by_hand["mac_crates"], "true", "{by_hand:?}");
-        assert_eq!(
-            by_hand["mac_packages"],
-            MAC_PACKAGES.join(" "),
-            "{by_hand:?}"
-        );
-        assert_eq!(by_hand["mac_in_nightly"], "false", "{by_hand:?}");
     }
 
     /// A file with no gate text of its own counts when a module file above it declares its module
@@ -7956,90 +7797,28 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// A push to main planned from the newest green push run of main runs what the change since
-    /// that run's head reaches, as a pull request does: a docs merge no Rust and no macOS job, a
-    /// merge under xtask or `.github/` every job. A push with no green run to plan from runs every
-    /// job; its macOS job follows the change before..HEAD (`push_mac_rule`).
+    /// A push from a green base runs only the checks reached by the change since that base.
     #[test]
     fn a_push_from_a_green_run_runs_only_what_it_reaches() {
         let pkgs = real();
-        let tree = tempfile::tempdir().unwrap();
-        let files: &[(&str, &str)] = &[
-            (HOSTED_GATE_WORKFLOW, "name: hosted gate\n"),
-            (".github/workflows/nightly.yml", "name: nightly\n"),
-            ("xtask/src/ci_job.rs", "pub fn plain() {}\n"),
-            ("docs/notes.md", "Notes.\n"),
-        ];
-        for (path, text) in files {
-            let at = tree.path().join(path);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        let jobs = [
-            "lint",
-            "test",
-            "tauri_suites",
-            "frontend_static",
-            "frontend_unit",
-            "mac_crates",
-        ];
-        // (case, the paths changed since the green run's head, the jobs that run)
-        let cases: &[(&str, &[&str], &[&str])] = &[
-            ("a docs merge", &["docs/notes.md"], &[]),
-            (
-                "a merge under xtask",
-                &["xtask/src/ci_job.rs"],
-                &[
-                    "lint",
-                    "test",
-                    "tauri_suites",
-                    "frontend_static",
-                    "frontend_unit",
-                ],
-            ),
-            (
-                "a merge of the hosted gate's workflow",
-                &[HOSTED_GATE_WORKFLOW],
-                &[
-                    "lint",
-                    "test",
-                    "tauri_suites",
-                    "frontend_static",
-                    "frontend_unit",
-                    "mac_crates",
-                ],
-            ),
-            (
-                "a merge under .github/ that is not the hosted gate",
-                &[".github/workflows/nightly.yml"],
-                &[
-                    "lint",
-                    "test",
-                    "tauri_suites",
-                    "frontend_static",
-                    "frontend_unit",
-                ],
-            ),
-        ];
-        for (case, changed, runs) in cases {
-            let changed: Vec<String> = changed.iter().map(|s| (*s).to_owned()).collect();
-            let change = plan(&pkgs, &changed);
-            let rule = mac_rule(tree.path(), &pkgs, None, &change, &changed);
-            let o = outputs_by(&pkgs, &change, &rule);
+        let jobs = ["lint", "test", "frontend_static", "frontend_unit"];
+        for (path, runs) in [
+            ("docs/notes.md", false),
+            ("xtask/src/ci_job.rs", true),
+            (HOSTED_GATE_WORKFLOW, true),
+            (".github/workflows/nightly.yml", true),
+        ] {
+            let change = plan(&pkgs, &[path.to_owned()]);
+            let o = outputs(&pkgs, &change);
             for job in jobs {
-                assert_eq!(
-                    o[job],
-                    runs.contains(&job).to_string(),
-                    "{case}: {job}: {o:?}"
-                );
+                assert_eq!(o[job], runs.to_string(), "{path}: {job}: {o:?}");
             }
-            let every = change.everything.is_some();
-            assert_eq!(every, !runs.is_empty(), "{case}: {:?}", change.everything);
-            if every {
-                assert_eq!(o["test_packages"], "--workspace", "{case}");
+            assert_eq!(change.everything.is_some(), runs, "{path}");
+            if runs {
+                assert_eq!(o["test_packages"], "--workspace", "{path}");
             }
         }
-        let every = outputs_by(&pkgs, &every_job_plan(&pkgs, "push"), &MacRule::Every);
+        let every = outputs(&pkgs, &every_job_plan(&pkgs, "push"));
         for job in jobs {
             assert_eq!(every[job], "true", "no green run: {job}: {every:?}");
         }
@@ -8153,14 +7932,7 @@ GATE_FLAKES=/owned/flakes
             Some("0000000000000000000000000000000000000000"),
             Some("no-such-revision"),
         ] {
-            let rule = push_mac_rule(repo, &pkgs, before).unwrap();
-            assert!(matches!(rule, MacRule::Every), "push from {before:?}");
-        }
-        match push_mac_rule(repo, &pkgs, Some(&base)).unwrap() {
-            MacRule::Changed { why, .. } => {
-                assert_eq!(why.as_deref(), Some(pair), "the push's gate removal")
-            }
-            MacRule::Every => panic!("a push from a resolved commit judges its change"),
+            assert!(before.is_none_or(|rev| commit_of(repo, rev).unwrap().is_none()));
         }
     }
 
@@ -8178,7 +7950,12 @@ GATE_FLAKES=/owned/flakes
             for t in ["tauri-test", "mobile-test", "tauri-clippy", "mobile-clippy"] {
                 assert!(runs.contains(t), "{f}: {t}: {runs:?}");
             }
-            assert_eq!(outputs(&pkgs, &p)["tauri_suites"], "true", "{f}");
+            assert!(
+                job_selection(&p)
+                    .iter()
+                    .any(|(job, reason)| *job == "tauri-suites" && reason.is_ok()),
+                "{f}"
+            );
         }
         for f in [
             "app/vite.config.ts",
@@ -8188,8 +7965,12 @@ GATE_FLAKES=/owned/flakes
             assert!(ts_imports::CONTRACT_CONFIG.contains(&f), "{f}");
         }
         // Control: an app page no contract spec reaches runs no Tauri suite.
-        let page = outputs(&pkgs, &of(&pkgs, &["app/index.html"]));
-        assert_eq!(page["tauri_suites"], "false", "{page:?}");
+        let page = of(&pkgs, &["app/index.html"]);
+        assert!(
+            job_selection(&page)
+                .iter()
+                .any(|(job, reason)| *job == "tauri-suites" && reason.is_err())
+        );
     }
 
     #[test]
@@ -8428,6 +8209,74 @@ GATE_FLAKES=/owned/flakes
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Keep explicit job obligations, not the old blanket lint and mobile checks or
+    /// xtask's former all-jobs fallback. Check each path alone so one cannot mask another.
+    #[test]
+    fn pull_request_scope_covers_non_rust_and_vitest_inputs() {
+        let paths: Vec<_> = tracked()
+            .into_iter()
+            .filter(|p| !p.ends_with(".rs") || VITEST_READS.iter().any(|(_, file)| p == file))
+            .collect();
+        assert!(!paths.is_empty());
+        for batch in paths.chunks(256) {
+            // One shell per batch. Source the script with fresh stdin for each invocation.
+            let output = Command::new("bash")
+                .current_dir(root())
+                .args([
+                    "-ec",
+                    r#"for file do source scripts/ci/scope.sh <<< "$file"; printf '\0'; done"#,
+                    "scope",
+                ])
+                .args(batch)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let plans = String::from_utf8(output.stdout).unwrap();
+            let plans: Vec<_> = plans.split_terminator('\0').collect();
+            assert_eq!(plans.len(), batch.len());
+            for (path, plan) in batch.iter().zip(plans) {
+                let require = |key: &str| {
+                    assert!(plan.lines().any(|l| l == key), "{path} needs {key}: {plan}");
+                };
+                if let Some(rule) = rule_for(path) {
+                    if !is_prose(rule) && !is_front_end(rule) {
+                        require("lint=true");
+                        require("test=true");
+                    }
+                    if is_front_end(rule)
+                        || rule.effects.iter().any(|e| {
+                            matches!(
+                                e,
+                                T(Tier::FrontendStatic)
+                                    | VitestFull(_)
+                                    | VitestRelated(_)
+                                    | VitestTests(_)
+                                    | VitestRealPrograms
+                            )
+                        })
+                        || matches!(rule.effects, [Everything]) && !path.starts_with("xtask/")
+                    {
+                        require("frontend_static=true");
+                        require("frontend_unit=true");
+                    }
+                }
+                if READS.iter().any(|(_, file)| path == file) {
+                    require("test=true");
+                }
+                if VITEST_READS.iter().any(|(_, file)| path == file) {
+                    require("frontend_unit=true");
+                }
+                if PATH_JOBS.iter().any(|job| job.selects(path)) {
+                    require("deps_security=true");
+                }
+            }
+        }
     }
 
     /// Whether `pat` can match a file under `dir` whose name ends in one of `exts`.
@@ -8885,7 +8734,6 @@ GATE_FLAKES=/owned/flakes
             "crates/hylla-model/src/lib.rs",
             "app/src/App.tsx",
             "app/tests/e2e/graph.spec.ts",
-            ".claude/hooks/signal_guard.py",
         ] {
             assert_eq!(sel(&[f]), "false", "{f}");
         }
@@ -8930,7 +8778,6 @@ GATE_FLAKES=/owned/flakes
         assert_eq!(sel("app/src/App.tsx"), "true");
         assert_eq!(sel("crates/hylla-storage/src/lib.rs"), "true");
         assert_eq!(sel("docs/notes.md"), "false");
-        assert_eq!(sel(".claude/hooks/signal_guard.py"), "false");
         assert_eq!(tier_job(Tier::E2e), Some("e2e"));
     }
 

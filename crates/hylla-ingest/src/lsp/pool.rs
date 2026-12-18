@@ -185,6 +185,8 @@ pub struct LspSessionPool {
     watch: Option<Arc<dyn ServerWatch>>,
     #[cfg(test)]
     spawned: Mutex<Vec<(u32, Utf8PathBuf)>>,
+    #[cfg(test)]
+    starts: std::sync::atomic::AtomicUsize,
 }
 
 impl LspSessionPool {
@@ -267,6 +269,12 @@ impl LspSessionPool {
             failures.extend(entry.close().await);
         }
         failures
+    }
+
+    /// Server start attempts, including failed starts and in-memory peers.
+    #[cfg(test)]
+    pub(crate) fn starts(&self) -> usize {
+        self.starts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Every server this pool started and the root it was opened at, in
@@ -383,6 +391,13 @@ impl LspSessionPool {
             warn_close_failures(entry.close().await);
         }
         let marking = self.watch.as_deref().map(|watch| move || watch.mark());
+        // The mark hook runs once per planned server, just before spawn.
+        #[cfg(test)]
+        let marking = Some(|| {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            marking.as_ref().and_then(|next| next())
+        });
         let mut sessions = LspSessions::start_traced(
             source,
             workspace_root,

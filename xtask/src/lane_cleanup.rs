@@ -24,14 +24,55 @@ fn hold_volume(root: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+// Only the account database supplies the home. Never use HOME or search PATH.
+fn lane_program(
+    home: Option<PathBuf>,
+    uid: u32,
+    metadata: impl Fn(&Path) -> std::io::Result<(u32, u32)>,
+) -> Result<PathBuf> {
+    let home = home
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| Refused("cannot find the real user's home folder".into()))?;
+    let folder = home.join(".local/share/hylla-tools");
+    let program = folder.join("lane");
+    for (path, kind, expected) in [
+        (&folder, libc::S_IFDIR, "folder"),
+        (&program, libc::S_IFREG, "regular file"),
+    ] {
+        let (owner, mode) =
+            metadata(path).map_err(|e| Refused(format!("cannot check {}: {e}", path.display())))?;
+        if mode & u32::from(libc::S_IFMT) != u32::from(kind) {
+            return Err(Refused(format!(
+                "{} must be a {expected}, not a link or other type",
+                path.display()
+            ))
+            .into());
+        }
+        if owner != uid || mode & 0o022 != 0 {
+            return Err(Refused(format!(
+                "{} must belong to the real user and not be writable by group or others",
+                path.display()
+            ))
+            .into());
+        }
+        if mode & 0o100 == 0 {
+            return Err(
+                Refused(format!("{} needs owner execute permission", path.display())).into(),
+            );
+        }
+    }
+    Ok(program)
+}
+
 fn verifier(
+    program: &Path,
     main: &Path,
     lane: &str,
     base: &Path,
     operation: &str,
     targets: &[PathBuf],
 ) -> std::process::Command {
-    let mut verifier = std::process::Command::new("/Volumes/HyllaBuild/lane-bin/lane");
+    let mut verifier = std::process::Command::new(program);
     verifier
         .arg("check-cleanup-request-scope")
         .arg(main)
@@ -146,18 +187,31 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
-    scoped_run(main, args, std::env::var_os("LANE_BUILD_VOLUME"), |cmd| {
-        cmd.stdin(std::process::Stdio::null()).output()
-    })
+    scoped_run(
+        main,
+        args,
+        std::env::var_os("LANE_BUILD_VOLUME"),
+        || {
+            use std::os::unix::fs::MetadataExt as _;
+            // SAFETY: getuid takes no arguments and accesses no caller memory.
+            let uid = unsafe { libc::getuid() };
+            lane_program(hylla_config::account_database_home(), uid, |path| {
+                let meta = std::fs::symlink_metadata(path)?;
+                Ok((meta.uid(), meta.mode()))
+            })
+        },
+        |cmd| cmd.stdin(std::process::Stdio::null()).output(),
+    )
 }
 
 fn scoped_run(
     main: &Path,
     args: &[String],
     volume: Option<std::ffi::OsString>,
+    program: impl Fn() -> Result<PathBuf>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
-    exit_verdict(run_checked(main, args, volume, verify))
+    exit_verdict(run_checked(main, args, volume, program, verify))
 }
 
 pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
@@ -170,16 +224,27 @@ pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
     }
 }
 
+const VERSION_GAP: &str = "cleanup needs v2; install the lane tool 0.0.14 or newer and retry";
+
 fn run_checked(
     main: &Path,
     args: &[String],
     volume: Option<std::ffi::OsString>,
+    program: impl Fn() -> Result<PathBuf>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
     let started = std::time::Instant::now();
-    let [lane, base, command, rest @ ..] = args else {
-        bail!("missing cleanup scope");
+    let malformed = || Refused("malformed cleanup request".into());
+    let [lane, base, version, command, rest @ ..] = args else {
+        return Err(malformed().into());
     };
+    if matches!(
+        version.as_str(),
+        "build-trim" | "build-empty" | "object-prune"
+    ) {
+        return Err(Refused(VERSION_GAP.into()).into());
+    }
+    anyhow::ensure!(version == "v2", malformed());
     let (folders, policy) = match (command.as_str(), rest) {
         ("object-prune", [target]) if target == base => (rest, Policy::Prune(Path::new(lane))),
         ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], Policy::Trim),
@@ -188,7 +253,7 @@ fn run_checked(
         {
             (paths, Policy::Empty)
         }
-        _ => bail!("unknown scoped cleanup arguments"),
+        _ => return Err(malformed().into()),
     };
     let targets: Vec<_> = folders.iter().map(PathBuf::from).collect();
     use std::io::Read as _;
@@ -201,9 +266,9 @@ fn run_checked(
         None => true,
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
-    let checked_lock = || -> Result<PathBuf> {
-        let verdict = verify(&mut verifier(main, lane, base, command, &targets))
-            .context("run lane check-cleanup-request-scope")?;
+    let checked_locks = || -> Result<(PathBuf, PathBuf)> {
+        let mut check = verifier(&program()?, main, lane, base, command, &targets);
+        let verdict = verify(&mut check).context("run lane check-cleanup-request-scope")?;
         if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
             return Err(Refused(format!(
                 "lane check-cleanup-request-scope: {}",
@@ -216,13 +281,15 @@ fn run_checked(
             "lane check-cleanup-request-scope failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
-        Ok(PathBuf::from(
-            std::str::from_utf8(&verdict.stdout)?
-                .strip_suffix('\n')
-                .ok_or_else(|| anyhow::anyhow!("no checked lane lock"))?,
-        ))
+        let (version, lane, guard): (String, PathBuf, PathBuf) =
+            serde_json::from_slice(&verdict.stdout).map_err(|_| Refused(VERSION_GAP.into()))?;
+        anyhow::ensure!(
+            version == "v2" && lane.is_absolute() && guard.is_absolute(),
+            Refused(VERSION_GAP.into())
+        );
+        Ok((lane, guard))
     };
-    let lock = checked_lock()?;
+    let (lock, guard) = checked_locks()?;
     check_single_build_root(
         Path::new(lane),
         base,
@@ -257,27 +324,109 @@ fn run_checked(
     let Some(held_lane) = cleanup_lock(claim, policy, "lane", std::io::stdout())? else {
         return Ok(0);
     };
-    guarded_policy_since(
-        main,
-        root,
-        &targets,
-        policy,
-        started,
-        std::io::stdout(),
-        || {
-            use std::os::unix::fs::MetadataExt as _;
-            let current = std::fs::symlink_metadata(checked_lock()?)?;
-            if fresh && !matches!(policy, Policy::Prune(_)) {
-                check_fresh_targets(root, base, Path::new(lane), &targets)?;
-            }
-            let held = held_lane.metadata()?;
-            anyhow::ensure!(
-                (current.dev(), current.ino()) == (held.dev(), held.ino()),
-                "lane lock changed"
-            );
-            Ok(())
-        },
-    )
+    with_reservation(held_lane, &guard, policy, |held_lane, held_guard| {
+        guarded_policy_since(
+            main,
+            root,
+            &targets,
+            policy,
+            started,
+            std::io::stdout(),
+            || {
+                use std::os::unix::fs::MetadataExt as _;
+                let (current_lock, current_guard) = checked_locks()?;
+                if fresh && !matches!(policy, Policy::Prune(_)) {
+                    check_fresh_targets(
+                        root,
+                        base,
+                        Path::new(lane),
+                        &targets,
+                        policy,
+                        std::fs::Metadata::dev,
+                        || {
+                            let out = verify(
+                                std::process::Command::new("git").current_dir(main).args([
+                                    "worktree",
+                                    "list",
+                                    "--porcelain",
+                                    "-z",
+                                ]),
+                            )?;
+                            anyhow::ensure!(out.status.success(), "git worktree list failed");
+                            Ok(out.stdout)
+                        },
+                    )?;
+                }
+                verify_identity(held_lane, held_guard, &current_lock, &current_guard)
+            },
+        )
+    })
+}
+
+fn verify_identity(
+    git: &std::fs::File,
+    reservation: &std::fs::File,
+    lane: &Path,
+    guard: &Path,
+) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    for (file, path, what) in [
+        (git, lane, "lane lock"),
+        (reservation, guard, "build folder guard"),
+    ] {
+        let held = file.metadata()?;
+        let named = std::fs::symlink_metadata(path)?;
+        anyhow::ensure!(
+            (named.dev(), named.ino()) == (held.dev(), held.ino()),
+            "{what} changed"
+        );
+    }
+    Ok(())
+}
+
+fn with_reservation(
+    held_lane: std::fs::File,
+    guard: &Path,
+    policy: Policy<'_>,
+    remove: impl FnOnce(&std::fs::File, &std::fs::File) -> Result<i32>,
+) -> Result<i32> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // The lane's release guard reserves the base and siblings against lane writers.
+    // Cargo honors only the policy's profile locks, not this guard: a new profile can start.
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(guard)?;
+    anyhow::ensure!(file.metadata()?.is_file(), "not a build folder guard");
+    let claim = match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) if !matches!(policy, Policy::Prune(_)) => {
+            return Err(Refused(
+                "another cleanup or a release holds this lane's build folder; retry when it ends"
+                    .into(),
+            )
+            .into());
+        }
+        result => result.map(|()| file).map_err(Into::into),
+    };
+    let Some(reservation) = cleanup_lock(claim, policy, "build folder", std::io::stdout())? else {
+        return Ok(0);
+    };
+    // A timed-out release can leave a live child even after dropping the guard.
+    // Match lane's writable check under the reservation, before giving git back.
+    for suffix in ["tmp", "out", "err", ""] {
+        let path = guard.with_extension(suffix);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+            Ok(_) => return Err(Refused(format!("release pending: {}", path.display())).into()),
+        }
+    }
+    held_lane.unlock()?;
+    remove(&held_lane, &reservation)
 }
 
 #[cfg(test)]
@@ -338,8 +487,6 @@ fn check_single_build_root(
     base: &Path,
     env_build_dir: Option<&std::ffi::OsStr>,
 ) -> Result<()> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     if let Some(dir) = env_build_dir {
         anyhow::ensure!(
             Path::new(dir) == base,
@@ -352,24 +499,9 @@ fn check_single_build_root(
         ".hylla/cargo-build.toml",
     ] {
         let path = lane.join(relative);
-        let file = match std::fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-        {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            other => other.with_context(|| format!("read {}", path.display()))?,
+        let Some(config) = read_build_config(&path)? else {
+            continue;
         };
-        anyhow::ensure!(
-            file.metadata()?.is_file(),
-            "not a config file: {}",
-            path.display()
-        );
-        let mut text = String::new();
-        file.take(65537).read_to_string(&mut text)?;
-        anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
-        let config: toml::Table =
-            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
         if let Some(value) = config.get("build").and_then(|build| build.get("build-dir")) {
             anyhow::ensure!(
                 value.as_str().is_some_and(|s| Path::new(s) == base),
@@ -383,26 +515,146 @@ fn check_single_build_root(
     Ok(())
 }
 
-/// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
-fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf]) -> Result<()> {
+fn read_build_config(path: &Path) -> Result<Option<toml::Table>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = match std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other.with_context(|| format!("read {}", path.display()))?,
+    };
     anyhow::ensure!(
-        matches!(targets, [target] if target.as_os_str() == base.as_os_str()),
-        Refused("fresh-volume cleanup requires the marked base target".into())
+        file.metadata()?.is_file(),
+        "not a config file: {}",
+        path.display()
     );
+    let mut text = String::new();
+    file.take(65537).read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
+    let config: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(Some(config))
+}
+
+/// Only trim may derive sibling ownership from the registered base.
+fn check_fresh_targets(
+    root: &Path,
+    base: &Path,
+    lane: &Path,
+    targets: &[PathBuf],
+    policy: Policy,
+    device: impl Fn(&std::fs::Metadata) -> u64,
+    worktrees: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<()> {
+    let wrong = || Refused("fresh-volume cleanup requires the marked base target".into());
+    let [target] = targets else {
+        return Err(wrong().into());
+    };
+    let sibling = target.as_os_str() != base.as_os_str();
+    if sibling {
+        anyhow::ensure!(
+            matches!(policy, Policy::Trim)
+                && ["-tauri", "-mobile"].iter().any(|suffix| {
+                    let mut expected = base.as_os_str().to_owned();
+                    expected.push(suffix);
+                    target.as_os_str() == expected
+                }),
+            wrong()
+        );
+    }
     if let Some(reason) = check_prune_base(root, base, lane)? {
         return Err(Refused(reason.into()).into());
     }
+    if !sibling {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(target)
+        .map_err(|e| Refused(format!("cannot inspect sibling directory: {e}")))?;
+    anyhow::ensure!(
+        meta.is_dir(),
+        Refused("sibling is not a real directory".into())
+    );
+    anyhow::ensure!(
+        device(&meta) == device(&std::fs::symlink_metadata(base)?),
+        Refused("sibling is on a different device from the base".into())
+    );
+    let marker = target.join(build_empty::OWNER_MARKER);
+    match std::fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Ok(m) if m.is_file() => {
+            check_owner(&marker, lane).map_err(|e| Refused(format!("{e:#}")))?
+        }
+        Ok(_) => return Err(Refused("not an owner marker file".into()).into()),
+        Err(e) => return Err(Refused(format!("cannot inspect sibling owner marker: {e}")).into()),
+    }
+    let listing = worktrees().map_err(|e| Refused(format!("cannot list worktree claims: {e}")))?;
+    check_sibling_claims(&listing, lane, target, &meta)
+}
+
+fn check_sibling_claims(
+    listing: &[u8],
+    lane: &Path,
+    target: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let mut found_lane = false;
+    for path in listing
+        .split(|b| *b == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+    {
+        let other = Path::new(std::ffi::OsStr::from_bytes(path));
+        anyhow::ensure!(other.is_absolute(), Refused("invalid worktree path".into()));
+        if other == lane {
+            found_lane = true;
+            continue;
+        }
+        let claimed = || Refused("another worktree claims the sibling build folder".into());
+        if let Some(name) = other.file_name().and_then(|s| s.to_str()) {
+            anyhow::ensure!(
+                target.file_name()
+                    != Some(std::ffi::OsStr::new(&format!(
+                        "hylla-build-{}",
+                        name.to_ascii_lowercase()
+                    ))),
+                claimed()
+            );
+        }
+        let path = other.join(".hylla/cargo-build.toml");
+        let Some(config) = read_build_config(&path)
+            .map_err(|e| Refused(format!("cannot check saved target: {e:#}")))?
+        else {
+            continue;
+        };
+        if let Some(value) = config.get("build").and_then(|b| b.get("target-dir")) {
+            let dir = value
+                .as_str()
+                .ok_or_else(|| Refused("invalid saved target-dir".into()))?;
+            let saved = other.join(dir);
+            anyhow::ensure!(saved != target, claimed());
+            // Resolve aliases only for comparison, never as cleanup targets.
+            match std::fs::metadata(&saved) {
+                Ok(m) => anyhow::ensure!((m.dev(), m.ino()) != (meta.dev(), meta.ino()), claimed()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => {
+                    return Err(Refused(format!("cannot inspect saved target-dir: {e}")).into());
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        found_lane,
+        Refused("lane missing from worktree list".into())
+    );
     Ok(())
 }
 
 /// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
 fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'static str>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Owner {
-        worktree: PathBuf,
-    }
     let name = lane
         .file_name()
         .and_then(|n| n.to_str())
@@ -445,17 +697,7 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
         metadata(&owner_path)?.is_file(),
         Refused("not an owner marker file".into())
     );
-    let marker = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(base.join(build_empty::OWNER_MARKER))?;
-    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
-    let owner: Owner = serde_json::from_reader(marker)
-        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
-    anyhow::ensure!(
-        owner.worktree.as_os_str() == lane.as_os_str(),
-        Refused("build folder belongs to another lane".into())
-    );
+    check_owner(&owner_path, lane)?;
     match std::fs::symlink_metadata(base.join(build_trim::BUILD_FOLDER_MARK)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("no Cargo build marker")),
         result => {
@@ -466,6 +708,27 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
             Ok(None)
         }
     }
+}
+
+fn check_owner(owner_path: &Path, lane: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Owner {
+        worktree: PathBuf,
+    }
+    let marker = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(owner_path)?;
+    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
+    let owner: Owner = serde_json::from_reader(marker)
+        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
+    anyhow::ensure!(
+        owner.worktree.as_os_str() == lane.as_os_str(),
+        Refused("build folder belongs to another lane".into())
+    );
+    Ok(())
 }
 
 /// A write anywhere in the profile protects it. Directory timestamps and the three
@@ -740,7 +1003,16 @@ mod tests {
         let mut output = Vec::new();
         scoped_prune(
             tmp.path(),
-            |_, _| Open::Clear,
+            |_, locked| {
+                if locked {
+                    let build = std::fs::File::open(profile.join(".cargo-build-lock")).unwrap();
+                    assert!(matches!(
+                        build.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                }
+                Open::Clear
+            },
             &Clock(unit(1, "rlib")),
             &mut output,
         )
@@ -922,10 +1194,10 @@ mod tests {
     fn theseus_prune_reaches_scope_check_and_preserves_its_verdict() {
         use std::os::unix::process::ExitStatusExt as _;
         let base = "/Volumes/Theseus/hylla-build-wt-example";
-        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        let args = ["/wt-example", base, "v2", "object-prune", base].map(str::to_owned);
         for status in [77, 1] {
             let called = std::cell::Cell::new(false);
-            let result = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+            let result = scoped_run(Path::new("/fixture"), &args, None, fixture_program, |cmd| {
                 if cmd.get_program() == "hylla-build" {
                     return Ok(std::process::Output {
                         status: std::process::ExitStatus::from_raw(0),
@@ -1000,17 +1272,24 @@ mod tests {
         let args = [
             lane.to_str().unwrap(),
             base.to_str().unwrap(),
+            "v2",
             "object-prune",
             base.to_str().unwrap(),
         ]
         .map(str::to_owned);
-        let verdict = run_checked(&root, &args, Some(root.clone().into_os_string()), |_| {
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: b"checked-lock\n".to_vec(),
-                stderr: vec![],
-            })
-        });
+        let verdict = run_checked(
+            &root,
+            &args,
+            Some(root.clone().into_os_string()),
+            fixture_program,
+            |_| {
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: br#"["v2","/checked-lock","/guard"]"#.to_vec(),
+                    stderr: vec![],
+                })
+            },
+        );
         let err = verdict.unwrap_err();
         assert!(
             err.is::<Refused>() && err.to_string().contains("build-dir"),
@@ -1028,23 +1307,24 @@ mod tests {
                 vec!["build-empty", &base, "--delete", "--skip-busy"],
                 vec!["object-prune", &base],
             ] {
-                let args = ["/wt-test", &base]
+                let args = ["/wt-test", &base, "v2"]
                     .into_iter()
                     .chain(tail)
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                let verdict = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
-                    if cmd.get_program() == "hylla-build" {
-                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
-                        Ok(std::process::Output {
-                            status: std::process::ExitStatus::from_raw(0),
-                            stdout: b"/Volumes/Theseus\n".to_vec(),
-                            stderr: vec![],
-                        })
-                    } else {
-                        Err(std::io::Error::other("reached installed verifier"))
-                    }
-                });
+                let verdict =
+                    scoped_run(Path::new("/fixture"), &args, None, fixture_program, |cmd| {
+                        if cmd.get_program() == "hylla-build" {
+                            assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
+                            Ok(std::process::Output {
+                                status: std::process::ExitStatus::from_raw(0),
+                                stdout: b"/Volumes/Theseus\n".to_vec(),
+                                stderr: vec![],
+                            })
+                        } else {
+                            Err(std::io::Error::other("reached installed verifier"))
+                        }
+                    });
                 if root == "/Volumes/Theseus" {
                     assert_eq!(
                         format!("{:#}", verdict.unwrap_err()),
@@ -1055,6 +1335,195 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fresh_trim_refuses_a_different_device_or_independent_claim() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let sibling = root.join("hylla-build-wt-test-mobile");
+        let other = root.join("wt-unrelated");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        let check = |policy, device: &dyn Fn(&std::fs::Metadata) -> u64| {
+            let err = check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&sibling),
+                policy,
+                device,
+                || {
+                    Ok(
+                        format!("worktree /wt-test\0\0worktree {}\0\0", other.display())
+                            .into_bytes(),
+                    )
+                },
+            )
+            .unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            err.to_string()
+        };
+        let ino = sibling.metadata().unwrap().ino();
+        assert_eq!(
+            check(Policy::Trim, &|m| u64::from(m.ino() == ino)),
+            "sibling is on a different device from the base"
+        );
+        std::fs::create_dir_all(other.join(".hylla")).unwrap();
+        std::fs::write(
+            other.join(".hylla/cargo-build.toml"),
+            format!("[build]\ntarget-dir = '{}'\n", sibling.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            check(Policy::Trim, &std::fs::Metadata::dev),
+            "another worktree claims the sibling build folder"
+        );
+        std::os::unix::fs::symlink(&sibling, other.join("alias")).unwrap();
+        std::fs::write(
+            other.join(".hylla/cargo-build.toml"),
+            "[build]\ntarget-dir = 'alias'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            check(Policy::Trim, &std::fs::Metadata::dev),
+            "another worktree claims the sibling build folder"
+        );
+    }
+
+    #[test]
+    fn only_trim_accepts_a_sibling_with_a_clear_worktree_listing() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let sibling = root.join("hylla-build-wt-test-tauri");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        let check = |policy, listing| {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&sibling),
+                policy,
+                std::fs::Metadata::dev,
+                || listing,
+            )
+        };
+        let clear = b"worktree /wt-test\0\0";
+        for (policy, listing, reason) in [
+            (
+                Policy::Trim,
+                Ok(b"worktree /wt-test\0\0worktree /wt-test-tauri\0\0".to_vec()),
+                "another worktree claims the sibling build folder",
+            ),
+            (
+                Policy::Trim,
+                Ok(format!("worktree {}\0\0", root.display()).into_bytes()),
+                "lane missing from worktree list",
+            ),
+            (
+                Policy::Trim,
+                Err(anyhow::anyhow!("list failed")),
+                "cannot list worktree claims: list failed",
+            ),
+            (
+                Policy::Empty,
+                Ok(clear.to_vec()),
+                "fresh-volume cleanup requires the marked base target",
+            ),
+        ] {
+            let err = check(policy, listing).unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            assert_eq!(err.to_string(), reason);
+        }
+        check(Policy::Trim, Ok(clear.to_vec())).unwrap();
+    }
+
+    #[test]
+    fn fresh_trim_checks_the_base_before_accepting_exact_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let tauri = root.join("hylla-build-wt-test-tauri");
+        let mobile = root.join("hylla-build-wt-test-mobile");
+        use std::os::unix::fs::MetadataExt as _;
+        let check = |targets: &[PathBuf]| {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                targets,
+                Policy::Trim,
+                std::fs::Metadata::dev,
+                || Ok(b"worktree /wt-test\0HEAD abc\0\0".to_vec()),
+            )
+        };
+        let refused = |targets: &[PathBuf], reason: &str| {
+            let err = check(targets).unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            assert_eq!(err.to_string(), reason);
+        };
+        std::fs::create_dir(&tauri).unwrap();
+        let target = std::slice::from_ref(&tauri);
+        refused(target, "no registered build folder on disk");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let owner = base.join(build_empty::OWNER_MARKER);
+        std::fs::write(&owner, r#"{"worktree":"/wt-other"}"#).unwrap();
+        refused(target, "build folder belongs to another lane");
+        std::fs::write(&owner, r#"{"worktree":"/wt-test"}"#).unwrap();
+        let wrong = "fresh-volume cleanup requires the marked base target";
+        for name in [
+            "hylla-build-wt-test-tauri-x",
+            "hylla-build-wt-test-TAURI",
+            "hylla-build-wt-test-tauri/",
+            "hylla-build-wt-test-other",
+            "sub/hylla-build-wt-test-mobile",
+        ] {
+            refused(&[root.join(name)], wrong);
+        }
+        refused(&[base.clone(), tauri.clone()], wrong);
+        std::os::unix::fs::symlink(&tauri, &mobile).unwrap();
+        refused(
+            std::slice::from_ref(&mobile),
+            "sibling is not a real directory",
+        );
+        std::fs::remove_file(&mobile).unwrap();
+        std::fs::create_dir(&mobile).unwrap();
+        let marker = mobile.join(build_empty::OWNER_MARKER);
+        std::fs::write(&marker, r#"{"worktree":"/wt-other"}"#).unwrap();
+        refused(
+            std::slice::from_ref(&mobile),
+            "build folder belongs to another lane",
+        );
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&owner, &marker).unwrap();
+        refused(std::slice::from_ref(&mobile), "not an owner marker file");
+        std::fs::remove_file(marker).unwrap();
+        check(target).unwrap();
+        check(&[mobile]).unwrap();
+        std::fs::write(
+            tauri.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        check(target).unwrap();
     }
 
     #[test]
@@ -1070,6 +1539,9 @@ mod tests {
                 &base,
                 Path::new("/wt-test"),
                 std::slice::from_ref(&base),
+                Policy::Empty,
+                |_| unreachable!(),
+                || unreachable!(),
             )
         };
         assert_eq!(exit_verdict(check().map(|_| 0)).unwrap(), 77);
@@ -1083,7 +1555,135 @@ mod tests {
     }
 
     #[test]
-    fn scoped_requests_accept_legacy_forms_and_only_a_fixed_base_prune() {
+    fn swapped_identity_after_handoff_never_reaches_removal() {
+        for (name, expected) in [
+            ("lane.lock", "lane lock changed"),
+            ("lane-release-x.lock", "build folder guard changed"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let lane = root.join("lane.lock");
+            let guard = root.join("lane-release-x.lock");
+            let artifact = root.join("artifact");
+            std::fs::write(&artifact, "keep").unwrap();
+            let claim = std::fs::File::create(&lane).unwrap();
+            claim.try_lock().unwrap();
+            let result = with_reservation(claim, &guard, Policy::Trim, |git, reservation| {
+                let sync = std::fs::File::open(&lane)?;
+                sync.try_lock()?;
+                let replacement = root.join("replacement");
+                std::fs::write(&replacement, "")?;
+                std::fs::rename(replacement, root.join(name))?;
+                verify_identity(git, reservation, &lane, &guard)?;
+                std::fs::remove_file(&artifact)?;
+                Ok(0)
+            });
+            assert_eq!(result.unwrap_err().to_string(), expected);
+            assert_eq!(std::fs::read_to_string(artifact).unwrap(), "keep");
+        }
+    }
+
+    #[test]
+    fn guard_contention_refuses_trim_and_empty_but_skips_prune() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = tmp.path().join("lane-release-test.lock");
+        let busy = std::fs::File::create(&guard).unwrap();
+        busy.try_lock().unwrap();
+        for policy in [Policy::Trim, Policy::Empty, Policy::Prune(tmp.path())] {
+            let claim = std::fs::File::create(tmp.path().join("lane.lock")).unwrap();
+            claim.try_lock().unwrap();
+            let result = with_reservation(claim, &guard, policy, |_, _| panic!("second deletion"));
+            if matches!(policy, Policy::Prune(_)) {
+                assert_eq!(result.unwrap(), 0);
+            } else {
+                assert_eq!(exit_verdict(result).unwrap(), 77);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_request_does_not_recommend_an_install() {
+        for args in [
+            &[][..],
+            &["lane", "base", "v2"],
+            &["lane", "base", "v2", "garbage"],
+            &["lane", "base", "v2", "object-prune", "other"],
+        ] {
+            let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let error = run_checked(
+                Path::new("/"),
+                &args,
+                None,
+                fixture_program,
+                |_| unreachable!(),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "malformed cleanup request");
+            assert_eq!(exit_verdict(Err(error)).unwrap(), 77);
+        }
+    }
+
+    #[test]
+    fn pending_release_after_scope_check_stops_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = tmp.path().join("lane-release-test.lock");
+        for suffix in ["out", "err", "tmp", ""] {
+            let pending = guard.with_extension(suffix);
+            std::fs::write(&pending, "pending").unwrap();
+            let claim = std::fs::File::create(tmp.path().join("lane.lock")).unwrap();
+            claim.try_lock().unwrap();
+            let result =
+                with_reservation(claim, &guard, Policy::Trim, |_, _| panic!("stale removal"));
+            assert!(result.unwrap_err().to_string().contains("release pending"));
+            std::fs::remove_file(pending).unwrap();
+        }
+    }
+
+    #[test]
+    fn paused_removal_excludes_another_cleanup_but_not_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lane = tmp.path().join("lane.lock");
+        let guard = tmp.path().join("lane-release-test.lock");
+        let claim = std::fs::File::create(&lane).unwrap();
+        claim.try_lock().unwrap();
+        let probe = std::fs::File::create(&guard).unwrap();
+        with_reservation(claim, &guard, Policy::Trim, |_, _| {
+            let sync = std::fs::File::open(&lane)?;
+            sync.try_lock()
+                .expect("sync must be able to take lane.lock");
+            assert!(matches!(
+                probe.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            let second = with_reservation(sync, &guard, Policy::Empty, |_, _| {
+                panic!("second deletion")
+            });
+            assert!(second.is_err());
+            Ok(0)
+        })
+        .unwrap();
+        probe.try_lock().unwrap();
+    }
+
+    #[test]
+    fn old_parent_refused_before_scope_or_consumption() {
+        let args = ["lane", "/", "build-trim", "/", "--delete"].map(str::to_owned);
+        let err = run_checked(
+            Path::new("/"),
+            &args,
+            None,
+            fixture_program,
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("install the lane tool"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn scoped_requests_accept_versioned_forms_and_only_a_fixed_base_prune() {
         // A root with no parent stops every accepted form before verification or removal.
         for (tail, accepted) in [
             (&["build-trim", "/", "--delete"][..], true),
@@ -1094,18 +1694,26 @@ mod tests {
             (&["object-prune", "/", "--max-age-hours", "1"], false),
             (&["object-prune", "/", "/other"], false),
         ] {
-            let args: Vec<_> = ["lane", "/"]
+            let args: Vec<_> = ["lane", "/", "v2"]
                 .iter()
                 .chain(tail)
                 .map(|s| s.to_string())
                 .collect();
-            let error = run(Path::new("/"), &args).unwrap_err().to_string();
+            let error = run_checked(
+                Path::new("/"),
+                &args,
+                None,
+                fixture_program,
+                |_| unreachable!(),
+            )
+            .unwrap_err()
+            .to_string();
             assert_eq!(
                 error,
                 if accepted {
                     "no volume"
                 } else {
-                    "unknown scoped cleanup arguments"
+                    "malformed cleanup request"
                 },
                 "{tail:?}"
             );
@@ -1210,7 +1818,7 @@ mod tests {
     fn cleanup_request_accepts_only_the_exact_scope_once() {
         let tmp = tempfile::tempdir().unwrap();
         let lock = tmp.path().join("lane.lock");
-        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let args = ["lane", "base", "v2", "build-trim", "base", "--delete"].map(str::to_owned);
         let main = tmp.path();
         let issue = |digest| {
             let record = serde_json::to_string(&(digest, 10, main, &args)).unwrap();
@@ -1245,7 +1853,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path();
         let lock = main.join("lane.lock");
-        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let args = ["lane", "base", "v2", "build-trim", "base", "--delete"].map(str::to_owned);
         let record = serde_json::to_string(&("fresh", 10, main, &args)).unwrap();
         for inherit in [false, true] {
             std::fs::write(&lock, format!("free\n{record}")).unwrap();
@@ -1280,14 +1888,108 @@ mod tests {
     }
 
     #[test]
+    fn home_outside_the_account_cannot_redirect_lane() {
+        // One inherited HOME cannot match both records. Changing the account
+        // must change the chosen program without changing the environment.
+        for (home, expected) in [
+            ("/Users/first", "/Users/first/.local/share/hylla-tools/lane"),
+            (
+                "/Users/second",
+                "/Users/second/.local/share/hylla-tools/lane",
+            ),
+        ] {
+            let path = lane_program(Some(home.into()), 501, |path| {
+                Ok((
+                    501,
+                    if path.ends_with("lane") {
+                        0o100755
+                    } else {
+                        0o040755
+                    },
+                ))
+            })
+            .unwrap();
+            assert_eq!(path, Path::new(expected));
+        }
+    }
+
+    fn fixture_program() -> Result<PathBuf> {
+        lane_program(Some("/Users/fixture".into()), 501, fixture_metadata)
+    }
+
+    fn fixture_metadata(path: &Path) -> std::io::Result<(u32, u32)> {
+        match path.to_str() {
+            Some("/Users/fixture/.local/share/hylla-tools") => Ok((501, 0o040755)),
+            Some("/Users/fixture/.local/share/hylla-tools/lane") => Ok((501, 0o100755)),
+            _ => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    #[test]
+    fn missing_lane_returns_77_without_running_the_verifier() {
+        let base = "/Volumes/HyllaBuild/hylla-build-wt-example";
+        let args = ["/wt-example", base, "v2", "object-prune", base].map(str::to_owned);
+        let result = scoped_run(
+            Path::new("/fixture"),
+            &args,
+            None,
+            || {
+                lane_program(Some("/Users/fixture".into()), 501, |path| {
+                    if path.ends_with("lane") {
+                        return Err(std::io::ErrorKind::NotFound.into());
+                    }
+                    fixture_metadata(path)
+                })
+            },
+            |_| panic!("a missing lane program must stop cleanup before verification"),
+        );
+        assert_eq!(result.unwrap(), 77);
+    }
+
+    #[test]
+    fn untrusted_lane_or_parent_refuses_cleanup() {
+        let home = || Some(PathBuf::from("/Users/fixture"));
+        for (entry, good_mode) in [("hylla-tools", 0o040755), ("lane", 0o100755)] {
+            for bad in [
+                None,
+                Some((502, good_mode)),
+                Some((501, good_mode | 0o020)),
+                Some((501, good_mode | 0o002)),
+                Some((501, good_mode & !0o100)),
+                Some((501, 0o120755)), // symlink
+            ] {
+                let result = lane_program(home(), 501, |path| {
+                    if path.ends_with(entry) {
+                        bad.ok_or_else(|| std::io::ErrorKind::NotFound.into())
+                    } else {
+                        fixture_metadata(path)
+                    }
+                });
+                let err = result.unwrap_err();
+                assert!(
+                    err.is::<Refused>() && err.to_string().contains(entry),
+                    "{err}"
+                );
+            }
+        }
+        let err = lane_program(None, 501, fixture_metadata).unwrap_err();
+        assert!(err.is::<Refused>() && err.to_string().contains("home"));
+    }
+
+    #[test]
     fn worker_names_the_operation_and_exact_targets_to_the_verifier() {
         for operation in ["build-trim", "build-empty", "object-prune"] {
             let cmd = verifier(
+                &fixture_program().unwrap(),
                 Path::new("main"),
                 "lane",
                 Path::new("base"),
                 operation,
                 &[PathBuf::from("target")],
+            );
+            assert_eq!(
+                cmd.get_program(),
+                "/Users/fixture/.local/share/hylla-tools/lane"
             );
             assert_eq!(
                 cmd.get_args().collect::<Vec<_>>(),

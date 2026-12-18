@@ -3,6 +3,237 @@ use std::fs::FileTimes;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
+fn first_archive_save(target: &Path, count: u32) {
+    let debug = target.join("debug");
+    for dir in [".fingerprint", "build", "deps"] {
+        fs::create_dir_all(debug.join(dir)).unwrap();
+    }
+    let mut names = String::new();
+    for n in 1..=count {
+        let package = if n == 1 { "xtask" } else { "dep" };
+        let unit = format!("{package}-{}", h(n));
+        let fp = debug.join(".fingerprint").join(&unit);
+        fs::create_dir(&fp).unwrap();
+        if n == 1 {
+            fs::write(fp.join("bin-xtask.json"), "{}").unwrap();
+        }
+        names.push_str(&unit);
+        names.push('\n');
+    }
+    let list = target.join("units");
+    fs::write(&list, format!("{names}count={count}\n")).unwrap();
+    run_with(
+        &[
+            target.display().to_string(),
+            "--archive-units".into(),
+            list.display().to_string(),
+            "--delete".into(),
+        ],
+        &output_only(1),
+    )
+    .unwrap();
+}
+
+// Both generations are absent from the list. Only ordinary limits keep the newer one.
+fn assert_first_save_falls_back(profile: &str, count: u32) {
+    let t = build_folder();
+    let dir = t.path().join(profile);
+    let now = SystemTime::now();
+    let old = Spec::lib("other", 900).write(&dir, now, 2 * HOUR);
+    let new = Spec::lib("other", 901).write(&dir, now, HOUR);
+    first_archive_save(t.path(), count);
+    assert!(!t.path().join(".archive-count-v1").exists());
+    assert!(none_exist(&old));
+    assert!(all_exist(&new));
+}
+
+#[test]
+fn archive_trim_first_save_rejects_one_below_the_seed_boundary() {
+    assert_first_save_falls_back("debug", 688);
+}
+
+#[test]
+fn archive_trim_valid_list_with_release_profile_uses_ordinary_limits() {
+    assert_first_save_falls_back("release", 689);
+}
+
+#[test]
+fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
+    let t = build_folder();
+    first_archive_save(t.path(), 689);
+    assert_eq!(
+        fs::read_to_string(t.path().join(".archive-count-v1")).unwrap(),
+        "861"
+    );
+}
+
+#[test]
+fn archive_trim_preserves_the_running_binary_and_only_the_observed_units() {
+    let folder = build_folder();
+    let target = folder.path();
+    let debug = target.join("debug");
+    let marker = target.join(".archive-count-v1");
+    // No count file on the first save: exercise the measured 861-unit seed.
+    let list = target.join("units");
+    let args = [
+        target.display().to_string(),
+        "--archive-units".into(),
+        list.display().to_string(),
+        "--delete".into(),
+    ];
+    for name in [".fingerprint", "build", "deps", "examples"] {
+        fs::create_dir_all(debug.join(name)).unwrap();
+    }
+    let mut names = Vec::new();
+    for i in 1..=5 {
+        let name = format!("xtask-{}", h(i));
+        let fp = debug.join(".fingerprint").join(&name);
+        fs::create_dir(&fp).unwrap();
+        fs::write(
+            fp.join(if i == 1 {
+                "bin-xtask.json"
+            } else {
+                "lib-other.json"
+            }),
+            "{}",
+        )
+        .unwrap();
+        fs::write(debug.join("deps").join(&name), "binary").unwrap();
+        fs::write(debug.join(format!("deps/{name}.d")), "info").unwrap();
+        fs::create_dir_all(debug.join(format!("build/{name}/out"))).unwrap();
+        fs::write(debug.join(format!("examples/{name}")), "example").unwrap();
+        names.push(name);
+    }
+    fs::hard_link(debug.join("deps").join(&names[0]), debug.join("xtask")).unwrap();
+    let four = names[..4].join("\n");
+    fs::write(&list, format!("{four}\ncount=4\n")).unwrap();
+    run(target, &args).unwrap();
+    assert!(!marker.exists());
+    assert!(debug.join("deps").join(&names[4]).exists());
+    fs::write(&marker, "4").unwrap();
+    fs::write(&list, format!("{}\ncount=5\n", names.join("\n"))).unwrap();
+    run(target, &args).unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "5");
+    fs::remove_file(&list).unwrap();
+    // Even a plausible partial list must leave every unit and the reference intact.
+    for bad in [
+        None,
+        Some(String::new()),
+        Some(format!("{}\ncount=3\n", names[..3].join("\n"))),
+        Some(format!("{four}\ncount=5\n")),
+        Some(format!("{four}\n{}\ncount=5\n", names[0])),
+        Some(format!("{four}\nunknown-{}\ncount=5\n", h(9))),
+        Some(format!("{}\ncount=4\n", names[1..].join("\n"))),
+        Some(format!("{four}\nnot-a-hash\ncount=5\n")),
+        Some(format!("{four}\n")),
+    ] {
+        if let Some(text) = bad {
+            fs::write(&list, text).unwrap();
+        }
+        run(target, &args).unwrap();
+        assert_eq!(fs::read_dir(debug.join(".fingerprint")).unwrap().count(), 5);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "5");
+    }
+    fs::write(list, format!("{four}\ncount=4\n")).unwrap();
+    let mut invalid = args.clone();
+    invalid[3] = "--unexpected".into();
+    assert!(run(target, &invalid).is_err());
+    run(target, &args[..3]).unwrap();
+    assert!(debug.join("deps").join(&names[4]).exists());
+    run(target, &args).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        for path in [
+            format!(".fingerprint/{name}"),
+            format!("build/{name}/out"),
+            format!("deps/{name}"),
+            format!("deps/{name}.d"),
+            format!("examples/{name}"),
+        ] {
+            assert_eq!(debug.join(&path).exists(), i < 4, "{path}");
+        }
+    }
+    assert_eq!(fs::read_to_string(debug.join("xtask")).unwrap(), "binary");
+    assert_eq!(fs::read_to_string(marker).unwrap().trim(), "5");
+}
+
+#[test]
+fn archive_trim_refusal_still_bounds_every_profile() {
+    let t = build_folder();
+    let now = SystemTime::now();
+    // First a missing list in debug alone; then an unexpected second profile.
+    for profile in ["debug", "release"] {
+        let dir = t.path().join(profile);
+        let new = Spec::lib("a", 1).write(&dir, now, HOUR);
+        let old = Spec::lib("a", 2).write(&dir, now, 2 * HOUR);
+        run_with(
+            &[
+                t.path().display().to_string(),
+                "--archive-units".into(),
+                t.path().join("missing").display().to_string(),
+                "--delete".into(),
+            ],
+            &output_only(1),
+        )
+        .unwrap();
+        assert!(all_exist(&new));
+        assert!(none_exist(&old));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_trim_keeps_both_script_units_and_the_dashed_proc_macro() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let mut binary = Spec::new("xtask", "bin-xtask".into(), 1);
+    binary.outputs.push(format!("xtask-{}", h(1)));
+    let mut proc_macro = Spec::lib("my-derive", 4);
+    proc_macro.outputs = vec![
+        format!("libmy_derive-{}.so", h(4)),
+        format!("my_derive-{}.d", h(4)),
+    ];
+    let keep = [
+        binary,
+        Spec::build_script("my-sys", 2),
+        Spec::script_run("my-sys", 3).deps(&[2]),
+        proc_macro,
+    ];
+    let mut list = String::new();
+    for spec in &keep {
+        spec.write(&debug, now, HOUR);
+        list.push_str(&format!("{}-{}\n", spec.pkg, spec.hash));
+    }
+    let stale = Spec::script_run("my-sys", 5).write(&debug, now, HOUR);
+    let sentinel = t.path().join("outside");
+    fs::write(&sentinel, "safe").unwrap();
+    for n in [3, 5] {
+        std::os::unix::fs::symlink(
+            &sentinel,
+            debug.join(format!("build/my-sys-{}/out/link", h(n))),
+        )
+        .unwrap();
+    }
+    let file = t.path().join("units");
+    fs::write(&file, format!("{list}count=4\n")).unwrap();
+    fs::write(t.path().join(".archive-count-v1"), "4").unwrap();
+    run_with(
+        &[
+            t.path().display().to_string(),
+            "--archive-units".into(),
+            file.display().to_string(),
+            "--delete".into(),
+        ],
+        &output_only(3),
+    )
+    .unwrap();
+    for spec in keep {
+        assert!(all_exist(&spec.paths(&debug)));
+    }
+    assert!(none_exist(&stale));
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "safe");
+}
+
 /// The hash of unit `n`: 16 lowercase hex digits.
 fn h(n: u32) -> String {
     format!("{n:016x}")

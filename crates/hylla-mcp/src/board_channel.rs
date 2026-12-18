@@ -1115,6 +1115,10 @@ impl Watcher {
     /// with no `settings.db` or no declared queue has no interval, so each does nothing.
     /// Call [`Self::columns_changed`] first: its sample says if the row may have moved.
     async fn look_for_owed(&mut self) {
+        self.look_for_owed_at(tokio::time::Instant::now).await;
+    }
+
+    async fn look_for_owed_at(&mut self, clock: impl FnOnce() -> tokio::time::Instant) {
         let (Some(settings), None) = (&self.settings, &self.channel.card) else {
             return;
         };
@@ -1154,10 +1158,14 @@ impl Watcher {
         let Some(every) = self.owed_every else {
             return;
         };
-        if self.owed_looked.is_some_and(|at| at.elapsed() < every) {
+        let now = clock();
+        if self
+            .owed_looked
+            .is_some_and(|at| now.duration_since(at) < every)
+        {
             return;
         }
-        self.owed_looked = Some(tokio::time::Instant::now());
+        self.owed_looked = Some(now);
         #[cfg(test)]
         {
             self.read_calls.owed_looks += 1;
@@ -1362,6 +1370,53 @@ impl Watcher {
         }
     }
 
+    async fn begin(&mut self) -> Result<(), BoardChannelError> {
+        self.columns_changed().await?;
+        self.look_for_owed().await;
+        Ok(())
+    }
+
+    /// One poll, with the transport and the time of the owed check supplied by the caller.
+    async fn step<F, Fut>(
+        &mut self,
+        pending: &mut Vec<ChannelEvent>,
+        clock: impl FnOnce() -> tokio::time::Instant,
+        changed: impl AsyncFnOnce() -> Result<(), ServiceError>,
+        send: F,
+    ) -> Result<send_slice::Slice, BoardChannelError>
+    where
+        F: FnMut(&ChannelEvent) -> Fut,
+        Fut: std::future::Future<Output = Result<(), ServiceError>>,
+    {
+        self.mark_connected().await?;
+        if self.columns_changed().await? {
+            match changed().await {
+                Ok(()) => {}
+                Err(ServiceError::TransportClosed) => return Ok(send_slice::Slice::Closed),
+                Err(other) => return Err(BoardChannelError::Send(other)),
+            }
+        }
+        self.look_for_owed_at(clock).await;
+        let before = (self.last, self.eligibility_completed);
+        let fresh = self.poll().await?;
+        self.replace_pending(pending, before, fresh);
+        self.send_slice(pending, send).await
+    }
+
+    async fn poll_peer(
+        &mut self,
+        pending: &mut Vec<ChannelEvent>,
+        peer: &Peer<RoleServer>,
+    ) -> Result<send_slice::Slice, BoardChannelError> {
+        self.step(
+            pending,
+            tokio::time::Instant::now,
+            async || peer.notify_tool_list_changed().await,
+            |event| peer.send_notification(event.notification()),
+        )
+        .await
+    }
+
     /// Polls until the transport closes, which the pinned rmcp reports only
     /// once the session's service loop has ended; the serve then decides how
     /// the session ended. Every other failure is loud.
@@ -1369,25 +1424,12 @@ impl Watcher {
     /// A change to the person's columns is sent as a changed tool list, never
     /// as a message: the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
-        self.columns_changed().await?;
-        self.look_for_owed().await;
+        self.begin().await?;
         let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
-            self.mark_connected().await?;
-            if self.columns_changed().await? {
-                match peer.notify_tool_list_changed().await {
-                    Ok(()) => {}
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
-                }
-            }
-            self.look_for_owed().await;
-            let before = (self.last, self.eligibility_completed);
-            let fresh = self.poll().await?;
-            self.replace_pending(&mut pending, before, fresh);
-            let send = |event: &ChannelEvent| peer.send_notification(event.notification());
-            if self.send_slice(&mut pending, send).await? == send_slice::Slice::Closed {
+            let result = self.poll_peer(&mut pending, &peer).await?;
+            if result == send_slice::Slice::Closed {
                 return Ok(());
             }
         }
@@ -1408,6 +1450,7 @@ mod tests {
     mod cursor_faults;
     mod cursor_poll;
     mod delete_mid_send;
+    mod queue;
     mod receipts_pinned;
     mod reveal_once;
     mod send_faults;
@@ -1778,24 +1821,30 @@ mod tests {
         let settings = polling_settings(&dir).await;
         declare_looks(&settings, 3600).await;
         let mut watcher = looking(&work, &settings);
-        tick(&mut watcher).await;
+        let start = tokio::time::Instant::now();
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(watcher.owed_every, Some(Duration::from_secs(3600)));
         let reads = watcher.read_calls.owed_queue;
         let row = unoffered(&work, &settings, "work").await;
 
         declare_looks(&settings, 1).await;
-        tick(&mut watcher).await;
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(watcher.owed_every, Some(Duration::from_secs(1)));
         assert_eq!(watcher.read_calls.owed_queue, reads + 1);
-        tick(&mut watcher).await;
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(
             watcher.read_calls.owed_queue,
             reads + 1,
             "read once per write"
         );
 
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        tick(&mut watcher).await;
+        assert!(!offered(&work, &row).await, "not before the interval");
+        let start = start + Duration::from_secs(1);
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert!(offered(&work, &row).await, "the new interval told it");
     }
 
@@ -4611,7 +4660,13 @@ mod tests {
 
         /// Ticks until neither serve hands anything over, at most `TICKS`
         /// times. Returns what was handed over.
-        async fn settle(&mut self, step: &str) -> Vec<ChannelEvent> {
+        // Keep the 34 calls in differential_script from reserving a full tick
+        // future apiece in its unoptimized poll frame.
+        fn settle<'a>(&'a mut self, step: &'a str) -> impl Future<Output = Vec<ChannelEvent>> + 'a {
+            Box::pin(self.settle_ticks(step))
+        }
+
+        async fn settle_ticks(&mut self, step: &str) -> Vec<ChannelEvent> {
             const TICKS: usize = 30;
             let mut all = Vec::new();
             for _ in 0..TICKS {
@@ -4664,51 +4719,57 @@ mod tests {
             "{first:?}"
         );
 
-        // Receipts by the reader and by another recipient.
-        let c2 = card(&work, "c2", "developer", &[me, "planner"]).await;
-        assert!(ids(&both.settle("a card to two").await).contains(&c2.id));
-        work.record_receipt(&c2.id, &author("planner"), ReceiptStage::Received)
-            .await
-            .expect("planner received");
-        let mark = both.paths.len();
-        both.settle("another recipient's receipt").await;
-        let skipped = both.paths[mark..].iter().all(CursorAdvance::is_skip);
-        assert!(skipped, "{format:?}: {:?}", &both.paths[mark..]);
-        work.record_receipt(&c2.id, &author(me), ReceiptStage::Received)
-            .await
-            .expect("received");
-        both.settle("the reader's own receipt").await;
+        let mut recipients = async || {
+            // Receipts by the reader and by another recipient.
+            let c2 = card(&work, "c2", "developer", &[me, "planner"]).await;
+            assert!(ids(&both.settle("a card to two").await).contains(&c2.id));
+            work.record_receipt(&c2.id, &author("planner"), ReceiptStage::Received)
+                .await
+                .expect("planner received");
+            let mark = both.paths.len();
+            both.settle("another recipient's receipt").await;
+            let skipped = both.paths[mark..].iter().all(CursorAdvance::is_skip);
+            assert!(skipped, "{format:?}: {:?}", &both.paths[mark..]);
+            work.record_receipt(&c2.id, &author(me), ReceiptStage::Received)
+                .await
+                .expect("received");
+            both.settle("the reader's own receipt").await;
 
-        // A recipient added and removed.
-        let c3 = card(&work, "c3", "developer", &["planner"]).await;
-        both.settle("a card to someone else").await;
-        let c3 = board
-            .set_recipients(&c3, &developer, names(&["planner", me]))
-            .await
-            .expect("added");
-        assert!(ids(&both.settle("added").await).contains(&c3.id));
-        board
-            .set_recipients(&c3, &developer, names(&["planner"]))
-            .await
-            .expect("removed");
-        comment(&work, &c3, "c3-after", "developer", &["planner"]).await;
-        both.settle("removed").await;
+            // A recipient added and removed.
+            let c3 = card(&work, "c3", "developer", &["planner"]).await;
+            both.settle("a card to someone else").await;
+            let c3 = board
+                .set_recipients(&c3, &developer, names(&["planner", me]))
+                .await
+                .expect("added");
+            assert!(ids(&both.settle("added").await).contains(&c3.id));
+            board
+                .set_recipients(&c3, &developer, names(&["planner"]))
+                .await
+                .expect("removed");
+            comment(&work, &c3, "c3-after", "developer", &["planner"]).await;
+            both.settle("removed").await;
 
-        // A name changed: an old name becomes an alias of the reader. The item
-        // to the old name is written first, so the alias alone, a settings
-        // write with no board write after it, is what makes it due.
-        let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
-        assert!(!ids(&both.settle("to a name not yet the reader's").await).contains(&by_old.id));
-        settings
-            .board_aliases_set(
-                &dir.path().join("board-sessions"),
-                &hylla_settings::BoardAliases {
-                    aliases: [("old-orch".to_owned(), me.to_owned())].into(),
-                },
-            )
-            .await
-            .expect("alias");
-        assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
+            // A name changed: an old name becomes an alias of the reader. The item
+            // to the old name is written first, so the alias alone, a settings
+            // write with no board write after it, is what makes it due.
+            let by_old = comment(&work, &c1, "to-old", "planner", &["old-orch"]).await;
+            assert!(
+                !ids(&both.settle("to a name not yet the reader's").await).contains(&by_old.id)
+            );
+            settings
+                .board_aliases_set(
+                    &dir.path().join("board-sessions"),
+                    &hylla_settings::BoardAliases {
+                        aliases: [("old-orch".to_owned(), me.to_owned())].into(),
+                    },
+                )
+                .await
+                .expect("alias");
+            assert!(ids(&both.settle("an alias").await).contains(&by_old.id));
+            c2
+        };
+        let c2 = recipients().await;
 
         // A card into a private column and out of it.
         // It names the reader: a card that names no one cannot leave a private column.
@@ -4751,106 +4812,112 @@ mod tests {
             .expect("restore");
         both.settle("restored").await;
 
-        // A question and its answer with Waiting declared.
-        let mut delivery = hylla_settings::shipped_board_delivery().expect("shipped");
-        if !delivery
-            .skip_states
-            .contains(&hylla_settings::BoardDeliveryState::Waiting)
-        {
-            delivery
+        let mut waiting = async || {
+            // A question and its answer with Waiting declared.
+            let mut delivery = hylla_settings::shipped_board_delivery().expect("shipped");
+            if !delivery
                 .skip_states
-                .push(hylla_settings::BoardDeliveryState::Waiting);
-        }
-        settings
-            .board_delivery_set(&delivery)
-            .await
-            .expect("waiting declared");
-        both.settle("waiting declared").await;
-        let c6 = card(&work, "c6", "developer", &[]).await;
-        let question = ask(&work, &c6, "c6-q", "planner", "Ready?").await;
-        let held = comment(&work, &c6, "c6-held", "planner", &[me]).await;
-        let waiting = both.settle("a waiting card").await;
-        assert!(!ids(&waiting).contains(&held.id), "{waiting:?}");
-        work.answer(&question, developer.clone(), "Yes.")
-            .await
-            .expect("answer");
-        assert!(
-            ids(&both.settle("the answer").await).contains(&held.id),
-            "the answer releases what waited"
-        );
+                .contains(&hylla_settings::BoardDeliveryState::Waiting)
+            {
+                delivery
+                    .skip_states
+                    .push(hylla_settings::BoardDeliveryState::Waiting);
+            }
+            settings
+                .board_delivery_set(&delivery)
+                .await
+                .expect("waiting declared");
+            both.settle("waiting declared").await;
+            let c6 = card(&work, "c6", "developer", &[]).await;
+            let question = ask(&work, &c6, "c6-q", "planner", "Ready?").await;
+            let held = comment(&work, &c6, "c6-held", "planner", &[me]).await;
+            let waiting = both.settle("a waiting card").await;
+            assert!(!ids(&waiting).contains(&held.id), "{waiting:?}");
+            work.answer(&question, developer.clone(), "Yes.")
+                .await
+                .expect("answer");
+            assert!(
+                ids(&both.settle("the answer").await).contains(&held.id),
+                "the answer releases what waited"
+            );
 
-        // Waiting no longer declared: the settings write alone releases what waited.
-        let c9 = card(&work, "c9", "developer", &[]).await;
-        ask(&work, &c9, "c9-q", "planner", "Ready too?").await;
-        let held_too = comment(&work, &c9, "c9-held", "planner", &[me]).await;
-        let waiting = both.settle("a second waiting card").await;
-        assert!(!ids(&waiting).contains(&held_too.id), "{waiting:?}");
-        let mut undeclared = delivery.clone();
-        undeclared
-            .skip_states
-            .retain(|state| *state != hylla_settings::BoardDeliveryState::Waiting);
-        settings
-            .board_delivery_set(&undeclared)
-            .await
-            .expect("waiting undeclared");
-        assert!(
-            ids(&both.settle("waiting undeclared").await).contains(&held_too.id),
-            "the settings write releases what waited"
-        );
-        settings
-            .board_delivery_set(&delivery)
-            .await
-            .expect("waiting declared again");
-        both.settle("waiting declared again").await;
+            // Waiting no longer declared: the settings write alone releases what waited.
+            let c9 = card(&work, "c9", "developer", &[]).await;
+            ask(&work, &c9, "c9-q", "planner", "Ready too?").await;
+            let held_too = comment(&work, &c9, "c9-held", "planner", &[me]).await;
+            let waiting = both.settle("a second waiting card").await;
+            assert!(!ids(&waiting).contains(&held_too.id), "{waiting:?}");
+            let mut undeclared = delivery.clone();
+            undeclared
+                .skip_states
+                .retain(|state| *state != hylla_settings::BoardDeliveryState::Waiting);
+            settings
+                .board_delivery_set(&undeclared)
+                .await
+                .expect("waiting undeclared");
+            assert!(
+                ids(&both.settle("waiting undeclared").await).contains(&held_too.id),
+                "the settings write releases what waited"
+            );
+            settings
+                .board_delivery_set(&delivery)
+                .await
+                .expect("waiting declared again");
+            both.settle("waiting declared again").await;
+        };
+        waiting().await;
 
-        // A private column opened: the settings write alone releases what it held.
-        let c8 = card(&work, "c8", "developer", &[me]).await;
-        both.settle("a card for the held column").await;
-        board
-            .place(&c8, &developer, "done", None)
-            .await
-            .expect("into done");
-        let held_in = comment(&work, &c8, "c8-kept", "planner", &[me]).await;
-        let inside = both.settle("held in a private column").await;
-        assert!(!ids(&inside).contains(&held_in.id), "{inside:?}");
+        let mut private_columns = async || {
+            // A private column opened: the settings write alone releases what it held.
+            let c8 = card(&work, "c8", "developer", &[me]).await;
+            both.settle("a card for the held column").await;
+            board
+                .place(&c8, &developer, "done", None)
+                .await
+                .expect("into done");
+            let held_in = comment(&work, &c8, "c8-kept", "planner", &[me]).await;
+            let inside = both.settle("held in a private column").await;
+            assert!(!ids(&inside).contains(&held_in.id), "{inside:?}");
 
-        // A revealed move: a decision moves a card out of a column made private.
-        // The decision's column, `done`, is opened first, or it would hide the card.
-        settings
-            .board_column_set_private("done", false)
-            .await
-            .expect("done opened");
-        assert!(
-            ids(&both.settle("done opened").await).contains(&held_in.id),
-            "opening the column releases what it held"
-        );
-        let c7 = card(&work, "c7", "developer", &[]).await;
-        let revealed = comment(&work, &c7, "c7-words", "planner", &[me]).await;
-        let (request, changes) = asked_settings(&work, &settings, &c7).await;
-        settings
-            .board_column_set_private("todo", true)
-            .await
-            .expect("private");
-        let withheld = both.settle("a request on a card in a private column").await;
-        assert!(!ids(&withheld).contains(&revealed.id), "{withheld:?}");
-        // The decision is a settings write alone; it is what reveals the card.
-        settings
-            .settings_request_decide(
-                request.id.as_str(),
-                hylla_settings::SettingsDecision::Approve,
-                &changes,
-            )
-            .await
-            .expect("record only");
-        assert!(
-            ids(&both.settle("a revealed move").await).contains(&revealed.id),
-            "the decision reveals the item"
-        );
-        settings
-            .board_column_set_private("todo", false)
-            .await
-            .expect("open again");
-        both.settle("open again").await;
+            // A revealed move: a decision moves a card out of a column made private.
+            // The decision's column, `done`, is opened first, or it would hide the card.
+            settings
+                .board_column_set_private("done", false)
+                .await
+                .expect("done opened");
+            assert!(
+                ids(&both.settle("done opened").await).contains(&held_in.id),
+                "opening the column releases what it held"
+            );
+            let c7 = card(&work, "c7", "developer", &[]).await;
+            let revealed = comment(&work, &c7, "c7-words", "planner", &[me]).await;
+            let (request, changes) = asked_settings(&work, &settings, &c7).await;
+            settings
+                .board_column_set_private("todo", true)
+                .await
+                .expect("private");
+            let withheld = both.settle("a request on a card in a private column").await;
+            assert!(!ids(&withheld).contains(&revealed.id), "{withheld:?}");
+            // The decision is a settings write alone; it is what reveals the card.
+            settings
+                .settings_request_decide(
+                    request.id.as_str(),
+                    hylla_settings::SettingsDecision::Approve,
+                    &changes,
+                )
+                .await
+                .expect("record only");
+            assert!(
+                ids(&both.settle("a revealed move").await).contains(&revealed.id),
+                "the decision reveals the item"
+            );
+            settings
+                .board_column_set_private("todo", false)
+                .await
+                .expect("open again");
+            both.settle("open again").await;
+        };
+        private_columns().await;
 
         // A purge.
         work.archive_card(&c5, developer.clone())

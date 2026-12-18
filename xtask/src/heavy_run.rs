@@ -70,6 +70,7 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::hash::BuildHasher;
@@ -143,6 +144,9 @@ pub const USAGE: &str =
 
 const HELP: &str = "\
 Runs one heavy command under a builders' turn lock beside the gate.
+
+The command inherits only the run service's operator names plus PATH, CASCADE_SCRATCH_ROOT
+and CARGO_TARGET_DIR. To pass another name, use -- env NAME=value <cmd>.
 
 There are two slots, the folders fable-heavy-1.lock and fable-heavy-2.lock, each with the file
 holder inside, in the folder that this checkout's local, untracked file .hylla/heavy-run.toml
@@ -1769,11 +1773,8 @@ fn service_id(text: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
-/// The command for `program` in a new process group of its own, whose id is its pid. So the
-/// group's members are the run's processes and none of the wrapper's. Its stdin is empty: a
-/// background group that reads the terminal is stopped, and its wrapper would wait for ever.
 /// What the program gets beside its words. The default is what the command line gives it: this
-/// process's folder, environment, stdout and stderr.
+/// process's folder, filtered environment, stdout and stderr.
 #[derive(Debug, Default)]
 pub struct Setup {
     /// The folder it runs in.
@@ -1784,12 +1785,42 @@ pub struct Setup {
     pub output: Option<io::PipeWriter>,
 }
 
+impl Setup {
+    /// The command's environment, including explicit settings from check-mine.
+    pub fn child_env(
+        &self,
+        caller: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> impl Iterator<Item = (OsString, OsString)> {
+        use crate::heavy_queue::{
+            config::RunEnv,
+            request::{SCRATCH_ROOT_ENV, TARGET_DIR_ENV, inherits},
+        };
+
+        // Unlike the service, the lock wrapper has no configured path or build volume.
+        // A tools clone also needs its caller's explicit target, not the lane's.
+        caller
+            .into_iter()
+            .filter(|(key, _)| {
+                key.to_str().is_some_and(|name| {
+                    inherits(RunEnv::Operator, name)
+                        || matches!(name, "PATH" | SCRATCH_ROOT_ENV | TARGET_DIR_ENV)
+                })
+            })
+            .chain(self.env.iter().map(|(k, v)| (k.into(), v.into())))
+    }
+}
+
+/// The command for `program` in a new process group of its own, whose id is its pid. So the
+/// group's members are the run's processes and none of the wrapper's. Its stdin is empty: a
+/// background group that reads the terminal is stopped, and its wrapper would wait for ever.
 fn own_group(program: &str, args: &[String], setup: Setup) -> io::Result<Command> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    command.envs(setup.env);
+    command
+        .env_clear()
+        .envs(setup.child_env(std::env::vars_os()));
     if let Some(dir) = setup.cwd {
         command.current_dir(dir);
     }
@@ -2030,6 +2061,68 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::mpsc;
     use std::thread;
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_command_does_not_inherit_unlisted_parent_names() {
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let output = own_group("/usr/bin/env", &[], Setup::default())
+            .unwrap()
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let has = |prefix: &[u8]| {
+            output
+                .stdout
+                .split(|b| *b == b'\n')
+                .any(|line| line.starts_with(prefix))
+        };
+        assert!(!has(b"CARGO_MANIFEST_DIR="));
+        assert!(has(b"HOME="));
+    }
+
+    #[test]
+    fn explicit_setup_wins_over_an_inherited_name() {
+        let setup = Setup {
+            env: vec![("HOME".into(), "/explicit".into())],
+            ..Setup::default()
+        };
+        let child: HashMap<_, _> = setup
+            .child_env([("HOME".into(), "/parent".into())])
+            .collect();
+        assert_eq!(child[std::ffi::OsStr::new("HOME")], "/explicit");
+    }
+
+    #[test]
+    fn route_two_keeps_build_paths_but_not_session_data() {
+        let caller = [
+            ("SOME_OTHER_TOOL_DIR", "/live"),
+            ("lower_case", "ambient"),
+            ("EMPTY", ""),
+            ("UNLISTED", "ambient"),
+            ("PATH", "/bin"),
+            ("HOME", "/home"),
+            ("CARGO_TARGET_DIR", "/clone"),
+            ("CASCADE_SCRATCH_ROOT", "/scratch"),
+        ];
+        let setup = Setup {
+            env: vec![("RUSTDOCFLAGS".into(), "-D warnings".into())],
+            ..Setup::default()
+        };
+        let child: HashMap<_, _> = setup
+            .child_env(caller.map(|(k, v)| (k.into(), v.into())))
+            .collect();
+        assert_eq!(
+            child,
+            HashMap::from([
+                ("PATH".into(), "/bin".into()),
+                ("HOME".into(), "/home".into()),
+                ("CARGO_TARGET_DIR".into(), "/clone".into()),
+                ("CASCADE_SCRATCH_ROOT".into(), "/scratch".into()),
+                ("RUSTDOCFLAGS".into(), "-D warnings".into()),
+            ])
+        );
+    }
 
     /// `sh -c <script>` with `args` as `$1`, `$2`, ...
     fn sh(script: &str, args: &[&Path]) -> Vec<String> {

@@ -35,6 +35,7 @@
 
 pub mod activation;
 pub mod analytics;
+pub mod compact_graph;
 pub mod imports;
 pub mod keyword;
 pub mod meaning;
@@ -78,12 +79,27 @@ pub enum SearchError {
     #[error(transparent)]
     Storage(#[from] StorageError),
 
+    /// A continuation cannot be used for the requested node or snapshot.
+    #[error("invalid cursor for this node or snapshot; restart without the cursor")]
+    InvalidSourceCursor,
+
+    /// The stored pieces cannot supply the requested source safely.
+    #[error("cannot reconstruct function text: {0}")]
+    IncompleteSource(String),
+
     /// [`vector::vector_search`] was called against an adapter with no
     /// vector index (not every adapter backs one). Fail-loud rather than
     /// silently returning an empty result set, per the workspace's fail-loud
     /// discipline.
     #[error("this storage adapter has no vector index")]
     VectorUnavailable,
+
+    /// The directed search still has links to examine after its work limit.
+    #[error("search stopped at the limit of {limit} links examined")]
+    LinkBudgetExceeded {
+        /// Number of edges examined, including revisits.
+        limit: usize,
+    },
 
     /// [`analytics::shortest_path::shortest_path_bounded`] would need to visit more than
     /// `node_budget` distinct nodes to keep searching (NO SILENT CAPS: an

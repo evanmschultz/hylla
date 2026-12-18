@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stands in for the tools the scripts here call, chosen by the name it is run
 # as. keychainFixture.ts links it into place as `security`, `codesign`, `xcrun`,
-# `xcodebuild` or `tauri`; it is never run under its own name, so it needs no
+# `xcodebuild`, `sleep` or `tauri`; it is never run under its own name, so it needs no
 # executable bit here.
 #
 # One file that tests LINK to, never a script each test writes for itself: macOS
@@ -58,7 +58,27 @@ case ${0##*/} in
         ;;
     esac
     ;;
+  sleep)
+    printf '%s' "$1" >"$SEEN/wait"
+    ;;
   xcrun)
+    if [ "$*" = "--sdk iphonesimulator --show-sdk-version" ]; then
+      echo "${FAKE_SDK:-26.4}"
+      exit 0
+    fi
+    if [ "${1:-}" = simctl ] && [ -n "${FAKE_PID:-}" ]; then
+      printf '%s\n' "$*" >>"$SEEN/calls"
+      case $2 in
+        create) cp "$SEEN/created" "$FAKE_DEVICES"; echo "${FAKE_UDID:?}"; exit ;;
+        boot) exit "${FAKE_BOOT_EXIT:-0}" ;;
+        shutdown) exit "${FAKE_SHUTDOWN_EXIT:-0}" ;;
+        bootstatus|install) exit 0 ;;
+        launch) echo "$4: $FAKE_PID"; exit ;;
+        spawn) echo "last app message"; exit ;;
+        list) ;;
+        *) exit 99 ;;
+      esac
+    fi
     if [ "${1:-} ${2:-} ${3:-}" = "simctl list runtimes" ]; then
       cat "$FAKE_RUNTIMES"
     elif [ "${1:-} ${2:-}" = "simctl list" ]; then
@@ -72,12 +92,16 @@ case ${0##*/} in
     fi
     ;;
   tauri)
+    if [ -n "${FAKE_BUILD_ERROR:-}" ]; then
+      echo "$FAKE_BUILD_ERROR ($APPLE_DEVELOPMENT_TEAM)" >&2
+      exit 1
+    fi
     if [ -n "${SEEN:-}" ]; then
       printf '%s' "$*" >"$SEEN/args"
       printf '%s' "$APPLE_DEVELOPMENT_TEAM" >"$SEEN/team"
       printf '%s' "${CARGO_PROFILE_RELEASE_DEBUG-unset}" >"$SEEN/release-debug"
       printf '%s %s %s' "${APPLE_API_KEY-unset}" "${APPLE_API_ISSUER-unset}" "${APPLE_API_KEY_PATH-unset}" >"$SEEN/api-env"
-      mkdir -p "src-tauri/gen/apple/build/arm64-sim/Hylla Test.app"
+      mkdir -p "src-tauri/gen/apple/build/arm64-sim/${FAKE_PRODUCT:-Hylla Test}.app"
     fi
     if [ -n "${TAURI_RUNS_XCODEBUILD:-}" ]; then
       xcodebuild -downloadPlatform iOS || exit

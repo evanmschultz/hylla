@@ -252,7 +252,13 @@ impl Reader {
     }
 
     /// Advances to the latest write and holds the head to a full read there.
-    async fn step(&mut self, work: &WorkGraph, step: &str) -> CursorAdvance {
+    // The script calls this after each change. At opt-level 0, inline calls
+    // reserve a full comparison future for every step in its poll frame.
+    fn step(&mut self, work: &WorkGraph, step: &str) -> impl Future<Output = CursorAdvance> {
+        Box::pin(self.advance_and_compare(work, step))
+    }
+
+    async fn advance_and_compare(&mut self, work: &WorkGraph, step: &str) -> CursorAdvance {
         let advance = self.advance(work).await;
         assert_eq!(
             self.cursor.upto(),

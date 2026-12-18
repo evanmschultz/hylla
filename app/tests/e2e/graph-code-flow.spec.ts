@@ -1,6 +1,7 @@
 import type { Locator, Page, Response } from "@playwright/test";
 import { assertClean, render, scan } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
+import { pressTab } from "./focus-tab";
 import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
 import { expect, test } from "./strict-page";
 import { GRAPH_ROUTES, installTauriShellBridge } from "./tauri-shell-bridge";
@@ -515,7 +516,7 @@ async function tabInto(
   back = false,
 ): Promise<void> {
   for (let i = 0; i < 80; i += 1) {
-    await page.keyboard.press(back ? "Shift+Tab" : "Tab");
+    await pressTab(page, back);
     if (await group.evaluate((el) => el.contains(document.activeElement)))
       return;
   }

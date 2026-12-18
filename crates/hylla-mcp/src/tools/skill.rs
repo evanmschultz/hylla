@@ -236,7 +236,7 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// it. No set carries a count: a number here is a second claim that drifts
 /// silently from the trait it describes.
 ///
-/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page`, `node_counts`,
+/// PINNED — `nodes`, `edges`, `edges_without_calls`, `nodes_page`, `edges_page`, `node_counts`,
 /// `edge_counts`, `graph_nodes`, `graph_edges` and `search` overwrite the
 /// query's `snapshot`; `get_node` and `graph_head` carry no query type and are
 /// answered by draining this view's own pinned streams.
@@ -294,6 +294,13 @@ impl Storage for CommittedOnlyReads<'_> {
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.0.edges(EdgeQuery {
+            snapshot: Some(self.1),
+            ..q
+        })
+    }
+
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_without_calls(EdgeQuery {
             snapshot: Some(self.1),
             ..q
         })
@@ -2136,6 +2143,12 @@ mod tests {
             StorageError::WorkChangesUnsupported { .. } => "work-changes-unsupported",
             StorageError::WorkEntryHitsUnsupported { .. } => "work-entry-hits-unsupported",
             StorageError::LeanWritesUnsupported { .. } => "lean-writes-unsupported",
+            StorageError::Backend(message)
+                if message.to_string()
+                    == "visit_graph is not supported by this storage adapter" =>
+            {
+                "visit-graph-unsupported"
+            }
             _ => "some other variant",
         }
     }
@@ -2158,6 +2171,8 @@ mod tests {
     /// two scans and holds this table to it — so this decides only what each
     /// inherited default is allowed to do.
     const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        // A desktop visitor must not select its own pin through a skill view.
+        ("visit_graph", Inherited::Refuses("visit-graph-unsupported")),
         // DOI-keyed veracity: a corpus-wide fact store keyed by DOI, carrying
         // NO artifact or branch, so the view's pin has nothing to bind it to.
         // The write could not be held inside the pin and the read could not be
@@ -2474,6 +2489,18 @@ mod tests {
              INHERITED_DEFAULTS: decide what its inherited default does through a pinned view \
              before it ships"
         );
+        struct RefusedDrawing;
+        impl hylla_storage::GraphVisitor for RefusedDrawing {
+            fn begin(&self) {
+                panic!("skill opened a desktop graph")
+            }
+            fn node(&self, _: &str, _: &str, _: &str, _: bool) {
+                panic!("skill received a node")
+            }
+            fn edge(&self, _: &str, _: &str, _: hylla_model::EdgeFamily, _: Option<&str>) {
+                panic!("skill received an edge")
+            }
+        }
         let probe = node_at(&artifact, "inherited.rs", 1);
         let doi = "10.5555/inherited";
         let band = Snapshot::committed(1).unwrap();
@@ -2834,6 +2861,18 @@ mod tests {
             (
                 door("node_versions_by_ids_at", node_versions),
                 "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "visit_graph",
+                    view.visit_graph(
+                        &artifact,
+                        Snapshot::committed(2).unwrap(),
+                        std::sync::Arc::new(RefusedDrawing),
+                    )
+                    .await,
+                ),
+                "visit-graph-unsupported",
             ),
             (
                 door("node_labels_by_ids", node_labels),
@@ -3754,6 +3793,20 @@ mod tests {
             .iter()
             .map(edge_key)
             .collect();
+        let non_calls: Vec<Edge> =
+            futures::TryStreamExt::try_collect(view.edges_without_calls(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::at(
+                    Snapshot::committed(2).unwrap(),
+                )),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            non_calls.iter().map(edge_key).collect::<Vec<_>>(),
+            expected_edges
+        );
         let through_view: Vec<String> = view
             .edges_page(
                 EdgeQuery {

@@ -291,10 +291,12 @@ impl Fixture {
         &self,
         settings: &SettingsDb,
         short_id: &ShortId,
+        artifact_id: Option<&str>,
     ) -> Result<SavedConnection, MintSavedError> {
         let dirs = self.dirs();
         let program = Self::program();
         mint_saved(MintSaved {
+            artifact_id,
             settings,
             dirs: &dirs,
             short_id,
@@ -370,6 +372,8 @@ async fn saved_graph_entry_exposes_only_reads() {
                 "default",
                 "--mode",
                 "structural",
+                "--artifact-id",
+                "lighthouse",
             ])
             .arg(&start)
             .output()
@@ -401,7 +405,7 @@ async fn saved_graph_entry_exposes_only_reads() {
     assert!(!ids.is_empty(), "the guide must be indexed");
     let before = corpus.activations(&ids).await.unwrap();
     let saved = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, Some("lighthouse"))
         .await
         .unwrap();
     let config: Value =
@@ -448,6 +452,23 @@ async fn saved_graph_entry_exposes_only_reads() {
         }
         assert_eq!(corpus.activations(&ids).await.unwrap(), before, "{args}");
     }
+    let id = ids[0].to_string();
+    for (tool, args) in [
+        ("hylla_graph_nav", json!({"start":id,"max_hops":1})),
+        ("hylla_query", json!({"keyword":{"text":"lighthouse"}})),
+        ("hylla_graph_stats", json!({})),
+        ("hylla_god_nodes", json!({"limit":3})),
+        ("hylla_imports_find", json!({"import_name":"lighthouse"})),
+        ("hylla_node_full", json!({"id":id})),
+        ("hylla_search", json!({"query":"lighthouse"})),
+        ("hylla_shortest_path", json!({"from":id,"to":id})),
+    ] {
+        let reply = session.call(tool, args);
+        assert_eq!(
+            reply["result"]["structuredContent"]["read_at"], 1_000_000,
+            "{tool}: {reply}"
+        );
+    }
     let conflict = session.call("hylla_graph_stats", json!({"branch":"another"}));
     // Lagom replaces caller-supplied pins rather than rejecting the entire call.
     assert_eq!(conflict["result"], stats["result"], "{conflict}");
@@ -463,6 +484,10 @@ async fn saved_graph_entry_exposes_only_reads() {
     std::fs::write(start.join("pier.md"), "# Pier\n\nA blue boat.\n").unwrap();
     ingest();
     let refreshed = session.call("hylla_graph_stats", json!({}));
+    assert_eq!(
+        refreshed["result"]["structuredContent"]["read_at"],
+        2_000_000
+    );
     assert_eq!(stats["result"]["structuredContent"]["node_count"], 3);
     assert_eq!(
         refreshed["result"]["structuredContent"]["node_count"], 5,
@@ -836,7 +861,7 @@ async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
     let type_id = stored_type(&settings, "saved-builder", "builder").await;
     let drawn = fixture.draw(&settings, &type_id, None).await;
     let saved = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect("an entry");
     assert_eq!(saved.short_id, drawn.short_id);
@@ -845,6 +870,11 @@ async fn one_launch_mints_the_entry_of_the_saved_name_and_short_id() {
     assert_eq!(saved.start_folder, fixture.dir.path().join("start"));
     assert_eq!(saved.working_folder, None);
     assert!(saved.graph.starts_with("No graph:"), "{}", saved.graph);
+    assert!(
+        saved.graph.contains("no git origin") && saved.graph.contains("the name used to ingest"),
+        "{}",
+        saved.graph
+    );
     let config: Value =
         serde_json::from_slice(&std::fs::read(&saved.connection.config_path).unwrap()).unwrap();
     assert!(config["mcpServers"].get("hylla_graph").is_none());
@@ -883,7 +913,7 @@ async fn a_failed_mint_removes_the_saved_record() {
         .draw(&settings, &type_id, Some(hylla_work::DEVELOPER))
         .await;
     let err = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect_err("the person's name");
     assert!(
@@ -919,7 +949,7 @@ async fn a_mint_for_a_living_record_is_refused() {
         .await
         .expect("living");
     let err = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect_err("a living record");
     assert!(
@@ -955,11 +985,11 @@ async fn a_second_mint_of_one_saved_start_leaves_the_record() {
     let type_id = stored_type(&settings, "saved-twice", "builder").await;
     let drawn = fixture.draw(&settings, &type_id, None).await;
     let first = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect("the first entry");
     let err = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect_err("a second mint");
     assert!(
@@ -999,7 +1029,7 @@ async fn a_held_name_is_refused_already_connected() {
     let sessions = fixture.dirs().board_sessions().path.into_std_path_buf();
     let held = hylla_settings::claim_board_name(&sessions, &drawn.name).expect("a live session");
     let err = fixture
-        .mint_saved(&settings, &drawn.short_id)
+        .mint_saved(&settings, &drawn.short_id, None)
         .await
         .expect_err("a held name");
     assert!(
@@ -1072,7 +1102,7 @@ async fn every_shipped_type_launches_with_its_board_connection() {
             .lagom_limit;
         let drawn = fixture.draw(&settings, &type_id, None).await;
         let saved = fixture
-            .mint_saved(&settings, &drawn.short_id)
+            .mint_saved(&settings, &drawn.short_id, None)
             .await
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let offered = offered(&entry_of(&saved.connection));

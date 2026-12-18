@@ -3,6 +3,7 @@ import { transitionsDone } from "./a11y-ipc";
 import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
@@ -207,7 +208,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
       await detail.getByTestId("kanban-card-head-toggle").focus();
       let reached = false;
       for (let i = 0; i < 40 && !reached; i++) {
-        await page.keyboard.press("Tab");
+        await pressTab(page);
         reached = await box.evaluate((el) => el === document.activeElement);
       }
       expect(reached, "Tab reaches the comment box").toBe(true);

@@ -1014,7 +1014,7 @@ impl Shared {
         let Some(cap) = self.beside_cap(inner) else {
             return Ok(None);
         };
-        let live = panic::catch_unwind(AssertUnwindSafe(|| self.slots.live()))
+        let live = panic::catch_unwind(AssertUnwindSafe(|| self.slots.beside_live()))
             .map_err(|_| "the slots' live count panicked".to_string())?;
         let detail = |what: String| match inner.operator.as_ref() {
             Some(active) => format!("{what}; {}", active.detail()),

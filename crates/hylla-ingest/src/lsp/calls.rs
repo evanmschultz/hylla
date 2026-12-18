@@ -406,6 +406,8 @@ pub enum CallEdgeError {
 pub struct CallEdges {
     /// One `calls` edge per distinct (caller unit, callee unit) pair.
     pub edges: Vec<Edge>,
+    /// Call positions already bound to graph units, by caller file.
+    pub(super) resolved_sites: HashMap<Utf8PathBuf, HashSet<u64>>,
     /// Per calling unit, the distinct callees that lie outside every unit of
     /// the graph, sorted.
     pub external: BTreeMap<NodeId, Vec<ExternalCall>>,
@@ -633,6 +635,7 @@ pub(crate) fn fold(
     };
     let mut unplaced = Vec::new();
     let mut missed = BTreeMap::new();
+    let mut resolved_sites = HashMap::<Utf8PathBuf, HashSet<u64>>::new();
     for answer in answers {
         let query_bounds = answer.query_bounds;
         let asked = answer.output.map_err(|failed| {
@@ -654,7 +657,18 @@ pub(crate) fn fold(
                     pairs.extend(to.into_iter().map(|to| (from.clone(), to)));
                 }
                 Bound::Recursion(_) => {}
-                Bound::External(from) => record_external(&from, &callee),
+                Bound::External(from) => {
+                    record_external(&from, &callee);
+                    continue;
+                }
+            }
+            if answer.language == "rust"
+                && let Some(site) = callee.site
+            {
+                resolved_sites
+                    .entry(callee.from_path)
+                    .or_default()
+                    .insert(site);
             }
         }
     }
@@ -662,6 +676,7 @@ pub(crate) fn fold(
     let scope = Scope::Artifact(artifact.clone());
     unplaced.sort();
     Ok(CallEdges {
+        resolved_sites,
         unplaced,
         gap_sources: super::call_retention::missed_sources(
             by_language,
@@ -976,7 +991,7 @@ fn keep_declared<'q>(
 /// not dropped. A server with no declared signal cannot be told apart this
 /// way, and the report names it.
 ///
-/// Both stages share the session's deadline budget. A missing answer names
+/// Both stages share the call pass's silence budget. A missing answer names
 /// the queried unit, even when another item for that unit yielded calls.
 /// Transport errors, refusals and malformed batches still fail the pass.
 fn outgoing(
@@ -2094,6 +2109,46 @@ class K {
     }
 
     #[test]
+    fn call_budget_stops_only_after_two_consecutive_silent_batches() {
+        let query = query();
+        let timeout = || {
+            Err::<Vec<u32>, _>(LspError::QueryDeadline {
+                method: "textDocument/prepareCallHierarchy".into(),
+                path: "/root/lib.rs".into(),
+                after: Duration::from_secs(1),
+                last: "no response".into(),
+            })
+        };
+        let silent = "The language server did not answer before the deadline.";
+        let mut budget = Deadlines::default();
+        for _ in 0..2 {
+            let partial = budget
+                .batch(&[&query, &query], |_| vec![timeout(), Ok(vec![7])])
+                .unwrap();
+            assert_eq!(partial, [Err(silent), Ok(vec![7])]);
+        }
+        let healthy = budget.batch(&[&query], |_| vec![Ok(vec![8])]).unwrap();
+        assert_eq!(healthy, [Ok(vec![8])]);
+
+        let miss = |budget: &mut Deadlines| budget.batch(&[&query], |_| vec![timeout()]).unwrap();
+        assert_eq!(miss(&mut budget), [Err(silent)]);
+        // A completed empty answer is progress, unlike an empty outgoing stage.
+        assert_eq!(
+            budget
+                .batch::<u32>(&[&query], |_| vec![Ok(vec![])])
+                .unwrap(),
+            [Ok(vec![])]
+        );
+        assert_eq!(miss(&mut budget), [Err(silent)]);
+        assert!(budget.batch::<u32>(&[], |_| vec![]).unwrap().is_empty());
+        assert_eq!(miss(&mut budget), [Err(silent)]);
+        assert_eq!(
+            budget.batch(&[&query], |_| vec![Ok(vec![9])]).unwrap(),
+            [Err("This lookup was not sent after two deadlines.")]
+        );
+    }
+
+    #[test]
     fn a_stopped_call_batch_keeps_answers_but_never_hides_transport_failure() {
         let deadline = || LspError::QueryDeadline {
             method: "textDocument/prepareCallHierarchy".to_owned(),
@@ -2385,16 +2440,7 @@ class K {
     fn missing_tool_rpc_keeps_typed_dependency_and_server_hint() {
         // The scripted server refuses every definition question with the
         // declared missing-tool text.
-        let argv = [
-            [crate::testing::scripted_server_program(), "0".to_owned()].as_slice(),
-            &crate::testing::refuse(
-                "textDocument/definition",
-                "",
-                "needed [compiler-tool] missing",
-            ),
-        ]
-        .concat();
-        let mut client = Client::new_stdio(&argv).expect("spawn");
+        let mut client = crate::lsp::peer::Script::Missing("textDocument/definition", "").client();
         client
             .configure(bage::lsp::ClientConfig {
                 missing_executable_patterns: vec![bage::lsp::MissingExecutablePattern {

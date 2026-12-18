@@ -7,7 +7,7 @@
 IT HOLDS NO STATE.** No line numbers, no caller counts, no `SHIPS`/`LANDED`/`ZERO`/`is fixed`, no test
 names, no correction narrative. Those rot the moment they are written, and every one of them has at
 some point told an agent that finished work was unbuilt. **State lives in graphify, git and the
-board — never here.** To learn what exists, query graphify and read the bytes (AGENTS.md, "Where things live").
+board — never here.** To learn what exists, query graphify and read the bytes.
 A cell that states a fact about the current tree is a DEFECT in this file, not information.
 The shared rules are not restated here.
 
@@ -58,7 +58,7 @@ crates[42]{crate,role,invariants}:
 ```
 
 **WHERE STATE ACTUALLY LIVES — ask the tool, never this file.** What exists, what calls what, and what
-is finished: `graphify query` then read the bytes (AGENTS.md, "Where things live") · `git log`. Work in flight, owed and
+is finished: `graphify query` then read the bytes · `git log`. Work in flight, owed and
 waiting on the developer: the board. Unit specs and tracks:
 `docs/MVP_EXECUTION_PLAN.md`. Ratified intent: the developer's answers on the board; his latest answer wins.
 Process: THIS FILE — cascade is RETIRED and its docs are

@@ -33,7 +33,7 @@ pub mod agent_end;
 mod agent_start;
 pub use agent_start::{
     AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, TakenBy,
-    board_admission, draw_agent,
+    board_admission, check_agent_hosts, draw_agent,
 };
 
 /// Audit retention: the core's pass that prunes `audit.db` by the declared window, at start and
@@ -85,8 +85,10 @@ pub mod start_folder;
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
 pub use hylla_harness::{
-    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation, serve_gate,
+    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation,
 };
+mod board_gate_deadline;
+pub use board_gate_deadline::serve_gate;
 
 /// Generation prompt: the declared `(group, node_type, action)` key → a spawn's task text.
 ///
@@ -883,6 +885,10 @@ pub mod run {
         cascade: Cascade,
         author: Author,
         gate: GateProgram,
+        probe: crate::step::Probe,
+        gate_time: Arc<dyn Fn() -> i64 + Send + Sync>,
+        #[cfg(test)]
+        child: Option<Answer>,
         emitter: tokio::sync::OnceCell<Arc<EventEmitter>>,
     }
 
@@ -905,6 +911,10 @@ pub mod run {
                 cascade,
                 author,
                 gate,
+                probe: crate::upstream::probe_upstream_tools,
+                gate_time: Arc::new(now_unix_ms),
+                #[cfg(test)]
+                child: None,
                 emitter: tokio::sync::OnceCell::new(),
             }
         }
@@ -1079,12 +1089,13 @@ pub mod run {
         )
         .await?;
         let run_root = host.dirs.agent_runs().path.into_string();
-        let route_inputs = crate::step::probe_route_inputs(
+        let route_inputs = crate::step::probe_routes(
             &host.settings,
             admitted.definition(),
             std::time::Duration::from_millis(bounds.upstream_probe_ms.value),
             &serve,
             &run_root,
+            host.probe,
         )
         .await?;
         let spawner = resolve_spawner(
@@ -1101,6 +1112,12 @@ pub mod run {
             },
         )
         .await?;
+        #[cfg(test)]
+        let spawner = {
+            let mut spawner = spawner;
+            spawner.child.clone_from(&host.child);
+            spawner
+        };
         // Opened before anything is driven: a run the board cannot follow is refused up front.
         let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
         let projection = WorkProjection::new(
@@ -1332,8 +1349,15 @@ pub mod run {
                 None,
             ),
         };
-        let (definition, hook_seed) =
-            resumable(&host.settings, &grant, run_id, gate, presented_seed).await?;
+        let (definition, hook_seed) = resumable(
+            &host.settings,
+            &grant,
+            run_id,
+            gate,
+            presented_seed,
+            &*host.gate_time,
+        )
+        .await?;
         let admitted = match authority {
             ResumeAuthority::Capability { token, .. } => {
                 admit_resume(&host.audit, token, run_id, definition).await?
@@ -1367,6 +1391,7 @@ pub mod run {
         run_id: &str,
         gate: &str,
         presented_seed: Option<u64>,
+        now: &(dyn Fn() -> i64 + Send + Sync),
     ) -> Result<(WorkflowDefinition, u64), DeclaredRunError> {
         let not_waiting = |state| {
             RuntimeError::from(hylla_workflow::EngineError::GateNotWaiting {
@@ -1392,7 +1417,7 @@ pub mod run {
             GateStatus::Answered => return Err(not_waiting("answered").into()),
             GateStatus::Expired => return Err(not_waiting("expired").into()),
         }
-        if now_unix_ms() >= row.open.deadline_ms {
+        if now() >= row.open.deadline_ms {
             return Err(
                 RuntimeError::from(hylla_workflow::EngineError::GateExpired {
                     run_id: run_id.to_owned(),
@@ -1427,7 +1452,12 @@ pub mod run {
     }
 
     #[cfg(test)]
+    pub(crate) use tests::developer_resume::Answer;
+
+    #[cfg(test)]
     mod tests {
+        pub(crate) mod developer_resume;
+
         use hylla_harness::{HarnessKind, RunDir, adapter_for};
         use hylla_settings::SettingsDb;
         use serde_json::json;

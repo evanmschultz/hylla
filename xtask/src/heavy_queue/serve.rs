@@ -48,7 +48,7 @@ use super::config::{CONFIG_FILE, Config, HoldPressure, RunEnv};
 use super::facts::GitFactsReader;
 use super::file_issuer::FileIssuer;
 use super::identity::{Credential, GrantCheck, GrantRef, Issuer, Principal, Refused};
-use super::measured_slots::{Limits, MeasuredSlots};
+use super::measured_slots::{LIGHT_SLOTS, Limits, MeasuredSlots};
 use super::operator_job::{self, Form};
 use super::protocol::{self, exit};
 use super::service::{self, Completion, Parts, Runner, Slots, StartError, StartRun};
@@ -408,7 +408,7 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.state_dir.join(service::SOCKET_FILE).display()
         ),
         format!(
-            "heavy: admits up to {} runs, the plain heavy-run locks counted, while the 1-minute \
+            "heavy: admits up to {} builder runs, the plain heavy-run locks counted, while the 1-minute \
              load is under {}, {} and the build volume of the \
              run's own build folder ({}) each have {} GiB free, the same floor on each volume, \
              and {} is absent or at least {}s old by its modified time; past that limit it no \
@@ -427,12 +427,17 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker_limit_secs()
         ),
         format!(
-            "heavy: max_weight {}: while a run of this service is live, a new run waits until the \
+            "heavy: cargo fmt checks alone use {LIGHT_SLOTS} separate slots outside the builder \
+             limits and disk floor; one running and up to {} waiting per holder across both pools",
+            service::MAX_WAITING,
+        ),
+        format!(
+            "heavy: max_weight {}: while a builder of this service is live, a new build waits until the \
              live runs' weight and its own fit within it; a run weighs {} to {} by what it builds, \
              and a lock this service did not take weighs {}; with no run of this service live, the \
              weight cap holds nothing",
             config.max_weight,
-            weight::LIGHT,
+            weight::ONE_CRATE,
             weight::HEAVY,
             weight::FOREIGN,
         ),

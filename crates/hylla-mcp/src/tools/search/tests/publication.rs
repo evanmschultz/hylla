@@ -2,6 +2,312 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+#[tokio::test]
+async fn function_text_comes_from_the_nested_pieces_at_publication() {
+    let expected = "pub fn lighthouse() -> usize {\n    fn inner() -> usize { 42 }\n    inner()\n}";
+    let (graph, id) = published_function(expected).await;
+    let output = graph.run_node_full(detail(&id)).await.unwrap();
+    assert_eq!(output.content.as_deref(), Some(expected));
+}
+
+#[tokio::test]
+async fn split_file_source_preserves_detail_when_text_is_unavailable() {
+    use hylla_gdd::text_units::hash_region;
+    use hylla_model::{HashHex, node::SOURCE_FILE_KIND};
+
+    let artifact = artifact();
+    let row = |id: &str, kind: &str, start: u64, text: &str, stored: bool| {
+        let mut node = make_located_node(&artifact, id, 1_000_000, REGION_HEX);
+        node.core.kind = kind.into();
+        node.core.content = stored.then(|| text.to_owned());
+        let span = node.core.locator.as_mut().unwrap();
+        span.file_path = "example.rb".into();
+        span.start_byte = start;
+        span.end_byte = start + text.len() as u64;
+        span.region_hash = HashHex::parse(hash_region(text.as_bytes(), 0, text.len())).unwrap();
+        node
+    };
+    let target = row("f", "code.method", 0, "def f; end", false);
+    for (case, reason) in [
+        ("split", None),
+        ("edit", Some("hash")),
+        ("hidden", Some("scope")),
+        ("lossy", Some("byte")),
+        ("hole", Some("gap")),
+    ] {
+        let mut scope = ScopeBinding::unrestricted();
+        let mut leaf = row("body", "code.body", 5, "; end", true);
+        match case {
+            "edit" => leaf.core.content = Some("; OLD".into()),
+            "hidden" => {
+                scope.kinds_deny.insert("code.body".into());
+            }
+            "lossy" => leaf.core.content = Some("� end".into()),
+            "hole" => leaf.core.locator.as_mut().unwrap().start_byte = 6,
+            _ => {}
+        }
+        let graph = server_with(
+            vec![
+                row("file_0", SOURCE_FILE_KIND, 0, "def f", false),
+                row("file_1", SOURCE_FILE_KIND, 5, "; end", false),
+                target.clone(),
+                row("header", "code.header", 0, "def f", true),
+                leaf,
+            ],
+            scope,
+        )
+        .await;
+        let output = graph
+            .run_node_full(detail(target.core.id.as_str()))
+            .await
+            .unwrap();
+        let wire = serde_json::to_value(&output).unwrap();
+        assert_eq!(output.kind, "code.method");
+        assert_eq!(output.locator.unwrap().end_byte, 10);
+        if let Some(reason) = reason {
+            assert!(output.content.is_none(), "{case}: {wire}");
+            assert!(
+                wire["content_unavailable"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason),
+                "{case}: {wire}"
+            );
+        } else {
+            assert_eq!(output.content.as_deref(), Some("def f; end"));
+            assert!(wire["content_unavailable"].is_null());
+        }
+    }
+}
+
+#[tokio::test]
+async fn split_function_text_is_whole_by_plain_or_piece_id() {
+    let expected = format!(
+        "pub fn lighthouse() {{\n{} }}",
+        "    // light\n".repeat(850)
+    );
+    let (graph, piece) = published_function(&expected).await;
+    let (plain, _) = piece.rsplit_once('_').expect("a split id");
+    for id in [piece.as_str(), plain] {
+        let output = graph.run_node_full(detail(id)).await.unwrap();
+        assert_eq!(
+            output.content.as_deref().map(str::len),
+            Some(expected.len()),
+            "{id}"
+        );
+        assert_eq!(output.content.as_deref(), Some(expected.as_str()));
+        assert_eq!(output.piece_count, 3);
+        assert_eq!(
+            serde_json::to_value(&output).unwrap()["piece_ids"],
+            serde_json::json!([
+                format!("{plain}_0"),
+                format!("{plain}_1"),
+                format!("{plain}_2")
+            ])
+        );
+        assert_eq!(output.locator.unwrap().end_byte, expected.len() as u64);
+    }
+}
+
+#[tokio::test]
+async fn split_function_calls_are_one_link_from_any_piece() {
+    use hylla_search::analytics::{Direction, TraversalBounds, neighbourhood};
+    let source = format!(
+        "pub fn lighthouse() {{\n{} }}",
+        "    // light\n".repeat(850)
+    );
+    let (graph, piece) = published_function(&source).await;
+    let base = parse_node_id(piece.rsplit_once('_').unwrap().0);
+    let scope = Scope::Artifact(artifact());
+    let caller = node(&artifact(), "caller", "code.Function", "caller");
+    let callee = node(&artifact(), "callee", "code.Function", "callee");
+    let calls = |from, to| Edge {
+        from,
+        to,
+        scope: scope.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: caller.version,
+    };
+    let a = caller.core.id.clone();
+    let b = callee.core.id.clone();
+    let edges = vec![
+        calls(a.clone(), base.piece(0)),
+        calls(a.clone(), base.piece(1)),
+        calls(base.piece(2), b.clone()),
+    ];
+    graph
+        .storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![],
+            nodes: vec![caller, callee],
+            edges,
+        })
+        .await
+        .unwrap();
+    let at = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+    for start in [
+        base.piece(0),
+        base.piece(1),
+        base.piece(2),
+        base.clone(),
+        a.clone(),
+        b.clone(),
+    ] {
+        let bounds = TraversalBounds {
+            direction: Direction::Both,
+            edge_kinds: vec!["calls".into()],
+            max_hops: 2.try_into().unwrap(),
+            max_nodes: 3.try_into().unwrap(),
+            max_edges_per_node: 1.try_into().unwrap(),
+        };
+        // A text search can also seed the graph with several pieces at once.
+        let mut seeds = vec![start.clone()];
+        if start == base.piece(1) {
+            seeds.push(base.piece(2));
+        }
+        let walk = neighbourhood(graph.storage(), &scope, at, &seeds, &bounds)
+            .await
+            .unwrap();
+        let focus = if start == a || start == b {
+            base.piece(0)
+        } else {
+            start.clone()
+        };
+        let links: Vec<_> = walk.edges.iter().map(|e| (&e.from, &e.to)).collect();
+        assert_eq!(links.len(), 2, "{start}: {links:?}");
+        assert!(
+            links.contains(&(&a, &focus)) && links.contains(&(&focus, &b)),
+            "{start}: {links:?}"
+        );
+        assert_eq!(walk.truncation, Default::default());
+    }
+}
+
+#[tokio::test]
+async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
+    let first_line = "pub fn lighthouse() {\n";
+    let expected = format!("{first_line}    // {}\n}}", "é".repeat(18000));
+    let (graph, id) = published_function(&expected).await;
+    let plain = id.rsplit_once('_').unwrap().0;
+    let first = serde_json::to_value(graph.run_node_full(detail(plain)).await.unwrap()).unwrap();
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["content"], first_line);
+    assert_eq!(first["total_bytes"], expected.len());
+    assert_eq!(first["remaining_bytes"], expected.len() - first_line.len());
+    graph
+        .storage()
+        .advance_artifact_latest_version(&artifact(), Snapshot::committed(2).unwrap())
+        .await
+        .unwrap();
+    let resume = |node: &str, page: &serde_json::Value| {
+        let artifact = artifact();
+        serde_json::from_value(serde_json::json!({
+            "id": node, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
+            "version_pin": "snapshot:1000000", "cursor":page["next_cursor"]
+        }))
+        .unwrap()
+    };
+    let wrong = graph
+        .run_node_full(resume("other", &first))
+        .await
+        .unwrap_err();
+    assert!(wrong.to_string().contains("node"), "{wrong}");
+    let mut altered = first.clone();
+    let token = first["next_cursor"].as_str().unwrap();
+    altered["next_cursor"] = token.replacen("1000000:", "2000000:", 1).into();
+    assert_ne!(altered, first);
+    let error: rmcp::ErrorData = graph
+        .run_node_full(resume(plain, &altered))
+        .await
+        .unwrap_err()
+        .into();
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert_eq!(error.data.unwrap()["hylla_error"], "invalid-query");
+    let returned = first["id"].as_str().unwrap();
+    assert_ne!(plain, returned);
+    let second =
+        serde_json::to_value(graph.run_node_full(resume(returned, &first)).await.unwrap()).unwrap();
+    assert_eq!(second["read_at"], 1_000_000);
+    let middle = second["content"].as_str().unwrap();
+    assert_eq!(middle.len(), 32767);
+    let last = serde_json::to_value(
+        graph
+            .run_node_full(resume(&format!("{plain}_1"), &second))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["read_at"], 1_000_000);
+    assert_eq!(last["remaining_bytes"], 0);
+    assert_eq!(last["truncated"], false);
+    assert!(last["next_cursor"].is_null());
+    assert_eq!(
+        format!("{first_line}{middle}{}", last["content"].as_str().unwrap()),
+        expected
+    );
+}
+
+fn detail(id: &str) -> crate::tools::read::NodeFullParams {
+    let artifact = artifact();
+    serde_json::from_value(serde_json::json!({
+        "id": id, "artifact_id": artifact.artifact_id, "branch": artifact.branch,
+        "version_pin": "snapshot:1000000"
+    }))
+    .unwrap()
+}
+
+async fn published_function(expected: &str) -> (HyllaServer, String) {
+    let artifact = artifact();
+    let repo = tempfile::tempdir().unwrap();
+    let source = repo.path().join("lib.rs");
+    std::fs::write(&source, format!("{expected}\n")).unwrap();
+    std::fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\n",
+    )
+    .unwrap();
+    let storage = SqliteStorage::open_in_memory().await.unwrap();
+    storage.ensure_schema().await.unwrap();
+    storage.ensure_search_schema().await.unwrap();
+    let blobs = tempfile::tempdir().unwrap();
+    hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+        storage.clone(),
+        None,
+        hylla_blob_fs::FsBlobStore::new(
+            camino::Utf8PathBuf::from_path_buf(blobs.path().to_owned()).unwrap(),
+        ),
+    )
+    .with_structural_only()
+    .with_language_servers(crate::testing::serverless_languages())
+    .with_embedding_units(crate::testing::shipped_embedding_units())
+    .ingest(
+        camino::Utf8Path::from_path(repo.path()).unwrap(),
+        artifact.clone(),
+        Snapshot::committed(1).unwrap(),
+    )
+    .await
+    .unwrap();
+    std::fs::write(&source, "pub fn lighthouse() {}\n").unwrap();
+    let graph = HyllaServer::new(published_scope(&artifact), Arc::new(storage));
+    let result = graph
+        .run_search(params_at("lighthouse", &artifact, "snapshot:1000000"))
+        .await
+        .unwrap();
+    let function = result
+        .items
+        .iter()
+        .find(|hit| hit.name == "lighthouse")
+        .unwrap_or_else(|| panic!("missing outer function: {result:?}"));
+    (graph, function.id.clone())
+}
+
 #[test]
 fn published_graph_vector_refusals_keep_the_remedy_on_the_wire() {
     for (reason, expected) in [

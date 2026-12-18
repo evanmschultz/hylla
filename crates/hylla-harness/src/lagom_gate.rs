@@ -22,8 +22,11 @@
 //! start is not seen.
 
 use std::ffi::OsString;
+use std::num::NonZeroU64;
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use lagom_proxy::ProbeDeadline;
 use thiserror::Error;
 
 use crate::gate::{GateError, RecordDigest, UpstreamCommand, load_mint_checked, refire};
@@ -291,6 +294,26 @@ fn parse_gate(args: &[OsString]) -> Result<GateInvocation, LagomGateError> {
 /// [`LagomGateError::Record`] (with [`GateError::RecordMismatch`] when the record does not match
 /// the entry), [`LagomGateError::UpstreamMismatch`], [`LagomGateError::Proxy`].
 pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError> {
+    serve_with_deadline(invocation, ProbeDeadline::default()).await
+}
+
+/// Applies the host's budget only to a verified board-channel upstream.
+///
+/// # Errors
+/// As [`serve_gate`].
+pub async fn serve_gate_with_board_deadline(
+    invocation: GateInvocation,
+    budget_ms: NonZeroU64,
+) -> Result<(), LagomGateError> {
+    let deadline = ProbeDeadline::new(Duration::from_millis(budget_ms.get()))
+        .expect("nonzero milliseconds give a positive deadline");
+    serve_with_deadline(invocation, deadline).await
+}
+
+async fn serve_with_deadline(
+    invocation: GateInvocation,
+    deadline: ProbeDeadline,
+) -> Result<(), LagomGateError> {
     let record = load_mint_checked(&invocation.record, invocation.record_digest).await?;
     let resolved = refire(&record);
     let recorded: Vec<&str> = std::iter::once(resolved.upstream.command.as_str())
@@ -302,15 +325,18 @@ pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError
             given: invocation.upstream.join(" "),
         });
     }
-    let server = lagom_proxy::spawn_and_validate(resolved).await?;
+    let board_channel = matches!(resolved.upstream.args.as_slice(), [serve, flag, _] if serve == "serve" && flag == "--board-channel");
+    let server = if board_channel {
+        lagom_proxy::spawn_and_validate_with_deadline(resolved, deadline).await?
+    } else {
+        lagom_proxy::spawn_and_validate(resolved).await?
+    };
     server.run(None, record.run_id).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::gate::{AuthorityAdmission, MintRecord, PersistedMint, mint_gate, persist_mint};
 
@@ -360,6 +386,93 @@ mod tests {
         tokio::time::timeout(START_CEILING, serve_gate(invocation))
             .await
             .ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn board_gate_expires_at_the_host_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join("hylla");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 300\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let upstream = UpstreamCommand {
+            command: script.to_string(),
+            args: ["serve", "--board-channel", "fixture"]
+                .map(String::from)
+                .to_vec(),
+            env: Vec::new(),
+        };
+        let (mint, _, _run) = persist_over(root, upstream).await;
+        let invocation = GateInvocation {
+            record: mint.path.clone(),
+            record_digest: mint.digest,
+            upstream: Vec::new(),
+        };
+        let err = serve_gate_with_board_deadline(invocation, NonZeroU64::new(17_000).unwrap())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("17s"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn board_gate_accepts_a_probe_after_the_proxy_default() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(dir.path()).unwrap();
+        let script = root.join("upstream");
+        let requested = root.join("requested");
+        let release = root.join("release");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+read -r init || exit 1
+printf ready > '{requested}'
+while ! test -f '{release}'; do sleep 0.01; done
+printf '%s\n' '{{"jsonrpc":"2.0","id":"lagom-init-probe","result":{{}}}}'
+read -r initialized && read -r list || exit 1
+printf '%s\n' '{{"jsonrpc":"2.0","id":"lagom-drift-probe","result":{{"tools":[]}}}}'
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let upstream = UpstreamCommand {
+            command: script.to_string(),
+            args: ["serve", "--board-channel", "fixture"]
+                .map(String::from)
+                .to_vec(),
+            env: Vec::new(),
+        };
+        let (mint, _, _run) = persist_over(root, upstream).await;
+        let invocation = GateInvocation {
+            record: mint.path,
+            record_digest: mint.digest,
+            upstream: Vec::new(),
+        };
+        let gate = tokio::spawn(serve_gate_with_board_deadline(
+            invocation,
+            NonZeroU64::new(17_000).unwrap(),
+        ));
+        // Keep the runtime runnable while the OS schedules the child: only our explicit
+        // advance below may consume the probe's virtual budget.
+        let wall = std::time::Instant::now();
+        while !requested.exists() {
+            assert!(
+                !gate.is_finished() && wall.elapsed() < START_CEILING,
+                "upstream never received initialize"
+            );
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(11)).await;
+        std::fs::write(release, []).unwrap();
+        while !gate.is_finished() {
+            assert!(wall.elapsed() < START_CEILING, "gate did not finish");
+            tokio::task::yield_now().await;
+        }
+        gate.await.unwrap().expect("both probes accepted");
     }
 
     fn started(marker: &Utf8Path) -> bool {

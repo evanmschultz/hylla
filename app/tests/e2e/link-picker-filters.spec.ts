@@ -8,6 +8,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressTab } from "./focus-tab";
 import { picture } from "./picture";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
@@ -295,7 +296,7 @@ test.describe("the [[ picker's filters work on any backend (live devserver)", ()
     const c = makeCards(info);
     const { form, field } = await search(page, c.host, c.word);
     await expect(field).toBeFocused();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(filtersOff(form)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(columnControl(form)).toBeFocused();
@@ -442,15 +443,23 @@ test.describe("phone: the [[ picker's filters keep to one row (live devserver)",
       shape.listBottom,
       "the list ends above the keyboard",
     ).toBeLessThanOrEqual(shape.keyboardTop + 0.5);
-    // The list gave the row one row's room.
-    await expect
-      .poll(
-        async () => Math.abs(closed - (await listHeight(list)) - shape.row),
-        {
-          message: `the list lost the row's ${shape.row} px`,
-        },
-      )
-      .toBeLessThanOrEqual(4);
+    // A scroll refits the picker even if opening Filters kept its outer
+    // height unchanged. The row still takes its own room only once.
+    const rowCost = () =>
+      expect
+        .poll(
+          async () => Math.abs(closed - (await listHeight(list)) - shape.row),
+          { message: `the list lost the row's ${shape.row} px` },
+        )
+        .toBeLessThanOrEqual(4);
+    await rowCost();
+    await form.evaluate((el) => {
+      const area = el.parentElement;
+      if (!area) throw new Error("no pinned area");
+      area.dispatchEvent(new Event("scroll"));
+    });
+    await expectHeadShown(page, info, "filters refitted");
+    await rowCost();
     await picture(page, info, "filters-phone-open");
   });
 });

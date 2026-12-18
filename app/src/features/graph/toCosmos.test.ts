@@ -33,7 +33,14 @@ import {
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
-import { type HyllaGraph, toGraphology } from "./toGraphology";
+import { type JsonGraph, toGraphology } from "./toGraphology";
+
+it("keeps a lone same-kind link visible unless its endpoint is folded", () => {
+  const graph = toGraphology(view([node("a"), node("b")], [edge("a", "b")]));
+  const both = toCosmos(graph, new Set());
+  expect(filterByKind(both, "code.function_item").hasVisibleLinks).toBe(true);
+  expect(toCosmos(graph, new Set(["b"])).hasVisibleLinks).toBe(false);
+});
 
 it("filters points and both ends of links without losing the original drawing", () => {
   const graph = toGraphology(
@@ -57,6 +64,9 @@ it("filters points and both ends of links without losing the original drawing", 
   expect(hover?.linkColors[7]).toBeGreaterThan(0);
   expect(hover?.linkColors[11]).toBe(0);
   const files = filterByKind(all, "file");
+  expect(files.hasVisibleLinks).toBe(false);
+  expect(shown.hasVisibleLinks).toBe(true);
+  expect(all.hasVisibleLinks).toBe(true);
   expect(files.pointColors[7]).toBe(0);
   expect(files.pointColors[11]).toBe(0);
   const restored = filterByKind(all, null);
@@ -1200,7 +1210,7 @@ function seeded(seed: number): () => number {
  * are toCosmos's lit and off-chain values.
  */
 function walkEveryEdge(
-  graph: HyllaGraph,
+  graph: JsonGraph,
   input: CosmosInput,
   id: string,
   colors: GraphColors,
@@ -1331,7 +1341,7 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
         ],
       ),
     );
-    const cases: [string, HyllaGraph, CosmosInput, string[]][] = [
+    const cases: [string, JsonGraph, CosmosInput, string[]][] = [
       [
         "nothing folded",
         g,
@@ -1433,7 +1443,7 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
     const second = make(1500);
     const firstInput = toCosmos(first, new Set(), null, LIGHT);
     const secondInput = toCosmos(second, new Set(), null, DARK);
-    const steps: [string, HyllaGraph, CosmosInput, string, GraphColors][] = [
+    const steps: [string, JsonGraph, CosmosInput, string, GraphColors][] = [
       ["first, a root", first, firstInput, "n0", LIGHT],
       ["first, a leaf right after", first, firstInput, "n1999", LIGHT],
       ["second, between", second, secondInput, "n7", DARK],

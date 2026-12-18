@@ -29,6 +29,7 @@ import { useFollowSystemTheme } from "./mobileTheme";
 import { PairScreen } from "./PairScreen";
 import { PhoneDesktop } from "./PhoneDesktop";
 import { phoneStore } from "./phoneStore";
+import type { CameraOffer } from "./QuestionLinks";
 import { clearRemoved, removedBy } from "./removedMark";
 
 /**
@@ -144,7 +145,11 @@ async function appName(): Promise<string> {
  * `{kind, code, hint}` rejection `link_pair` sends. `app` is this app's name
  * as Settings shows it.
  */
-export function pairFailure(e: unknown, app = "Hylla"): string | null {
+export function pairFailure(
+  e: unknown,
+  app = "Hylla",
+  camera = false,
+): string | null {
   const { kind, code, hint } = (
     typeof e === "object" && e !== null ? e : {}
   ) as {
@@ -153,6 +158,10 @@ export function pairFailure(e: unknown, app = "Hylla"): string | null {
     hint?: unknown;
   };
   if (kind === "cancelled") return null;
+  if (kind === "approval-timeout")
+    return camera
+      ? "The computer did not answer. Open the code again."
+      : "The computer did not answer. Scan again.";
   if (kind === "refused" && code === PAIRING_DECLINED) {
     return "Declined on the computer.";
   }
@@ -215,8 +224,10 @@ function PairedPhone({
   onForget,
   onPairAgain,
   cameraOffer,
+  onDismissOffer,
 }: {
-  cameraOffer: string | null;
+  cameraOffer: CameraOffer | null;
+  onDismissOffer?: (handle: string) => void;
   desktop: Paired;
   removed: boolean;
   onForget: () => void;
@@ -254,9 +265,6 @@ function PairedPhone({
 
   const open = gate.kind === "open";
   React.useEffect(() => {
-    if (open && !covered && cameraOffer) onPairAgain();
-  }, [open, covered, cameraOffer, onPairAgain]);
-  React.useEffect(() => {
     if (open) setShown(true);
   }, [open]);
   // The lock screen draws before anything that follows the device's mode.
@@ -277,6 +285,13 @@ function PairedPhone({
   const hideTerminal = !open || covered;
   return (
     <>
+      {open && !covered && cameraOffer && (
+        <AlreadyLinked
+          key={cameraOffer.handle}
+          desktop={desktop}
+          dismiss={() => onDismissOffer?.(cameraOffer.handle)}
+        />
+      )}
       {shown ? (
         <div
           hidden={hideTerminal}
@@ -441,12 +456,36 @@ function LeftOnDevice({
   );
 }
 
+function focusNotice(node: HTMLHeadingElement | null) {
+  node?.focus();
+}
+
+function AlreadyLinked({
+  desktop,
+  dismiss,
+}: {
+  desktop: Paired;
+  dismiss: () => void;
+}) {
+  return (
+    <aside className="flex flex-col gap-2 p-4 pt-[calc(var(--safe-top)+1rem)]">
+      <h2 tabIndex={-1} ref={focusNotice}>
+        This device is already linked to {desktop.host}. To link it to another
+        computer, forget this one in Hylla first.
+      </h2>
+      <Button size="touch" variant="outline" onClick={dismiss}>
+        Dismiss pairing link
+      </Button>
+    </aside>
+  );
+}
+
 export function MobileApp({
   cameraOffer = null,
   clearCameraOffer,
 }: {
-  cameraOffer?: string | null;
-  clearCameraOffer?: () => void;
+  cameraOffer?: CameraOffer | null;
+  clearCameraOffer?: (handle: string) => void;
 } = {}): React.ReactElement {
   usePhoneZoom();
   const [state, setState] = React.useState<State>({ kind: "loading" });
@@ -502,15 +541,29 @@ export function MobileApp({
     };
   }, []);
 
-  async function pair(link: string, label: string): Promise<void> {
-    clearCameraOffer?.();
+  function dismissOffer(handle: string) {
+    clearCameraOffer?.(handle);
+    void invoke("link_pair_cancel", { handle }).catch(() => {
+      console.warn("Could not dismiss the pairing link.");
+    });
+  }
+
+  async function pair(
+    link: string | { handle: string },
+    label: string,
+  ): Promise<void> {
+    if (cameraOffer) {
+      if (typeof link === "string") dismissOffer(cameraOffer.handle);
+      else clearCameraOffer?.(cameraOffer.handle);
+    }
     const back = state.kind === "unpaired" ? state.back : undefined;
-    if (isV1Link(link)) {
+    if (typeof link === "string" && isV1Link(link)) {
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE, back });
       return;
     }
     // Back preserves the old computer until the replacement link has parsed and the person consents.
     if (back !== undefined) {
+      if (typeof link !== "string") return;
       try {
         await dropPairing(back.desktop);
       } catch (e) {
@@ -525,14 +578,10 @@ export function MobileApp({
         return;
       }
     }
-    // A removal an old pairing was told is not the next one's answer, even
-    // from the same computer. Cleared before pairing, never after: a mark
-    // that will not clear stops the pairing here, while nothing is paired,
-    // rather than calling a new pairing removed on the next launch. A mark
-    // left behind with nothing pinned is never read: a launch with no pinned
-    // computer dials nothing and shows only the pair screen.
+    // Scans keep their preflight. An external offer has not yet had native
+    // consent. Native code saves the cleared mark before it writes the pin.
     try {
-      await clearRemoved();
+      if (typeof link === "string") await clearRemoved();
     } catch (e) {
       console.error("hylla: an old removal could not be cleared:", e);
       setState({
@@ -568,7 +617,10 @@ export function MobileApp({
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
-      setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
+      setState({
+        kind: "unpaired",
+        error: pairFailure(e, await appName(), typeof link !== "string"),
+      });
     } finally {
       setMatchCode(null);
     }
@@ -581,6 +633,7 @@ export function MobileApp({
   }
 
   async function forget(): Promise<void> {
+    if (cameraOffer) dismissOffer(cameraOffer.handle);
     try {
       await dropPairing(state.kind === "paired" ? state.desktop : null);
       setState({ kind: "unpaired", error: null });
@@ -659,8 +712,17 @@ export function MobileApp({
     case "unpaired":
       return (
         <>
+          {state.back && cameraOffer && (
+            <AlreadyLinked
+              key={cameraOffer.handle}
+              desktop={state.back.desktop}
+              dismiss={() => dismissOffer(cameraOffer.handle)}
+            />
+          )}
           <PairScreen
-            cameraOffer={cameraOffer}
+            cameraOffer={state.back ? null : cameraOffer}
+            onUseOffer={(offer, label) => pair({ handle: offer.handle }, label)}
+            onDismissOffer={dismissOffer}
             onPair={pair}
             onCancel={cancelPair}
             error={state.error}
@@ -674,7 +736,7 @@ export function MobileApp({
                 : {
                     label: state.back.saved ? "Back to saved board" : "Back",
                     onBack: () => {
-                      clearCameraOffer?.();
+                      if (cameraOffer) dismissOffer(cameraOffer.handle);
                       if (state.back) void goBack(state.back);
                     },
                   }
@@ -692,6 +754,7 @@ export function MobileApp({
       return (
         <>
           <PairedPhone
+            onDismissOffer={dismissOffer}
             cameraOffer={cameraOffer}
             desktop={state.desktop}
             removed={state.removed}

@@ -1,4 +1,5 @@
 import { transitionsDone } from "./a11y-ipc";
+import { pressTab } from "./focus-tab";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
@@ -18,7 +19,7 @@ async function tabToColumns(page: Page): Promise<void> {
   await expect(button).toBeVisible({ timeout: 30_000 });
   let reached = false;
   for (let i = 0; i < 40 && !reached; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     reached = await button.evaluate((el) => el === document.activeElement);
   }
   expect(reached, "Tab reaches the Columns button").toBe(true);

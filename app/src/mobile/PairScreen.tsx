@@ -14,6 +14,7 @@ import {
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
 import * as React from "react";
+import type { CameraOffer } from "./QuestionLinks";
 
 /** The phone's camera, as the pair screen uses it. */
 export interface Scanner {
@@ -32,6 +33,27 @@ const camera: Scanner = {
   openSettings: () => openAppSettings(),
 };
 
+function focusHeading(node: HTMLHeadingElement | null) {
+  node?.focus();
+}
+
+function OfferDetails({ offer }: { offer: CameraOffer }) {
+  return (
+    <div className="flex flex-col gap-2 break-all">
+      <h2 tabIndex={-1} ref={focusHeading}>
+        Review pairing link
+      </h2>
+      <span>
+        Check these addresses and the key fingerprint against your computer.
+      </span>
+      {offer.hosts.map((host) => (
+        <code key={host}>{host}</code>
+      ))}
+      <code>{offer.fingerprint}</code>
+    </div>
+  );
+}
+
 type Props = {
   /** Resolves once the pairing is over, whichever way it went. */
   onPair: (link: string, label: string) => Promise<void>;
@@ -42,7 +64,9 @@ type Props = {
   errorDetail?: string | null;
   /** Shown while waiting; the computer's Allow card carries the same code. */
   matchCode?: string | null;
-  cameraOffer?: string | null;
+  cameraOffer?: CameraOffer | null;
+  onUseOffer?: (offer: CameraOffer, label: string) => Promise<void>;
+  onDismissOffer?: (handle: string) => void;
   scanner?: Scanner;
   /**
    * The way back to the pairing this screen was opened from, still in place
@@ -72,6 +96,8 @@ export function PairScreen({
   errorDetail = null,
   matchCode = null,
   cameraOffer,
+  onUseOffer,
+  onDismissOffer,
   scanner = camera,
   back,
   beforePair,
@@ -123,10 +149,7 @@ export function PairScreen({
       setScanProblem(blocked ? "blocked" : "failed");
       return;
     }
-    const cameraPrefix = "hylla://pair#";
-    await pair(
-      link.startsWith(cameraPrefix) ? link.slice(cameraPrefix.length) : link,
-    );
+    await pair(link);
   }
 
   async function submit(e: React.FormEvent): Promise<void> {
@@ -196,15 +219,38 @@ export function PairScreen({
 
       {notice}
 
-      {cameraOffer && (
-        <Button
-          type="button"
-          size="touch"
-          disabled={asking || waiting}
-          onClick={() => void pair(cameraOffer)}
+      {cameraOffer && onUseOffer && (
+        <section
+          key={cameraOffer.handle}
+          className="flex flex-col gap-3"
+          aria-label="Pairing link"
         >
-          Use the code from Camera
-        </Button>
+          <OfferDetails offer={cameraOffer} />
+          <Button
+            type="button"
+            size="touch"
+            disabled={asking || waiting}
+            onClick={async () => {
+              setWaiting(true);
+              try {
+                await onUseOffer(cameraOffer, name);
+              } finally {
+                setWaiting(false);
+              }
+            }}
+          >
+            Use pairing link
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="touch"
+            disabled={asking || waiting}
+            onClick={() => onDismissOffer?.(cameraOffer.handle)}
+          >
+            Dismiss pairing link
+          </Button>
+        </section>
       )}
       <Button type="button" size="touch" onClick={() => void scanAndPair()}>
         Scan QR code
@@ -316,9 +362,8 @@ export function PairScreen({
               </p>
             )}
           </form>
-          {/* The link is an http URL: the Camera app would open it in Safari and keep the secret in history. */}
           <p className="text-small text-muted-foreground">
-            Scan in Hylla, not the Camera app.
+            If Camera offers to open a browser, scan in Hylla instead.
           </p>
         </div>
       </Fold>

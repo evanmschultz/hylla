@@ -66,7 +66,8 @@
 #
 # SAFETY RULES THIS SCRIPT KEEPS:
 #   - It signals no process but one of its own: the live check arms an alarm in each sqlite3
-#     child it starts, which stops that child when the checks' time runs out. The app quits
+#     child it starts, which stops that child when the checks' time runs out. The notice and
+#     backup supervisors stop only their own unreaped children by exact pid. The app quits
 #     itself when this script asks it to, or the person quits it; the session daemon is never
 #     touched. No process's arguments are read. An unknown process state reads as "still
 #     running".
@@ -192,8 +193,9 @@
 #
 # The clean-up keeps one backup while it runs: in an install this install's, which the install
 # removes after it (LIVE CHECK above); in --clean-only the newest complete one, which stays. It
-# checks it again (a real folder with nothing on another device; our own, complete, of the kept
-# install id; its marker lists exactly the databases an install copies; every database copy passes
+# first looks for removable markers in install mode. Without any, it lists names and reasons
+# only. Otherwise (and always in --clean-only) it checks the backup again (a real folder with
+# nothing on another device; our own, complete, of the kept install id; its marker lists exactly the databases an install copies; every database copy passes
 # its integrity check, holds a table and, when it has the text index `nodes_fts`, passes that
 # index's own check), lists everything in the backups folder with its size, and removes:
 #   - older backups of its own, complete or not (a valid marker and no completion file: an install
@@ -235,8 +237,8 @@
 #     so on the line under the kept backup. The vector index is not checked. The check trusts the
 #     sqlite3 first on PATH to compare the index with its rows; this script does not prove that
 #     of it (its tests do, for the sqlite3 they run with).
-#   - An install checks its backup three times: when it makes it, before the list of the clean-up
-#     and before the first removal. Each time hashes every copy that has a text index twice. The
+#   - With candidates, an install checks its backup three times: at creation, before listing
+#     sizes and before the first removal. Each time hashes every copy that has a text index twice. The
 #     cost on a large board is not measured. Nor is the cost of the live check, which reads every
 #     page of each live database and counts every table. While it reads, the write-ahead log cannot
 #     start again from its beginning, so it grows by what the programs write meanwhile.
@@ -346,6 +348,8 @@ ASK_LIMIT_S=14400
 # The four databases the app keeps (crates/hylla-config/src/data_dir.rs). All must be there: a
 # backup of fewer is not a backup.
 DBS="hylla.db settings.db audit.db work.db"
+BACKUP_CP=/bin/cp
+NOTICE=/usr/bin/osascript
 # The live check (LIVE CHECK above). Seconds to wait for the new app to finish opening its
 # databases, and for all the queries of the check together.
 LIVE_SETTLE_LIMIT_S=600
@@ -413,6 +417,73 @@ say() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$LOG"; }
 # closed output must not stop the run; to the person otherwise.
 tell() {
   if test -n "$LOG"; then say "$*"; else printf '%s\n' "$*"; fi
+}
+
+# Use the newest recorded quit-to-reopen interval, not total time (which includes
+# live checks), and skip program-only installs. No history means no estimate.
+last_closed_minutes() {
+  /usr/bin/perl -MFcntl=O_RDONLY,O_NOFOLLOW -e '
+    chdir shift or exit;
+    my ($latest, $seconds) = (0, 0);
+    for my $name (glob "*.log") {
+      next unless $name =~ /\A[0-9a-fA-F-]{36}\.log\z/ && -f $name && ! -l $name;
+      next unless (stat _)[9] > $latest;
+      sysopen(my $f, $name, O_RDONLY|O_NOFOLLOW) or next;
+      seek($f, -2048, 2) or seek($f, 0, 0);
+      while (<$f>) {
+        next unless / STAGE SECONDS: .* closed=([1-9][0-9]{0,8}) total=/;
+        ($latest, $seconds) = ((stat $f)[9], $1);
+      }
+    }
+    print int(($seconds + 59)/60) if $seconds;
+  ' "$LOG_DIR" 2>/dev/null
+}
+
+# The installer only closes the pipe. The background reader owns the alert
+# until waitpid, so even a dismissed alert cannot result in a reused pid being
+# signalled. Neither the reader nor its child may hold the install lock.
+start_notice() {
+  local minutes message='Hylla is updating. It opens again by itself. Please do not open it.'
+  minutes=$(last_closed_minutes)
+  if test -n "$minutes"; then
+    message+=" The last update took $minutes minute"
+    test "$minutes" = 1 || message+=s
+    message+=' to reopen Hylla.'
+  fi
+  exec 8> >(
+    exec 9<&-
+    /usr/bin/perl -MPOSIX=WNOHANG -e '
+    my $pid = fork(); defined $pid or exit 1;
+    if (!$pid) { open STDIN, "<", "/dev/null" or exit 1; exec @ARGV or exit 1; }
+    while (1) {
+      if (waitpid($pid, WNOHANG)) { exit($? ? 1 : 0); }
+      my $in = ""; vec($in,0,1) = 1;
+      if (select($in,undef,undef,0.25) > 0) {
+        kill "TERM", $pid; waitpid($pid,0); exit;
+      }
+    }
+  ' "$NOTICE" -e 'on run argv' -e 'display alert (item 1 of argv)' -e 'end run' "$message" >/dev/null 2>&1 ||
+      say 'NOTE: could not show the update notice'
+  )
+}
+
+stop_notice() {
+  local message='The update stopped. Hylla could not be confirmed open.'
+  if test "$INSTALL_STAGE" = reopen; then
+    message='The update is installed, but Hylla could not be opened.'
+    if test "${reopen_rc:-}" = 6; then message='The update is installed. Please check the install log.'; fi
+  elif test "$OLD_OPEN" = 1; then
+    message='The update did not go through; Hylla is open again as it was.'
+  fi
+  if test -n "$UNKNOWN_AT"; then message+=" At $UNKNOWN_AT the installer could not tell whether the app is open."; fi
+  say "STOPPED: $INSTALL_STAGE${SEEN_AT:+; seen at $SEEN_AT}${UNKNOWN_AT:+; state unknown at $UNKNOWN_AT}"
+  finish_notice "$message${SEEN_AT:+ Seen at $SEEN_AT.}"
+}
+
+finish_notice() {
+  trap lock_release EXIT
+  exec 8>&-
+  "$NOTICE" -e 'on run argv' -e 'display alert (item 1 of argv) giving up after 60' -e 'end run' "$1" </dev/null >/dev/null 2>&1 9<&- &
 }
 
 # The running processes as "pid elapsed-time program" lines. LC_ALL=C keeps the time's form. The
@@ -524,7 +595,11 @@ app_state() {
 # Unknown prevents moving a possibly running bundle, but is not proof of a successful reopen.
 app_runs() { app_state; test "$?" != 1; }
 # The quit is seen only when the app is not listed and the pid it had at the ask no longer runs.
-app_or_its_pid_runs() { app_runs || old_app_pid_runs; }
+app_or_its_pid_runs() {
+  app_state
+  APP_STATUS=$?
+  test "$APP_STATUS" != 1 || old_app_pid_runs
+}
 app_observed() { app_state; }
 
 # The request is advisory: only observation of the installed app's exit permits a swap.
@@ -1005,11 +1080,108 @@ copies_are_the_set() {
   test -n "$want" && test "$want" = "$got"
 }
 
+# A long read must not hide a relaunch. The supervisor sends a tick each
+# second on fd 7, separate from the command's output. Closing the tick reader
+# cancels only its own unreaped child. Record the observation outside command
+# substitutions so the installer itself can take the normal abort path.
+backup_read() {
+  if test -z "${watch_file:-}"; then "$@"; return $?; fi
+  local tick
+  {
+    while IFS= read -r tick; do
+      if test "$tick" = check; then
+        if app_or_its_pid_runs; then
+          (set -C; printf '%s %s\n' "$APP_STATUS" "$(date -u +%H:%M:%SZ)" > "$watch_file")
+          return 1
+        fi
+      else
+        return "$tick"
+      fi
+    done < <(/usr/bin/perl -MPOSIX=WNOHANG -e '
+      my $pid = fork(); defined $pid or exit 1;
+      if (!$pid) { open STDOUT, ">&7" or exit 1; exec @ARGV or exit 1; }
+      $SIG{PIPE} = "IGNORE"; $| = 1;
+      my $next = time + 1;
+      while (1) {
+        my $done = waitpid($pid, WNOHANG);
+        if ($done) { print ($? ? "1\n" : "0\n"); exit; }
+        if (time >= $next) {
+          unless (print "check\n") { kill "TERM", $pid; waitpid($pid,0); exit; }
+          $next = time + 1;
+        }
+        select undef,undef,undef,0.02;
+      }
+    ' "$@")
+  } 7>&1
+  return 1
+}
+
+# Other programs still write after quit. Take nonblocking shared POSIX locks across
+# the whole database (rollback writers and WAL teardown) and shared-memory file
+# (WAL writers and checkpoints). If busy, use SQLite's read transaction instead.
+# The parent keeps both locks while cp runs in children. Never copy the WAL index.
+backup_database() {
+  local src=$1 dst=$2 rc mode side
+  live_open_ok "$src" || return 1
+  for side in '' -wal -shm -journal; do ! present "$dst$side" || return 1; done
+  /usr/bin/perl -MFcntl=:DEFAULT - "$src" "$dst" "$BACKUP_CP" <<'PERL'
+use strict; use warnings;
+use Time::HiRes qw(stat);
+my ($src, $dst, $cp) = @ARGV;
+sub lock_reader {
+    my ($path) = @_;
+    sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or exit 75;
+    # Darwin struct flock: start, length (zero through EOF), pid, type, whence.
+    my $lock = pack('qqiss', 0, 0, 0, F_RDLCK, 0);
+    fcntl($fh, F_SETLK, $lock) or exit 75;
+    return $fh;
+}
+sub copy_file {
+    my ($from, $to) = @_;
+    return if system($cp, '-c', $from, $to) == 0;
+    if (-e $to) { unlink($to) or die "cannot clear partial clone: $!"; }
+    system($cp, $from, $to) == 0 or die "cannot copy $from";
+}
+my $db = lock_reader($src);
+exit 75 if -e "$src-journal";
+my $shm = -e "$src-shm" ? lock_reader("$src-shm") : undef;
+# WAL format survives a clean close. No frames means the main file alone
+# suffices. A first WAL writer can still open shared memory during cp; if
+# that happens discard the potentially mixed copy and let SQLite read it.
+exit 75 if !$shm && -s "$src-wal";
+my ($size, $mtime) = (stat($db))[7, 9];
+copy_file($src, $dst);
+my ($after_size, $after_mtime) = (stat($db))[7, 9];
+if (!$shm && (-e "$src-shm" || -s "$src-wal" || !defined($mtime) || !defined($after_mtime)
+              || $size != $after_size || $mtime != $after_mtime)) {
+    unlink($dst) or die "cannot discard raced copy: $!";
+    exit 75;
+}
+copy_file("$src-wal", "$dst-wal") if $shm && -s "$src-wal";
+PERL
+  rc=$?
+  if test "$rc" = 75; then
+    if test -n "$LOG"; then say "backup: ${src##*/}: using read-only VACUUM INTO (unsafe to clone)"; fi
+    backup_read sqlite3 -init /dev/null -batch -readonly "$src" "VACUUM INTO '${dst//\'/\'\'}'" </dev/null || return 1
+  elif test "$rc" != 0; then return 1; fi
+  # Never open a missing copy (SQLite would create an empty database), link,
+  # or second name of a live file for writing.
+  live_open_ok "$dst" && test -s "$dst" && test "$(stat -f %l -- "$dst")" = 1 || return 1
+  if present "$dst-wal"; then test "$(stat -f %l -- "$dst-wal")" = 1 || return 1; fi
+  ! present "$dst-shm" && ! present "$dst-journal" || return 1
+  # Fold committed frames into the private copy. A read-only open in WAL mode
+  # could leave sidecars, which the text-index check rightly refuses.
+  mode=$(sqlite3 -init /dev/null -batch -bail "$dst" 'PRAGMA journal_mode=DELETE;' </dev/null) || return 1
+  test "$mode" = delete && ! present "$dst-wal" && ! present "$dst-journal" || return 1
+  # macOS SQLite can leave its rebuilt, now unused WAL index behind.
+  rm -f -- "$dst-shm"
+}
+
 # text_index_check <database copy>: the text index's own check, on a copy this script made and
 # never on a live file. A board in the old format keeps its text index in `nodes_fts`, which
 # reads its text from `nodes` by row number; FTS5's integrity check compares the two, and fails
 # when a copy gave rows new numbers. The check is written as an INSERT, so it needs a writable
-# open: this is the one command here without -readonly. A copy with a -wal, -shm or -journal file
+# open: only on a standalone copy. A copy with a -wal, -shm or -journal file
 # beside it, or one that is a link or has a second name (a hard link), is not opened that way at
 # all. The check must leave the copy as it was: the same
 # bytes, and no such file beside it. The person's sqlite3 start-up file is not read.
@@ -1033,13 +1205,14 @@ text_index_check() {
   for f in "$db-wal" "$db-shm" "$db-journal"; do
     if present "$f"; then WHY="${f##*/} sits beside the copy, so it is not opened for writing"; return 2; fi
   done
-  before="$(shasum -a 256 < "$db")" || { WHY="it cannot be read"; return 2; }
-  out="$(sqlite3 -init /dev/null -batch "$db" "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1);" 2>&1 </dev/null)"
+  before="$(backup_read shasum -a 256 < "$db")" || { WHY="it cannot be read"; return 2; }
+  out="$(backup_read sqlite3 -init /dev/null -batch "$db" "INSERT INTO nodes_fts(nodes_fts, rank) VALUES ('integrity-check', 1);" 2>&1 </dev/null)"
   rc=$?
+  if test -n "${watch_file:-}" && present "$watch_file"; then WHY="app seen during index check"; return 2; fi
   for f in "$db-wal" "$db-shm" "$db-journal"; do
     if present "$f"; then WHY="${f##*/} sits beside the copy after the check"; return 2; fi
   done
-  after="$(shasum -a 256 < "$db")" || { WHY="it cannot be read after the check"; return 2; }
+  after="$(backup_read shasum -a 256 < "$db")" || { WHY="it cannot be read after the check"; return 2; }
   if test "$before" != "$after"; then WHY="the check changed the copy's bytes"; return 2; fi
   if test "$rc" = 0 && test -z "$out"; then TI=checked; return 0; fi
   case "$out" in
@@ -1166,7 +1339,9 @@ offer_candidate() {
   if test "$2" = 1; then OFFER_CLS="$label: offered"; else OFFER_CLS="$label: offered under its own yes"; fi
 }
 
-# build_list <offer unmarked 0|1> <install|clean>: the one list. D_LINE holds a line for every
+# In the marker-only install pass, return 1 at the first possible removal. The caller
+# then validates the kept backup and rebuilds the full list before any removal.
+# build_list <offer unmarked 0|1> <install|clean> [markers]: the one list. D_LINE holds a line for every
 # entry; L_* holds the candidates with their recorded identity. An install leaves a held folder;
 # --clean-only offers it as class 3.
 build_list() {
@@ -1189,7 +1364,9 @@ build_list() {
     name="${E_NAME[i]}"
     path="$BACKUPS_REAL/$name"
     walked=0
-    if test -L "$path"; then
+    if test "${3:-}" = markers; then
+      size="not sized"
+    elif test -L "$path"; then
       size="a link, not followed"
     elif walk_stat "$path"; then
       walked=1
@@ -1213,12 +1390,14 @@ build_list() {
           else what=''; fi
           if test -z "$what"; then
             cls="$state, not older than the kept backup, left alone"
-          elif test "$walked" != 1; then
-            if test "$inc" = 1; then cls="mine, $what, incomplete; cannot be read, left alone"
-            else cls="mine, $what; cannot be read, left alone"; fi
           elif test "${E_HELD[i]}" = 1 && test "$mode" = install; then
             held_reason "$path"
             cls="mine, $what (held: its install's live check failed: $HR), left alone"
+          elif test "${3:-}" = markers; then
+            return 1
+          elif test "$walked" != 1; then
+            if test "$inc" = 1; then cls="mine, $what, incomplete; cannot be read, left alone"
+            else cls="mine, $what; cannot be read, left alone"; fi
           elif test "${E_HELD[i]}" = 1; then
             offer_candidate "$i" 3 "$inc" "$what" 1
             cls="$OFFER_CLS"
@@ -1390,6 +1569,15 @@ clean_up() {
     fi
     tell "NOTHING REMOVED: $WHY"
     return 9
+  fi
+  if test "$mode" = install; then
+    KEPT_LABEL="this install's backup"
+    if build_list 0 install markers; then
+      tell "Backups folder: $BACKUPS_REAL"
+      for ((i=0; i<D_N; i++)); do tell "${D_LINE[i]}"; done
+      tell "Nothing to remove. Skipped rechecking this install's backup: no older folder to remove."
+      return 0
+    fi
   fi
   if ! kept_backup_validate; then tell "NOTHING REMOVED: the kept backup failed its check: $WHY"; return 9; fi
   if ! kept_identity; then tell "NOTHING REMOVED: the kept backup cannot be read, or holds a mount"; return 9; fi
@@ -2057,6 +2245,7 @@ held_summary() {
 
 # install_clean_up: the clean-up of the older folders an install runs. Sets CLEAN_RC.
 install_clean_up() {
+  cleanup_start=$SECONDS
   CLEAN_RC=0
   clean_up install 0 "$STAMP" "$INSTALL_ID" || CLEAN_RC=$?
   if test "$CLEAN_RC" != 0; then
@@ -2064,9 +2253,27 @@ install_clean_up() {
   fi
 }
 
+# A cheap estimate for planning future installs, never proof of equal bytes. Include
+# the WAL because a commit need not change the main file. Ignore the shared index.
+backup_metadata() {
+  local path="$1"
+  live_open_ok "$path" || return 1
+  if present "$path-wal"; then
+    stat -f '%d %i %z %Fm %Fc' -- "$path" "$path-wal" 2>/dev/null
+  else
+    stat -f '%d %i %z %Fm %Fc' -- "$path" 2>/dev/null
+  fi
+}
+
 install_main() {
   local release_team=${5:?expected signing team} plan=both cli_change=1 mac_change=1
   local incoming src ios cli_hash mac_hash bundle_hash old_cli_src old_mac_src installed old_receipt='' prior verified
+  local watch_file='' integrity
+  local db marks=() index=0 same=0 state now
+  for db in $DBS; do
+    marks[index]=$(backup_metadata "$DATA/$db") || marks[index]=''
+    index=$((index + 1))
+  done
   incoming=$(receipt_parts "$4") && verify_incoming "$4" "$2" "$1" || { echo 'Invalid incoming release' >&2; exit 2; }
   read -r src ios cli_hash mac_hash bundle_hash <<< "$incoming"
   NEW_APP="$1"
@@ -2133,11 +2340,39 @@ install_main() {
     sleep 5
     app_observed
     case $? in
-      0) say "The old app runs again" ;;
+      0) OLD_OPEN=1; say "The old app runs again" ;;
       1) say "The old app is not seen running" ;;
       *) say "The old app's state cannot be read" ;;
     esac
   }
+  # Only before journal publication. An interrupted backup keeps its marker
+  # and any copies already made, never a premature completion record.
+  require_closed() {
+    test "$plan" != cli || return 0
+    if test -n "$watch_file" && test -f "$watch_file" && ! test -L "$watch_file"; then
+      read -r APP_STATUS SEEN_AT < "$watch_file"
+    else
+      app_or_its_pid_runs || return 0
+      SEEN_AT=$(date -u +%H:%M:%SZ)
+    fi
+    local why='the app was opened again during the backup; nothing swapped (backup kept)'
+    case "$1" in
+      quit) why='the app was seen again after the quit; nothing done' ;;
+      staging) why='the app was opened again while the new parts were staged; nothing swapped (backup kept)' ;;
+    esac
+    if test "$APP_STATUS" != 0; then
+      UNKNOWN_AT=$SEEN_AT SEEN_AT=''
+      why='could not tell whether the app is open; nothing swapped'
+    fi
+    printf '%s ABORT: %s\n' "${SEEN_AT:-$UNKNOWN_AT}" "$why" >> "$LOG"
+    if test "$1" = staging; then discard_transaction_dirs; fi
+    reopen || exit 8
+    exit 3
+  }
+  check_interruption() {
+    if test -n "$watch_file" && present "$watch_file"; then require_closed backup; fi
+  }
+  quit_start=$SECONDS
   if test "$plan" != cli; then
   local limit=$WAIT_LIMIT_S line
   # The app's own pids, so its quit is seen only when they no longer run.
@@ -2150,6 +2385,9 @@ install_main() {
   }
   APP_PIDS=''
   while read -r line; do test -z "$line" || APP_PIDS+="${line%% *} "; done <<< "$listed"
+  OLD_OPEN=0 SEEN_AT='' UNKNOWN_AT='' INSTALL_STAGE=quit
+  trap 'stop_notice; lock_release' EXIT
+  start_notice || :
   if ! ask_app; then
     say 'Automatic update request unavailable; waiting for a hand quit'
     limit=$HAND_QUIT_LIMIT_S
@@ -2173,18 +2411,26 @@ install_main() {
   # The quit must hold: an app seen again within a few seconds was a restart, not a quit.
   for _ in 1 2 3; do
     sleep 2
-    if app_or_its_pid_runs; then
-      say "ABORT: the app was seen again after the quit; nothing done"
-      reopen || exit 8
-      exit 3
-    fi
+    require_closed quit
   done
   say "APP QUIT seen after ${waited}s"
+  index=0
+  changes=''
+  for db in $DBS; do
+    if test -z "${marks[index]}" || ! now=$(backup_metadata "$DATA/$db"); then state=unknown
+    elif test "$now" = "${marks[index]}"; then state=same; same=$((same + 1))
+    else state=changed; fi
+    changes="$changes $db=$state"
+    index=$((index + 1))
+  done
+  changes="metadata-unchanged=$same$changes"
   # Another process of the app's file may take one of these pids now.
   APP_PIDS=''
   old_bundle_count
   fi
 
+  INSTALL_STAGE="backup: preparation"
+  backup_start=$SECONDS
   # Refuse a replaced backup destination after the quit wait; it does not own the lock.
   if ! backups_dir_resolve install; then
     say "ABORT: $WHY; nothing changed"
@@ -2216,15 +2462,21 @@ install_main() {
     exit 4
   fi
   ok=1
+  if test "$plan" != cli; then watch_file="$B/.reopened-$INSTALL_ID"; fi
+  require_closed backup
   for n in $DBS; do
     f="$DATA/$n"
-    # One read transaction gives one consistent copy, however much another program writes
-    # meanwhile; the step-by-step `.backup` starts again on every such write. Read-only, so the
-    # live file and its write-ahead log are left exactly as they are.
-    if sqlite3 -readonly "$f" "VACUUM INTO '$B/$n'" && test "$(sqlite3 -readonly "$B/$n" 'PRAGMA integrity_check;')" = ok; then
+    INSTALL_STAGE="backup: $n copy"
+    if backup_database "$f" "$B/$n" && require_closed backup &&
+      INSTALL_STAGE="backup: $n integrity check" &&
+      integrity=$(backup_read sqlite3 -readonly "$B/$n" 'PRAGMA integrity_check;') && test "$integrity" = ok; then
+      require_closed backup
+      INSTALL_STAGE="backup: $n text index"
       # On the copy only, and before the backup is published as complete.
       text_index_check "$B/$n"
-      case $? in
+      local index_result=$?
+      check_interruption
+      case "$index_result" in
         0)
           if test "$TI" = checked; then
             say "backup ok: $n ($(stat -f %z "$B/$n") bytes; text index checked)"
@@ -2241,46 +2493,51 @@ install_main() {
           break ;;
       esac
     else
+      check_interruption
       say "BACKUP FAILED: $n"
       ok=0
       break
     fi
+    require_closed backup
   done
   if test "$ok" = 1; then
-    rsync -a --no-specials \
+    INSTALL_STAGE="backup: other files"
+    backup_read rsync -a --no-specials \
       --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' \
       --exclude '*.token' --exclude '*.sock' --exclude '*.socket' \
       --exclude "/$MARKER_NAME" --exclude "/$MARKER_NAME.tmp" \
       --exclude "/$COMPLETE_NAME" --exclude "/$COMPLETE_NAME.tmp" \
       --exclude "/$HELD_NAME" --exclude "/$HELD_NAME.tmp" \
-      "$DATA/" "$B/" || { say "BACKUP FAILED: rsync"; ok=0; }
+      "$DATA/" "$B/" || { check_interruption; say "BACKUP FAILED: rsync"; ok=0; }
   fi
+  watch_file=''
   if test "$ok" != 1; then
     say "ABORT before swap: nothing changed"
     reopen || exit 8
     exit 4
   fi
   # Every copy passed its check: only now is the backup published as complete.
+  INSTALL_STAGE="backup: completion"
   if ! publish_complete "$B" "$INSTALL_ID"; then
     say "ABORT before swap: cannot mark the backup complete; nothing changed"
     reopen || exit 8
     exit 4
   fi
   say "BACKUP DONE: $B"
+  swap_start=$SECONDS
 
   # The backup takes minutes. An app opened again meanwhile must not have its bundle moved.
-  if test "$plan" != cli && app_or_its_pid_runs; then
-    say "ABORT: the app was opened again during the backup; nothing swapped (backup kept)"
-    reopen || exit 8
-    exit 3
-  fi
+  require_closed backup
+  INSTALL_STAGE=staging
   local had=0 stage_app=$APP stage_cli=$CLI
   if present "$installed"; then had=1; fi
   transaction_paths
   local stage_failed='ABORT: cannot stage the new parts; nothing changed'
   mkdir -m 700 -- "$TX_RECORD" "$TX_APP" "$TX_CLI" || { say "$stage_failed"; reopen || exit 8; exit 5; }
   if test "$plan" != cli; then stage_app="$TX_APP/new.app"; ditto "$NEW_APP" "$stage_app" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
+  require_closed staging
   if test "$plan" != app; then stage_cli="$TX_CLI/new"; cp -p "$NEW_CLI" "$stage_cli" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }; fi
+  require_closed staging
   verify_incoming "$4" "$stage_cli" "$stage_app" && test "$(receipt_parts "$4")" = "$incoming" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }
   test "$plan" = app || old_cli_src=$src
   test "$plan" = cli || old_mac_src=$src
@@ -2289,15 +2546,11 @@ install_main() {
   aid=$(stage_id "$TX_APP") && cid=$(stage_id "$TX_CLI") && rid=$(stage_id "$TX_RECORD") || { say "$stage_failed"; reopen || exit 8; exit 5; }
   # Staging takes time. An app opened meanwhile must not have its bundle moved, and must not be
   # taken for the new app after the swap.
-  if test "$plan" != cli && app_or_its_pid_runs; then
-    say "ABORT: the app was opened again while the new parts were staged; nothing swapped (backup kept)"
-    discard_transaction_dirs
-    reopen || exit 8
-    exit 3
-  fi
+  require_closed staging
   printf '%s %s %s %s %s %s\n' "$INSTALL_ID" "$plan" "$had" "$aid" "$cid" "$rid" > "$TX_RECORD/journal" && ln "$TX_RECORD/journal" "$JOURNAL" || { say "$stage_failed"; discard_transaction_dirs; reopen || exit 8; exit 5; }
   # What the live check compares with: the control socket and the refusal file before the new app
   # can start, and the moment of the swap.
+  INSTALL_STAGE=swap
   LIVE_SOCKET_BEFORE="$(socket_mark)"
   LIVE_REFUSAL_BEFORE="$(refusal_marks)"
   LIVE_PUBLISH_S="$(clock_s)"
@@ -2309,6 +2562,7 @@ install_main() {
     recover_transaction && reopen
     exit 6
   fi
+  INSTALL_STAGE=reopen
   local reopen_rc=0 own_rc=0
   test "$plan" = cli || live_wait_past_swap
   finish_reopen || reopen_rc=$?
@@ -2323,6 +2577,11 @@ install_main() {
       say "Release published; the reopen did not finish (code $reopen_rc). What this install replaced is still held: $held. Run --recover: it tries the reopen again and restores nothing"
     fi
     exit "$reopen_rc"
+  fi
+  live_start=$SECONDS
+  if test "$plan" != cli; then
+    closed=$((live_start - quit_start))
+    finish_notice 'Hylla is back.'
   fi
   say "SWAP PASS: new app running; the old app and program are removed"
   # A program-only install starts no new app, so nothing has opened the data with the new code:
@@ -2349,6 +2608,7 @@ install_main() {
     live_failed "$backup_id"
     return 0
   fi
+  remove_start=$SECONDS
   own_backup_remove || own_rc=$?
   case "$own_rc" in
     0) say "Removed this install's backup: $B; the live databases passed their checks" ;;
@@ -2385,9 +2645,26 @@ main() {
     usage
     exit 64
   fi
+  # Bash locals are visible to the install stages. Closed is the conservative
+  # quit-request through confirmed reopen window, zero for a CLI-only update.
+  local changes=metadata-unchanged=n/a start=$SECONDS quit_start='' backup_start='' swap_start='' live_start=''
+  local cleanup_start='' remove_start='' summary_start end closed=0
   install_main "$1" "$2" "$3" "$4" "$5" || return $?
   # The install is done: what the summary says never changes the exit code.
+  summary_start=$SECONDS
   held_summary || :
+  end=$SECONDS
+  # A skipped stage takes zero seconds, including on a no-change install.
+  remove_start=${remove_start:-$summary_start}
+  cleanup_start=${cleanup_start:-$remove_start}
+  live_start=${live_start:-$cleanup_start}
+  swap_start=${swap_start:-$live_start}
+  backup_start=${backup_start:-$swap_start}
+  quit_start=${quit_start:-$backup_start}
+  say "STAGE SECONDS: plan=$((quit_start-start)) quit=$((backup_start-quit_start))" \
+    "backup=$((swap_start-backup_start)) swap=$((live_start-swap_start)) live=$((cleanup_start-live_start))" \
+    "cleanup=$((remove_start-cleanup_start)) remove=$((summary_start-remove_start)) summary=$((end-summary_start))" \
+    "closed=$closed total=$((end-start)) $changes" || :
 }
 
 # Sourcing (the tests do) defines the functions and runs nothing.

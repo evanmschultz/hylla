@@ -31,14 +31,13 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use futures::future::Either;
 use hylla_config::DataDirs;
-use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
+use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, PreparedAgentRun, WorkflowAgentSpawner};
 use hylla_settings::{
     AgentHost, NameSave, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError,
     StoredNameError, readable_name_from_stored, short_id as draw_short_id,
@@ -220,6 +219,14 @@ pub enum AgentStartError {
         /// How many saves were refused.
         tries: u32,
     },
+    /// Board ownership was unreadable before a take-over. No record changed.
+    #[error("who holds the name {name:?} on the board could not be read: {why}. Nothing was saved")]
+    BoardUnreadable {
+        /// The requested name.
+        name: String,
+        /// Which board lock check failed and why.
+        why: String,
+    },
     /// Who holds a spelling of the saved name could not be read, so the name is not proven
     /// free. The record was removed. When a run was prepared, it was dropped, and its tree with
     /// it.
@@ -278,16 +285,18 @@ pub enum AgentStartError {
         /// Who holds it.
         by: TakenBy,
     },
-    /// The given name is held by a record of an earlier boot of this machine, of another agent
+    /// The given name is held by a record of another agent
     /// type. A name is taken over only for the type its record had, so nothing was saved.
     #[error(
-        "the name {name} is held by agent record {holder} of an earlier boot of this Mac, which \
+        "the name {name} is held by agent record {holder}, which \
          is of {}, not {type_name}. A launch takes over a name only for the type its record \
-         had. Nothing was saved. Give another name{}.",
+         had. Nothing was saved. Give another name{}. {details}",
         holder_kind(.holder_type.as_deref()),
         launch_hint(.holder_type.as_deref())
     )]
     NameHeldByAnotherType {
+        /// State and terminal evidence.
+        details: String,
         /// The name the caller gave.
         name: String,
         /// The short id of the record that holds it.
@@ -298,16 +307,16 @@ pub enum AgentStartError {
         /// has its id now, or the type could not be read, so the words name no type to launch.
         holder_type: Option<String>,
     },
-    /// The start took its given name over from a record of an earlier boot of this machine,
+    /// The start took its given name over from a record,
     /// then stopped for `source`. That record stays ended: an end is final.
     #[error(
         "{source} Before it stopped, this start took the name {name} over from agent record \
-         {took_over_from} of an earlier boot, which stays ended."
+         {took_over_from}, which stays ended."
     )]
     StoppedAfterTakeOver {
         /// The name taken over.
         name: String,
-        /// The short id of the ended record of the earlier boot.
+        /// The short id of the ended record.
         took_over_from: ShortId,
         /// Why the start stopped.
         source: Box<AgentStartError>,
@@ -334,6 +343,10 @@ fn launch_hint(holder_type: Option<&str>) -> String {
 pub enum TakenBy {
     /// Another agent Hylla started holds it: this start's save was refused.
     Agent,
+    /// A connected session blocked a take-over before the old record was ended.
+    BoardBeforeSave(String),
+    /// The holder and the proof that failed.
+    Holder(String),
     /// A connected board session holds it, or the board knows it as an older name of another
     /// session. The saved record was removed.
     Board,
@@ -346,6 +359,13 @@ fn taken_words(name: &str, by: &TakenBy) -> String {
             "the name {name} is held by another agent Hylla started. Nothing was saved, and no \
              other name was drawn. Give another name, or give none to draw one by the type's \
              rule."
+        ),
+        TakenBy::Holder(why) => format!(
+            "the name {name} is held by another agent Hylla started. {why}. Nothing was saved."
+        ),
+        TakenBy::BoardBeforeSave(details) => format!(
+            "{name} is already connected on the board, or is an older name of another session. \
+             Nothing was saved. The old record still holds the name. {details}."
         ),
         TakenBy::Board => format!(
             "{name} is already connected on the board, or is an older name of another session. \
@@ -526,6 +546,22 @@ where
     L: Fn(&[String]) -> HolderObservation + Send + Sync + 'static,
     C: Fn() -> SystemTime + Send + Sync + 'static,
 {
+    start_agent_with(spawner, start, PreparedAgentRun::run).await
+}
+
+/// Only driving the prepared child varies. Preparation, admission, ownership
+/// and the supervision of the child are identical for either driver.
+async fn start_agent_with<L, C, R, F>(
+    spawner: &WorkflowAgentSpawner,
+    start: AgentStart<L, C>,
+    run: R,
+) -> Result<AgentHandle, AgentStartError>
+where
+    L: Fn(&[String]) -> HolderObservation + Send + Sync + 'static,
+    C: Fn() -> SystemTime + Send + Sync + 'static,
+    R: FnOnce(PreparedAgentRun, CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
+    F: Future<Output = AgentRunEnd> + Send + 'static,
+{
     let AgentStart {
         settings,
         work,
@@ -579,7 +615,7 @@ where
         admission,
         book,
         run: move |token: CancelToken, spawned: Option<oneshot::Sender<()>>| {
-            prepared.run(token, spawned)
+            run(prepared, token, spawned)
         },
         caller: cancel,
     };
@@ -748,10 +784,9 @@ pub struct DrawAgent {
     /// dropped claim proves the host gone, and the lost pass may then mark a record that has no
     /// terminal.
     pub host: Option<Arc<AgentHost>>,
-    /// The data root's agent hosts folder, when a given name may be taken over: a given name
-    /// held by a record of an earlier boot is then taken over, as
+    /// The data root for checking a given name against its holder and board locks, as
     /// [`SettingsDb::agent_record_save_taking_over`] says. `None` takes over no name.
-    pub take_over: Option<PathBuf>,
+    pub take_over: Option<DataDirs>,
 }
 
 /// The name and short id one saved record holds.
@@ -761,7 +796,7 @@ pub struct DrawnAgent {
     pub short_id: ShortId,
     /// The agent's readable name, which its record holds.
     pub name: String,
-    /// The short id of the record of an earlier boot whose name this save took over, and which
+    /// The short id of the record whose name this save took over, and which
     /// it ended; `None` when it took over no name.
     pub took_over_from: Option<ShortId>,
 }
@@ -783,7 +818,7 @@ pub struct DrawnAgent {
 /// the owner task itself ends before it hears that the pair was taken, as at runtime shutdown or
 /// a panic. When that end comes before it answers, the caller gets the panic, or
 /// [`AgentStartError::OwnerLost`]: inside [`AgentStartError::StoppedAfterTakeOver`] when its
-/// save had taken a name over, since that record of an earlier boot stays ended.
+/// save had taken a name over, since that record stays ended.
 ///
 /// Nothing here marks the record living, ends it, or frees its name or terminal. The record
 /// stays starting and holds its name until the caller marks it living or removes it. A caller
@@ -822,7 +857,7 @@ pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError>
     answer_of(owner, answer, taken, &took_over).await
 }
 
-/// The name, and the short id of the record of an earlier boot, that a draw's save took over.
+/// The name, and the short id of the record, that a draw's save took over.
 type TookOverSlot = OnceLock<(String, ShortId)>;
 
 /// The caller's side of a draw: the answer of the owner task `owner` on `answer`, and the word on
@@ -887,9 +922,9 @@ impl<S: RecordStore> RecordStore for NotingTakeOver<'_, S> {
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        hosts: &Path,
+        dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
-        let saved = self.store.save_taking_over(record, hosts).await?;
+        let saved = self.store.save_taking_over(record, dirs).await?;
         if let TakeOver::Saved(Some(from)) = &saved {
             // WHY ignored: a draw's save commits at most once, so the slot is still empty.
             let _ = self.took_over.set((record.name.clone(), from.clone()));
@@ -987,7 +1022,7 @@ where
         rule: &declared.naming_rule,
         type_name: &declared.name,
         given: input.name.as_deref(),
-        take_over: input.take_over.as_deref(),
+        take_over: input.take_over.as_ref(),
     };
     let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
@@ -1026,13 +1061,13 @@ trait RecordStore {
     /// Saves the record as starting.
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError>;
 
-    /// Saves the record as starting, taking its name over from a record of an earlier boot
-    /// with the agent hosts folder `hosts`, as [`SettingsDb::agent_record_save_taking_over`]
+    /// Saves the record as starting, taking its name over from a record
+    /// with the data dirs `dirs`, as [`SettingsDb::agent_record_save_taking_over`]
     /// does. A stand-in store saves as [`RecordStore::save`] does and takes over no name.
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        _hosts: &Path,
+        _dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
         self.save(record).await.map(|()| TakeOver::Saved(None))
     }
@@ -1042,6 +1077,75 @@ trait RecordStore {
 
     /// Removes the starting record of a start whose name was not admitted.
     async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError>;
+}
+
+/// Check records against one terminal listing per restart, off the async workers.
+///
+/// # Errors
+/// Returns the settings store's lost-pass error.
+pub async fn check_agent_hosts(
+    settings: &SettingsDb,
+    dirs: &DataDirs,
+) -> Result<hylla_settings::AgentLostPass, SettingsError> {
+    settings
+        .agent_records_lost_pass_with_terminals(
+            dirs.agent_hosts().path.as_std_path(),
+            LaunchProbe::new(dirs),
+        )
+        .await
+}
+
+struct LaunchProbe {
+    #[cfg(unix)]
+    socket: std::path::PathBuf,
+    #[cfg(unix)]
+    listed: OnceLock<std::io::Result<Vec<hylla_sessions::Listed>>>,
+}
+
+impl LaunchProbe {
+    fn new(_dirs: &DataDirs) -> Self {
+        Self {
+            #[cfg(unix)]
+            socket: _dirs.terminal_sessions_socket().path.into_std_path_buf(),
+            #[cfg(unix)]
+            listed: OnceLock::new(),
+        }
+    }
+}
+
+impl hylla_settings::AgentLiveness for LaunchProbe {
+    #[cfg(unix)]
+    fn process_start(&self, pid: i32) -> std::io::Result<Option<i64>> {
+        crate::launch::process_start(pid)
+    }
+
+    #[cfg(unix)]
+    fn terminal_running(&self, session: &str) -> std::io::Result<bool> {
+        let listed = self
+            .listed
+            .get_or_init(|| {
+                hylla_sessions::list(&self.socket, crate::launch::CORE_CONNECT)
+                    .map_err(std::io::Error::other)
+            })
+            .as_ref()
+            .map_err(|e| std::io::Error::from(e.kind()))?;
+        Ok(crate::launch::session_running(
+            listed
+                .iter()
+                .map(|row| (row.session.as_str(), row.exited.is_none())),
+            session,
+        ))
+    }
+
+    #[cfg(not(unix))]
+    fn process_start(&self, _: i32) -> std::io::Result<Option<i64>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(not(unix))]
+    fn terminal_running(&self, _: &str) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl RecordStore for SettingsDb {
@@ -1058,28 +1162,27 @@ impl RecordStore for SettingsDb {
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        hosts: &Path,
+        dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
         Ok(
-            match self.agent_record_save_taking_over(record, hosts).await? {
+            match self
+                .agent_record_save_taking_over(record, dirs, LaunchProbe::new(dirs))
+                .await?
+            {
+                NameSave::BoardHeld(details) => TakeOver::BoardHeld(details),
+                NameSave::Held(why) => TakeOver::Held(why),
+                NameSave::BoardUnreadable(why) => TakeOver::BoardUnreadable(why),
                 NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
                 NameSave::HeldByAnotherType {
                     holder,
-                    holder_type_id,
-                } => {
-                    // WHY a failed read names no type: the refusal stands either way, and only
-                    // its words lose the type to launch.
-                    let holder_type = self
-                        .agent_type_get(&holder_type_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|row| row.declaration.name);
-                    TakeOver::HeldByAnotherType {
-                        holder,
-                        holder_type,
-                    }
-                }
+                    holder_type,
+                    details,
+                    ..
+                } => TakeOver::HeldByAnotherType {
+                    holder,
+                    holder_type,
+                    details,
+                },
             },
         )
     }
@@ -1103,18 +1206,22 @@ struct Naming<'a> {
     type_name: &'a str,
     /// The name the caller gave, used in place of the rule's; `None` draws by the rule.
     given: Option<&'a str>,
-    /// The agent hosts folder, when a given name held by a record of an earlier boot is taken
+    /// The data dirs, when a given name held by a record is taken
     /// over; `None` takes over no name.
-    take_over: Option<&'a Path>,
+    take_over: Option<&'a DataDirs>,
 }
 
 /// What a save that may take a name over answered.
 #[derive(Debug)]
 enum TakeOver {
-    /// Saved; the short id of the record of an earlier boot it ended, if any.
+    BoardHeld(String),
+    BoardUnreadable(String),
+    Held(String),
+    /// Saved; the short id of the record it ended, if any.
     Saved(Option<ShortId>),
-    /// A record of an earlier boot of another type holds the name; nothing was saved.
+    /// A record of another type holds the name; nothing was saved.
     HeldByAnotherType {
+        details: String,
         /// The short id of that record.
         holder: ShortId,
         /// The name of that record's type; `None` when it cannot be named.
@@ -1122,7 +1229,7 @@ enum TakeOver {
     },
 }
 
-/// A saved record, and the record of an earlier boot whose name its save took over.
+/// A saved record, and the record whose name its save took over.
 #[derive(Debug)]
 struct Saved {
     record: NewAgentRecord,
@@ -1151,8 +1258,8 @@ struct Saved {
 ///
 /// A given name in `naming` is saved as it is, and the rule is not read. A save refused for
 /// that name, or a serve that holds it, refuses the start with [`AgentStartError::NameTaken`]
-/// at once; a taken short id is drawn again under the same name. When `naming` names an agent
-/// hosts folder, a given name held by a record of an earlier boot is taken over in the save,
+/// at once; a taken short id is drawn again under the same name. When `naming` gives data dirs,
+/// a given name held by a proven-gone record is taken over in the save,
 /// and the answer names that record; one of another type refuses the start with
 /// [`AgentStartError::NameHeldByAnotherType`].
 ///
@@ -1163,7 +1270,7 @@ struct Saved {
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::NameTaken`] when a record or a serve holds the given name;
-/// [`AgentStartError::NameHeldByAnotherType`] when a record of an earlier boot of another type
+/// [`AgentStartError::NameHeldByAnotherType`] when a record of another type
 /// holds it; [`AgentStartError::SavesUsedUp`] once every save was refused or found its name
 /// held; [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
 /// A stop after a save that took a name over is [`AgentStartError::StoppedAfterTakeOver`],
@@ -1200,16 +1307,33 @@ where
             return Err(AgentStartError::Cancelled);
         }
         let saved = match (naming.given, naming.take_over) {
-            (Some(_), Some(hosts)) => store.save_taking_over(&record, hosts).await,
+            (Some(_), Some(dirs)) => store.save_taking_over(&record, dirs).await,
             _ => store.save(&record).await.map(|()| TakeOver::Saved(None)),
         };
         let took_over_from = match saved {
+            Ok(TakeOver::Held(why)) => {
+                return Err(AgentStartError::NameTaken {
+                    name,
+                    by: TakenBy::Holder(why),
+                });
+            }
+            Ok(TakeOver::BoardHeld(details)) => {
+                return Err(AgentStartError::NameTaken {
+                    name,
+                    by: TakenBy::BoardBeforeSave(details),
+                });
+            }
+            Ok(TakeOver::BoardUnreadable(why)) => {
+                return Err(AgentStartError::BoardUnreadable { name, why });
+            }
             Ok(TakeOver::Saved(took_over_from)) => took_over_from,
             Ok(TakeOver::HeldByAnotherType {
+                details,
                 holder,
                 holder_type,
             }) => {
                 return Err(AgentStartError::NameHeldByAnotherType {
+                    details,
                     name,
                     holder,
                     type_name: naming.type_name.to_owned(),
@@ -1352,9 +1476,9 @@ trait AgentBook: Send + Sync {
         ended: &AgentEnded,
     ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send;
 
-    /// How long the supervisor waits before it tries a failed board step again.
-    fn board_retry_wait(&self) -> Duration {
-        BOARD_RETRY_WAIT
+    /// Wait before retrying a failed board step.
+    fn board_retry_wait(&self) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(BOARD_RETRY_WAIT)
     }
 }
 
@@ -1691,7 +1815,7 @@ where
     };
     let mut tries = 1;
     while ended.marks.is_err() && tries < BOARD_TRIES {
-        tokio::time::sleep(book.board_retry_wait()).await;
+        book.board_retry_wait().await;
         let marks = book.board_step_again(&ended).await;
         ended.marks = marks;
         tries += 1;
@@ -1851,6 +1975,7 @@ mod tests {
         work: Arc<WorkGraph>,
         limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
+        child: Child,
         type_id: String,
         /// This test's host claim, under the temp root's agent hosts folder.
         host: Arc<AgentHost>,
@@ -1947,6 +2072,7 @@ mod tests {
             work: Arc::new(work),
             limits,
             spawner,
+            child: Child::Answer,
             type_id,
             host,
         }
@@ -1970,23 +2096,83 @@ mod tests {
         path
     }
 
-    /// Script lines that print a finished claude transcript whose answer is `done`.
-    fn answer() -> String {
-        [
-            r#"{"type":"system","subtype":"init","session_id":"s","model":"m","mcp_servers":[]}"#,
-            r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#,
-        ]
-        .iter()
-        .map(|line| format!("printf '%s\\n' '{line}'\n"))
-        .collect()
+    /// A prepared child stays alive until the test releases it or supervision
+    /// forwards cancellation. No shell, heartbeat file or clock participates.
+    #[derive(Clone)]
+    enum Child {
+        Answer,
+        Fail,
+        Missing,
+        Held(CancelToken),
+        UntilStopped(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>),
+        Deadline(CancelToken),
+        Forbidden(Arc<AtomicBool>),
+        Real,
     }
 
-    /// Script lines that wait for `release` to exist, for at most 15 s.
-    fn wait_for(release: &str) -> String {
-        format!(
-            "i=0\nwhile [ ! -f '{release}' ]; do\n  i=$((i+1))\n  [ \"$i\" -gt 150 ] && exit 4\n  \
-             sleep 0.1\ndone\n"
-        )
+    impl Child {
+        async fn run(
+            self,
+            prepared: PreparedAgentRun,
+            token: CancelToken,
+            notice: Option<oneshot::Sender<()>>,
+        ) -> AgentRunEnd {
+            match self {
+                Self::Real => unreachable!("nightly takes the production path"),
+                Self::Missing => return run_end(ChildFate::NeverSpawned),
+                Self::Forbidden(ran) => {
+                    ran.store(true, Ordering::SeqCst);
+                    return run_end(ChildFate::NeverSpawned);
+                }
+                Self::Answer
+                | Self::Fail
+                | Self::Held(_)
+                | Self::UntilStopped(_)
+                | Self::Deadline(_) => {}
+            }
+            notice
+                .expect("notice")
+                .send(())
+                .expect("supervisor listens");
+            let failed = match self {
+                Self::Held(release) => tokio::select! {
+                    () = release.cancelled() => false,
+                    () = token.cancelled() => true,
+                },
+                Self::UntilStopped(stop) => {
+                    token.cancelled().await;
+                    let audit_run_id = prepared.run_id().to_owned();
+                    let (reap, reaped) = oneshot::channel();
+                    stop.send((audit_run_id.clone(), reap))
+                        .expect("child listens");
+                    reaped.await.expect("child confirmed exit");
+                    return AgentRunEnd {
+                        result: Err(AgentSpawnError::FailedAudited {
+                            detail: "agent run terminal disposition: cancelled".into(),
+                            audit_run_id,
+                        }),
+                        fate: ChildFate::LeaderReaped,
+                    };
+                }
+                Self::Deadline(clock) => {
+                    clock.cancelled().await;
+                    return AgentRunEnd {
+                        result: Err(AgentSpawnError::FailedAudited {
+                            detail: "timed_out".into(),
+                            audit_run_id: "timed-out-child".into(),
+                        }),
+                        fate: ChildFate::LeaderReaped,
+                    };
+                }
+                Self::Fail => true,
+                _ => false,
+            };
+            let mut end = run_end(ChildFate::LeaderReaped);
+            if failed {
+                end.result = Err(AgentSpawnError::Failed("child stopped".into()));
+            }
+            end
+        }
     }
 
     /// Script lines that start a background child appending a line to `beat` every 0.2 s for at
@@ -2148,21 +2334,25 @@ mod tests {
             clock: end_clock,
             mode,
         };
-        start_agent(
-            &stores.spawner,
-            AgentStart {
-                settings: stores.settings.clone(),
-                work: Arc::clone(&stores.work),
-                route,
-                request: request(),
-                type_id: type_id.to_owned(),
-                started_at: started_at(),
-                end,
-                cancel,
-                admission,
-                host: Arc::clone(&stores.host),
-            },
-        )
+        let start = AgentStart {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            route,
+            request: request(),
+            type_id: type_id.to_owned(),
+            started_at: started_at(),
+            end,
+            cancel,
+            admission,
+            host: Arc::clone(&stores.host),
+        };
+        let child = stores.child.clone();
+        if matches!(child, Child::Real) {
+            return start_agent(&stores.spawner, start).await;
+        }
+        start_agent_with(&stores.spawner, start, move |prepared, token, notice| {
+            child.run(prepared, token, notice)
+        })
         .await
     }
 
@@ -2184,19 +2374,25 @@ mod tests {
             .items
     }
 
-    /// The record once it reads `want`, read every 50 ms for at most 20 s.
-    async fn until_state(stores: &Stores, short_id: &ShortId, want: AgentState) -> AgentRecord {
-        let deadline = Instant::now() + Duration::from_secs(20);
+    /// The held child cannot finish before the test releases it. Yield between reads.
+    async fn until_living(stores: &Stores, short_id: &ShortId) -> AgentRecord {
+        tokio::time::timeout(Duration::from_secs(20), wait_for_living(stores, short_id))
+            .await
+            .expect("the record never became living")
+    }
+
+    async fn wait_for_living(stores: &Stores, short_id: &ShortId) -> AgentRecord {
         loop {
             let found = record(stores, short_id).await;
-            if found.state == want {
+            if found.state == AgentState::Living {
                 return found;
             }
-            assert!(
-                Instant::now() < deadline,
-                "the record never read {want:?}: {found:?}"
+            assert_eq!(
+                found.state,
+                AgentState::Starting,
+                "unexpected state: {found:?}"
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
         }
     }
 
@@ -2209,7 +2405,7 @@ mod tests {
         }
     }
 
-    /// Waits, for at most 20 s, until `path` holds a line.
+    /// Poll the nightly child’s heartbeat file every 50 ms until it holds a line.
     async fn until_beating(path: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while lines_in(path) == 0 {
@@ -2249,14 +2445,16 @@ mod tests {
         }
     }
 
-    /// Waits, for at most 20 s, until the supervisor has let go of the work graph: its task has
+    /// Yield until the supervisor has let go of the work graph: its task has
     /// ended, so nothing still writes the stores the test is about to remove.
     async fn until_supervisor_gone(stores: &Stores) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Arc::strong_count(&stores.work) > 1 {
-            assert!(Instant::now() < deadline, "the supervisor never ended");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while Arc::strong_count(&stores.work) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the supervisor never ended");
     }
 
     /// The record reads living while the child runs, and ended once it is gone; it names the
@@ -2264,21 +2462,21 @@ mod tests {
     /// marks it living only at the end, or saves it without its host.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_record_is_living_while_the_child_runs() {
-        let stores = stores().await;
-        let release = stores.path("release");
-        let body = format!("{}{}", wait_for(&release), answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let release = CancelToken::new();
+        stores.child = Child::Held(release.clone());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
         let id = handle.short_id().clone();
-        let living = until_state(&stores, &id, AgentState::Living).await;
+        let living = until_living(&stores, &id).await;
         assert!(living.holds_name, "{living:?}");
         assert_eq!(living.agent.name, handle.name());
         assert_eq!(living.agent.host, stores.host.mark());
         assert!(living.agent.host.is_some() || !cfg!(unix), "{living:?}");
 
-        std::fs::write(release, "go").expect("release the child");
+        release.cancel();
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         assert!(report.fault.is_none(), "{:?}", report.fault);
@@ -2292,7 +2490,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_clean_exit_ends_the_record_and_frees_the_name() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
@@ -2322,8 +2520,9 @@ mod tests {
     /// A failing exit ends the record too. Fails when only a successful run is ended.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failing_exit_ends_the_record() {
-        let stores = stores().await;
-        let program = script(&stores, "agent.sh", "echo failing >&2\nexit 3\n");
+        let mut stores = stores().await;
+        stores.child = Child::Fail;
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
@@ -2335,12 +2534,62 @@ mod tests {
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
+    /// The harness owns the timer. When it reports a reaped timeout, the
+    /// supervisor must keep the failure and end the living record.
+    #[tokio::test]
+    async fn a_reaped_deadline_ends_the_living_record() {
+        let mut stores = stores().await;
+        let deadline = CancelToken::new();
+        stores.child = Child::Deadline(deadline.clone());
+        let handle = start(
+            &stores,
+            route(&stores.path("agent.sh"), 1_500),
+            &stores.type_id,
+            all_free,
+        )
+        .await
+        .expect("started");
+        let id = handle.short_id().clone();
+        until_living(&stores, &id).await;
+        deadline.cancel();
+        let report = handle.finished().await.expect("a report");
+        assert!(
+            matches!(report.result, Err(AgentSpawnError::FailedAudited { detail, audit_run_id }) if detail == "timed_out" && audit_run_id == "timed-out-child")
+        );
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        report.ended.expect("the end ran").expect("ended");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+    }
+
+    #[tokio::test]
+    async fn a_handle_stop_ends_the_living_record() {
+        let mut stores = stores().await;
+        stores.child = Child::Held(CancelToken::new());
+        let handle = start(
+            &stores,
+            route(&stores.path("agent.sh"), 30_000),
+            &stores.type_id,
+            all_free,
+        )
+        .await
+        .expect("started");
+        let id = handle.short_id().clone();
+        until_living(&stores, &id).await;
+        handle.stop();
+        let report = handle.finished().await.expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.result.is_err());
+        report.ended.expect("the end ran").expect("ended");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+    }
+
     /// The route's deadline ends the agent, its background child too, and the record is ended,
     /// well before the script's own 15 s end. Fails when nothing ends the run at its deadline, or
     /// a process outlives the end.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_deadline_ends_the_agent_and_leaves_no_process() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Real;
         let beat = stores.path("heartbeat");
         let program = script(&stores, "agent.sh", &heartbeat(&beat));
         let begun = Instant::now();
@@ -2370,7 +2619,8 @@ mod tests {
     /// the record is ended. Fails when the stop does not reach the run.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stop_through_the_handle_ends_the_agent_and_leaves_no_process() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Real;
         let beat = stores.path("heartbeat");
         let program = script(&stores, "agent.sh", &heartbeat(&beat));
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
@@ -2393,18 +2643,39 @@ mod tests {
         assert_quiet(&beat).await;
     }
 
-    /// Cancelling the caller's token, not the handle, ends the agent within seconds, well before
-    /// the script's own 15 s end, and the record is ended. Fails when the caller's cancel is not
-    /// forwarded to the agent's token.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn the_callers_cancel_ends_the_agent() {
-        let stores = stores().await;
-        let beat = stores.path("heartbeat");
-        let program = script(&stores, "agent.sh", &heartbeat(&beat));
+        check_child_stop(|handle, cancel| {
+            cancel.cancel();
+            handle.finished()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
+        check_child_stop(|mut handle, _| {
+            // Keep the supervisor's reply without keeping the stop guard alive.
+            let report = std::mem::replace(&mut handle.report, oneshot::channel().1);
+            drop(handle);
+            async move { report.await.map_err(|_| SupervisorLost) }
+        })
+        .await;
+    }
+
+    /// A stop request is not an exit. Hold the child alive until it confirms the
+    /// stop, then check that the supervisor passes on that run's cancellation.
+    async fn check_child_stop<F>(stop_run: impl FnOnce(AgentHandle, CancelToken) -> F)
+    where
+        F: Future<Output = Result<AgentRunReport, SupervisorLost>>,
+    {
+        let mut stores = stores().await;
+        let (stop, mut child) = mpsc::unbounded_channel();
+        stores.child = Child::UntilStopped(stop);
         let cancel = CancelToken::new();
         let handle = start_under(
             &stores,
-            route(&program, 30_000),
+            route(&stores.path("agent.sh"), 30_000),
             &stores.type_id,
             all_free,
             cancel.clone(),
@@ -2412,53 +2683,37 @@ mod tests {
         .await
         .expect("started");
         let id = handle.short_id().clone();
-        until_beating(&beat).await;
-        cancel.cancel();
-        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
-            .await
-            .expect("the caller's cancel did not end the run")
-            .expect("a report");
+        // No clock here: nextest's slow limit flags a stalled stop or exit.
+        wait_for_living(&stores, &id).await;
+        assert!(matches!(
+            child.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let finished = stop_run(handle, cancel);
+        let (run_id, reap) = child.recv().await.expect("child received a stop");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Living);
+        reap.send(()).expect("supervisor waited for exit");
+        let report = finished.await.expect("supervisor reported the exit");
+        // The stand-in supplies fate and result; we check the supervisor forwards both.
         assert_eq!(report.fate, ChildFate::LeaderReaped);
-        assert!(report.result.is_err(), "a cancelled run is no success");
+        assert!(
+            matches!(report.result, Err(AgentSpawnError::FailedAudited { detail, audit_run_id })
+            if detail == "agent run terminal disposition: cancelled" && audit_run_id == run_id)
+        );
+        assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
-        assert_quiet(&beat).await;
     }
 
-    /// A handle dropped mid-run stops its agent within seconds, its background child too, well
-    /// before the script's own 15 s end; the record is ended, and the supervisor ends by itself.
-    /// Fails when the handle's guard does not fire the agent's token on a drop: the heartbeat
-    /// beats on past the bound.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
-        let stores = stores().await;
-        let beat = stores.path("heartbeat");
-        let program = script(&stores, "agent.sh", &heartbeat(&beat));
-        let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
-            .await
-            .expect("started");
-        let id = handle.short_id().clone();
-        until_beating(&beat).await;
-        drop(handle);
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            until_state(&stores, &id, AgentState::Ended),
-        )
-        .await
-        .expect("the dropped handle did not stop the agent");
-        assert_quiet(&beat).await;
-        until_supervisor_gone(&stores).await;
-    }
-
-    /// An unknown type is refused before any process: the script never ran, no record and no
+    /// An unknown type is refused before any process: the child never ran, no record and no
     /// short id exist, and the prepared tree is gone. Fails when the type is read after the
     /// spawn.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unknown_type_is_refused_before_any_process() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let refused = start(&stores, route(&program, 30_000), "no-such-type", all_free)
             .await
             .expect_err("an unknown type is refused");
@@ -2469,7 +2724,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert!(records(&stores).await.is_empty());
         let given = stores
             .settings
@@ -2488,7 +2743,8 @@ mod tests {
     /// kept.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_program_that_cannot_start_leaves_no_record() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Missing;
         let missing = stores.path("no-such-program");
         let handle = start(&stores, route(&missing, 30_000), &stores.type_id, all_free)
             .await
@@ -2506,7 +2762,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn two_starts_on_one_base_get_two_start_folders() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let mut ids = Vec::new();
         let mut handles = Vec::new();
         for _ in 0..2 {
@@ -2542,7 +2798,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_name_held_again_is_passed_on() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_held)
             .await
             .expect("started");
@@ -2556,15 +2812,15 @@ mod tests {
     }
 
     /// Four starts of one type begun together all start, with four names and four short ids,
-    /// and all four records end. Each script waits for one release file, so every name is held
+    /// and all four records end. Each child waits for the same release, so every name is held
     /// while the others are drawn. It fails without the redraw only when two starts read before
     /// either saves, which the timing does not force; the seam tests below hold the sure red.
     #[tokio::test(flavor = "multi_thread")]
     async fn four_starts_of_one_type_begun_together_all_start() {
-        let stores = stores().await;
-        let release = stores.path("release");
-        let body = format!("{}{}", wait_for(&release), answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let release = CancelToken::new();
+        stores.child = Child::Held(release.clone());
+        let program = stores.path("agent.sh");
         let begin = || start(&stores, route(&program, 30_000), &stores.type_id, all_free);
         let (a, b, c, d) = tokio::join!(begin(), begin(), begin(), begin());
         let handles = [a, b, c, d].map(|started| started.expect("started"));
@@ -2573,7 +2829,7 @@ mod tests {
         assert_eq!(names.len(), 4, "{names:?}");
         assert_eq!(ids.len(), 4, "{ids:?}");
 
-        std::fs::write(&release, "go").expect("release the children");
+        release.cancel();
         for handle in handles {
             let id = handle.short_id().clone();
             let report = tokio::time::timeout(Duration::from_secs(20), handle.finished())
@@ -2702,7 +2958,7 @@ mod tests {
         let duty = duty_on(&stores, &card).await;
         assert_eq!(duty.record.holder_ended, None, "control: not marked yet");
         let (water, before) = (high_water(&stores).await, comments(&stores).await);
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start_with(
             &stores,
             route(&program, 30_000),
@@ -2759,7 +3015,7 @@ mod tests {
         let stores = stores().await;
         let card = card_with_duty(&stores, DRAWN).await;
         let water = high_water(&stores).await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start_with(
             &stores,
             route(&program, 30_000),
@@ -2882,7 +3138,7 @@ mod tests {
     /// nothing, and the claim goes only once the supervisor has ended. Fails when `launch`
     /// lets the book go before the supervisor ends. That `start_agent` puts its own claim in
     /// the book is held by the book's field, not by this test.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn the_supervisor_keeps_the_host_claim_while_the_run_goes_on() {
         let stores = stores().await;
         let hosts = stores.dirs.agent_hosts().path.into_std_path_buf();
@@ -2941,15 +3197,11 @@ mod tests {
 
         release.send(()).expect("the run waits");
         handle.finished().await.expect("a report");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while claim.upgrade().is_some() {
-            assert!(
-                Instant::now() < deadline,
-                "the claim outlived the supervisor"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
         until_supervisor_gone(&stores).await;
+        assert!(
+            claim.upgrade().is_none(),
+            "the claim outlived the supervisor"
+        );
     }
 
     /// A start that never spawned has its record removed in either mode, and the board is not
@@ -3136,9 +3388,7 @@ mod tests {
             std::future::ready(self.board_attempt())
         }
 
-        fn board_retry_wait(&self) -> Duration {
-            Duration::from_millis(1)
-        }
+        async fn board_retry_wait(&self) {}
     }
 
     fn ended_record(short_id: &ShortId) -> AgentRecord {
@@ -4438,15 +4688,15 @@ mod tests {
         assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
     }
 
-    /// A start whose every name a serve holds is refused before any process: the script never
+    /// A start whose every name a serve holds is refused before any process: the child never
     /// ran, no record is left, and the prepared tree is gone. Fails when the start spawns
     /// before its name is admitted.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_whose_every_name_is_held_runs_nothing_and_leaves_no_record() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let held = admit_sync(|names| Admission::Held {
             name: names.join(" "),
         });
@@ -4464,7 +4714,7 @@ mod tests {
             matches!(&refused, AgentStartError::SavesUsedUp { tries: 5, .. }),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert!(records(&stores).await.is_empty());
         assert_eq!(
             run_trees(&stores),
@@ -4474,14 +4724,14 @@ mod tests {
     }
 
     /// A start whose refused record cannot be removed stops with that fault before any
-    /// process: the script never ran, and the prepared tree is gone. Fails when the start
+    /// process: the child never ran, and the prepared tree is gone. Fails when the start
     /// spawns, or draws again, once the removal failed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_removal_runs_nothing() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let settings = stores.settings.clone();
         // The read moves the saved record on to living, so its removal as a failed start is
         // refused.
@@ -4520,7 +4770,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         let left: Vec<String> = records(&stores)
             .await
             .into_iter()
@@ -4949,10 +5199,10 @@ mod tests {
     /// `drive`; the starting record then stays.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_dropped_during_its_admission_spawns_nothing_and_leaves_no_record() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let (at_admission, (reached, go)) = hook();
         let slot = Arc::new(Mutex::new(Some(at_admission)));
         let admission: AdmissionRead = Box::new(move |_names: Vec<String>| -> AdmissionAnswer {
@@ -4988,7 +5238,7 @@ mod tests {
         until_supervisor_gone(&stores).await;
         let left = records(&stores).await;
         assert!(left.is_empty(), "{left:?}");
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert_eq!(
             run_trees(&stores),
             0,
@@ -5245,7 +5495,7 @@ mod tests {
         assert!(store.saves().is_empty());
     }
 
-    /// A refusal for a name held by a record of an earlier boot of another type names that type
+    /// A refusal for a name held by a record of another type names that type
     /// and offers a launch of it only when the type can be named; with no type, it offers only
     /// another name.
     ///
@@ -5268,18 +5518,78 @@ mod tests {
             ),
         ] {
             let err = AgentStartError::NameHeldByAnotherType {
+                details: "terminal: none".into(),
                 name: "ana".to_owned(),
                 holder: ShortId::parse("aaaaaa").expect("a short id"),
                 type_name: "coder".to_owned(),
                 holder_type: holder_type.map(str::to_owned),
             };
             let words = err.to_string();
-            assert!(words.ends_with(want), "{case}: {words}");
+            assert!(
+                words.ends_with(&format!("{want} terminal: none")),
+                "{case}: {words}"
+            );
         }
     }
 
+    /// Red: check board admission only after the save ends the holder.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn lost_orch_draw_keeps_the_holder_until_the_board_is_free() {
+        let (db, ty) = typed_store().await;
+        let root = tempfile::tempdir().expect("root");
+        let dirs = resolve_data_dirs(&cascade_at(root.path().to_str().expect("path")), None)
+            .expect("private root");
+        let hosts = dirs.agent_hosts().path.into_std_path_buf();
+        let host = AgentHost::claim(&hosts).expect("host");
+        let old = ShortId::parse("aaaaaa").expect("id");
+        db.agent_record_save(&NewAgentRecord {
+            type_id: ty.clone(),
+            host: host.mark().map(|mut mark| {
+                mark.boot = Some("older-boot".to_owned());
+                mark
+            }),
+            ..fill_fake(&old, "orch1")
+        })
+        .await
+        .expect("save");
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(host);
+        assert_eq!(
+            db.agent_records_lost_pass(&hosts, None)
+                .await
+                .expect("pass")
+                .marked_lost
+                .len(),
+            1
+        );
+        let claim =
+            hylla_settings::claim_board_name(dirs.board_sessions().path.as_std_path(), "orch1")
+                .expect("board lock");
+        let input = || DrawAgent {
+            name: Some("orch1".to_owned()),
+            take_over: Some(dirs.clone()),
+            ..draw_input(&db, &ty, None, board_admission(&dirs).expect("admission"))
+        };
+        let err = draw_agent(input()).await.expect_err("board holds name");
+        assert!(err.to_string().contains("board"), "{err}");
+        assert_eq!(
+            db.agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept")
+                .state,
+            AgentState::Lost
+        );
+        drop(claim);
+        assert_eq!(
+            draw_agent(input()).await.expect("free").took_over_from,
+            Some(old)
+        );
+    }
+
     /// A stand-in store whose save of a given name to take over saves as the inner store does,
-    /// and answers that it ended the record `aaaaaa` of an earlier boot.
+    /// and answers that it ended the record `aaaaaa`.
     struct TookOverStore<A>(FakeStore<A>);
 
     impl<A> RecordStore for TookOverStore<A>
@@ -5297,7 +5607,7 @@ mod tests {
         async fn save_taking_over(
             &self,
             record: &NewAgentRecord,
-            _hosts: &Path,
+            _dirs: &DataDirs,
         ) -> Result<TakeOver, SettingsError> {
             self.0.save(record).await?;
             Ok(TakeOver::Saved(Some(
@@ -5347,7 +5657,7 @@ mod tests {
                 rule: "{type}",
                 type_name: "builder",
                 given: Some("ana"),
-                take_over: Some(Path::new("/hosts")),
+                take_over: Some(&resolve_data_dirs(&cascade_at("/hosts"), None).expect("dirs")),
             };
             let mut n = 0_u32;
             let mut draw = || {
@@ -5394,7 +5704,7 @@ mod tests {
         }
     }
 
-    /// A draw whose owner task ends before it answers says which record of an earlier boot its
+    /// A draw whose owner task ends before it answers says which record its
     /// save ended, when the save took a name over, and only that the owner was lost otherwise.
     ///
     /// Red: in `answer_of`, change `Err(_) | Ok(()) => Err(owner_lost(took_over)),` to
@@ -5455,7 +5765,7 @@ mod tests {
             rule: "{type}",
             type_name: "builder",
             given: Some("ana"),
-            take_over: Some(Path::new("/hosts")),
+            take_over: Some(&resolve_data_dirs(&cascade_at("/hosts"), None).expect("dirs")),
         };
         let mut n = 0_u32;
         let mut draw = || {
@@ -5616,7 +5926,7 @@ mod tests {
         go.send(()).expect("the admission read waits");
         tokio::time::timeout(Duration::from_secs(5), async {
             while !held_names(&db).await.is_empty() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -5644,7 +5954,7 @@ mod tests {
         let owner = tokio::spawn(own_draw(input, reply, heard_taken, Arc::default()));
         tokio::time::timeout(Duration::from_secs(10), async {
             while answer.is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -5999,7 +6309,7 @@ mod tests {
             let stores = stores().await;
             let sessions = stores.dirs.board_sessions().path.into_std_path_buf();
             let serve = claim_board_name(&sessions, "builder-1").expect("the serve's lock");
-            let program = script(&stores, "agent.sh", &answer());
+            let program = stores.path("agent.sh");
             let admission = board_admission(&stores.dirs).expect("the folder");
             let handle = start_admitted(
                 &stores,

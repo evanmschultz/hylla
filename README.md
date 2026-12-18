@@ -366,17 +366,19 @@ language whose server is not installed is refused, and the error names the serve
 - **`--prompt-profile`** names the prompt set, which must serve that type. Required, every time.
 - **Files Hylla cannot parse** refuse the whole ingest before anything is written. Each is named.
   Leave them out with **`--ignore PATTERN`** (gitignore syntax, repeatable, not saved).
-- **`--artifact-id`** names the artifact (default: the repository's id from its origin address,
-  else the real path of its main checkout, or the folder's real path outside git; the home folder
-  is written as `~`). The branch is always the one the checkout has checked out; there is no flag
+- **`--artifact-id`** names the artifact (default: the repository's id from its origin address).
+  A folder with no git origin, in git or not, needs it: without it the ingest is refused, since a
+  place on this disk is never an id. The branch is always the one the checkout has checked out; there is no flag
   for it. So a worktree is ingested under its repository and its own branch, a folder outside git
   under `main`, and a detached HEAD is refused. The same source under a
   different artifact id gets its own history and its own embedding work.
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
   instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.
-- **Dirty trees** are refused by default; `--allow-dirty` accepts one and skips the clean-commit
-  provenance.
+- **Dirty trees** are refused before anything is written, and the refusal names each dirty file,
+  or a dirty folder by its name. A path Hylla ignores (the branch's committed `.ignore` files or
+  an `--ignore` pattern) does not count. No flag accepts a dirty tree: commit or remove the
+  changes, then ingest again.
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
 - **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, a bare semver `version`,
@@ -421,8 +423,8 @@ decompressed, 10,000 pages.
 **A git commit is ingested once.** `hylla ingest repo` on a commit an earlier ingest already
 recorded is refused before anything is written. Commit a change, then ingest again.
 
-**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo, or
-an `--allow-dirty` ingest, can replace existing summaries and repeat embedding cost. Refusing an
+**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo can
+replace existing summaries and repeat embedding cost. Refusing an
 unchanged re-ingest is planned for after MVP.
 
 **Interrupted ingests.** If an ingest reports an unsupported retained checkpoint, it names the exact
@@ -717,7 +719,7 @@ gh act -j fmt -W .github/workflows/ci.yml   # runs one job; needs the container 
 Hosted CI holds no merge. On a pull request it runs two light jobs, `format` and `dependencies`,
 and builds nothing and runs no test, so a green hosted run proves nothing about the tiers it does
 not run. Once a night, `.github/workflows/nightly.yml` runs the nightly jobs (`docs`,
-`hook-suites`, `timing`, `real-app`, `mac-crates`, `mac-tauri`, and the whole browser suite
+`timing`, `real-app`, `mac-crates`, `mac-tauri`, and the whole browser suite
 as six `browser` shards) on free standard runners; it is off while the repository is
 private. Running the workflow locally is how a workflow change gets
 reviewed before it lands. Where `act` substitutes its own service for a hosted one, or cannot reach a

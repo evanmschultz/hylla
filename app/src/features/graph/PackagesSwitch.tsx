@@ -45,7 +45,11 @@ export function PackagesSwitch({
         aria-label={GRAPH_PACKAGES_LABEL[value]}
         data-testid="graph-packages-switch"
       />
-      {GRAPH_PACKAGES_LABEL[value]}
+      {/* Wrap the words on touch screens so the adjacent kind filter can
+          still show its selection beside the layout buttons. */}
+      <span className={touch ? "max-w-24" : undefined}>
+        {GRAPH_PACKAGES_LABEL[value]}
+      </span>
     </label>
   );
 }

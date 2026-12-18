@@ -1,6 +1,7 @@
 import { BACKEND_URL, backendRoute } from "./backend";
 import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
@@ -77,7 +78,7 @@ for (const width of [1280, 800]) {
       const all = detail.locator('[data-respond="all"]').first();
       await expect(all).toHaveAttribute("aria-disabled", "true");
       await one.focus();
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       await expect(all).toBeFocused();
       await detail.screenshot({
         path: testInfo.outputPath(`stale-respond-${width}.png`),

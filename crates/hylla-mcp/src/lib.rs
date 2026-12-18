@@ -458,7 +458,10 @@ pub struct CommitIdentity {
 /// load-bearing, not an optimization.
 #[derive(Clone)]
 pub struct HyllaServer {
+    holes_clock: fn() -> time::OffsetDateTime,
     scope: std::sync::Arc<ScopeBinding>,
+    /// Continuations belong to this connection and its clones.
+    source_cursors: std::collections::hash_map::RandomState,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
     call_coverage: std::sync::Arc<hylla_ingest::pipeline::CallCoverage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
@@ -822,7 +825,9 @@ impl HyllaServer {
         >,
     ) -> Self {
         Self {
+            holes_clock: time::OffsetDateTime::now_utc,
             scope: std::sync::Arc::new(scope),
+            source_cursors: std::collections::hash_map::RandomState::new(),
             call_coverage: std::sync::Arc::new(hylla_ingest::pipeline::CallCoverage::new(
                 storage.clone(),
             )),
@@ -1522,16 +1527,22 @@ impl HyllaServer {
         let version = context.protocol_version();
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let mut result = Self::route_call(tcc).await?;
-        if let (Some(name), Some(settings)) = (board_read, self.settings.as_ref())
-            && let Some(policy) = settings.board_reply().await.map_err(|e| {
-                rmcp::ErrorData::internal_error(
-                    format!("cannot read the board reply budget: {e}"),
-                    None,
-                )
-            })?
-        {
+        if let Some(name) = board_read {
+            // The client disconnects on a line over 16 MiB. A declared budget
+            // can tighten that transport ceiling, never lift it.
+            const MAX_FRAME: usize = 16 * 1024 * 1024;
+            let policy = match &self.settings {
+                Some(settings) => settings.board_reply().await.map_err(|e| {
+                    rmcp::ErrorData::internal_error(
+                        format!("cannot read the board reply budget: {e}"),
+                        None,
+                    )
+                })?,
+                None => None,
+            };
+            let limit = policy.map_or(MAX_FRAME, |p| p.max_wire_bytes.get().min(MAX_FRAME));
             board_reply::wire_shape(&mut result, version.as_ref());
-            board_reply::check(name, &id, &result, policy.max_wire_bytes.get())?;
+            board_reply::check(name, &id, &result, limit)?;
         }
         Ok(result)
     }
@@ -2142,17 +2153,37 @@ const NO_TRANSCRIPT_XXH64: &str = "ef46db3751d8e999";
 /// However the session ends, a live `audit.db` run it opened is closed with
 /// that ending — never left reading as running.
 pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    serve_with_audit(server, serve_session).await
+}
+
+async fn serve_with_audit(
+    server: HyllaServer,
+    serve: impl AsyncFnOnce(HyllaServer) -> Result<(), ServeStdioError>,
+) -> Result<(), ServeStdioError> {
     let audit = server.audit.clone();
     let live_run = std::sync::Arc::clone(&server.live_run);
-    let served = serve_session(server).await;
-    let closed = match (audit, live_run.get()) {
-        (Some(audit), Some(run_id)) => close_live_run(&audit, run_id, served.is_ok()).await,
-        _ => Ok(()),
-    };
+    let served = serve(server).await;
+    finish_session(
+        served,
+        async |clean| match (audit, live_run.get()) {
+            (Some(audit), Some(run_id)) => close_live_run(&audit, run_id, clean).await,
+            _ => Ok(()),
+        },
+        |closed| tracing::error!("{closed}"),
+    )
+    .await
+}
+
+async fn finish_session(
+    served: Result<(), ServeStdioError>,
+    close: impl AsyncFnOnce(bool) -> Result<(), ServeStdioError>,
+    report: impl FnOnce(&ServeStdioError),
+) -> Result<(), ServeStdioError> {
+    let closed = close(served.is_ok()).await;
     match (served, closed) {
         // Two failures, so two lines: the run's here, the session's where the caller prints it.
         (Err(served), Err(closed)) => {
-            tracing::error!("{closed}");
+            report(&closed);
             Err(served)
         }
         (Err(served), Ok(())) => Err(served),
@@ -2194,9 +2225,9 @@ async fn close_live_run(
         .map_err(failed)
 }
 
-async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
-    use rmcp::ServiceExt as _;
-
+fn session_watcher(
+    server: &HyllaServer,
+) -> Result<Option<board_channel::Watcher>, ServeStdioError> {
     let watcher = match (&server.board_channel, &server.work) {
         (None, _) => None,
         (Some(_), None) => return Err(board_channel::BoardChannelError::NoWorkGraph.into()),
@@ -2206,6 +2237,13 @@ async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
             server.settings.clone(),
         )),
     };
+    Ok(watcher)
+}
+
+async fn serve_session(server: HyllaServer) -> Result<(), ServeStdioError> {
+    use rmcp::ServiceExt as _;
+
+    let watcher = session_watcher(&server)?;
     let running = server
         .serve(rmcp::transport::io::stdio())
         .await
@@ -5393,6 +5431,8 @@ mod tests_conformance {
 /// pipe each way, so a client can stop reading while it still holds its write end open.
 #[cfg(test)]
 mod tests_session_end {
+    mod audit_close;
+    mod transport;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -5408,6 +5448,7 @@ mod tests_session_end {
 
     /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
     pub(crate) struct Client {
+        pub(crate) init: serde_json::Value,
         writes: Option<DuplexStream>,
         reads: Option<BufReader<DuplexStream>>,
     }
@@ -5470,6 +5511,7 @@ mod tests_session_end {
         let (client_writes, server_reads) = tokio::io::duplex(capacity);
         let (server_writes, client_reads) = tokio::io::duplex(capacity);
         let mut client = Client {
+            init: serde_json::Value::Null,
             writes: Some(client_writes),
             reads: Some(BufReader::new(client_reads)),
         };
@@ -5486,6 +5528,7 @@ mod tests_session_end {
                 .await;
             let init = client.line().await.expect("initialize answered");
             assert_eq!(init["id"], serde_json::json!(1), "{init}");
+            client.init = init["result"].clone();
             client
                 .send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
                 .await;

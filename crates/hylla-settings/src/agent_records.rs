@@ -25,7 +25,7 @@
 //!   name. One that finds another state changes nothing, and its save then
 //!   meets the name as a plain save does. Nor is the end of the holder of a
 //!   terminal that ended: it is found by its terminal, and a terminal no
-//!   living or lost agent holds changes nothing. Nor is a launch's
+//!   eligible agent holds changes nothing. Nor is a launch's
 //!   end of its own record that its terminal's end ended first: it writes only
 //!   how the program ended.
 //! - Two processes on one machine that open the same database file are
@@ -34,7 +34,7 @@
 //! - A row names the host process that saved it. A starting or living row whose host is
 //!   proven gone is marked lost by [`crate::SettingsDb::agent_records_lost_pass`]; only its
 //!   state changes.
-//! - A launch that gives a name held by a record of an earlier boot ends that record and saves
+//! - A launch taking a name from a proven-gone holder ends that record and saves
 //!   its own in one transaction: [`crate::SettingsDb::agent_record_save_taking_over`].
 
 use std::collections::BTreeSet;
@@ -65,7 +65,7 @@ pub enum AgentState {
     /// The record keeps its name and terminal, because, in the developer's words, "after a
     /// crash or a system restart, agents are picked up from that and started again by the
     /// launcher". One write moves a lost record on: a launch that takes over its name ends it,
-    /// when the record is of an earlier boot, as
+    /// when the holder is proven gone, as
     /// [`crate::SettingsDb::agent_record_save_taking_over`] says.
     Lost,
 }
@@ -84,7 +84,7 @@ impl AgentState {
 
     /// Parses the stored word, failing with its own error on any other. The
     /// word is left out of the error, and is never read as ended.
-    fn parse(raw: &str, short_id: &str) -> Result<Self, SettingsError> {
+    pub(crate) fn parse(raw: &str, short_id: &str) -> Result<Self, SettingsError> {
         match raw {
             "starting" => Ok(AgentState::Starting),
             "living" => Ok(AgentState::Living),
@@ -308,14 +308,29 @@ impl SettingsDb {
         &self,
         short_id: &ShortId,
     ) -> Result<AgentRecord, SettingsError> {
+        self.agent_record_bind_child(short_id, None).await
+    }
+
+    /// Marks a starting record living and binds the observed child identity in the same write.
+    /// A missing observation does not confer legacy status.
+    ///
+    /// # Errors
+    /// As for [`Self::agent_record_mark_living`].
+    pub async fn agent_record_bind_child(
+        &self,
+        short_id: &ShortId,
+        child: Option<(i64, i64)>,
+    ) -> Result<AgentRecord, SettingsError> {
         let sql = format!(
-            "UPDATE agent_records SET state = ?2 WHERE short_id = ?1 AND state = ?3 \
+            "UPDATE agent_records SET state = ?2, agent_pid = ?4, agent_start_time = ?5 WHERE short_id = ?1 AND state = ?3 \
              RETURNING {COLUMNS}"
         );
         let params = vec![
             Value::Text(short_id.as_str().to_owned()),
             Value::Text(AgentState::Living.as_str().to_owned()),
             Value::Text(AgentState::Starting.as_str().to_owned()),
+            child.map_or(Value::Null, |(pid, _)| Value::Integer(pid)),
+            child.map_or(Value::Null, |(_, start)| Value::Integer(start)),
         ];
         self.agent_record_guarded(short_id, sql, params, "marked living", row_to_agent_record)
             .await
@@ -396,11 +411,11 @@ impl SettingsDb {
     /// Marks ended at `at` the living or lost agent that holds `terminal`,
     /// because that terminal has ended as `exit`, and frees its name and
     /// terminal. Only the state, `ended_at`, `holds_name` and the exit change.
-    /// `Ok(None)` when no such agent holds it: nothing is written then.
+    /// An unclaimed start is taken back instead: it never ran, so it leaves no ended
+    /// record for a board step. Returns `Ok(None)` for that or no eligible holder.
     ///
-    /// A starting agent is left as it is: the launch that saved it owns it, and
-    /// that launch's undo removes it only while it is starting. A lost one is
-    /// ended, as the end of its terminal is proof its agent is gone from there.
+    /// A starting agent is left to its launcher once it has a host. Before then an
+    /// observed exit races the host bind: only one can move the unclaimed record.
     ///
     /// A plain read looks for the holder first, so the end of a terminal no
     /// agent holds, as most tabs are, takes no write lock.
@@ -415,41 +430,64 @@ impl SettingsDb {
         at: OffsetDateTime,
         exit: AgentExit,
     ) -> Result<Option<AgentRecord>, SettingsError> {
-        let living = Value::Text(AgentState::Living.as_str().to_owned());
-        let lost = Value::Text(AgentState::Lost.as_str().to_owned());
+        self.end_terminal_after_read(terminal, at, exit, || async {})
+            .await
+    }
+
+    async fn end_terminal_after_read<F: std::future::Future<Output = ()>>(
+        &self,
+        terminal: &str,
+        at: OffsetDateTime,
+        exit: AgentExit,
+        after_read: impl FnOnce() -> F,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
+        // Repeat the entire eligibility check in the write. A bind between the read and
+        // write must protect a starting record, and a replacement must never inherit an exit.
+        const OPEN: &str = "terminal = ?1 AND holds_name = 1";
+        const UNCLAIMED: &str = "state = 'starting' AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL AND agent_pid IS NULL AND agent_start_time IS NULL";
+        const RAN: &str = "state IN ('living', 'lost')";
         let mut held = self
             .conn()
             .query(
-                "SELECT 1 FROM agent_records \
-                 WHERE terminal = ?1 AND holds_name = 1 AND state IN (?2, ?3) LIMIT 1",
-                vec![
-                    Value::Text(terminal.to_owned()),
-                    living.clone(),
-                    lost.clone(),
-                ],
+                &format!("SELECT short_id, state FROM agent_records WHERE {OPEN} AND ({RAN} OR ({UNCLAIMED})) LIMIT 1"),
+                [Value::Text(terminal.to_owned())],
             )
             .await
             .seal()?;
-        if held.next().is_none() {
+        let Some(row) = held.next() else {
             return Ok(None);
+        };
+        let short_id: String = row.get(0).seal()?;
+        let state: String = row.get(1).seal()?;
+        after_read().await;
+        if state == AgentState::Starting.as_str() {
+            // Never fall through to a living end if the launcher won the bind.
+            let sql =
+                format!("DELETE FROM agent_records WHERE {OPEN} AND short_id = ?2 AND {UNCLAIMED}");
+            let params = [Value::Text(terminal.to_owned()), Value::Text(short_id)];
+            return self
+                .conn()
+                .with_conn(move |conn| {
+                    let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                    tx.run(&sql, params).seal()?;
+                    commit_with_lock_retry(tx)?;
+                    Ok(None)
+                })
+                .await;
         }
-        // The write names the holder's states again, so a holder that changed since the read
-        // is not ended.
         let sql = format!(
             "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0, \
-             exit_code = ?6, exit_signal = ?7 \
-             WHERE terminal = ?1 AND holds_name = 1 AND state IN (?4, ?5) \
-             RETURNING {COLUMNS}"
+             exit_code = ?4, exit_signal = ?5 \
+             WHERE {OPEN} AND {RAN} AND short_id = ?6 RETURNING {COLUMNS}"
         );
         let (exit_code, exit_signal) = exit.cells();
         let params = vec![
             Value::Text(terminal.to_owned()),
             Value::Text(AgentState::Ended.as_str().to_owned()),
             Value::Text(utc_rfc3339(at)?),
-            living,
-            lost,
             exit_code,
             exit_signal,
+            Value::Text(short_id),
         ];
         self.conn()
             .with_conn(move |conn| {
@@ -756,6 +794,20 @@ impl SettingsDb {
             items.truncate(n);
         }
         Ok(Listing { items, truncated })
+    }
+
+    /// The spawned program's PID and kernel start time, if captured for this record.
+    ///
+    /// # Errors
+    /// Returns a storage error when the record cannot be read.
+    pub async fn agent_child_identity(
+        &self,
+        id: &ShortId,
+    ) -> Result<Option<(i64, i64)>, SettingsError> {
+        let mut rows = self.conn().query("SELECT agent_pid, agent_start_time FROM agent_records WHERE short_id=?1 AND agent_pid IS NOT NULL", [id.as_str()]).await.seal()?;
+        rows.next()
+            .map(|row| Ok((row.get(0).seal()?, row.get(1).seal()?)))
+            .transpose()
     }
 
     /// The names starting, living and lost agents hold, in the form
@@ -1940,8 +1992,57 @@ mod tests {
         }
     }
 
+    /// Red: leave every starting record to its launcher even when no launcher claimed it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_observed_terminal_end_and_a_host_bind_cannot_both_win() {
+        let (db, ty) = db_with_type().await;
+        let root = tempfile::tempdir().expect("hosts");
+        let host = crate::AgentHost::claim(root.path()).expect("claim");
+        for (id, terminal, bound) in [("aaaaaa", "term-1", false), ("bbbbbb", "term-2", true)] {
+            let start = new_agent(id, id, &ty, terminal);
+            db.agent_record_save(&start).await.expect("save");
+            let ended = db
+                .end_terminal_after_read(
+                    terminal,
+                    at(1_800_000_100),
+                    AgentExit::Signalled(1),
+                    || async {
+                        if bound {
+                            db.agent_record_bind_host(&start.short_id, &host)
+                                .await
+                                .expect("bind between read and write");
+                        }
+                    },
+                )
+                .await
+                .expect("end");
+            assert_eq!(ended, None, "no duty owner");
+            let kept = db.agent_record_get(&start.short_id).await.expect("read");
+            if bound {
+                let record = kept.expect("the launcher still owns its start");
+                assert!(record.holds_name);
+                assert_eq!(record.state, AgentState::Starting);
+                assert_eq!(record.agent.host, host.mark());
+            } else {
+                assert_eq!(kept, None);
+                assert!(
+                    db.agent_short_ids_given()
+                        .await
+                        .expect("ids")
+                        .contains(&start.short_id)
+                );
+                assert!(
+                    db.agent_record_bind_host(&start.short_id, &host)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+    }
+
     /// The end of a terminal ends the living or lost agent that holds it: its state,
-    /// `ended_at`, `holds_name` and exit change, and its name can be saved again. A starting
+    /// `ended_at`, `holds_name` and exit change, and its name can be saved again. A claimed starting
     /// agent that holds it is left to its launch: its row is unchanged, it still holds its
     /// name, and the launch's undo still removes it. The agent of another terminal keeps every
     /// column. Each state meets every exit. Fails when a living or lost holder is left holding
@@ -1949,7 +2050,7 @@ mod tests {
     /// ended (its undo is then refused and an ended record is left for a program that never
     /// ran), or when the other agent's row changes.
     #[tokio::test]
-    async fn agent_record_the_end_of_a_terminal_ends_a_living_or_lost_holder_not_a_starting_one() {
+    async fn agent_record_the_end_of_a_terminal_ends_a_living_or_lost_holder_not_a_claimed_start() {
         let ended_at = at(1_800_000_100);
         let states = [AgentState::Starting, AgentState::Living, AgentState::Lost];
         let cases = states
@@ -1957,7 +2058,12 @@ mod tests {
             .flat_map(|state| EXITS.into_iter().map(move |exit| (state, exit)));
         for (state, (case, exit)) in cases {
             let (db, type_id) = db_with_type().await;
-            let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            let mut agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            agent.host = Some(AgentHostMark {
+                id: "123-456-0".to_owned(),
+                lock: HostLockIdentity { dev: 7, ino: 42 },
+                boot: Some("boot-1".to_owned()),
+            });
             let saved = db.agent_record_save(&agent).await.expect("save");
             let other = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
             db.agent_record_save(&other).await.expect("save the other");

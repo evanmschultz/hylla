@@ -9,6 +9,98 @@ import {
   ownedPlaywrightFailure,
 } from "./fixture-bound";
 import { withinBound } from "./owned-process";
+import { WarmTiming } from "./warm-timing";
+
+it("keeps each warm step and the stalled close in the failure message", () => {
+  let now = 100;
+  const timing = new WarmTiming(() => now);
+  now += 765;
+  timing.mark("document");
+  now += 9652;
+  timing.mark("entry response finished");
+  now += 4385;
+  timing.mark("shell visible");
+  now += 1;
+  timing.mark("caller ready");
+  timing.request({});
+  now += 1;
+  timing.closing(1);
+  now += 5261;
+  timing.failed(1);
+  const error = fixtureFailure(
+    timing.failureReport("phone-desktop ready"),
+    new FixtureBoundExpired("context close exceeded 5000ms"),
+    { cleanup: true },
+  );
+  timing.finish(false, () => {});
+  expect(error.message.split("\n")).toEqual([
+    "HYLLA_FIXTURE_BOUND_EXPIRED: cleanup failed: fixture bound expiry: context close exceeded 5000ms",
+    "phone-desktop ready",
+    "document: +765ms",
+    "entry response finished: +9652ms",
+    "shell visible: +4385ms",
+    "caller ready: +1ms",
+    "close requested: +1ms pages=1 requests=1 routes=0",
+    "failure: +5261ms pages=1 requests=1 routes=0",
+    "operationPeakDelay=14754ms closePeakDelay=5211ms",
+  ]);
+});
+
+it("reports both clocks and resource counts only on failure or request", async () => {
+  let now = 0;
+  const lines: string[] = [];
+  const timing = new WarmTiming(() => now);
+  const request = {};
+  timing.request(request);
+  timing.mark("caller ready");
+  now = 70;
+  timing.closing(1);
+  const failure = new FixtureBoundExpired("context close exceeded 5000ms");
+  await expect(
+    timing.route(async () => {
+      now = 5150;
+      timing.failed(1);
+      throw failure;
+    }),
+  ).rejects.toBe(failure);
+  timing.finish(false, (line) => lines.push(line));
+  expect(lines.join("\n")).toContain("caller ready=0ms");
+  expect(lines.join("\n")).toContain(
+    "close requested=70ms pages=1 requests=1 routes=0",
+  );
+  expect(lines.join("\n")).toContain(
+    "failure=5150ms pages=1 requests=1 routes=1",
+  );
+  expect(lines.join("\n")).toContain(
+    "operationPeakDelay=20ms closePeakDelay=5030ms",
+  );
+  timing.mark("context closed");
+  expect(lines.at(-1)).toBe("context closed=5150ms");
+  for (const enabled of [false, true]) {
+    const green = new WarmTiming(() => now);
+    const output: string[] = [];
+    green.finish(enabled, (line) => output.push(line));
+    expect(output.length > 0).toBe(enabled);
+  }
+});
+
+it("reports both clocks without charging later teardown to a settled close", async () => {
+  let now = 300;
+  const lines: string[] = [];
+  const timing = new WarmTiming(() => now);
+  const request = {};
+  timing.request(request);
+  await timing.route(async () => timing.ended(request));
+  timing.closing(1);
+  now = 390;
+  timing.mark("close promise settled");
+  now = 700;
+  timing.failed(0);
+  timing.finish(false, (line) => lines.push(line));
+  expect(lines).toEqual([
+    "close requested=0ms pages=1 requests=0 routes=0; close promise settled=90ms; failure=400ms pages=0 requests=0 routes=0; operationPeakDelay=0ms closePeakDelay=40ms",
+  ]);
+});
 
 const marker = "HYLLA_FIXTURE_BOUND_EXPIRED";
 
@@ -63,6 +155,24 @@ describe("fixture bound protocol producers", () => {
     );
     expect(rendered.message.split(marker)).toHaveLength(2);
     expect(rendered.cause).toBe(aggregate);
+  });
+
+  it("heads a cleanup expiry with its own deadline, not the ready entry", () => {
+    const ready =
+      "[vite-warm-entry] phone-desktop http://localhost:1420: ready; stage=caller readiness; duration=23427ms; bound=30000ms";
+    for (const detail of [
+      "warm-entry context close exceeded 5000ms",
+      "warm-entry cleanup exceeded 40000ms",
+    ]) {
+      const expiry = new FixtureBoundExpired(detail);
+      const result = fixtureFailure(ready, expiry, { cleanup: true });
+      expect(result.message.split("\n")[0]).toBe(
+        `${marker}: cleanup failed: fixture bound expiry: ${detail}`,
+      );
+      expect(result.message).toContain(ready);
+      expect(result.message.split(marker)).toHaveLength(2);
+      expect(result.cause).toBe(expiry);
+    }
   });
 
   it("joins the actual phone teardown producer without losing an all-expiry declaration", async () => {

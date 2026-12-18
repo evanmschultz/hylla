@@ -11,7 +11,8 @@
  * live in the hook.
  */
 
-import type { GraphHead, GraphView, NodeId, Scope } from "@/lib/hylla";
+import type { GraphHead, NodeId, Scope } from "@/lib/hylla";
+import type { GraphReadTiming, GraphSource } from "@/lib/hylla/compactGraph";
 import { create } from "zustand";
 import { outsidePick, type PinReach, type Stage, type StepList } from "./stage";
 
@@ -75,9 +76,9 @@ export interface GraphState {
   pinReach: (id: NodeId) => PinReach;
   /** Last observed cheap growth marker (F1); drives refetch in the hook. */
   head: GraphHead | null;
-  /** Last fetched view; `node_total === nodes.length` is the self-consistency
-   * invariant the store never breaks (it stores the payload verbatim). */
-  view: GraphView | null;
+  /** The last fetched view, kept in its original representation. */
+  view: GraphSource | null;
+  timing?: GraphReadTiming;
   /** Monotonic refetch counter — bumped on EVERY {@link setView}. Keys the
    * Cosmos GraphCanvas subtree (GraphPage), giving each head-delta
    * view one owner that destroys its old WebGL instance before the replacement
@@ -139,7 +140,7 @@ export interface GraphState {
   /** Record the latest growth marker. */
   setHead: (head: GraphHead) => void;
   /** Store a fetched view; derives `ready` vs `empty` from node count. */
-  setView: (view: GraphView) => void;
+  setView: (view: GraphSource, timing?: GraphReadTiming) => void;
   /** Enter the loading phase (fetch in flight). */
   setLoading: () => void;
   /** No artifacts / no nodes → the explicit "ingest first" phase. */
@@ -164,6 +165,28 @@ export interface GraphState {
    * reads the view again. A shown view stays shown until the new one
    * arrives. */
   setIncludePackages: (on: boolean) => void;
+}
+
+function hasPoint(view: GraphSource, id: NodeId): boolean {
+  return "compact" in view
+    ? view.indexOf(id) !== undefined
+    : view.nodes.some((n) => n.id === id);
+}
+
+/** The panes share the name lookup. Compact views already index their ids. */
+export function viewNames(
+  view: GraphSource | null,
+): Pick<ReadonlyMap<NodeId, string>, "get" | "has"> {
+  if (view && "compact" in view) {
+    return {
+      has: (id) => hasPoint(view, id),
+      get(id) {
+        const i = view.indexOf(id);
+        return i === undefined ? undefined : view.nameAt(i);
+      },
+    };
+  }
+  return new Map((view?.nodes ?? []).map((n) => [n.id, n.name]));
 }
 
 /** True while the page shows a view: a read then refreshes it in place. */
@@ -250,7 +273,7 @@ export const useGraphStore = create<GraphState>((set) => ({
       const held =
         state.view === null ||
         state.selection === null ||
-        state.view.nodes.some((n) => n.id === state.selection);
+        hasPoint(state.view, state.selection);
       return held
         ? { flowShown: false }
         : { flowShown: false, selection: null, pinned: false, list: null };
@@ -258,7 +281,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   setDrawnTest: (test) => set({ isDrawn: test ?? (() => false) }),
   setPinReach: (test) => set({ pinReach: test ?? (() => "filtered") }),
   setHead: (head) => set({ head }),
-  setView: (view) =>
+  setView: (view, timing) =>
     // An empty payload is the "ingest first" state, not a (misleading) ready
     // canvas — keep the two phases distinct even once a view has arrived.
     //
@@ -271,14 +294,14 @@ export const useGraphStore = create<GraphState>((set) => ({
     // read it by id, and say so when it is gone.
     set((state) => {
       const stillPresent =
-        state.selection !== null &&
-        view.nodes.some((n) => n.id === state.selection);
+        state.selection !== null && hasPoint(view, state.selection);
       return {
         view,
+        timing,
         // Bump per refetch so GraphPage gives the new data a fresh Cosmos owner;
         // the old renderer is destroyed during the keyed subtree replacement.
         revision: state.revision + 1,
-        status: view.nodes.length === 0 ? "empty" : "ready",
+        status: view.node_total === 0 ? "empty" : "ready",
         error: null,
         failedRead: false,
         retryable: true,

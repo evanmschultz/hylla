@@ -408,7 +408,6 @@ async fn ingest_once(
                     IngestRunOptions {
                         cancel: &cancel,
                         concurrency: default_concurrency(),
-                        allow_dirty: false,
                         publication_mapping: None,
                         operation_identity: None,
                         request_trace: None,

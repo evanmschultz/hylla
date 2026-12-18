@@ -903,6 +903,10 @@ impl Storage for StorageAdapter {
         self.0.edges(q)
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_without_calls(q)
+    }
+
     async fn edges_page(
         &self,
         q: EdgeQuery,
@@ -981,6 +985,15 @@ impl Storage for StorageAdapter {
         scope: Option<Scope>,
     ) -> Result<hylla_storage::GraphHead, StorageError> {
         self.0.graph_head(scope).await
+    }
+
+    async fn visit_graph(
+        &self,
+        artifact: &ArtifactRef,
+        at: Snapshot,
+        visitor: std::sync::Arc<dyn hylla_storage::GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        self.0.visit_graph(artifact, at, visitor).await
     }
 
     async fn node_counts(

@@ -1,9 +1,7 @@
-# Mac cache: the build cache of hosted-gate.yml's mac-crates job, saved after each push to main.
+# Mac cache: warm the nightly Mac crates and browser builds, by hand.
 #
-# A pull request's mac-crates job restores the newest cache under that job's key and rebuilds what
-# changed since the commit the cache was built on. This workflow builds every package of
-# `gate_map::MAC_PACKAGES` on main's new head and saves it, so that cache is at most a few merges
-# old. nightly.yml's mac-crates job saves the same cache once a night. The two build and save it
+# This workflow builds every package of `gate_map::MAC_PACKAGES` on main's new head.
+# The nightly mac-crates job saves the same cache once a night. The two build and save it
 # with the same steps; a test in xtask/src/gate_map/push_base.rs holds them equal.
 #
 # Its job builds and runs no test: the nightly runs the tests. It builds the same set in every
@@ -16,9 +14,11 @@
 # this build is long from a cold cache. As a job there it would hold back every later push run,
 # and a failed or cancelled save would hide a green gate from the next push's plan.
 #
-# IT RUNS ON A PUSH TO MAIN THAT CHANGES A FILE THE BUILD READS, AND BY HAND. A push the filter
-# skips loses nothing: the next save records its own commit, and "Source times" marks every file
-# that differs from it.
+# IT RUNS BY HAND ONLY. It ran on every push to main that changed a file the build reads; on a day
+# of twenty landings that was 2.3 runner-hours on macOS for a cache that only the nightly reads, and
+# it held the macOS runners the update build waits for. The nightly's own mac-crates job saves the
+# same cache once a night, so the next night starts from the last one. Start this by hand before a
+# nightly when the cache is known cold (a new toolchain, a changed lock file).
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
 # name a larger runner: larger runners are billed, also for a public repository. macos-26 has 3
@@ -34,22 +34,6 @@
 name: mac cache
 
 on:
-    push:
-        branches: [main]
-        # The inputs of the mac-crates build. A file outside them changes no unit of that build.
-        paths:
-            - "crates/**"
-            - "xtask/**"
-            - "Cargo.toml"
-            - "Cargo.lock"
-            - "rust-toolchain.toml"
-            - ".cargo/**"
-            # xtask's tests compile these two in with `include_str!`.
-            - "app/tests/fixture-bound-protocol.json"
-            - "app/src-tauri/.config/nextest.toml"
-            # The pnpm pin sets the tool on the build's PATH.
-            - "app/package.json"
-            - ".github/workflows/mac-cache.yml"
     workflow_dispatch:
 
 # No job writes to the repository; each job names the one read it needs.
@@ -62,7 +46,7 @@ concurrency:
     group: mac-cache
     cancel-in-progress: false
 
-# hosted-gate.yml's own, which cargo reads: a different value would rebuild every unit.
+# nightly.yml's own, which cargo reads: a different value would rebuild every unit.
 env:
     CARGO_TERM_COLOR: always
     RUST_BACKTRACE: 1
@@ -71,6 +55,8 @@ env:
     CARGO_INCREMENTAL: "0"
     CARGO_PROFILE_DEV_DEBUG: "0"
     CARGO_PROFILE_TEST_DEBUG: "0"
+    # The Mac stack guards in card_stack_tests.rs are calibrated at opt-level 1.
+    CARGO_PROFILE_TEST_OPT_LEVEL: "1"
 
 jobs:
     # The Build step of nightly.yml's mac-crates job, and its trim, record and save.
@@ -172,7 +158,7 @@ jobs:
                   mkdir -p "$RUNNER_TEMP/lsp/bin"
                   echo "$RUNNER_TEMP/lsp/bin" >> "$GITHUB_PATH"
 
-            # hosted-gate.yml's mac-crates key scheme, which that job restores from.
+            # The nightly Mac crates and browser jobs restore this key.
             - name: Restore the build cache
               id: cache
               uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -217,8 +203,7 @@ jobs:
             # The nightly's Build step: the test programs with the Tests step's packages, features
             # and lock flag, then the stand-in programs the tests start (`STAND_INS` in
             # crates/hylla-test-support/src/lib.rs), with the very command a test asks cargo for
-            # (xtask/src/stand_ins.rs). A pull request builds only the packages it reaches; where
-            # cargo unifies features differently over those, it rebuilds the units that differ.
+            # (xtask/src/stand_ins.rs), matching the nightly package and feature selection.
             - name: Build
               id: build
               env:

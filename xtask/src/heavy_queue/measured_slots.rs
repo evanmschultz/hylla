@@ -1,7 +1,10 @@
 //! Builder slots admitted by measurement: a configured count of lock folders, and admission only
 //! while the machine has room for one more run.
 //!
-//! Each slot is a lock folder [`slot_name`] under the lock root, numbered from 1 to the
+//! The two light slots use the same ownership and recovery rules, the gate, mounts and
+//! operator limits. They neither wait for nor consume builder capacity, floor or settle time.
+//!
+//! Each builder slot is a lock folder [`slot_name`] under the lock root, numbered from 1 to the
 //! configured `max_runs`. A take and a release are heavy-run's own, through the same calls the
 //! fixed slots in [`super::lock_slots`] use, so the holder file holds one line in heavy-run's
 //! format and a release frees a slot only by that exact line. A folder with no holder file or
@@ -88,6 +91,9 @@ pub const SWAP_FULL: &str = "swap is nearly full";
 /// The hold while memory pressure is not normal and swap cannot be read.
 pub const SWAP_UNREAD: &str = "swap use cannot be read while memory pressure is up, so nothing is \
      admitted";
+
+/// Separate locks for format checks. Never counted as builder slots.
+pub const LIGHT_SLOTS: u32 = 2;
 
 /// The slot counts a config may set.
 pub const MAX_RUNS: RangeInclusive<u32> = 1..=16;
@@ -529,10 +535,31 @@ impl MeasuredSlots {
             .collect()
     }
 
+    fn light_dirs(&self) -> Vec<PathBuf> {
+        (1..=LIGHT_SLOTS)
+            .map(|n| self.lock_root.join(format!("heavy-queue-light-{n}.lock")))
+            .collect()
+    }
+
+    /// Recovery must find a light lock even after a crash before its path was recorded.
+    fn all_dirs(&self) -> Vec<PathBuf> {
+        self.known_dirs()
+            .into_iter()
+            .chain(self.light_dirs())
+            .collect()
+    }
+
     /// Every slot name any config may set, so a slot taken under a larger count is still known.
     fn known_dirs(&self) -> Vec<PathBuf> {
         MAX_RUNS
             .map(|n| self.lock_root.join(slot_name(n)))
+            .collect()
+    }
+
+    fn inspected_dirs(&self) -> Vec<PathBuf> {
+        self.counted_dirs()
+            .into_iter()
+            .chain(self.light_dirs())
             .collect()
     }
 
@@ -592,8 +619,12 @@ impl MeasuredSlots {
     /// How many lock folders stand, whoever made them: every name of
     /// [`MeasuredSlots::counted_dirs`].
     fn live(&self) -> io::Result<u32> {
+        Self::occupied(self.counted_dirs())
+    }
+
+    fn occupied(dirs: Vec<PathBuf>) -> io::Result<u32> {
         let mut live = 0;
-        for dir in self.counted_dirs() {
+        for dir in dirs {
             match fs::symlink_metadata(&dir) {
                 Ok(_) => live += 1,
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -606,7 +637,7 @@ impl MeasuredSlots {
     /// `slot` is one of the slot names any config may set; a lock anywhere else is not this
     /// queue's.
     fn own_slot(&self, slot: &Path) -> Result<(), String> {
-        if self.known_dirs().iter().any(|dir| dir == slot) {
+        if self.all_dirs().iter().any(|dir| dir == slot) {
             return Ok(());
         }
         Err(format!(
@@ -678,7 +709,9 @@ impl MeasuredSlots {
             Ok(live) if *live >= self.limits.max_runs => {
                 Some(lock_slots::all_busy(u64::from(self.limits.max_runs)))
             }
-            Ok(live) if cap.is_some_and(|cap| *live >= cap) => {
+            Ok(_)
+                if cap.is_some_and(|cap| !matches!(self.beside_live(), Some(Ok(n)) if n < cap)) =>
+            {
                 let cap = cap.unwrap_or_default();
                 Some(Hold::with_detail(
                     operator_job::beside_job_hold(cap),
@@ -750,6 +783,51 @@ impl Slots for MeasuredSlots {
         MeasuredSlots::live(self).is_ok_and(|live| live >= self.limits.max_runs)
     }
 
+    fn light_hold(&self, volume: &Path) -> Option<Hold> {
+        self.base
+            .access_hold_on(volume)
+            .or_else(|| match Self::occupied(self.light_dirs()) {
+                Ok(n) if n < LIGHT_SLOTS => None,
+                Ok(_) => Some(Hold::new("both light slots are busy")),
+                Err(e) => Some(lock_slots::failed_check(
+                    "a light slot's lock",
+                    UNREADABLE,
+                    &e,
+                )),
+            })
+    }
+
+    fn take_light(
+        &self,
+        holder: &str,
+        volume: &Path,
+        cap: Option<u32>,
+    ) -> Result<Option<(PathBuf, String)>, TakeError> {
+        if !heavy_run::valid_name(holder) {
+            return Err(TakeError::Refused(format!(
+                "{holder:?} cannot name a lock's holder"
+            )));
+        }
+        if self.light_hold(volume).is_some()
+            || cap.is_some_and(|cap| !matches!(self.beside_live(), Some(Ok(n)) if n < cap))
+        {
+            return Ok(None);
+        }
+        lock_slots::take_from(&self.light_dirs(), holder, &self.ops)
+    }
+
+    fn is_light_slot(&self, slot: &Path) -> bool {
+        self.light_dirs().iter().any(|dir| dir == slot)
+    }
+
+    fn beside_live(&self) -> Option<Result<u32, String>> {
+        Some(
+            self.live()
+                .and_then(|heavy| Self::occupied(self.light_dirs()).map(|light| heavy + light))
+                .map_err(|e| e.to_string()),
+        )
+    }
+
     fn take(&self, holder: &str) -> Result<Option<(PathBuf, String)>, TakeError> {
         self.take_capped(holder, None, &self.disk, true)
     }
@@ -783,14 +861,14 @@ impl Slots for MeasuredSlots {
     }
 
     fn find_line(&self, owns: &dyn Fn(&str) -> bool) -> Result<Option<(PathBuf, String)>, String> {
-        self.base.find_in(&self.known_dirs(), owns)
+        self.base.find_in(&self.all_dirs(), owns)
     }
 
     fn search_line(
         &self,
         owns: &dyn Fn(&str) -> bool,
     ) -> Result<Option<(PathBuf, String)>, SearchError> {
-        self.base.search_in(&self.known_dirs(), owns)
+        self.base.search_in(&self.all_dirs(), owns)
     }
 
     fn gate_past_limit(&self) -> Option<GatePastLimit> {
@@ -806,21 +884,24 @@ impl Slots for MeasuredSlots {
     }
 
     fn standing(&self) -> Option<StandingRead> {
-        Some(self.base.standing_in(&self.counted_dirs(), &RealProcTable))
+        Some(
+            self.base
+                .standing_in(&self.inspected_dirs(), &RealProcTable),
+        )
     }
 
     fn look(&self, name: &str) -> LockLookRead {
         self.base
-            .look_in(&self.counted_dirs(), name, &RealProcTable)
+            .look_in(&self.inspected_dirs(), name, &RealProcTable)
     }
 
     fn free_looked(&self, look: &LockLook) -> LockFreed {
-        self.base.free_looked_in(&self.counted_dirs(), look)
+        self.base.free_looked_in(&self.inspected_dirs(), look)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use std::sync::Mutex;
@@ -832,14 +913,14 @@ mod tests {
 
     /// Readings a test sets: `None` fails the reading; a pressure is a raw kernel level.
     #[derive(Debug)]
-    struct Fake {
+    pub(in crate::heavy_queue) struct Fake {
         load1: Mutex<Option<f64>>,
         level: Mutex<Option<i32>>,
         swap: Mutex<Option<Swap>>,
     }
 
     impl Fake {
-        fn calm() -> Arc<Self> {
+        pub(in crate::heavy_queue) fn calm() -> Arc<Self> {
             Arc::new(Self {
                 load1: Mutex::new(Some(1.5)),
                 level: Mutex::new(Some(1)),
@@ -1478,6 +1559,38 @@ mod tests {
         free.release(&taken[0].0, &taken[0].1).unwrap();
         assert!(!s.every_slot_busy());
         free.release(&taken[1].0, &taken[1].1).unwrap();
+    }
+
+    #[test]
+    fn light_slots_reopen_with_exact_ownership_outside_builder_capacity() {
+        let p = place();
+        let fake = Fake::calm();
+        let s = slots(&p, 1, &fake).with_probe(probe(scarce));
+        let (slot, line) = s
+            .take_light("ada run=r1", &p.config.disk, None)
+            .unwrap()
+            .unwrap();
+        drop(s);
+        let reopened = slots(&p, 1, &fake);
+        assert_eq!(
+            reopened.find_line(&|l| l == line).unwrap(),
+            Some((slot.clone(), line.clone()))
+        );
+        assert!(reopened.release(&slot, "not the same line").is_err());
+        assert!(reopened.holds(&slot, &line).unwrap());
+        assert_eq!(Slots::live(&reopened), Some(Ok(0)));
+        assert_eq!(reopened.beside_live(), Some(Ok(1)));
+        assert_eq!(
+            reopened.take_light("bo run=r2", &p.config.disk, Some(1)),
+            Ok(None)
+        );
+        fs::write(&p.marker, "").unwrap();
+        assert_eq!(
+            reopened.take_light("bo run=r2", &p.config.disk, None),
+            Ok(None)
+        );
+        reopened.release(&slot, &line).unwrap();
+        assert_eq!(reopened.beside_live(), Some(Ok(0)));
     }
 
     #[test]

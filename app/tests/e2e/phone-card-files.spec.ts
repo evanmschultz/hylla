@@ -1,5 +1,6 @@
 import type { CDPSession, Locator, Page, TestInfo } from "@playwright/test";
 import { scan } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { picture } from "./picture";
 import { expect, test } from "./strict-page";
 import { installTauriStub } from "./tauri-stub";
@@ -1166,7 +1167,7 @@ test("the files are reached and left by keyboard, and nothing moves for reduced 
     );
     if (names.includes(name)) break;
     names.push(name);
-    await page.keyboard.press("Tab");
+    await pressTab(page);
   }
   expect(names).toEqual(
     expect.arrayContaining([

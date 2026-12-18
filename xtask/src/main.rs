@@ -3,8 +3,8 @@
 //! The merge gate is the hosted gate on GitHub; it runs the `ci-job` groups below. Each other
 //! subcommand is one check, run by a group, by `check-mine` or by a person. They shell out to the
 //! real cargo subcommands. Local checks do not establish hosted-platform coverage.
-//! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
-//! never a silent false PASS — per the project rule that a skipped tier must be visible.
+//! Tests and coverage require nextest so the checkout's default filter always applies.
+//! Coverage also requires cargo-llvm-cov.
 //!
 //! Subcommands:
 //!
@@ -13,7 +13,7 @@
 //!   fmt-manifest <Cargo.toml>
 //!              cargo fmt --check on one manifest the workspace excludes, behind the rustfmt proof
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
-//!   test       cargo nextest run (fallback: cargo test)
+//!   test       cargo nextest run
 //!   coverage   cargo llvm-cov ... then a JSON report judged against the 70% floor; a refused
 //!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
@@ -53,22 +53,24 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
-//!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
+//!   ci-job     <job|all|changed|nightly|release-check|list>: check groups (ci_job.rs);
+//!              groups that can launch the app run only in the nightly on GitHub.
 //!              `changed` runs the groups the gate map selects for the change set, less
-//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing`, `hook-suites` and `docs` on
+//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing` and `docs` on
 //!              HEAD whatever changed;
 //!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
 //!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
 //!              (XTASK_OBJECT_MAX_AGE_HOURS); only `--delete` removes them (object_prune.rs)
-//!   build-trim <build folder> [--delete]
+//!   build-trim <build folder> [--archive-units FILE] [--delete]
 //!              the two limits on one cargo build folder, under cargo's locks: saved compile
 //!              state (XTASK_INCREMENTAL_CAP_GIB, 15; 40 in the gate's checkout) and, per group
 //!              of one target's builds, the newest XTASK_OBJECT_KEEP_PER_CRATE (3) units of build
 //!              output by write time, with the units those were built on; a dry run unless
 //!              `--delete`; every `ci-job` run applies both for real at its end, and all but
 //!              the saved-state size limit at its start (build_trim.rs)
+//!              --archive-units instead keeps the hosted archive's observed debug units
 //!   build-empty <folder>... [--delete] [--skip-busy] [--main-build]
 //!              free whole build folders on the two build volumes, or one top-level folder of
 //!              one: a lane's is emptied and keeps its owner marker, a stray one is removed;
@@ -81,15 +83,13 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>] [--carry <pull request head> | --since-green [--merged]]]: the one change
+//!              [--event <e>] [--carry <pull request head> | --since-green]]: the one change
 //!              map — which gate tiers and ci-job jobs the change set since the merge-base can
 //!              affect, every skip named; `--path` asks about named paths instead; `--shell`
 //!              prints the assignments the gate recipe evaluates; `--github-output` prints the
 //!              job selection as key=value; `--carry` leaves out what an earlier run of the same
 //!              pull request passed (gate_map/carry.rs); `--since-green` plans a push to main
-//!              from its newest green run (gate_map/push_base.rs), and `--merged` skips the
-//!              macOS jobs the merged pull request's run passed on the same files
-//!              (gate_map/merged.rs);
+//!              from its newest green run (gate_map/push_base.rs);
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
@@ -126,6 +126,7 @@
 //!              missing or wrong; among holders that never remove a lock they do not hold,
 //!              releases only the lock it took
 //!              (heavy_run.rs)
+//!   nightly-verdict [--carded <run id> --card <card id>]: report hosted results or record a card
 //!   nightly-timer <install [--holder <operator>]|remove|status>: the launchd timer that hands
 //!              `heavy run-job nightly` to the run service every other night (nightly_timer.rs)
 //!   version-set [--shared <x.y.z|next>] [--phone <x.y.z|next>]: set every place that carries the
@@ -171,6 +172,7 @@ mod licences;
 #[cfg(test)]
 mod module_lines;
 mod nightly_timer;
+mod nightly_verdict;
 mod no_fonts;
 mod object_prune;
 mod owned_pins;
@@ -199,6 +201,18 @@ const COVERAGE_FLOOR: u32 = 70;
 
 fn main() -> Result<()> {
     let task = std::env::args().nth(1);
+    // Refuse before checkout locks, build trims or any child process.
+    if let Some(command @ ("ci-job" | "gate-flakes")) = task.as_deref()
+        && let Err((code, message)) = ci_job::admit(
+            command,
+            &std::env::args().nth(2).unwrap_or_default(),
+            std::env::var("CI").as_deref() == Ok("true"),
+            std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        )
+    {
+        eprintln!("{message}");
+        std::process::exit(code);
+    }
     match task.as_deref() {
         Some("fmt") => fmt(),
         Some("fmt-manifest") => {
@@ -212,10 +226,7 @@ fn main() -> Result<()> {
             }
         }
         Some("lint") => lint(),
-        Some("test") => {
-            test()?;
-            Ok(())
-        }
+        Some("test") => test(),
         Some("coverage") => coverage(),
         Some("doctests") => doctests::run(),
         Some("size") => size::size(&workspace_root()?),
@@ -265,6 +276,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("nightly-verdict") => nightly_verdict::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("nightly-timer") => nightly_timer::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -295,10 +310,15 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // The verdict is the exit code, so it leaves through `exit`, not `Result`.
-        Some("check-mine") => std::process::exit(check_mine::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        )?),
+        Some("check-mine") => {
+            let root = workspace_root()?;
+            let args: Vec<_> = std::env::args().skip(2).collect();
+            let code = check_mine::run(&root, &args)?;
+            if !args.iter().any(|arg| arg == "--list") {
+                nightly_verdict::notice(&root);
+            }
+            std::process::exit(code)
+        }
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -338,7 +358,7 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
-                 |build-trim <build folder> [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
+                 |build-trim <build folder> [--archive-units FILE] [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
                  |gate-flakes <e2e|note> --run <dir> [--keep-in <dir>] [--shard <i>/<n>] \
@@ -350,6 +370,7 @@ fn main() -> Result<()> {
                  |version-set [--shared <x.y.z|next>] [--phone <x.y.z|next>]\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
                  |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
+                 |nightly-verdict [--carded <run id> --card <card id>]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );
@@ -377,69 +398,67 @@ fn lint() -> Result<()> {
     )
 }
 
-/// Run the test suite. Prefers `cargo-nextest`; degrades to `cargo test` with a loud SKIP
-/// notice so a missing runner is never mistaken for a green coverage tier. nextest runs this
-/// checkout's profile ([`gate_checkout::nextest_profile`]).
-fn test() -> Result<bool> {
-    if have_cargo_subcommand("nextest") {
-        let mut args = vec!["nextest", "run"];
-        args.extend_from_slice(gate_checkout::nextest_profile(&workspace_root()?));
-        args.extend_from_slice(&["--workspace", "--all-features", "--no-fail-fast"]);
-        run("cargo", &args)?;
-        Ok(true)
-    } else {
-        eprintln!(
-            "\x1b[33m⚠ cargo-nextest not installed — falling back to `cargo test`. \
-             Install with `cargo install cargo-nextest` for the real gate.\x1b[0m"
-        );
-        // `cargo test` does not read nextest's default-filter; the foundation
-        // suite's verdict is `cargo xtask foundation`, never a plain pass/fail.
-        run(
-            "cargo",
-            &[
-                "test",
+trait CargoTools {
+    fn installed(&self, sub: &str) -> bool;
+}
+
+struct LocalCargo;
+
+impl CargoTools for LocalCargo {
+    fn installed(&self, sub: &str) -> bool {
+        have_cargo_subcommand(sub)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Suite {
+    Test,
+    Coverage,
+}
+
+impl Suite {
+    fn args(self, tools: &impl CargoTools, profile: &[&'static str]) -> Result<Vec<&'static str>> {
+        if !tools.installed("nextest") {
+            bail!(
+                "cargo-nextest is missing; install it with `cargo install --locked cargo-nextest`."
+            );
+        }
+        if matches!(self, Self::Coverage) {
+            if !tools.installed("llvm-cov") {
+                bail!(
+                    "cargo-llvm-cov is missing; install it with `cargo install --locked cargo-llvm-cov`."
+                );
+            }
+            // llvm-cov reads --profile as cargo's; pass nextest's profile via the environment.
+            return Ok(vec![
+                "llvm-cov",
+                "--no-report",
                 "--workspace",
                 "--exclude",
                 foundation::PACKAGE,
                 "--all-features",
-            ],
-        )?;
-        Ok(false)
+                "nextest",
+            ]);
+        }
+        let mut args = vec!["nextest", "run"];
+        args.extend_from_slice(profile);
+        args.extend_from_slice(&["--workspace", "--all-features", "--no-fail-fast"]);
+        Ok(args)
     }
 }
 
-/// Enforce the line-coverage floor via `cargo-llvm-cov`. If it is not installed, run the
-/// tests anyway (so correctness is still gated) and report coverage as SKIPPED.
-fn coverage() -> Result<()> {
-    if !have_cargo_subcommand("llvm-cov") {
-        eprintln!(
-            "\x1b[33m⚠ cargo-llvm-cov not installed — running tests WITHOUT the {COVERAGE_FLOOR}% \
-             coverage floor. Coverage tier: SKIPPED (install `cargo install cargo-llvm-cov`).\x1b[0m"
-        );
-        test()?;
-        return Ok(());
-    }
+fn test() -> Result<()> {
+    let args = Suite::Test.args(
+        &LocalCargo,
+        gate_checkout::nextest_profile(&workspace_root()?),
+    )?;
+    run("cargo", &args)
+}
 
-    let runner = if have_cargo_subcommand("nextest") {
-        "nextest"
-    } else {
-        "test"
-    };
-    // Collect coverage across the workspace, then enforce the floor on line coverage.
-    // Foundation is excluded for both runners: `cargo test` ignores nextest's
-    // default-filter, and its designed reds would fail this step either way. nextest takes this
-    // checkout's profile by its environment variable: llvm-cov reads `--profile` as cargo's.
-    let args = [
-        "llvm-cov",
-        "--no-report",
-        "--workspace",
-        "--exclude",
-        foundation::PACKAGE,
-        "--all-features",
-        runner,
-    ];
+fn coverage() -> Result<()> {
+    let args = Suite::Coverage.args(&LocalCargo, &[])?;
     let mut collect = Command::new("cargo");
-    collect.args(args);
+    collect.args(&args);
     if let Some((key, value)) = gate_checkout::nextest_profile_env(&workspace_root()?) {
         collect.env(key, value);
     }
@@ -773,5 +792,67 @@ mod root_tests {
         let err = format!("{:#}", workspace_root_from(&start).unwrap_err());
         assert!(err.contains("reading"), "{err}");
         assert!(!err.contains("no workspace root"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Installed(&'static [&'static str]);
+
+    impl CargoTools for Installed {
+        fn installed(&self, sub: &str) -> bool {
+            self.0.contains(&sub)
+        }
+    }
+
+    #[test]
+    fn both_suites_use_nextest_when_installed() {
+        let profile = ["--profile", "gate"];
+        assert_eq!(
+            Suite::Test
+                .args(&Installed(&["nextest"]), &profile)
+                .unwrap(),
+            [
+                "nextest",
+                "run",
+                "--profile",
+                "gate",
+                "--workspace",
+                "--all-features",
+                "--no-fail-fast"
+            ]
+        );
+        assert_eq!(
+            Suite::Coverage
+                .args(&Installed(&["nextest", "llvm-cov"]), &profile)
+                .unwrap(),
+            [
+                "llvm-cov",
+                "--no-report",
+                "--workspace",
+                "--exclude",
+                "hylla-foundation",
+                "--all-features",
+                "nextest"
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_tools_refuse_instead_of_planning_a_different_suite() {
+        for (suite, tools, missing) in [
+            (Suite::Test, Installed(&[]), "cargo-nextest"),
+            (Suite::Coverage, Installed(&["llvm-cov"]), "cargo-nextest"),
+            (Suite::Coverage, Installed(&["nextest"]), "cargo-llvm-cov"),
+        ] {
+            assert_eq!(
+                suite.args(&tools, &[]).unwrap_err().to_string(),
+                format!(
+                    "{missing} is missing; install it with `cargo install --locked {missing}`."
+                )
+            );
+        }
     }
 }

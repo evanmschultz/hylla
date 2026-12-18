@@ -988,10 +988,11 @@ fn a_second_submit_with_the_same_key_returns_the_same_id() {
     let env = [("RUST_LOG", "quiet-value-7f3")];
     let (first, _, dedup) = submitted(h.submit("ada", "k1", CHECK, &env));
     assert!(!dedup);
-    match h.submit("ada", "k2", CHECK, &env) {
-        Reply::Denied { reason } => assert!(reason.contains("one at a time"), "{reason}"),
-        other => panic!("a second live run of one holder was not denied: {other:?}"),
-    }
+    let (waiting, state, dedup) = submitted(h.submit("ada", "k2", CHECK, &env));
+    assert_ne!(waiting, first);
+    assert_eq!(state, State::Queued);
+    assert!(!dedup);
+    assert_eq!(h.runner.wait_starts(1), vec![first]);
     // The key lookup comes before the check: with the build folder gone, the check would deny,
     // and the same key still gets its run back.
     fs::remove_dir(h.config.disk.join("hylla-build-ada")).unwrap();
