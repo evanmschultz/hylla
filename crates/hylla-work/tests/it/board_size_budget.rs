@@ -1305,18 +1305,14 @@ async fn each_compact_write_costs_its_index_no_more_than_legacy() {
 /// fails and prints the new counts as Rust, so a saving is shown as a count.
 #[tokio::test]
 async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
+    use super::board_search_model::{embedder, vector};
     use futures::TryStreamExt;
     use hylla_config::Layer;
     use hylla_model::{ArtifactRef, EmbeddingFacet, Node, NodeQuery, Scope, UnitWeight};
     use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
-    use hylla_test_support::fixture_server::{
-        bag_of_words_vector, spawn_bag_of_words_embeddings_server,
-    };
-    use hylla_work::{BoardEmbedder, BoardVectors, MixedWeights, SearchRows, SearchSteps};
+    use hylla_work::{BoardVectors, MixedWeights, SearchRows, SearchSteps};
 
-    const DIM: u32 = 16;
     const CARDS: usize = 8_000;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, "providerrefusesthis");
     let spread = ["backlog", "ready", "running", "blocked", "done"];
     let board = seed_in_bulk_as(
         &BoardShape {
@@ -1331,20 +1327,7 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
     )
     .await;
     let work = &board.work;
-    let mut declared = cascade();
-    declared.push(
-        Layer::defaults(&format!(
-            "[models.embed_board]\nmodel = \"fx/fixture-bag-of-words\"\nembedding_dim = {DIM}\n\
-             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\n\
-             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
-             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
-            fixture.base_url
-        ))
-        .expect("board model declaration"),
-    );
-    let embedder = BoardEmbedder::resolve(&declared, "embed_board")
-        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()));
-    let vectors = BoardVectors::open(work, &cascade(), embedder, -1.0)
+    let vectors = BoardVectors::open(work, &cascade(), embedder(), -1.0)
         .await
         .expect("vectors");
 
@@ -1374,7 +1357,7 @@ async fn what_each_part_of_a_search_reads_for_a_long_sentence_on_8000_cards() {
                 facet: EmbeddingFacet::Content,
                 expected_snapshot_start: row.version.snapshot_start,
                 expected_content_fingerprint: row.core.content_fingerprint(),
-                outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(&text, DIM as usize)),
+                outcome: EmbeddingOutcome::Embedded(vector(&text)),
             })
         })
         .collect();
