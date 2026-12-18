@@ -406,6 +406,8 @@ pub enum CallEdgeError {
 pub struct CallEdges {
     /// One `calls` edge per distinct (caller unit, callee unit) pair.
     pub edges: Vec<Edge>,
+    /// Call positions already bound to graph units, by caller file.
+    pub(super) resolved_sites: HashMap<Utf8PathBuf, HashSet<u64>>,
     /// Per calling unit, the distinct callees that lie outside every unit of
     /// the graph, sorted.
     pub external: BTreeMap<NodeId, Vec<ExternalCall>>,
@@ -633,6 +635,7 @@ pub(crate) fn fold(
     };
     let mut unplaced = Vec::new();
     let mut missed = BTreeMap::new();
+    let mut resolved_sites = HashMap::<Utf8PathBuf, HashSet<u64>>::new();
     for answer in answers {
         let query_bounds = answer.query_bounds;
         let asked = answer.output.map_err(|failed| {
@@ -654,7 +657,18 @@ pub(crate) fn fold(
                     pairs.extend(to.into_iter().map(|to| (from.clone(), to)));
                 }
                 Bound::Recursion(_) => {}
-                Bound::External(from) => record_external(&from, &callee),
+                Bound::External(from) => {
+                    record_external(&from, &callee);
+                    continue;
+                }
+            }
+            if answer.language == "rust"
+                && let Some(site) = callee.site
+            {
+                resolved_sites
+                    .entry(callee.from_path)
+                    .or_default()
+                    .insert(site);
             }
         }
     }
@@ -662,6 +676,7 @@ pub(crate) fn fold(
     let scope = Scope::Artifact(artifact.clone());
     unplaced.sort();
     Ok(CallEdges {
+        resolved_sites,
         unplaced,
         gap_sources: super::call_retention::missed_sources(
             by_language,

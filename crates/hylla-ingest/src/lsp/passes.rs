@@ -637,6 +637,7 @@ pub(crate) fn fold(
     .map_err(PassError::Calls)?;
     let imports = imports::fold(
         &plans.imports,
+        &calls.resolved_sites,
         answers(
             &mut chains,
             1,
