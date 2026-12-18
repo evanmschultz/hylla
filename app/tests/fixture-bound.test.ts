@@ -65,6 +65,24 @@ describe("fixture bound protocol producers", () => {
     expect(rendered.cause).toBe(aggregate);
   });
 
+  it("heads a cleanup expiry with its own deadline, not the ready entry", () => {
+    const ready =
+      "[vite-warm-entry] phone-desktop http://localhost:1420: ready; stage=caller readiness; duration=23427ms; bound=30000ms";
+    for (const detail of [
+      "warm-entry context close exceeded 5000ms",
+      "warm-entry cleanup exceeded 40000ms",
+    ]) {
+      const expiry = new FixtureBoundExpired(detail);
+      const result = fixtureFailure(ready, expiry, { cleanup: true });
+      expect(result.message.split("\n")[0]).toBe(
+        `${marker}: cleanup failed: fixture bound expiry: ${detail}`,
+      );
+      expect(result.message).toContain(ready);
+      expect(result.message.split(marker)).toHaveLength(2);
+      expect(result.cause).toBe(expiry);
+    }
+  });
+
   it("joins the actual phone teardown producer without losing an all-expiry declaration", async () => {
     const expiry = fixtureFailure(
       "phone startup failed",

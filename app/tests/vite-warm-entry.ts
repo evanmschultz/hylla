@@ -314,7 +314,8 @@ export class ViteWarmupOwner {
     }
     const report = `[vite-warm-entry] ${entry} ${origin}: ${failure === undefined ? "ready" : "FAILED"}; stage=${stage}; duration=${Math.round(performance.now() - start)}ms; bound=${VITE_WARMUP_BOUND_MS}ms`;
     // Operation evidence must survive even if the browser cannot be reaped.
-    if (failure === undefined) console.info(report);
+    const readyBeforeCleanup = failure === undefined;
+    if (readyBeforeCleanup) console.info(report);
     else console.error(report, failure);
     try {
       await withinBound(
@@ -355,7 +356,7 @@ export class ViteWarmupOwner {
     );
     if (failure !== undefined) {
       if (signal?.aborted && failure === signal.reason) throw failure;
-      throw fixtureFailure(report, failure);
+      throw fixtureFailure(report, failure, { cleanup: readyBeforeCleanup });
     }
   }
 }
