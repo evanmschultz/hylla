@@ -8,6 +8,7 @@ import {
   Composer,
   detailRoom,
   fitPinned,
+  pickerListRoom,
   fitsWithThread,
   type PinnedFit,
   type PinnedParts,
@@ -678,6 +679,12 @@ describe("keeping the line being typed and Send in view", () => {
 });
 
 describe("a pinned composer's active picker", () => {
+  it("leaves the filters inside the list budget on refit", () => {
+    // 321 px available, 131 px outside the list and filters.
+    expect(pickerListRoom(321, 321, 190, 0)).toBe(190);
+    expect(pickerListRoom(321, 317, 150, 36)).toBe(190);
+  });
+
   function openedPicker() {
     const observers: {
       targets: Element[];

@@ -1,35 +1,14 @@
 #!/usr/bin/env bash
-# Deletes the GitHub Actions caches of main that no run reads any more.
-#
-#   scripts/prune-actions-cache.sh [--dry-run] <key prefix>...
-#
-# For each key prefix it lists main's caches under that prefix, newest first. It groups them by
-# their key less the trailing commit (40 hex digits), so a group is one job, system, toolchain and
-# lock hash (64 hex digits, from hashFiles). A restore tries `<prefix>-<lock hash>-` first and
-# falls back to `<prefix>-` only when no entry of its lock hash exists; either way it reads the
-# newest match, so within a group only the newest is read. The script keeps the newest KEEP of
-# each group, one spare in case the newest is half-read when it goes, and deletes the rest by id.
-# A group of a lock hash that main no longer has keeps its KEEP until GitHub evicts them, 7 days
-# after their last read. A key with no trailing lock hash is never deleted.
-#
-# --dry-run prints the plan and deletes nothing. Every line names keep, delete or skip, the id and
-# the key. A delete that fails is reported and the run goes on: the next run tries it again. A
-# list that fails stops the run.
-#
-# Needs gh and jq, each the first on PATH (scripts/prune-actions-cache.test.sh puts a stand-in gh
-# there). gh reads the repository from GH_REPO, or from this checkout; deleting needs a
-# token with `actions: write` (GH_TOKEN in a workflow).
-#
-# Exit codes: 0 done (also when some deletes failed, which a `::warning::` line names); 64 usage;
-# 69 gh or jq is missing; any other code is a list that failed.
+# scripts/prune-actions-cache.sh [--dry-run] <Rust key prefix>...
+# On main keep the newest entry per job, OS, architecture, toolchain and lock hash.
+# Prefix restores read the newest match. Keep both main’s hashes and each family’s last save;
+# retire other hashes only after 48 hours without a read anywhere in the group.
+# A branch returning later with an old lock falls back to the family prefix: slower,
+# not broken. A missing access time is not evidence of disuse.
+# Also remove caches scoped to confirmed closed PR merge refs, regardless of key.
+# Requires gh and jq. A failed listing stops the run; failed deletes warn and retry next run.
 
 set -euo pipefail
-
-readonly KEEP=2
-readonly REF=refs/heads/main
-# One listing holds at most this many entries, newest first. A prefix with more converges over
-# several runs: each run deletes from the older end of what it sees.
-readonly LIMIT=100
 
 usage() {
     echo "usage: $0 [--dry-run] <key prefix>..." >&2
@@ -55,30 +34,49 @@ for tool in gh jq; do
     fi
 done
 
-# The plan for one listing: a line "<keep|delete|skip>\t<id>\t<key>" for each entry. Entries of
-# a group are ordered by id: GitHub numbers caches in the order it makes them.
+# Read all pages before deleting, so a delete cannot shift the next page.
+listing() {
+    gh api --paginate 'repos/{owner}/{repo}/actions/caches?per_page=100' |
+        jq -se '[.[].actions_caches[]] | unique_by(.id)'
+}
+
+before=$(listing)
+cutoff=$(($(date +%s) - 48 * 3600))
+# Without all three hashes we can still remove duplicates, but never a whole group.
+for hash in "${MAIN_RUST_HASH:-}" "${MAIN_TAURI_HASH:-}" "${MAIN_UPDATE_HASH:-}"; do
+    if [[ ! $hash =~ ^[0-9a-f]{64}$ ]]; then
+        echo "::warning::Missing or invalid main hash; hash expiry disabled for this run"
+        cutoff=null
+        break
+    fi
+done
 # shellcheck disable=SC2016
 readonly PLAN='
-    def tail: "-[0-9a-f]{64}(-[0-9a-f]{40})?$";
-    (map(select(.key | test(tail) | not)) | map("skip\t\(.id)\t\(.key)"))
-    + (map(select(.key | test(tail)) | . + {group: (.key | sub("-[0-9a-f]{40}$"; ""))})
-        | group_by(.group)
-        | map(sort_by(.id | tonumber) | reverse | to_entries
-            | map((if .key < $keep then "keep" else "delete" end)
-                + "\t\(.value.id)\t\(.value.key)"))
-        | add // [])
-    | .[]'
+    def unread: try ((.last_accessed_at | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601) < $cutoff) catch false;
+    [env.MAIN_RUST_HASH, env.MAIN_TAURI_HASH, env.MAIN_UPDATE_HASH] as $current
+    | map(select(.ref == "refs/heads/main" and (.key | startswith($prefix))))
+    | map(. + {group: (.key | sub("-[0-9a-f]{40}$"; ""))})
+    | group_by(.group | sub("-[0-9a-f]{64}$"; ""))[]
+    | max_by(.id).group as $newest
+    | group_by(.group)[]
+    | (.[0].group | split("-") | last) as $hash
+    | ($cutoff != null and .[0].group != $newest
+        and ($current | index($hash) == null) and all(.[]; unread)) as $expired
+    | max_by(.id).id as $latest
+    | .[]
+    | [ (if (.group | test("-[0-9a-f]{64}$") | not) then "skip"
+         elif .id != $latest then "superseded"
+         elif $expired then "unread 48 h"
+         else "keep" end), .id, .key ] | @tsv'
 
 kept=0
 deleted=0
 failed=0
 done_ids=" "
-for prefix in "${prefixes[@]}"; do
-    echo "prefix $prefix"
-    listing=$(gh cache list --ref "$REF" --key "$prefix" --sort created_at --order desc \
-        --json id,key,createdAt --limit "$LIMIT")
-    plan=$(jq -r --argjson keep "$KEEP" "$PLAN" <<<"$listing")
-    [ -n "$plan" ] || continue
+reasons=""
+apply_plan() {
+    [ -n "$1" ] || return 0
+    local verdict id key
     while IFS=$'\t' read -r verdict id key; do
         # Two prefixes may list the same entry; it is judged once.
         case "$done_ids" in *" $id "*) continue ;; esac
@@ -91,20 +89,49 @@ for prefix in "${prefixes[@]}"; do
             skip)
                 echo "  skip   $id $key (no trailing hash)"
                 ;;
-            delete)
+            superseded|"unread 48 h"|"closed pull request")
                 if [ "$dry_run" -eq 1 ]; then
                     deleted=$((deleted + 1))
-                    echo "  delete $id $key (dry run)"
+                    echo "  delete $id $key ($verdict) (dry run)"
                 elif gh cache delete "$id" >/dev/null; then
                     deleted=$((deleted + 1))
-                    echo "  delete $id $key"
+                    echo "  delete $id $key ($verdict)"
+                    reasons+="- $id: $verdict ($key)"$'\n'
                 else
                     failed=$((failed + 1))
                     echo "  failed $id $key: gh cache delete exited non-zero" >&2
                 fi
                 ;;
         esac
-    done <<<"$plan"
+    done <<<"$1"
+}
+
+for prefix in "${prefixes[@]}"; do
+    echo "prefix $prefix"
+    plan=$(jq -r --arg prefix "$prefix" --argjson cutoff "$cutoff" "$PLAN" <<<"$before")
+    apply_plan "$plan"
+done
+
+# Only the merge ref itself can reuse these. Never infer closure from absence.
+pulls=$(jq -r '[.[].ref | capture("^refs/pull/(?<n>[0-9]+)/merge$").n] | unique[]' <<<"$before")
+closed=0
+open=0
+unknown=0
+for number in $pulls; do
+    # gh may add hints to stdout. Require one exact state line and a successful request.
+    state=$(gh api "repos/{owner}/{repo}/pulls/$number" --jq .state | grep -xE 'open|closed') || state=unknown
+    case "$state" in
+        closed) closed=$((closed + 1)) ;;
+        open) open=$((open + 1)); continue ;;
+        *)
+            unknown=$((unknown + 1))
+            echo "::warning::Could not check pull request $number; leaving its caches alone"
+            continue
+            ;;
+    esac
+    plan=$(jq -r --arg ref "refs/pull/$number/merge" '
+        .[] | select(.ref == $ref) | ["closed pull request", .id, .ref] | @tsv' <<<"$before")
+    apply_plan "$plan"
 done
 
 mode=""
@@ -112,4 +139,34 @@ mode=""
 echo "prune: kept $kept, deleted $deleted, failed $failed$mode"
 if [ "$failed" -gt 0 ]; then
     echo "::warning::prune: $failed cache deletes failed; the next run tries them again"
+fi
+
+[ "$dry_run" -eq 0 ] || exit 0
+
+# Count everything, including families we never prune and deletes that failed.
+readonly ceiling=130
+after=$(listing)
+summary=$(printf '%s\n' "$before" "$after" | jq -rs '
+    def family:
+        if .key | startswith("rust-v1-") then .key | split("-Linux-")[0] | split("-macOS-")[0]
+        elif .key | startswith("node-cache-") then "node-cache"
+        elif .key | startswith("cargo-home-v1-") then "cargo-home-v1"
+        elif .key | startswith("codeql-") then "CodeQL"
+        else "other" end;
+    def sizes: (group_by(family) | map({key: (.[0] | family), value: (map(.size_in_bytes) | add)})
+        | from_entries) + {Total: (map(.size_in_bytes) | add // 0)};
+    def gib: ((. // 0) / 1073741824 * 100 | round) / 100;
+    map(sizes) as [$a, $b]
+    | ((($a + $b | keys) - ["Total"]) + ["Total"])[] as $name
+    | "| \($name) | \($a[$name] | gib) | \($b[$name] | gib) |"')
+{
+    printf '### Cache pruning (ceiling %s GiB)\n\n' "$ceiling"
+    printf '| Family | Before (GiB) | After (GiB) |\n|---|---:|---:|\n%s\n' "$summary"
+    printf '\nPull requests: %s closed, %s open, %s unknown\n' "$closed" "$open" "$unknown"
+    printf '\nDeleted by cache ID:\n\n%s\n' "${reasons:-None}"
+} >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+bytes=$(jq 'map(.size_in_bytes) | add // 0' <<<"$after")
+if (( bytes > ceiling * 1073741824 )); then
+    echo "::error::Cache usage after pruning ($bytes bytes) exceeds $ceiling GiB"
+    exit 1
 fi
