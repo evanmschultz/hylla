@@ -323,7 +323,25 @@ fn run_checked(
             use std::os::unix::fs::MetadataExt as _;
             let current = std::fs::symlink_metadata(checked_lock()?)?;
             if fresh && !matches!(policy, Policy::Prune(_)) {
-                check_fresh_targets(root, base, Path::new(lane), &targets)?;
+                check_fresh_targets(
+                    root,
+                    base,
+                    Path::new(lane),
+                    &targets,
+                    policy,
+                    std::fs::Metadata::dev,
+                    || {
+                        let out =
+                            verify(std::process::Command::new("git").current_dir(main).args([
+                                "worktree",
+                                "list",
+                                "--porcelain",
+                                "-z",
+                            ]))?;
+                        anyhow::ensure!(out.status.success(), "git worktree list failed");
+                        Ok(out.stdout)
+                    },
+                )?;
             }
             let held = held_lane.metadata()?;
             anyhow::ensure!(
@@ -393,8 +411,6 @@ fn check_single_build_root(
     base: &Path,
     env_build_dir: Option<&std::ffi::OsStr>,
 ) -> Result<()> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     if let Some(dir) = env_build_dir {
         anyhow::ensure!(
             Path::new(dir) == base,
@@ -407,24 +423,9 @@ fn check_single_build_root(
         ".hylla/cargo-build.toml",
     ] {
         let path = lane.join(relative);
-        let file = match std::fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-        {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            other => other.with_context(|| format!("read {}", path.display()))?,
+        let Some(config) = read_build_config(&path)? else {
+            continue;
         };
-        anyhow::ensure!(
-            file.metadata()?.is_file(),
-            "not a config file: {}",
-            path.display()
-        );
-        let mut text = String::new();
-        file.take(65537).read_to_string(&mut text)?;
-        anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
-        let config: toml::Table =
-            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
         if let Some(value) = config.get("build").and_then(|build| build.get("build-dir")) {
             anyhow::ensure!(
                 value.as_str().is_some_and(|s| Path::new(s) == base),
@@ -438,26 +439,146 @@ fn check_single_build_root(
     Ok(())
 }
 
-/// Fresh-volume cleanup is limited to the marked base; an unmarked sibling is never a fallback.
-fn check_fresh_targets(root: &Path, base: &Path, lane: &Path, targets: &[PathBuf]) -> Result<()> {
+fn read_build_config(path: &Path) -> Result<Option<toml::Table>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = match std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other.with_context(|| format!("read {}", path.display()))?,
+    };
     anyhow::ensure!(
-        matches!(targets, [target] if target.as_os_str() == base.as_os_str()),
-        Refused("fresh-volume cleanup requires the marked base target".into())
+        file.metadata()?.is_file(),
+        "not a config file: {}",
+        path.display()
     );
+    let mut text = String::new();
+    file.take(65537).read_to_string(&mut text)?;
+    anyhow::ensure!(text.len() <= 65536, "oversized config: {}", path.display());
+    let config: toml::Table =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(Some(config))
+}
+
+/// Only trim may derive sibling ownership from the registered base.
+fn check_fresh_targets(
+    root: &Path,
+    base: &Path,
+    lane: &Path,
+    targets: &[PathBuf],
+    policy: Policy,
+    device: impl Fn(&std::fs::Metadata) -> u64,
+    worktrees: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<()> {
+    let wrong = || Refused("fresh-volume cleanup requires the marked base target".into());
+    let [target] = targets else {
+        return Err(wrong().into());
+    };
+    let sibling = target.as_os_str() != base.as_os_str();
+    if sibling {
+        anyhow::ensure!(
+            matches!(policy, Policy::Trim)
+                && ["-tauri", "-mobile"].iter().any(|suffix| {
+                    let mut expected = base.as_os_str().to_owned();
+                    expected.push(suffix);
+                    target.as_os_str() == expected
+                }),
+            wrong()
+        );
+    }
     if let Some(reason) = check_prune_base(root, base, lane)? {
         return Err(Refused(reason.into()).into());
     }
+    if !sibling {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(target)
+        .map_err(|e| Refused(format!("cannot inspect sibling directory: {e}")))?;
+    anyhow::ensure!(
+        meta.is_dir(),
+        Refused("sibling is not a real directory".into())
+    );
+    anyhow::ensure!(
+        device(&meta) == device(&std::fs::symlink_metadata(base)?),
+        Refused("sibling is on a different device from the base".into())
+    );
+    let marker = target.join(build_empty::OWNER_MARKER);
+    match std::fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Ok(m) if m.is_file() => {
+            check_owner(&marker, lane).map_err(|e| Refused(format!("{e:#}")))?
+        }
+        Ok(_) => return Err(Refused("not an owner marker file".into()).into()),
+        Err(e) => return Err(Refused(format!("cannot inspect sibling owner marker: {e}")).into()),
+    }
+    let listing = worktrees().map_err(|e| Refused(format!("cannot list worktree claims: {e}")))?;
+    check_sibling_claims(&listing, lane, target, &meta)
+}
+
+fn check_sibling_claims(
+    listing: &[u8],
+    lane: &Path,
+    target: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let mut found_lane = false;
+    for path in listing
+        .split(|b| *b == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+    {
+        let other = Path::new(std::ffi::OsStr::from_bytes(path));
+        anyhow::ensure!(other.is_absolute(), Refused("invalid worktree path".into()));
+        if other == lane {
+            found_lane = true;
+            continue;
+        }
+        let claimed = || Refused("another worktree claims the sibling build folder".into());
+        if let Some(name) = other.file_name().and_then(|s| s.to_str()) {
+            anyhow::ensure!(
+                target.file_name()
+                    != Some(std::ffi::OsStr::new(&format!(
+                        "hylla-build-{}",
+                        name.to_ascii_lowercase()
+                    ))),
+                claimed()
+            );
+        }
+        let path = other.join(".hylla/cargo-build.toml");
+        let Some(config) = read_build_config(&path)
+            .map_err(|e| Refused(format!("cannot check saved target: {e:#}")))?
+        else {
+            continue;
+        };
+        if let Some(value) = config.get("build").and_then(|b| b.get("target-dir")) {
+            let dir = value
+                .as_str()
+                .ok_or_else(|| Refused("invalid saved target-dir".into()))?;
+            let saved = other.join(dir);
+            anyhow::ensure!(saved != target, claimed());
+            // Resolve aliases only for comparison, never as cleanup targets.
+            match std::fs::metadata(&saved) {
+                Ok(m) => anyhow::ensure!((m.dev(), m.ino()) != (meta.dev(), meta.ino()), claimed()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => {
+                    return Err(Refused(format!("cannot inspect saved target-dir: {e}")).into());
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        found_lane,
+        Refused("lane missing from worktree list".into())
+    );
     Ok(())
 }
 
 /// Only the lane's marked base folder qualifies; its unmarked mobile and Tauri siblings do not.
 fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'static str>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Owner {
-        worktree: PathBuf,
-    }
     let name = lane
         .file_name()
         .and_then(|n| n.to_str())
@@ -500,17 +621,7 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
         metadata(&owner_path)?.is_file(),
         Refused("not an owner marker file".into())
     );
-    let marker = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(base.join(build_empty::OWNER_MARKER))?;
-    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
-    let owner: Owner = serde_json::from_reader(marker)
-        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
-    anyhow::ensure!(
-        owner.worktree.as_os_str() == lane.as_os_str(),
-        Refused("build folder belongs to another lane".into())
-    );
+    check_owner(&owner_path, lane)?;
     match std::fs::symlink_metadata(base.join(build_trim::BUILD_FOLDER_MARK)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some("no Cargo build marker")),
         result => {
@@ -521,6 +632,27 @@ fn check_prune_base(root: &Path, base: &Path, lane: &Path) -> Result<Option<&'st
             Ok(None)
         }
     }
+}
+
+fn check_owner(owner_path: &Path, lane: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Owner {
+        worktree: PathBuf,
+    }
+    let marker = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(owner_path)?;
+    anyhow::ensure!(marker.metadata()?.is_file(), "not an owner marker file");
+    let owner: Owner = serde_json::from_reader(marker)
+        .with_context(|| format!("invalid owner marker JSON in {}", owner_path.display()))?;
+    anyhow::ensure!(
+        owner.worktree.as_os_str() == lane.as_os_str(),
+        Refused("build folder belongs to another lane".into())
+    );
+    Ok(())
 }
 
 /// A write anywhere in the profile protects it. Directory timestamps and the three
@@ -1120,6 +1252,195 @@ mod tests {
     }
 
     #[test]
+    fn fresh_trim_refuses_a_different_device_or_independent_claim() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let sibling = root.join("hylla-build-wt-test-mobile");
+        let other = root.join("wt-unrelated");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        let check = |policy, device: &dyn Fn(&std::fs::Metadata) -> u64| {
+            let err = check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&sibling),
+                policy,
+                device,
+                || {
+                    Ok(
+                        format!("worktree /wt-test\0\0worktree {}\0\0", other.display())
+                            .into_bytes(),
+                    )
+                },
+            )
+            .unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            err.to_string()
+        };
+        let ino = sibling.metadata().unwrap().ino();
+        assert_eq!(
+            check(Policy::Trim, &|m| u64::from(m.ino() == ino)),
+            "sibling is on a different device from the base"
+        );
+        std::fs::create_dir_all(other.join(".hylla")).unwrap();
+        std::fs::write(
+            other.join(".hylla/cargo-build.toml"),
+            format!("[build]\ntarget-dir = '{}'\n", sibling.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            check(Policy::Trim, &std::fs::Metadata::dev),
+            "another worktree claims the sibling build folder"
+        );
+        std::os::unix::fs::symlink(&sibling, other.join("alias")).unwrap();
+        std::fs::write(
+            other.join(".hylla/cargo-build.toml"),
+            "[build]\ntarget-dir = 'alias'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            check(Policy::Trim, &std::fs::Metadata::dev),
+            "another worktree claims the sibling build folder"
+        );
+    }
+
+    #[test]
+    fn only_trim_accepts_a_sibling_with_a_clear_worktree_listing() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let sibling = root.join("hylla-build-wt-test-tauri");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        let check = |policy, listing| {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&sibling),
+                policy,
+                std::fs::Metadata::dev,
+                || listing,
+            )
+        };
+        let clear = b"worktree /wt-test\0\0";
+        for (policy, listing, reason) in [
+            (
+                Policy::Trim,
+                Ok(b"worktree /wt-test\0\0worktree /wt-test-tauri\0\0".to_vec()),
+                "another worktree claims the sibling build folder",
+            ),
+            (
+                Policy::Trim,
+                Ok(format!("worktree {}\0\0", root.display()).into_bytes()),
+                "lane missing from worktree list",
+            ),
+            (
+                Policy::Trim,
+                Err(anyhow::anyhow!("list failed")),
+                "cannot list worktree claims: list failed",
+            ),
+            (
+                Policy::Empty,
+                Ok(clear.to_vec()),
+                "fresh-volume cleanup requires the marked base target",
+            ),
+        ] {
+            let err = check(policy, listing).unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            assert_eq!(err.to_string(), reason);
+        }
+        check(Policy::Trim, Ok(clear.to_vec())).unwrap();
+    }
+
+    #[test]
+    fn fresh_trim_checks_the_base_before_accepting_exact_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let tauri = root.join("hylla-build-wt-test-tauri");
+        let mobile = root.join("hylla-build-wt-test-mobile");
+        use std::os::unix::fs::MetadataExt as _;
+        let check = |targets: &[PathBuf]| {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                targets,
+                Policy::Trim,
+                std::fs::Metadata::dev,
+                || Ok(b"worktree /wt-test\0HEAD abc\0\0".to_vec()),
+            )
+        };
+        let refused = |targets: &[PathBuf], reason: &str| {
+            let err = check(targets).unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            assert_eq!(err.to_string(), reason);
+        };
+        std::fs::create_dir(&tauri).unwrap();
+        let target = std::slice::from_ref(&tauri);
+        refused(target, "no registered build folder on disk");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        let owner = base.join(build_empty::OWNER_MARKER);
+        std::fs::write(&owner, r#"{"worktree":"/wt-other"}"#).unwrap();
+        refused(target, "build folder belongs to another lane");
+        std::fs::write(&owner, r#"{"worktree":"/wt-test"}"#).unwrap();
+        let wrong = "fresh-volume cleanup requires the marked base target";
+        for name in [
+            "hylla-build-wt-test-tauri-x",
+            "hylla-build-wt-test-TAURI",
+            "hylla-build-wt-test-tauri/",
+            "hylla-build-wt-test-other",
+            "sub/hylla-build-wt-test-mobile",
+        ] {
+            refused(&[root.join(name)], wrong);
+        }
+        refused(&[base.clone(), tauri.clone()], wrong);
+        std::os::unix::fs::symlink(&tauri, &mobile).unwrap();
+        refused(
+            std::slice::from_ref(&mobile),
+            "sibling is not a real directory",
+        );
+        std::fs::remove_file(&mobile).unwrap();
+        std::fs::create_dir(&mobile).unwrap();
+        let marker = mobile.join(build_empty::OWNER_MARKER);
+        std::fs::write(&marker, r#"{"worktree":"/wt-other"}"#).unwrap();
+        refused(
+            std::slice::from_ref(&mobile),
+            "build folder belongs to another lane",
+        );
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&owner, &marker).unwrap();
+        refused(std::slice::from_ref(&mobile), "not an owner marker file");
+        std::fs::remove_file(marker).unwrap();
+        check(target).unwrap();
+        check(&[mobile]).unwrap();
+        std::fs::write(
+            tauri.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        check(target).unwrap();
+    }
+
+    #[test]
     fn fresh_volume_requires_the_lane_owner_before_cleanup() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
@@ -1132,6 +1453,9 @@ mod tests {
                 &base,
                 Path::new("/wt-test"),
                 std::slice::from_ref(&base),
+                Policy::Empty,
+                |_| unreachable!(),
+                || unreachable!(),
             )
         };
         assert_eq!(exit_verdict(check().map(|_| 0)).unwrap(), 77);
