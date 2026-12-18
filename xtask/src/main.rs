@@ -125,6 +125,7 @@
 //!              missing or wrong; among holders that never remove a lock they do not hold,
 //!              releases only the lock it took
 //!              (heavy_run.rs)
+//!   nightly-verdict [--carded <run id> --card <card id>]: report hosted results or record a card
 //!   nightly-timer <install [--holder <operator>]|remove|status>: the launchd timer that hands
 //!              `heavy run-job nightly` to the run service every other night (nightly_timer.rs)
 //!   version-set [--shared <x.y.z|next>] [--phone <x.y.z|next>]: set every place that carries the
@@ -170,6 +171,7 @@ mod licences;
 #[cfg(test)]
 mod module_lines;
 mod nightly_timer;
+mod nightly_verdict;
 mod no_fonts;
 mod object_prune;
 mod owned_pins;
@@ -273,6 +275,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("nightly-verdict") => nightly_verdict::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("nightly-timer") => nightly_timer::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -303,10 +309,15 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         // The verdict is the exit code, so it leaves through `exit`, not `Result`.
-        Some("check-mine") => std::process::exit(check_mine::run(
-            &workspace_root()?,
-            &std::env::args().skip(2).collect::<Vec<_>>(),
-        )?),
+        Some("check-mine") => {
+            let root = workspace_root()?;
+            let args: Vec<_> = std::env::args().skip(2).collect();
+            let code = check_mine::run(&root, &args)?;
+            if !args.iter().any(|arg| arg == "--list") {
+                nightly_verdict::notice(&root);
+            }
+            std::process::exit(code)
+        }
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -358,6 +369,7 @@ fn main() -> Result<()> {
                  |version-set [--shared <x.y.z|next>] [--phone <x.y.z|next>]\
                  |heavy-run --holder <name> [--wait] -- <program> [args...] | heavy-run --status\
                  |check-mine [--base <rev>] [--list] [--only <check>[,<check>...]]... [--fail-fast]\
+                 |nightly-verdict [--carded <run id> --card <card id>]\
                  |nightly-timer <install [--holder <operator>]|remove|status>>",
                 other.unwrap_or("<none>")
             );

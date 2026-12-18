@@ -19,6 +19,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod activation;
+
 use crate::real_app;
 
 use std::time::{Duration, Instant};
@@ -233,6 +235,36 @@ async fn real_app_copies_a_cards_text() {
         ))
         .await;
     assert_eq!(body_at["hit"], serde_json::json!(true), "{body_at}");
+    let expect_active = activation::activate_for_drag(
+        std::env::var("GITHUB_ACTIONS").ok().as_deref(),
+        std::env::var("RUNNER_ENVIRONMENT").ok().as_deref(),
+    );
+    if expect_active {
+        // The hosted desktop can activate on mouse down. Give that click to
+        // the far end of the text, away from the measured drag's first click.
+        for phase in ["down", "up"] {
+            app.native_input(
+                &report,
+                serde_json::json!({ "kind": "left_mouse", "phase": phase,
+                    "x": body_at["end"]["x"], "y": body_at["end"]["y"],
+                    "device_pixel_ratio": body_at["dpr"] }),
+            )
+            .await;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = app
+                .native_input(&report, serde_json::json!({ "kind": "window_state" }))
+                .await;
+            if state["app_active"].as_bool() == Some(true) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                real_app::bound_expired(&format!("card window inactive after click: {state}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     for step in 0..=10 {
         let fraction = f64::from(step.min(9)) / 9.0;
         let x = body_at["start"]["x"].as_f64().unwrap()
@@ -258,8 +290,7 @@ async fn real_app_copies_a_cards_text() {
             )
             .await;
         assert_eq!(
-            sent["app_active"],
-            serde_json::json!(false),
+            sent["app_active"], expect_active,
             "{phase}: {sent}; at launch: {at_launch}"
         );
     }
@@ -312,7 +343,6 @@ async fn real_app_copies_a_cards_text() {
             "getSelection().removeAllRanges(); done({ ok: true });",
         ))
         .await;
-        let mut inactive = true;
         if at["hit"] == serde_json::json!(true) {
             for step in 0..=10 {
                 let fraction = f64::from(step.min(9)) / 9.0;
@@ -336,7 +366,7 @@ async fn real_app_copies_a_cards_text() {
                             "x": x, "y": y, "device_pixel_ratio": at["dpr"] }),
                     )
                     .await;
-                inactive &= sent["app_active"] == serde_json::json!(false);
+                assert_eq!(sent["app_active"], expect_active, "{kind} {phase}: {sent}");
             }
         }
         let result = app
@@ -346,7 +376,7 @@ async fn real_app_copies_a_cards_text() {
             ))
             .await;
         control_results[kind] = serde_json::json!({ "geometry": at,
-            "selected": result["selected"], "inactive": inactive,
+            "selected": result["selected"],
             "exact": result["selected"] == at["expected"] });
     }
     app.run_async(&page(
@@ -360,11 +390,6 @@ async fn real_app_copies_a_cards_text() {
     for kind in ["plain", "button"] {
         assert_eq!(
             controls_at[kind]["hit"],
-            serde_json::json!(true),
-            "{control_results}"
-        );
-        assert_eq!(
-            control_results[kind]["inactive"],
             serde_json::json!(true),
             "{control_results}"
         );
@@ -459,18 +484,18 @@ async fn real_app_copies_a_cards_text() {
                user_select: userSelect(toggle), diagnostics });",
         ))
         .await;
-    let inactive = native_title
+    let activation_held = native_title
         .iter()
-        .all(|step| step["report"]["app_active"] == serde_json::json!(false));
+        .all(|step| step["report"]["app_active"] == expect_active);
     if title_drag["selected"] != serde_json::json!(title)
         || title_drag["expanded"] != title_at["expanded"]
-        || !inactive
+        || !activation_held
     {
         eprintln!("native title drag failure: {title_drag}; input path {native_title:?}; coordinates {title_at}");
     }
     assert!(
-        inactive,
-        "native title gesture activated the app: {native_title:?}"
+        activation_held,
+        "expected app_active={expect_active} throughout the title gesture: {native_title:?}"
     );
     // Check selection first: the red must name the missing native selection,
     // not mistake the title's current CSS for a setup requirement.
@@ -614,8 +639,8 @@ async fn real_app_copies_a_cards_text() {
                 ))
                 .await;
             assert_eq!(focus["focused"], serde_json::json!(true), "{focus}");
-            // The app never takes focus from the person's work, so its window
-            // stays in the background, where WebKit matches no :focus-visible
+            // Outside hosted CI the window stays in the background to protect
+            // the person's keyboard. There WebKit matches no :focus-visible
             // (document.hasFocus() is false, as in real_app_exit_failure_visual).
             // The ring is judged in a focused browser instead: board-fold-keys.spec.ts,
             // "Tab to the card's title draws its ring, and Enter toggles the
