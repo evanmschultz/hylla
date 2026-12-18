@@ -479,6 +479,7 @@ it("shows the current open’s timings, not the previous read after reload", asy
     expect(screen.getByTestId("graph-hud").textContent).toContain("Load times");
     fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
     expect(screen.getByText(`Header: ${delay} ms`)).toBeTruthy();
+    expect(screen.getByText(`Body: ${delay} ms`)).toBeTruthy();
     expect(screen.getByText("Original preparation: 1 ms")).toBeTruthy();
     if (index) expect(screen.queryByText("Header: 31 ms")).toBeNull();
   }

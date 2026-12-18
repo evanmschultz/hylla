@@ -176,33 +176,36 @@ it("reports the seed draw before settling and starts fresh after loss", async ()
     act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
-  const map = drawing(undefined, true);
-  fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
-  expect(screen.getByText("Body: reused")).toBeTruthy();
+  await advance(16);
   try {
+    const map = drawing(undefined, true);
+    fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
+    expect(screen.getByText("Body: reused")).toBeTruthy();
     await advance(0);
+    expect(screen.queryByText(/^Layout setup/)).toBeNull();
+    expect(screen.queryByText(/^Original preparation/)).toBeNull();
     expect(screen.queryByText(/^First draw:/)).toBeNull();
     await advance(16);
     expect(map.devices[0].moving).toBe(false);
-    expect(screen.getByText("First draw: 16 ms")).toBeTruthy();
+    expect(screen.getByText("First draw: 22 ms")).toBeTruthy();
     await advance(16);
+    expect(map.devices[0].moving).toBe(true);
+    expect(
+      screen.getByText(
+        "Layout setup paused the page for 0 ms. You can filter while points move.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Projected: 6 ms")).toBeTruthy();
+
+    expect(screen.queryByText(/^Settled:/)).toBeNull();
+    act(() => map.devices[0].settle());
+    expect(screen.getByText("Settled: 38 ms")).toBeTruthy();
+    fireEvent(map.devices[0].canvas, new Event("webglcontextlost"));
+    fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
+    expect(screen.queryByText(/^Settled:/)).toBeNull();
   } finally {
     vi.useRealTimers();
   }
-  expect(map.devices[0].moving).toBe(true);
-  expect(
-    screen.getByText(
-      "Layout setup paused the page for 0 ms. You can filter while points move.",
-    ),
-  ).toBeTruthy();
-  expect(screen.getByText(/^Projected: \d+ ms$/)).toBeTruthy();
-  expect(screen.getByText(/^First draw: \d+ ms$/)).toBeTruthy();
-  expect(screen.queryByText(/^Settled:/)).toBeNull();
-  act(() => map.devices[0].settle());
-  expect(screen.getByText(/^Settled: \d+ ms$/)).toBeTruthy();
-  fireEvent(map.devices[0].canvas, new Event("webglcontextlost"));
-  fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
-  expect(screen.queryByText(/^Settled:/)).toBeNull();
 });
 
 function drawing(
@@ -210,7 +213,7 @@ function drawing(
   timed = false,
 ) {
   const timing = timed
-    ? { asked: 0, header: 1, body: 1, cached: true }
+    ? { asked: 10, header: 11, body: 11, cached: true }
     : undefined;
   const devices: Gpu[] = [];
   let ready = false;
