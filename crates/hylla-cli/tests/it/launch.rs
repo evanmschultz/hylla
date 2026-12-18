@@ -542,8 +542,8 @@ async fn a_name_held_by_a_record_of_an_earlier_boot_is_taken_over_and_said() {
     assert_eq!(launched.status.code(), Some(0), "{stderr}");
     assert!(
         stderr.contains(
-            "hylla launch: took over the name ana from agent record aaaaaa, of an earlier boot \
-             of this Mac: that record is ended, and its conversation was lost."
+            "hylla launch: took over the name ana from agent record aaaaaa: \
+             that record is ended, and its conversation was lost."
         ),
         "{stderr}"
     );
@@ -718,8 +718,8 @@ async fn a_saved_start_of_a_record_of_an_earlier_boot_takes_it_over_and_says_so(
     assert_eq!(launched.status.code(), Some(0), "{stderr}");
     assert!(
         stderr.contains(
-            "hylla launch: took over the name ana from agent record aaaaaa, of an earlier boot \
-             of this Mac: that record is ended, and its conversation was lost."
+            "hylla launch: took over the name ana from agent record aaaaaa: \
+             that record is ended, and its conversation was lost."
         ),
         "{stderr}"
     );
@@ -810,8 +810,8 @@ async fn a_saved_record_of_an_earlier_boot_is_previewed_and_its_call_saved_then_
         "hylla launch: saved start profile \"mine\" for project {}\n",
         project_of(&root)
     );
-    let took_over = "hylla launch: took over the name ana from agent record aaaaaa, of an earlier \
-                     boot of this Mac: that record is ended, and its conversation was lost.";
+    let took_over = "hylla launch: took over the name ana from agent record aaaaaa: \
+                     that record is ended, and its conversation was lost.";
     let at = |line: &str| {
         stderr
             .find(line)
@@ -871,8 +871,8 @@ async fn a_launch_that_took_a_name_over_and_stopped_says_the_name_is_free() {
     assert!(stderr.contains("record: removed"), "{stderr}");
     assert!(
         stderr.contains(
-            "hylla launch: this launch took over the name ana from agent record aaaaaa, of an \
-             earlier boot of this Mac, before it stopped: that record is ended and stays ended, \
+            "hylla launch: this launch took over the name ana from agent record aaaaaa, \
+             before it stopped: that record is ended and stays ended, \
              and its conversation was lost. The name ana is free now."
         ),
         "{stderr}"
