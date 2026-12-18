@@ -1,5 +1,5 @@
 //! Holds the xtask files [`super::RULES`] narrows to xtask alone, or marks local tools, to the code
-//! the hosted jobs run. A hosted workflow starts xtask only as `cargo xtask <command>`. Each such
+//! the hosted jobs run. Workflows use `cargo xtask <command>` except the archive trim below. Each
 //! command's module, and every module its code names through `crate::`, `xtask::` or a top-level
 //! `super::`, is the gate's own code: none of its files may be narrowed or local. Test code is left
 //! out, since it runs only in xtask's own suite, which a narrowed change still runs. The run service
@@ -369,6 +369,28 @@ fn reach(root: &Path) -> Reach {
     }
 }
 
+// Only the archive job can reuse the binary it just built. No other path invocation
+// is traceable. Leave the job on any sibling or shallower non-comment line.
+fn workflow_commands(file: &str, text: &str) -> Result<Vec<String>, String> {
+    const TRIM: &str = r#"target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete"#;
+    let mut out = Vec::new();
+    let mut archive = false;
+    for line in text.lines() {
+        if !line.starts_with("     ")
+            && !line.trim().is_empty()
+            && !line.trim_start().starts_with('#')
+        {
+            archive = file == "hosted-gate.yml" && line == "    rust-build:";
+        }
+        if archive && line.trim() == TRIM {
+            out.push("build-trim".to_owned());
+        } else {
+            out.extend(xtask_commands_in(line).map_err(|why| format!("{why}: {line}"))?);
+        }
+    }
+    Ok(out)
+}
+
 /// The `cargo xtask` commands the hosted workflows run, read line by line by
 /// [`xtask_commands_in`]. A line it cannot read fails the check.
 fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
@@ -379,15 +401,11 @@ fn hosted_xtask_commands(root: &Path) -> BTreeSet<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for line in text.lines() {
-            match xtask_commands_in(line) {
-                Ok(commands) => out.extend(commands),
-                Err(why) => panic!(
-                    "{}: {why}, which this check cannot trace: {line}",
-                    path.display()
-                ),
-            }
-        }
+        let file = path.file_name().unwrap().to_str().unwrap();
+        out.extend(
+            workflow_commands(file, &text)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display())),
+        );
     }
     out
 }
@@ -438,6 +456,38 @@ fn xtask_commands_in(line: &str) -> Result<Vec<String>, &'static str> {
         }
     }
     Ok(out)
+}
+
+#[test]
+fn archive_trim_path_is_only_traced_in_the_hosted_rust_build() {
+    let line = r#"target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete"#;
+    for (workflow, job, command, allowed) in [
+        ("hosted-gate.yml", "rust-build", line.to_owned(), true),
+        ("hosted-gate.yml", "lint", line.to_owned(), false),
+        ("nightly.yml", "rust-build", line.to_owned(), false),
+        ("hosted-gate.yml", "rust-build", format!("./{line}"), false),
+        (
+            "hosted-gate.yml",
+            "rust-build",
+            format!("{line}; true"),
+            false,
+        ),
+    ] {
+        let previous = if job == "lint" {
+            "    rust-build:\n        steps: []\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "jobs:\n{previous}    {job}:\n        steps:\n            - run: |\n                  {command}\n"
+        );
+        let got = workflow_commands(workflow, &text);
+        if allowed {
+            assert_eq!(got.unwrap(), ["build-trim"]);
+        } else {
+            assert!(got.is_err(), "{text}");
+        }
+    }
 }
 
 /// Each spelling of a workflow line [`xtask_commands_in`] reads, and each it refuses.
@@ -521,6 +571,12 @@ fn a_workflow_line_names_its_xtask_commands_in_any_spelling() {
             "cargo test # cargo xtask nope",
             Some(&[]),
         ),
+        (
+            "alternate path",
+            "./target/debug/xtask build-trim target --archive-units list --delete",
+            None,
+        ),
+        ("different command", "target/debug/xtask ci-job", None),
         ("a program by its path", "./target/debug/xtask ci-job", None),
         ("a program path before ;", "./target/debug/xtask;", None),
         (

@@ -710,6 +710,7 @@ jobs:
                       selection=()
                       for package in "${packages[@]}"; do selection+=(-p "$package"); done
                   fi
+                  export ARCHIVE_UNITS="$RUNNER_TEMP/archive-units"
                   bash .github/cargo-fingerprints.sh archive cargo nextest archive --timings --locked --all-features "${selection[@]}" \
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
@@ -727,11 +728,11 @@ jobs:
                   compression-level: 0
                   if-no-files-found: error
 
-            # What the cache keeps stays inside its size limit: xtask's own trim of old build output.
+            # Reuse the archive's own binary: cargo run would build a separate dev dependency graph.
             - name: Trim before the save
               if: ${{ steps.build.outcome == 'success' && steps.build.outputs.workspace == 'true' && env.SAVE_CACHE == 'true' }}
               run: |
-                  cargo xtask build-trim target --delete
+                  target/debug/xtask build-trim target --archive-units "$RUNNER_TEMP/archive-units" --delete
                   rm -rf -- target/cargo-timings
 
             # Main only: a pull request reads main's build and never writes one.

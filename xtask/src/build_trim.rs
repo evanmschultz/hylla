@@ -59,7 +59,9 @@ pub const BUILD_FOLDER_MARK: &str = ".rustc_info.json";
 /// How many of the largest units to remove the report names, per profile folder.
 const LARGEST: usize = 5;
 
-pub const USAGE: &str = "usage: cargo xtask build-trim <build folder> [--delete]
+pub const USAGE: &str =
+    "usage: cargo xtask build-trim <build folder> [--archive-units FILE] [--delete]
+--archive-units keeps the hosted archive build's observed debug units instead of applying limits.
 The saved-state size limit is the gate's 40 GiB when this runs in the gate's checkout, whatever
 folder it trims, and 15 GiB elsewhere; XTASK_INCREMENTAL_CAP_GIB sets it.";
 
@@ -820,6 +822,8 @@ fn apply_with(targets: &[PathBuf], limits: &Limits, phase: Phase) -> Vec<String>
         .collect()
 }
 
+mod archive;
+
 /// The parsed command line: the build folder, and whether to delete.
 fn parse_args(args: &[String]) -> Result<(PathBuf, bool)> {
     let (mut target, mut delete) = (None, false);
@@ -871,6 +875,16 @@ pub(super) fn scoped(root: &Path, target: &Path) -> Result<()> {
 
 /// [`run`] with the limits given.
 fn run_with(args: &[String], limits: &Limits) -> Result<()> {
+    if let [folder, flag, list, rest @ ..] = args
+        && flag == "--archive-units"
+    {
+        let delete = match rest {
+            [] => false,
+            [arg] if arg == "--delete" => true,
+            _ => bail!("{USAGE}"),
+        };
+        return archive::trim(Path::new(folder), Path::new(list), delete, limits);
+    }
     let (target, delete) = parse_args(args)?;
     if let Some(why) = not_a_build_folder(&target) {
         bail!("{why}; nothing trimmed");
