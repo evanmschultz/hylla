@@ -349,11 +349,33 @@ struct Query {
     line: u32,
     character: u32,
     /// Other uses sharing this lookup still own their edges and gaps.
-    others: Vec<(NodeId, u32)>,
+    others: Vec<(NodeId, u32, u32)>,
     imported: bool,
     name: String,
     /// The macro call whose arguments hold the use, unique across the plan.
     group: Option<usize>,
+}
+
+impl Query {
+    /// Start of the final identifier in a qualified Rust path. A bare name
+    /// cannot borrow the resolution of a neighbouring call.
+    fn path_end(&self, line: u32, column: u32) -> Option<u64> {
+        let text = self.document.text();
+        let start = self.document.byte_offset(line, column).ok()?;
+        let mut rest = text.get(start..)?.strip_prefix(&self.name)?.trim_start();
+        let mut last = None;
+        while let Some(next) = rest.strip_prefix("::") {
+            let segment = next.trim_start();
+            let ident = segment.strip_prefix("r#").unwrap_or(segment);
+            rest = ident.trim_start_matches(|c: char| c == '_' || c.is_alphanumeric());
+            if rest.len() == ident.len() {
+                break;
+            }
+            last = Some((text.len() - segment.len()) as u64);
+            rest = rest.trim_start();
+        }
+        last
+    }
 }
 
 /// One language's work: every query, in file order, and where each of its
@@ -397,6 +419,8 @@ pub(crate) struct Definition {
     line: u32,
     character: u32,
     file_only: bool,
+    /// A module prefix and a resolved call must agree at this exact use.
+    path_end: Option<(Utf8PathBuf, u64)>,
 }
 
 /// What the pass asks each served language, and the files its answers
@@ -592,7 +616,7 @@ pub(crate) fn plan(
                 call,
             );
             if let Some(&index) = seen.get(&key) {
-                plan.queries[index].others.push((from, line));
+                plan.queries[index].others.push((from, line, character));
                 continue;
             }
             seen.insert(key, plan.queries.len());
@@ -664,6 +688,7 @@ pub(crate) type Asked = (Vec<Definition>, Vec<(NodeId, UnresolvedImport)>);
 /// that is not UTF-8 text.
 pub(crate) fn fold(
     plan: &ImportsPlan,
+    resolved: &HashMap<Utf8PathBuf, HashSet<u64>>,
     answers: Vec<SessionOutput<Result<Asked, PassFailure>>>,
     root: &Utf8Path,
     artifact: &ArtifactRef,
@@ -717,6 +742,15 @@ pub(crate) fn fold(
             // An empty range at the file origin names the file, not an item
             // that happens to start at byte zero.
             if definition.file_only {
+                // A resolved call already carries the precise dependency. Its
+                // prefix must not make edits anywhere in the module reach it.
+                if definition.path_end.is_some_and(|(source, site)| {
+                    resolved
+                        .get(&source)
+                        .is_some_and(|sites| sites.contains(&site))
+                }) {
+                    continue;
+                }
                 if target.file_id != definition.from_file {
                     pairs.insert((definition.from_file, target.file_id.clone()));
                     pairs.insert((definition.from, target.file_id.clone()));
@@ -893,8 +927,12 @@ impl Plan {
         for (query, answers) in self.queries.iter().zip(answers) {
             let absolute = root.join(&query.path);
             let uses = || {
-                std::iter::once((&query.from, query.line))
-                    .chain(query.others.iter().map(|(id, line)| (id, *line)))
+                std::iter::once((&query.from, query.line, query.character)).chain(
+                    query
+                        .others
+                        .iter()
+                        .map(|(id, line, column)| (id, *line, *column)),
+                )
             };
             let mut reason = None;
             // A completed lookup with no answer is a diagnostic only for an import.
@@ -917,18 +955,26 @@ impl Plan {
                                 .get(&query.path)
                                 .is_some_and(|names| names.contains(&(byte as u64)))
                         });
-                found.extend(uses().map(|(from, _)| Definition {
+                let file_only =
+                    (at.start_line, at.start_char, at.end_line, at.end_char) == (0, 0, 0, 0);
+                found.extend(uses().map(|(from, line, column)| Definition {
                     from: from.clone(),
                     from_file: query.from_file.clone(),
                     path: at.path.clone(),
                     line: at.start_line,
                     character: at.start_char,
-                    file_only: (at.start_line, at.start_char, at.end_line, at.end_char)
-                        == (0, 0, 0, 0),
+                    file_only,
+                    path_end: if file_only && language == "rust" {
+                        query
+                            .path_end(line, column)
+                            .map(|site| (query.path.clone(), site))
+                    } else {
+                        None
+                    },
                 }));
             }
             if reason.is_some() || !resolved {
-                stayed.extend(uses().map(|(from, line)| {
+                stayed.extend(uses().map(|(from, line, _)| {
                     (
                         from.clone(),
                         UnresolvedImport {
@@ -2168,6 +2214,7 @@ mod tests {
             );
             let result = fold(
                 &plan,
+                &HashMap::new(),
                 vec![SessionOutput {
                     language: language.into(),
                     command: "test".into(),
@@ -2289,6 +2336,7 @@ mod tests {
             line,
             character,
             file_only: false,
+            path_end: None,
         }
     }
 
@@ -2304,6 +2352,7 @@ mod tests {
         }];
         let edges = fold(
             &two_files(),
+            &HashMap::new(),
             answers,
             Utf8Path::new("/root"),
             &artifact,
@@ -2428,7 +2477,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_module_location_does_not_name_the_first_function_in_the_file() {
-        let src = "pub mod wide;\npub fn caller() { wide::wide(); }\n";
+        let src =
+            "pub mod wide;\npub fn caller() { wide::wide(); }\npub fn reader() { wide::OTHER; }\n";
         let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
         let (_, facts) = crate::parser::FileParser::new()
             .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
@@ -2487,8 +2537,13 @@ mod tests {
                     .collect()
             },
         );
+        let resolved = HashMap::from([(
+            Utf8PathBuf::from("lib.rs"),
+            HashSet::from([src.find("wide()").unwrap() as u64]),
+        )]);
         let edges = fold(
             &plan,
+            &resolved,
             vec![SessionOutput {
                 language: "rust".into(),
                 command: "test".into(),
@@ -2502,12 +2557,17 @@ mod tests {
         )
         .unwrap()
         .edges;
-        let targets: Vec<_> = edges
+        let reader = built
+            .nodes
             .iter()
-            .filter(|e| e.from == caller.core.id)
-            .map(|e| &e.to)
-            .collect();
-        assert_eq!(targets, [&file]);
+            .find(|n| n.core.name == "reader")
+            .unwrap();
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.from == reader.core.id && e.to == file)
+        );
+        assert!(!edges.iter().any(|e| e.from == caller.core.id), "{edges:?}");
     }
 
     /// An answer in another file is still an `imports` edge from file to file
