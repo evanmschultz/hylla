@@ -24,6 +24,7 @@ import {
 } from "@testing-library/react";
 import * as React from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import { graphReplies } from "./compactGraph.test-support";
 import {
   GRAPH_PACKAGES_LABEL,
   type GraphPackages,
@@ -129,19 +130,21 @@ describe("the packages switch", () => {
   });
 
   it("asks the read without packages, then with them once turned on", async () => {
+    const replies = graphReplies();
     const d = desktop({
       hylla_list_artifacts: (): ArtifactSummary[] => [
         { artifact: ARTIFACT, meta: {} } as ArtifactSummary,
       ],
-      hylla_graph_head: (): GraphHead => ({
+      hylla_graph_published: (): GraphHead => ({
         node_count: 1,
         edge_count: 0,
         max_snapshot: 1,
       }),
-      hylla_graph_view: (): GraphView => VIEW,
+      hylla_graph_open: () => replies.open(VIEW),
+      hylla_graph_part: replies.part,
     });
     const queries = () =>
-      d.calls("hylla_graph_view").map((c) => c.query as GraphViewQuery);
+      d.calls("hylla_graph_open").map((c) => c.query as GraphViewQuery);
     function Page(): React.ReactElement {
       useGraphData(d.client);
       return <Held />;
