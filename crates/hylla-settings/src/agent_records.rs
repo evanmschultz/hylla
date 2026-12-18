@@ -408,10 +408,11 @@ impl SettingsDb {
             .await
     }
 
-    /// Marks ended at `at` the living, lost or unclaimed agent that holds `terminal`,
+    /// Marks ended at `at` the living or lost agent that holds `terminal`,
     /// because that terminal has ended as `exit`, and frees its name and
     /// terminal. Only the state, `ended_at`, `holds_name` and the exit change.
-    /// `Ok(None)` when no such agent holds it: nothing is written then.
+    /// An unclaimed start is taken back instead: it never ran, so it leaves no ended
+    /// record for a board step. Returns `Ok(None)` for that or no eligible holder.
     ///
     /// A starting agent is left to its launcher once it has a host. Before then an
     /// observed exit races the host bind: only one can move the unclaimed record.
@@ -429,15 +430,26 @@ impl SettingsDb {
         at: OffsetDateTime,
         exit: AgentExit,
     ) -> Result<Option<AgentRecord>, SettingsError> {
+        self.end_terminal_after_read(terminal, at, exit, || async {})
+            .await
+    }
+
+    async fn end_terminal_after_read<F: std::future::Future<Output = ()>>(
+        &self,
+        terminal: &str,
+        at: OffsetDateTime,
+        exit: AgentExit,
+        after_read: impl FnOnce() -> F,
+    ) -> Result<Option<AgentRecord>, SettingsError> {
         // Repeat the entire eligibility check in the write. A bind between the read and
         // write must protect a starting record, and a replacement must never inherit an exit.
-        const HOLDER: &str = "terminal = ?1 AND holds_name = 1 AND (state IN ('living', 'lost') OR \
-            (state = 'starting' AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL \
-             AND agent_pid IS NULL AND agent_start_time IS NULL))";
+        const OPEN: &str = "terminal = ?1 AND holds_name = 1";
+        const UNCLAIMED: &str = "state = 'starting' AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL AND agent_pid IS NULL AND agent_start_time IS NULL";
+        const RAN: &str = "state IN ('living', 'lost')";
         let mut held = self
             .conn()
             .query(
-                &format!("SELECT short_id FROM agent_records WHERE {HOLDER} LIMIT 1"),
+                &format!("SELECT short_id, state FROM agent_records WHERE {OPEN} AND ({RAN} OR ({UNCLAIMED})) LIMIT 1"),
                 [Value::Text(terminal.to_owned())],
             )
             .await
@@ -446,10 +458,27 @@ impl SettingsDb {
             return Ok(None);
         };
         let short_id: String = row.get(0).seal()?;
+        let state: String = row.get(1).seal()?;
+        after_read().await;
+        if state == AgentState::Starting.as_str() {
+            // Never fall through to a living end if the launcher won the bind.
+            let sql =
+                format!("DELETE FROM agent_records WHERE {OPEN} AND short_id = ?2 AND {UNCLAIMED}");
+            let params = [Value::Text(terminal.to_owned()), Value::Text(short_id)];
+            return self
+                .conn()
+                .with_conn(move |conn| {
+                    let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
+                    tx.run(&sql, params).seal()?;
+                    commit_with_lock_retry(tx)?;
+                    Ok(None)
+                })
+                .await;
+        }
         let sql = format!(
             "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0, \
              exit_code = ?4, exit_signal = ?5 \
-             WHERE {HOLDER} AND short_id = ?6 RETURNING {COLUMNS}"
+             WHERE {OPEN} AND {RAN} AND short_id = ?6 RETURNING {COLUMNS}"
         );
         let (exit_code, exit_signal) = exit.cells();
         let params = vec![
@@ -1973,35 +2002,42 @@ mod tests {
         for (id, terminal, bound) in [("aaaaaa", "term-1", false), ("bbbbbb", "term-2", true)] {
             let start = new_agent(id, id, &ty, terminal);
             db.agent_record_save(&start).await.expect("save");
-            if bound {
-                db.agent_record_bind_host(&start.short_id, &host)
-                    .await
-                    .expect("bind");
-            }
             let ended = db
-                .agent_record_end_holding_terminal(terminal, at(1_800_000_100), AgentExit::Unknown)
+                .end_terminal_after_read(
+                    terminal,
+                    at(1_800_000_100),
+                    AgentExit::Signalled(1),
+                    || async {
+                        if bound {
+                            db.agent_record_bind_host(&start.short_id, &host)
+                                .await
+                                .expect("bind between read and write");
+                        }
+                    },
+                )
                 .await
                 .expect("end");
-            assert_eq!(ended.is_some(), !bound);
-            assert!(
-                db.agent_record_bind_host(&start.short_id, &host)
-                    .await
-                    .is_err()
-            );
-            let kept = db
-                .agent_record_get(&start.short_id)
-                .await
-                .expect("read")
-                .expect("kept");
-            assert_eq!(kept.holds_name, bound);
-            assert_eq!(
-                kept.state,
-                if bound {
-                    AgentState::Starting
-                } else {
-                    AgentState::Ended
-                }
-            );
+            assert_eq!(ended, None, "no duty owner");
+            let kept = db.agent_record_get(&start.short_id).await.expect("read");
+            if bound {
+                let record = kept.expect("the launcher still owns its start");
+                assert!(record.holds_name);
+                assert_eq!(record.state, AgentState::Starting);
+                assert_eq!(record.agent.host, host.mark());
+            } else {
+                assert_eq!(kept, None);
+                assert!(
+                    db.agent_short_ids_given()
+                        .await
+                        .expect("ids")
+                        .contains(&start.short_id)
+                );
+                assert!(
+                    db.agent_record_bind_host(&start.short_id, &host)
+                        .await
+                        .is_err()
+                );
+            }
         }
     }
 

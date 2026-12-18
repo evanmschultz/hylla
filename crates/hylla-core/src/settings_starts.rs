@@ -29,7 +29,8 @@ use hylla_settings::{
 };
 
 use crate::launch_in_tab::{
-    AgentStarts, CallRefusal, LaunchRequest, RemovalFailed, SaveRefused, Saved, StartRefused,
+    AgentStarts, CallRefusal, LaunchRequest, Removal, RemovalFailed, SaveRefused, Saved,
+    StartRefused,
 };
 
 /// One call's work, as the runner gets it.
@@ -341,7 +342,7 @@ impl AgentStarts for SettingsStarts {
         }
     }
 
-    fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed> {
+    fn remove_unstarted(&self, short_id: &str) -> Result<Removal, RemovalFailed> {
         let Ok(short_id) = ShortId::parse(short_id) else {
             return Err(RemovalFailed);
         };
@@ -349,23 +350,22 @@ impl AgentStarts for SettingsStarts {
         let tell = Arc::clone(&self.unheard);
         let (reply, wait) = answer_ends();
         let handed = self.hand(Box::pin(async move {
-            let removed = settings
-                .agent_record_remove_failed_start(&short_id)
-                .await
-                .is_ok();
-            if reply.send(removed).is_err() {
+            let removal = match settings.agent_record_remove_failed_start(&short_id).await {
+                Ok(()) => Ok(Removal::Removed),
+                Err(hylla_settings::SettingsError::AgentRecordNotFound { .. }) => {
+                    Ok(Removal::AlreadyGone)
+                }
+                Err(_) => Err(RemovalFailed),
+            };
+            if reply.send(removal).is_err() {
                 // The caller heard a failure, so only this job can say how the removal ended.
                 tell(&Unheard::Removal {
                     short_id: short_id.as_str().to_owned(),
-                    removed,
+                    removed: removal.is_ok(),
                 });
             }
         }));
-        if wait.within(handed, self.wait) == Some(true) {
-            Ok(())
-        } else {
-            Err(RemovalFailed)
-        }
+        wait.within(handed, self.wait).unwrap_or(Err(RemovalFailed))
     }
 }
 
@@ -1200,5 +1200,44 @@ mod tests {
             );
         }
         assert_eq!(store.given(&exec), 0);
+    }
+    #[test]
+    fn a_tab_exit_can_take_back_the_start_before_undo() {
+        let place = Place::new();
+        let exec = Exec::new();
+        let store = Store::new(&exec, &place.root);
+        let request = place.request(&store.type_id);
+        let starts = store.starts(exec.runner(), &place.with_program, &request);
+        let saved = starts
+            .save_starting(Some("pending"), SESSION)
+            .expect("save");
+        let settings = store.settings.clone();
+        exec.block("terminal end", async move {
+            settings
+                .agent_record_end_holding_terminal(
+                    SESSION,
+                    SystemTime::now().into(),
+                    hylla_settings::AgentExit::Signalled(1),
+                )
+                .await
+                .expect("end");
+        });
+        let removal = starts.remove_unstarted(&saved.short_id);
+        assert_eq!(removal, Ok(crate::Removal::AlreadyGone));
+        let reply = crate::Undone {
+            why: crate::Unstarted::NotTyped(crate::Reason::ShellEnded),
+            receipt: crate::Receipt {
+                short_id: saved.short_id,
+                name: saved.name,
+                session: SESSION.into(),
+            },
+            removal,
+            prompt_file_removed: true,
+        };
+        assert!(
+            reply
+                .to_string()
+                .contains("the start was already taken back")
+        );
     }
 }

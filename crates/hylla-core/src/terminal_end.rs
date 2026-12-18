@@ -122,7 +122,7 @@ const NO_RECORDS_CODE: &str = "no-agent-records";
 /// Ends the record that holds a terminal, then marks its agent's board duties: the settings
 /// database and the board in the daemon, a fake in a test.
 pub(crate) trait Records: Send + Sync + 'static {
-    /// Ends the record of the living, lost or unclaimed agent that holds `terminal`, keeping
+    /// Takes back an unclaimed start or ends the living or lost holder of `terminal`, keeping
     /// `exit` (see [`exit_of`]), and gives that agent. When no agent holds it, gives the agent
     /// whose record held it and ended in the last [`LATE_END`], and writes nothing; `None` when
     /// there is no such agent either.
@@ -1110,6 +1110,15 @@ mod tests {
         terminal: Option<&str>,
         lock: hylla_runtime::agent_end::LockRead,
     ) -> Root {
+        root_for_start(no_board, terminal, lock, true).await
+    }
+
+    async fn root_for_start(
+        no_board: bool,
+        terminal: Option<&str>,
+        lock: hylla_runtime::agent_end::LockRead,
+        living: bool,
+    ) -> Root {
         let temp = tempfile::tempdir().expect("tempdir");
         let dirs = DataDirs::of_terminal_sessions_socket(
             &temp.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET),
@@ -1150,10 +1159,12 @@ mod tests {
             })
             .await
             .expect("the record is saved");
-        settings
-            .agent_record_mark_living(&short_id)
-            .await
-            .expect("living");
+        if living {
+            settings
+                .agent_record_mark_living(&short_id)
+                .await
+                .expect("living");
+        }
         let board = if no_board {
             std::fs::create_dir(&dirs.work_db().path).expect("a folder in work.db's place");
             None
@@ -1207,6 +1218,32 @@ mod tests {
             .expect("the record read")
             .expect("the record is kept")
             .state
+    }
+
+    #[test]
+    fn a_tab_exit_before_bind_never_marks_a_namesakes_duty() {
+        let runtime = current_thread();
+        let root = runtime.block_on(root_for_start(
+            false,
+            Some(TERMINAL),
+            test_board::all_free(),
+            false,
+        ));
+        end_terminal(&runtime, &root);
+        end_terminal(&runtime, &root);
+        ask_ended(&runtime, &root, Waits::default());
+        runtime.block_on(async {
+            let (work, card) = root.board.as_ref().expect("board");
+            assert!(test_board::mark_on(work, card).await.is_none());
+            assert!(test_board::notices(work, card, AGENT).await.is_empty());
+            assert!(
+                root.settings
+                    .agent_record_get(&root.short_id)
+                    .await
+                    .expect("read")
+                    .is_none()
+            );
+        });
     }
 
     /// A terminal's end ends the record that holds it, then marks that agent's held duty under

@@ -656,7 +656,7 @@ fn answer_of(launch: Launch) -> AgentLaunchAnswer {
             code: "launch-undone".to_owned(),
             words,
             short_id: undone.receipt.short_id,
-            record_removed: undone.record_removed,
+            record_removed: undone.removal.is_ok(),
             prompt_file_removed: undone.prompt_file_removed,
         },
     }

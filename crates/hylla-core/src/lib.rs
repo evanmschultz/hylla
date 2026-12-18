@@ -82,7 +82,7 @@ pub use ingest_ask::{
 pub use ingest_host::IngestHost;
 #[cfg(unix)]
 pub use launch_in_tab::{
-    AgentStarts, CallRefusal, Launch, LaunchRequest, PROMPT_FOLDER, Receipt, Refusal,
+    AgentStarts, CallRefusal, Launch, LaunchRequest, PROMPT_FOLDER, Receipt, Refusal, Removal,
     RemovalFailed, SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault,
     launch_in_tab,
 };

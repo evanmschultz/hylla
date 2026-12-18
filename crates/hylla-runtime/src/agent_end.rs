@@ -402,10 +402,10 @@ pub fn board_step_words(marks: &Result<EndedMarks, BoardStepError>) -> Result<St
     }
 }
 
-/// Records that the terminal `terminal` has ended as `exit`: the living, lost or unclaimed agent whose
+/// Records that the terminal `terminal` has ended as `exit`: the living or lost agent whose
 /// record holds it is marked ended at `at` with that exit, and its name is free to be drawn
-/// again. A claimed starting record is left to the launch that saved it. `Ok(None)` when no
-/// such agent holds it, and nothing is written. It reads and writes nothing on the board: the
+/// again. An unclaimed start is removed without a board step. A claimed start is left to its
+/// launcher. Both return `Ok(None)`, as does a terminal no agent holds. It reads and writes nothing on the board: the
 /// caller runs the board step after it, through [`EndedBoard::step`].
 ///
 /// It ends no process: the terminal's shell is gone, and a program it started may still run.

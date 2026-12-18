@@ -21,8 +21,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use hylla_core::{
-    AgentStarts, Launch, LaunchRequest, PROMPT_FOLDER, Reason, Receipt, Refusal, RemovalFailed,
-    SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault, launch_in_tab,
+    AgentStarts, Launch, LaunchRequest, PROMPT_FOLDER, Reason, Receipt, Refusal, Removal,
+    RemovalFailed, SaveRefused, Saved, StartRefused, Terminal, Undone, Unstarted, WordFault,
+    launch_in_tab,
 };
 use hylla_sessions::proto::{self, Tag};
 use hylla_sessions::{
@@ -409,10 +410,10 @@ impl AgentStarts for Records {
         }
     }
 
-    fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed> {
+    fn remove_unstarted(&self, short_id: &str) -> Result<Removal, RemovalFailed> {
         self.record(Call::Remove(short_id.into()));
         match &self.remove {
-            Remove::Removes => Ok(()),
+            Remove::Removes => Ok(Removal::Removed),
             Remove::Fails => Err(RemovalFailed),
             Remove::Panics => panic!("the removal panics"),
             Remove::Swaps(at) => {
@@ -420,7 +421,7 @@ impl AgentStarts for Records {
                 let other = at.with_extension("other");
                 fs::write(&other, OTHER_FILE).expect("write another file");
                 fs::rename(&other, at).expect("put it in the prompt file's place");
-                Ok(())
+                Ok(Removal::Removed)
             }
         }
     }
@@ -471,7 +472,7 @@ fn undone(why: Unstarted) -> Launch {
     Launch::Undone(Undone {
         why,
         receipt: receipt(NAME),
-        record_removed: true,
+        removal: Ok(Removal::Removed),
         prompt_file_removed: true,
     })
 }
@@ -796,7 +797,7 @@ fn a_launch_with_no_daemon_takes_back_its_record_and_its_file() {
             &launch,
             Launch::Undone(Undone {
                 why: Unstarted::NotCreated(Reason::NoDaemon(_)),
-                record_removed: true,
+                removal: Ok(Removal::Removed),
                 prompt_file_removed: true,
                 ..
             })
@@ -992,7 +993,7 @@ fn a_drawn_name_that_cannot_go_on_the_line_takes_back_the_record_and_the_file() 
         let want = Launch::Undone(Undone {
             why: Unstarted::LineNotBuilt(Refusal::Name(fault)),
             receipt: receipt(drawn),
-            record_removed: true,
+            removal: Ok(Removal::Removed),
             prompt_file_removed: true,
         });
         assert_eq!(launch, want, "{drawn:?}");
@@ -1053,7 +1054,7 @@ fn a_removal_that_fails_is_told_with_the_record_s_short_id() {
     let Launch::Undone(undone) = &launch else {
         panic!("the launch was not taken back: {launch:?}");
     };
-    assert!(!undone.record_removed, "{launch:?}");
+    assert!(undone.removal.is_err(), "{launch:?}");
     assert!(undone.prompt_file_removed, "{launch:?}");
     assert_eq!(undone.receipt, receipt(NAME));
     assert!(launch.to_string().contains(SHORT_ID), "{launch}");
@@ -1282,7 +1283,7 @@ fn a_prompt_folder_others_can_change_is_refused_before_anything_is_made() {
             &launch,
             Launch::Undone(Undone {
                 why: Unstarted::NotCreated(Reason::NoDaemon(_)),
-                record_removed: true,
+                removal: Ok(Removal::Removed),
                 prompt_file_removed: true,
                 ..
             })
@@ -1364,7 +1365,7 @@ fn a_small_tab_name_limit_does_not_refuse_a_launch_with_no_declared_name() {
             &launch,
             Launch::Undone(Undone {
                 why: Unstarted::NotCreated(Reason::NoDaemon(_)),
-                record_removed: true,
+                removal: Ok(Removal::Removed),
                 prompt_file_removed: true,
                 ..
             })
@@ -1387,7 +1388,7 @@ fn a_file_put_in_the_prompt_file_s_place_is_left_and_the_launch_says_so() {
     let Launch::Undone(undone) = &launch else {
         panic!("the launch was not taken back: {launch:?}");
     };
-    assert!(undone.record_removed, "{launch:?}");
+    assert!(undone.removal.is_ok(), "{launch:?}");
     assert!(!undone.prompt_file_removed, "{launch:?}");
     assert!(
         launch.to_string().contains("prompt file's name"),

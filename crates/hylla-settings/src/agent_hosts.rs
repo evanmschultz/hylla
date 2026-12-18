@@ -1142,17 +1142,11 @@ impl SettingsDb {
             let result =
                 blocking(move || checked.check(&hosts, own, now.as_deref(), &*probe)).await;
             after_probe().await;
-            details = match result {
-                Some(Ok(details)) => details,
-                Some(Err(why)) => return Ok(NameSave::Held(why)),
-                None => {
-                    return Ok(NameSave::Held(format!(
-                        "{}: probe unavailable",
-                        holder.details("unknown")
-                    )));
-                }
-            };
+            let proof = result.unwrap_or_else(|| {
+                Err(format!("{}: probe unavailable", holder.details("unknown")))
+            });
             if holder.type_id != agent.type_id {
+                let details = proof.unwrap_or_else(|why| why);
                 return Ok(NameSave::HeldByAnotherType {
                     holder: holder.short_id.clone(),
                     holder_type_id: holder.type_id.clone(),
@@ -1160,6 +1154,10 @@ impl SettingsDb {
                     details,
                 });
             }
+            details = match proof {
+                Ok(details) => details,
+                Err(why) => return Ok(NameSave::Held(why)),
+            };
         } else {
             after_probe().await;
         }
@@ -2375,6 +2373,65 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_hidden_opening_tab_is_not_proof_that_a_start_is_dead() {
+        for bound in [false, true] {
+            let (db, ty) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("hosts");
+            let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+            let old = save(
+                &db,
+                &ty,
+                "aaaaaa",
+                "orch1",
+                if bound { mark(&host) } else { None },
+                Some("session-448"),
+            )
+            .await;
+            drop(host);
+            let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("new host");
+            let answer = db
+                .agent_record_save_taking_over_with(
+                    &launch_record(&ty, "bbbbbb", "orch1", &own),
+                    hosts.path(),
+                    hosts.path().join("sessions"),
+                    Observed {
+                        terminal: Some(false),
+                        ..Observed::default()
+                    },
+                    &NOW,
+                    || async {},
+                )
+                .await
+                .expect("proof");
+            let NameSave::Held(words) = answer else {
+                panic!("{answer:?}")
+            };
+            for part in [
+                "aaaaaa",
+                "starting",
+                "terminal: not running",
+                "no stored identity",
+            ] {
+                assert!(words.contains(part), "{words}");
+            }
+            assert_eq!(
+                words.contains("never claimed its terminal"),
+                !bound,
+                "{words}"
+            );
+            assert_eq!(
+                db.agent_record_holding_name("orch1")
+                    .await
+                    .expect("read")
+                    .expect("held")
+                    .agent
+                    .short_id,
+                old
+            );
+        }
+    }
+
     /// Red: require Lost even though neither the terminal nor its child survived.
     #[tokio::test]
     async fn a_dead_living_holder_frees_the_name_before_the_lost_pass() {
@@ -3058,6 +3115,35 @@ mod tests {
             .expect("a second type")
             .id;
         let hosts = tempfile::tempdir().expect("tempdir");
+        let live = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("live");
+        let living = save(
+            &db,
+            &type_id,
+            "cccccc",
+            "busy",
+            mark(&live),
+            Some("session-448"),
+        )
+        .await;
+        db.agent_record_mark_living(&living).await.expect("living");
+        let refusal = db
+            .agent_record_save_taking_over_with(
+                &launch_record(&other, "dddddd", "busy", &live),
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed {
+                    terminal: Some(true),
+                    ..Observed::default()
+                },
+                &NOW,
+                || async {},
+            )
+            .await
+            .expect("check");
+        assert!(
+            matches!(&refusal, NameSave::HeldByAnotherType { holder_type: Some(name), details, .. } if name == "builder" && details.contains("terminal still running")),
+            "{refusal:?}"
+        );
         let old_host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("claim");
         let old = save(&db, &type_id, "aaaaaa", "orch1", mark(&old_host), None).await;
         drop(old_host);

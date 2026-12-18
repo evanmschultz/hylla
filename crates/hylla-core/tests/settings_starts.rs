@@ -33,7 +33,9 @@ use hylla_core::{
     SettingsStarts, StartRefused, TellUnheard, Terminal, Unheard, launch_in_tab,
 };
 #[cfg(target_os = "macos")]
-use hylla_core::{PROMPT_FOLDER, Reason, Receipt, RemovalFailed, SaveRefused, Undone, Unstarted};
+use hylla_core::{
+    PROMPT_FOLDER, Reason, Receipt, Removal, RemovalFailed, SaveRefused, Undone, Unstarted,
+};
 use hylla_runtime::core_host::{
     CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
     SystemClock,
@@ -830,7 +832,7 @@ fn an_open_that_fails_takes_the_record_back_from_the_store() {
     let Launch::Undone(Undone {
         why: Unstarted::NotCreated(Reason::NoDaemon(_)),
         receipt,
-        record_removed: true,
+        removal: Ok(Removal::Removed),
         prompt_file_removed: true,
     }) = &launch
     else {
@@ -1035,11 +1037,11 @@ fn one_value_saves_once() {
     assert_eq!(store.held(&exec), BTreeSet::from([NAME.to_owned()]));
 }
 
-/// It fails when a removal says it removed a record that is missing, that is no longer
+/// A missing record is already gone. A removal fails for a record that is no longer
 /// starting, or whose short id does not parse. Control: a starting record is removed.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_removal_of_a_missing_or_living_record_or_an_unreadable_short_id_fails() {
+fn undo_distinguishes_a_missing_record_from_a_living_record_or_a_bad_id() {
     let place = Place::new();
     let exec = Exec::new();
     let store = Store::new(&exec, &place.data);
@@ -1047,11 +1049,14 @@ fn a_removal_of_a_missing_or_living_record_or_an_unreadable_short_id_fails() {
     let saved = starts.save_starting(Some(NAME), SESSION).expect("the save");
     assert_eq!(
         starts.remove_unstarted(&saved.short_id),
-        Ok(()),
+        Ok(Removal::Removed),
         "control: a starting record"
     );
     assert_eq!(store.record(&exec, &saved.short_id), None);
-    assert_eq!(starts.remove_unstarted(&saved.short_id), Err(RemovalFailed));
+    assert_eq!(
+        starts.remove_unstarted(&saved.short_id),
+        Ok(Removal::AlreadyGone)
+    );
     assert_eq!(
         starts.remove_unstarted("not a short id"),
         Err(RemovalFailed)
