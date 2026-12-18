@@ -1957,6 +1957,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_undecided_self_use_reaches_the_type_through_its_impl() {
+        check_value_links([(
+            "undecided Self",
+            "struct Ring;\nimpl Ring {\n    fn new() -> Self { Self::restore() }\n    fn restore() -> Self { loop {} }\n}\n",
+            "Ring",
+            7,
+            &["new"][..],
+        )])
+        .await;
+    }
+
+    #[tokio::test]
     async fn value_links_follow_server_positions_not_spelling() {
         check_value_links([
             ("refused follow-up", "fn handler() {}\nfn router() { get(handler); }\n", "handler", 3, &["router"][..]),
@@ -2090,7 +2102,19 @@ mod tests {
                                     message: "not available".into(),
                                 });
                             }
-                            let hit = if case == "import alias" {
+                            let hit = if case == "undecided Self" {
+                                match (ask.line, ask.character) {
+                                    (2, 23) => {
+                                        return Ok(vec![SymbolLocation {
+                                            start_char: 5,
+                                            end_char: 9,
+                                            ..at(&absolute, 1)
+                                        }]);
+                                    }
+                                    (1, 5) => true,
+                                    _ => false,
+                                }
+                            } else if case == "import alias" {
                                 match (ask.line, ask.character) {
                                     (3, 18) => {
                                         return Ok(vec![SymbolLocation {
