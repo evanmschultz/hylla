@@ -1,4 +1,4 @@
-# Mac cache: warm the nightly Mac crates and browser builds after relevant pushes to main.
+# Mac cache: warm the nightly Mac crates and browser builds, by hand.
 #
 # This workflow builds every package of `gate_map::MAC_PACKAGES` on main's new head.
 # The nightly mac-crates job saves the same cache once a night. The two build and save it
@@ -14,9 +14,11 @@
 # this build is long from a cold cache. As a job there it would hold back every later push run,
 # and a failed or cancelled save would hide a green gate from the next push's plan.
 #
-# IT RUNS ON A PUSH TO MAIN THAT CHANGES A FILE THE BUILD READS, AND BY HAND. A push the filter
-# skips loses nothing: the next save records its own commit, and "Source times" marks every file
-# that differs from it.
+# IT RUNS BY HAND ONLY. It ran on every push to main that changed a file the build reads; on a day
+# of twenty landings that was 2.3 runner-hours on macOS for a cache that only the nightly reads, and
+# it held the macOS runners the update build waits for. The nightly's own mac-crates job saves the
+# same cache once a night, so the next night starts from the last one. Start this by hand before a
+# nightly when the cache is known cold (a new toolchain, a changed lock file).
 #
 # FREE ONLY WHILE THE REPOSITORY IS PUBLIC. Every job carries the guard nightly.yml explains. Never
 # name a larger runner: larger runners are billed, also for a public repository. macos-26 has 3
@@ -32,22 +34,6 @@
 name: mac cache
 
 on:
-    push:
-        branches: [main]
-        # The inputs of the mac-crates build. A file outside them changes no unit of that build.
-        paths:
-            - "crates/**"
-            - "xtask/**"
-            - "Cargo.toml"
-            - "Cargo.lock"
-            - "rust-toolchain.toml"
-            - ".cargo/**"
-            # xtask's tests compile these two in with `include_str!`.
-            - "app/tests/fixture-bound-protocol.json"
-            - "app/src-tauri/.config/nextest.toml"
-            # The pnpm pin sets the tool on the build's PATH.
-            - "app/package.json"
-            - ".github/workflows/mac-cache.yml"
     workflow_dispatch:
 
 # No job writes to the repository; each job names the one read it needs.
