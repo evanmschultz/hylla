@@ -23,11 +23,11 @@ struct Checkout {
     default: Result<String, String>,
 }
 
-fn identify(path: &Path) -> Result<Checkout, String> {
+fn identify(path: &Path, artifact_id: Option<&str>) -> Result<Checkout, ResolveError> {
     let real = path
         .canonicalize()
         .map_err(|e| format!("cannot locate checkout {}: {e}", path.display()))?;
-    let path = Utf8Path::from_path(&real).ok_or("checkout path is not UTF-8")?;
+    let path = Utf8Path::from_path(&real).ok_or_else(|| "checkout path is not UTF-8".to_owned())?;
     let mut root = path;
     for dir in path.ancestors() {
         match std::fs::symlink_metadata(dir.join(".git")) {
@@ -36,20 +36,28 @@ fn identify(path: &Path) -> Result<Checkout, String> {
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("cannot identify repository at {dir}: {e}")),
+            Err(e) => return Err(format!("cannot identify repository at {dir}: {e}").into()),
         }
     }
     let path = root;
-    let (repository, branch) = match checkout_artifact(&GitCheckout, path, None) {
+    let (repository, branch) = match checkout_artifact(&GitCheckout, path, artifact_id) {
         Ok(key) => (key.artifact_id.to_string(), Some(key.branch.to_string())),
         Err(
             CheckoutArtifactError::DetachedHead { .. } | CheckoutArtifactError::NotOnABranch { .. },
         ) => {
-            let folder = GitFolder::find(path).map_err(|e| e.to_string())?;
-            let id = repository_id(&folder).map_err(|e| e.to_string())?;
-            (id.as_str().to_owned(), None)
+            let repository = match artifact_id {
+                Some(name) => name.to_owned(),
+                None => {
+                    let folder = GitFolder::find(path).map_err(|e| e.to_string())?;
+                    repository_id(&folder)
+                        .map_err(|e| e.to_string())?
+                        .as_str()
+                        .to_owned()
+                }
+            };
+            (repository, None)
         }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.into()),
     };
     Ok(Checkout {
         repository,
@@ -75,14 +83,41 @@ fn default_branch(path: &Utf8Path) -> Result<String, String> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ResolveError {
+    #[error(transparent)]
+    Checkout(#[from] CheckoutArtifactError),
+    #[error("{0}")]
+    Message(String),
+}
+
+impl ResolveError {
+    pub(crate) fn launch_message(self) -> String {
+        match self {
+            Self::Checkout(CheckoutArtifactError::NoName { root, .. }) => format!(
+                "{root} has no git origin. Find its graph by the name used to ingest this folder."
+            ),
+            other => other.to_string(),
+        }
+    }
+}
+
+impl From<String> for ResolveError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
 pub(crate) async fn resolve(
     corpus: &Path,
     checkout: &Path,
+    artifact_id: Option<&str>,
     cascade: &hylla_config::Cascade,
-) -> Result<GraphTarget, String> {
+) -> Result<GraphTarget, ResolveError> {
     let policy = hylla_settings::declared_lock_policy(cascade).map_err(|e| e.to_string())?;
     let path = checkout.to_owned();
-    let checkout = tokio::task::spawn_blocking(move || identify(&path))
+    let artifact_id = artifact_id.map(str::to_owned);
+    let checkout = tokio::task::spawn_blocking(move || identify(&path, artifact_id.as_deref()))
         .await
         .map_err(|e| e.to_string())??;
     let db = SqliteStorage::open_read_only(corpus)
@@ -94,7 +129,7 @@ pub(crate) async fn resolve(
     db.check_graph_reader_schema()
         .await
         .map_err(|e| e.to_string())?;
-    select(&db, checkout).await
+    select(&db, checkout).await.map_err(Into::into)
 }
 
 async fn select(db: &dyn Storage, checkout: Checkout) -> Result<GraphTarget, String> {
@@ -192,14 +227,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn launch_selects_the_named_graph_of_a_plain_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let corpus = temp.path().join("graph.db");
+        let db = SqliteStorage::open_local(&corpus).await.unwrap();
+        db.ensure_schema().await.unwrap();
+        publish(&db, &ArtifactRef::new("notes", "main").unwrap(), "abc").await;
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        let target = resolve(&corpus, temp.path(), Some("notes"), &cascade)
+            .await
+            .unwrap();
+        assert_eq!(target.artifact, "notes");
+        assert_eq!(target.branch, "main");
+    }
+
+    #[tokio::test]
+    async fn detached_launch_uses_the_named_graph_even_on_the_default_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = GitRepo::init(temp.path());
+        repo.set_origin("https://example.org/team/project.git");
+        let hash = repo.commit("trunk", None, &[]);
+        std::fs::write(temp.path().join(".git/HEAD"), format!("{hash}\n")).unwrap();
+        let remote = temp.path().join(".git/refs/remotes/origin");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::write(remote.join("HEAD"), "ref: refs/remotes/origin/trunk\n").unwrap();
+        let corpus = temp.path().join("graph.db");
+        let db = SqliteStorage::open_local(&corpus).await.unwrap();
+        db.ensure_schema().await.unwrap();
+        publish(&db, &ArtifactRef::new("notes", "trunk").unwrap(), &hash).await;
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        let target = resolve(&corpus, temp.path(), Some("notes"), &cascade)
+            .await
+            .unwrap();
+        assert_eq!(target.artifact, "notes");
+        assert_eq!(target.branch, "trunk");
+    }
+
+    #[tokio::test]
+    async fn unnamed_launch_refuses_before_opening_a_missing_corpus() {
+        let temp = tempfile::tempdir().unwrap();
+        let corpus = temp.path().join("missing.db");
+        let mut cascade = hylla_config::Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).unwrap();
+        let refusal = resolve(&corpus, temp.path(), None, &cascade)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                refusal,
+                ResolveError::Checkout(CheckoutArtifactError::NoName { .. })
+            ),
+            "{refusal:?}"
+        );
+        assert!(!corpus.exists());
+        let words = refusal.launch_message();
+        assert!(
+            words.contains("no git origin") && words.contains("the name used to ingest"),
+            "{words}"
+        );
+    }
+
+    #[tokio::test]
     async fn launch_refuses_an_unstamped_corpus_without_initializing_it() {
         let temp = tempfile::tempdir().unwrap();
         let corpus = temp.path().join("graph.db");
         std::fs::write(&corpus, []).unwrap();
         let mut cascade = hylla_config::Cascade::new();
         hylla_config::push_shipped_defaults(&mut cascade).unwrap();
-        let refusal = resolve(&corpus, temp.path(), &cascade).await.unwrap_err();
-        assert!(refusal.contains("schema version 0"), "{refusal}");
+        let refusal = resolve(&corpus, temp.path(), Some("notes"), &cascade)
+            .await
+            .unwrap_err();
+        assert!(
+            refusal.to_string().contains("schema version 0"),
+            "{refusal}"
+        );
         assert_eq!(std::fs::metadata(corpus).unwrap().len(), 0);
     }
 
@@ -209,6 +312,7 @@ mod tests {
         let corpus = temp.path().join("hylla.db");
         let root = corpus.as_path();
         let repo = GitRepo::init(temp.path());
+        repo.set_origin("https://example.org/team/project.git");
         let default_hash = repo.commit("trunk", None, &[]);
         let branch_hash = repo.commit("topic", Some("trunk"), &[]);
         let lane = repo.add_worktree(&temp.path().join("lane"), "topic", &[]);
@@ -229,19 +333,22 @@ mod tests {
         cascade.push(
             hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).unwrap(),
         );
-        let missing = resolve(root, lane.root(), &cascade).await.unwrap_err();
+        let missing = resolve(root, lane.root(), None, &cascade)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(missing.contains("topic") && missing.contains("trunk"));
 
         let default = ArtifactRef::new(key.artifact_id.clone(), "trunk").unwrap();
         publish(&db, &default, &default_hash).await;
-        let fallback = resolve(root, lane.root(), &cascade).await.unwrap();
+        let fallback = resolve(root, lane.root(), None, &cascade).await.unwrap();
         assert_eq!(fallback.branch, "trunk");
         assert!(fallback.message.contains("topic") && fallback.message.contains(&default_hash));
 
         publish(&db, &key, &branch_hash).await;
         let subdir = lane.root().join("src");
         std::fs::create_dir_all(&subdir).unwrap();
-        let own = resolve(root, &subdir, &cascade).await.unwrap();
+        let own = resolve(root, &subdir, None, &cascade).await.unwrap();
         assert_eq!(own.artifact, key.artifact_id.as_str());
         assert_eq!(own.branch, "topic");
         assert_eq!(own.snapshot, Snapshot::committed(3).unwrap().value());
@@ -251,7 +358,7 @@ mod tests {
             let alias = temp.path().join("alias");
             std::os::unix::fs::symlink(&subdir, &alias).unwrap();
             assert_eq!(
-                resolve(root, &alias, &cascade).await.unwrap().message,
+                resolve(root, &alias, None, &cascade).await.unwrap().message,
                 own.message
             );
         }
