@@ -2466,6 +2466,7 @@ fn timing_steps(root: &Path) -> Vec<Step> {
                         "--locked",
                         "--all-features",
                         "--workspace",
+                        "--ignore-default-filter",
                         "-E",
                         &group,
                         "--no-fail-fast",

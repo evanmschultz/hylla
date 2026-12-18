@@ -2,7 +2,7 @@
 //! machine, the `timing` and `deadline` groups each run their members one at a time, and a test
 //! that starts a language server or a compile takes two slots. `timing`, which no gate round
 //! runs, holds the board cost and speed tests, the `hylla` program's three measures, and the
-//! front-end API's link and picker scale measures; `deadline`, which every round runs, holds the
+//! front-end API's link and picker scale measures; the nightly `deadline` group holds the
 //! tests of behaviour with a time limit, the run service tests' helper deadline among them.
 //!
 //! nextest matches a filter that names a missing binary or test as nothing, with no warning, so a
@@ -41,6 +41,227 @@ fn overrides<'a>(config: &'a toml::Value, profile: &str) -> Vec<&'a toml::Value>
 
 fn default_overrides(config: &toml::Value) -> Vec<&toml::Value> {
     overrides(config, "default")
+}
+
+/// nextest accepts group() only on the command line. Keep the profile's copy of
+/// each selector in override order so a changed mark cannot silently drift.
+#[test]
+fn default_excludes_exactly_the_nightly_groups() {
+    let config = config(".config/nextest.toml");
+    let filters: Vec<_> = default_overrides(&config)
+        .into_iter()
+        .filter(|entry| entry.get("test-group").is_some())
+        .map(|entry| entry["filter"].as_str().unwrap())
+        .collect();
+    assert_eq!(filters.first(), Some(&"package(hylla-foundation)"));
+    let groups: std::collections::BTreeSet<_> = default_overrides(&config)
+        .into_iter()
+        .filter_map(|entry| entry.get("test-group")?.as_str())
+        .collect();
+    assert_eq!(
+        groups,
+        ["deadline", "real-program", "real-server", "timing"]
+            .into_iter()
+            .collect()
+    );
+    let expected = format!("not (\n{}\n)", filters.join("\n| "));
+    let profiles = &config["profile"];
+    assert_eq!(
+        profiles["default"]["default-filter"].as_str(),
+        Some(expected.as_str())
+    );
+    for name in ["ci", "gate"] {
+        assert!(
+            profiles[name].get("default-filter").is_none(),
+            "{name} must inherit default"
+        );
+    }
+}
+
+/// A group lost here is lost from the only run left to it. Build-only
+/// commands and the separate Tauri workspaces do not run root tests.
+#[test]
+fn nightly_runs_the_groups_outside_the_default_filter() {
+    let nightly = std::fs::read_to_string(repo().join(".github/workflows/nightly.yml")).unwrap();
+    let commands = nightly.replace("\\\n", " ");
+    let runs: Vec<_> = commands
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("cargo nextest run ") && !line.contains("--no-run"))
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for run in &runs {
+        assert!(
+            run.split_whitespace()
+                .any(|word| word == "--ignore-default-filter"),
+            "{run}"
+        );
+    }
+    assert!(
+        runs.iter()
+            .any(|run| run.contains("--exclude hylla-foundation")
+                && run.contains(
+                    "-E 'group(=deadline) | group(=real-server) | group(=real-program)'"
+                ))
+    );
+    assert!(runs.iter().any(|run| run.contains("$PACKAGES")
+        && run.contains("-E 'not group(=timing) & not package(=hylla-foundation)'")));
+    assert!(commands.contains("run: cargo xtask foundation --locked"));
+    assert!(commands.contains("run: cargo xtask ci-job timing"));
+    let ci = std::fs::read_to_string(repo().join("xtask/src/ci_job.rs")).unwrap();
+    let timing = ci
+        .split_once("fn timing_steps(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(timing.contains("\"--ignore-default-filter\""));
+}
+
+/// This catches direct calls and common process fixtures, not arbitrary call chains.
+/// Constructing a Command or calculating a Duration alone is not a real edge.
+fn real_edge(body: &str) -> bool {
+    [
+        "thread::sleep(",
+        "time::sleep(",
+        "time::timeout(",
+        ".recv_timeout(",
+        ".wait_timeout(",
+        "thread::park_timeout(",
+        "warm_up::admit(",
+        "build_recording_lsp_server(",
+        "spawn_fixture_server(",
+        "spawn_scripted_chat_server(",
+        "spawn_echo_embeddings_server(",
+    ]
+    .iter()
+    .any(|call| body.contains(call))
+        || (body.contains("Command::new(")
+            && [".spawn(", ".output(", ".status("]
+                .iter()
+                .any(|call| body.contains(call)))
+}
+
+/// One test per indented Rust item. Ignore full-line comments and non-test helpers.
+fn direct_edges(source: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if !matches!(line.trim(), "#[test]" | "#[tokio::test]")
+            && !line.trim_start().starts_with("#[tokio::test(")
+        {
+            continue;
+        }
+        let Some(header) = lines
+            .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with(['#', '/']))
+        else {
+            break;
+        };
+        let Some((indent, rest)) = header.split_once("fn ") else {
+            continue;
+        };
+        let Some((name, _)) = rest.split_once('(') else {
+            continue;
+        };
+        let end = format!("{}}}", indent.trim_end_matches("async "));
+        let body = lines
+            .by_ref()
+            .take_while(|line| *line != end)
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if real_edge(&body) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// A source lint, not a second nextest interpreter. Require the test, its module or
+/// its integration binary to be named in that package's grouped selectors.
+#[test]
+fn direct_real_edges_have_a_nightly_mark() {
+    let config = config(".config/nextest.toml");
+    let root = repo();
+    let mut crates = vec![root.join("xtask"), root.join(".hylla/launcher")];
+    crates.extend(
+        std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    let mut missing = Vec::new();
+    for dir in crates {
+        let package = match dir.file_name().unwrap().to_str().unwrap() {
+            "hylla-foundation" => continue, // whole package, under the known-red ratchet
+            "launcher" => "hylla-agent-launch",
+            name => name,
+        };
+        let prefix = format!("package(={package})");
+        let filters = default_overrides(&config)
+            .into_iter()
+            .filter(|entry| entry.get("test-group").is_some())
+            .filter_map(|entry| entry["filter"].as_str())
+            .filter(|filter| filter.starts_with(&prefix))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let modules = filters
+            .lines()
+            .filter(|line| line.contains("test(/") || line.contains("binary("))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let names: std::collections::BTreeSet<_> = modules
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .collect();
+        let mut files = Vec::new();
+        for tree in [dir.join("src"), dir.join("tests")] {
+            if tree.is_dir() {
+                sources(&tree, &mut files);
+            }
+        }
+        for path in files {
+            let module = path.file_stem().unwrap().to_str().unwrap();
+            if package == "xtask"
+                && matches!(
+                    module,
+                    "heavy_queue_fixture" | "heavy_serve_fixture" | "heavy_queue_restart"
+                )
+            {
+                continue;
+            }
+            let program = path
+                .strip_prefix(dir.join("tests"))
+                .ok()
+                .and_then(|p| p.iter().next())
+                .and_then(|s| s.to_str());
+            if program == Some("it") && filters.contains("binary(=it)\n") {
+                continue;
+            }
+            if module
+                .strip_prefix("workflow_")
+                .is_some_and(|suffix| names.contains(suffix) && filters.contains("workflow_("))
+                || names.contains(module) && !matches!(module, "main" | "lib" | "tests" | "mod")
+                || module
+                    .strip_suffix("_tests")
+                    .is_some_and(|stem| names.contains(stem) && filters.contains(")_tests::"))
+                || ["serve_", "ingest_", "devserver_"]
+                    .iter()
+                    .any(|p| module.starts_with(p) && filters.contains(&format!("{p}[a-z_]+")))
+                || path.starts_with(dir.join("src/fixture_server"))
+                    && filters.contains("^fixture_server::")
+            {
+                continue;
+            }
+            for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                if !filters.contains(&format!("::{name})"))
+                    && !filters.contains(&format!("test(={name})"))
+                {
+                    missing.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
 /// Each argument of `call` (`binary(=`, `package(=`, `test(=`) in `filter`, up to its `)`.
