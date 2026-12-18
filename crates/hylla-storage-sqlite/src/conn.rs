@@ -34,10 +34,6 @@ use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
 /// What an in-memory store names itself in a contention error.
 const IN_MEMORY: &str = ":memory:";
 
-/// Bytes of the file SQLite may map; a file larger than this maps its first
-/// part and reads the rest as before.
-const MMAP_BYTES: i64 = 1 << 30;
-
 /// Private page cache per connection, in KiB. It grows only as pages are read.
 /// The writer takes more while an ingest applies, up to an eighth of the
 /// machine's memory: [`crate::writer_cache`].
@@ -439,15 +435,15 @@ impl Conn {
     }
 
     /// Puts the file in write-ahead-log mode, under the declared policy, then
-    /// [`map_pages`](Self::map_pages).
+    /// [`configure_page_reads`](Self::configure_page_reads).
     ///
     /// # Errors
     /// As [`switch_to_write_ahead_log`](Self::switch_to_write_ahead_log) and
-    /// [`map_pages`](Self::map_pages).
+    /// [`configure_page_reads`](Self::configure_page_reads).
     #[cfg(test)]
     pub(crate) async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
         self.switch_to_write_ahead_log().await?;
-        self.map_pages().await
+        self.configure_page_reads().await
     }
 
     /// Puts the file in write-ahead-log mode, under the declared policy.
@@ -490,34 +486,29 @@ impl Conn {
         &self.database
     }
 
-    /// Maps the file and widens the page cache on the writer and the reader,
-    /// so large reads stop going back to disk. Run only on a file in
-    /// write-ahead-log mode, under the declared policy.
+    /// Keep hot pages in each connection's cache. A failed database read can
+    /// return an error; a fault on a mapped page can kill the process. This
+    /// does not change the shared memory used by the write-ahead log.
     ///
     /// # Errors
     /// Contention errors as [`with_conn`](Self::with_conn).
-    pub(crate) async fn map_pages(&self) -> Result<(), SqliteError> {
-        // A board file runs to hundreds of MiB while SQLite's default page
-        // cache is about 2 MiB, so every whole-graph read went back to disk
-        // through pread. Mapping lets reads come from the OS page cache and a
-        // larger private cache keeps hot pages across reads. Both are per
-        // connection, so the reader takes them too. They wait for the log
-        // mode: run at open, the pragmas load the schema early, and a reader
-        // under the rollback journal then misses a rival's lock.
-        let map = |conn: &mut Connection| {
+    pub(crate) async fn configure_page_reads(&self) -> Result<(), SqliteError> {
+        // These pragmas load the schema. Wait for WAL so a rollback-journal
+        // reader does not miss a rival's lock.
+        let configure = |conn: &mut Connection| {
             conn.execute_batch(&format!(
-                "PRAGMA mmap_size = {MMAP_BYTES}; PRAGMA cache_size = -{CACHE_KIB}"
+                "PRAGMA mmap_size = 0; PRAGMA cache_size = -{CACHE_KIB}"
             ))?;
             Ok(())
         };
-        self.with_conn(map).await?;
+        self.with_conn(configure).await?;
         if let Some(reader) = &self.reader {
             Self::run_on(
                 &reader.seam,
                 self.contention.get(),
                 &self.database,
                 &self.retry_counters,
-                map,
+                configure,
             )
             .await?;
         }
@@ -1124,7 +1115,7 @@ mod tests {
     /// Both settings are per connection, so the reader that serves every
     /// read once a wait is declared must carry them, not only the writer.
     #[tokio::test]
-    async fn the_writer_and_the_reader_both_map_the_file_and_widen_the_cache() {
+    async fn writer_and_reader_use_a_wide_cache_without_mapping_the_database() {
         let dir = tempfile::tempdir().unwrap();
         let store = Conn::open_local(dir.path().join("tuned.db")).await.unwrap();
         store.use_write_ahead_log().await.unwrap();
@@ -1137,7 +1128,7 @@ mod tests {
             let cache = conn.pragma_query_value(None, "cache_size", |row| row.get(0))?;
             Ok((mapped, cache))
         }
-        let want = (MMAP_BYTES, -CACHE_KIB);
+        let want = (0, -65_536);
         assert_eq!(store.with_conn(tuning).await.unwrap(), want);
         assert!(
             store.reads_apart.get().is_some(),
