@@ -144,6 +144,13 @@ fn nightly_runs_the_groups_outside_the_default_filter() {
     assert!(runs.iter().any(|run| run.contains("$PACKAGES")
         && run.contains("-E 'not group(=timing) & not package(=hylla-foundation)'")));
     assert!(commands.contains("run: cargo xtask ci-job timing"));
+    let (_, real) = commands
+        .split_once("- name: Real programs, servers and deadlines")
+        .unwrap();
+    assert_eq!(
+        real.trim_start().lines().next(),
+        Some("if: ${{ !cancelled() }}")
+    );
     let ci = std::fs::read_to_string(repo().join("xtask/src/ci_job.rs")).unwrap();
     let timing = ci
         .split_once("fn timing_steps(")

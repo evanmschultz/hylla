@@ -295,12 +295,11 @@ jobs:
               run: cargo xtask stand-ins
 
             - name: Timing
-              id: timing
               run: cargo xtask ci-job timing
 
-            # Reuse timing's workspace build. A failure in one group must not hide the others.
+            # Reuse timing's build when available; even a setup failure must not skip this run.
             - name: Real programs, servers and deadlines
-              if: ${{ !cancelled() && steps.timing.outcome != 'skipped' }}
+              if: ${{ !cancelled() }}
               run: |
                   cargo nextest run --locked --workspace --all-features --exclude hylla-foundation \
                       --profile gate --ignore-default-filter --no-fail-fast \
