@@ -686,6 +686,13 @@ jobs:
                       echo "no usable cached build: every file marked changed"
                   fi
 
+            # Draft trial A only. Foundation is a leaf, so mark all workspace sources changed.
+            - name: Force a workspace rebuild on opening the draft
+              if: github.event.action == 'opened'
+              run: |
+                  git ls-files -z -- 'crates/**/*.rs' 'xtask/**/*.rs' '.hylla/launcher/**/*.rs' | xargs -0 touch -h -m --
+                  df -h /
+
             - name: Build the test archive
               id: build
               env:
