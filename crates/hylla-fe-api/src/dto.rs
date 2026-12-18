@@ -887,6 +887,8 @@ pub struct IngestSummary {
     pub servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
     /// Imported uses without a complete answer, including the first missing reason.
     pub unresolved_imports: Vec<hylla_ingest::lsp::imports::UnresolvedImport>,
+    /// Every declaration with missing calls, including unanswered lookups.
+    pub call_hierarchy_gaps: Vec<hylla_ingest::CallHierarchyGap>,
     /// The ignore patterns this call declared.
     pub ignore_patterns: Vec<String>,
     /// Files those patterns left out; not counted in `files_walked`.

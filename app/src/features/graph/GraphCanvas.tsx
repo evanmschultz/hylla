@@ -13,7 +13,9 @@ import { Kbd } from "@/components/ui/kbd";
 import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import type { GraphExclusions } from "@/lib/hylla";
-import { Graph } from "@cosmos.gl/graph";
+import { Graph, type GraphConfig } from "@cosmos.gl/graph";
+import { luma } from "@luma.gl/core";
+import { webgl2Adapter } from "@luma.gl/webgl";
 import {
   useCallback,
   useEffect,
@@ -57,6 +59,7 @@ import { pointerReachesHost } from "./pointerReach";
 import {
   graphRendererConfig,
   linkFade,
+  linksDuringGesture,
   sizeDependentForces,
 } from "./rendererConfig";
 import { SearchPane } from "./SearchPane";
@@ -108,12 +111,15 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  filterByKind,
   foldedLeads,
   hoverLinks,
   LABEL_BUDGET,
   type LabelSite,
   LIT_LABEL_BUDGET,
   pickLabelSites,
+  pickRankedLabelSites,
+  rankedPointIndices,
   stepItems,
   toCosmos,
   visiblePointIndex,
@@ -130,8 +136,8 @@ import { installZoomCeiling, MAX_ZOOM, shouldSnapBack } from "./zoomCeiling";
  * `onSimulationEnd`; this only bounds a graph whose forces never settle, so the
  * window can never be held by the layout. */
 const SETTLE_BUDGET_MS = 6000;
-/** Padding fraction for the fit that follows a layout run. */
-const FIT_PADDING = 0.12;
+/** The dots fit leaves 6% clear; fitFrame adds room for names and panels. */
+const FIT_PADDING = 0.06;
 /** INSTANT, not eased: the fit moves the camera, so an animation still running
  * when the view is announced ready leaves every screen coordinate stale for as
  * long as it lasts. */
@@ -322,6 +328,9 @@ export interface GraphCanvasProps {
   /** Selected-node fold action; the canvas renders its md+ control only. */
   selectedFold: SelectedFoldControl;
   onReady: () => void;
+  onUnavailable?: () => void;
+  kind?: string | null;
+  searchFocus?: React.RefObject<((id: string) => boolean) | null>;
   /** The fixture preview keeps ancillary panels closed without changing product defaults. */
   inspectionComparison?: boolean;
   /** The node's info box, set while it is mounted: below `md` it covers the
@@ -419,12 +428,14 @@ export function updateProjection(
     | "render"
   >,
   input: CosmosInput,
+  previous?: CosmosInput,
 ): void {
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
-  cosmos.setLinks(input.links);
+  if (previous?.links !== input.links) cosmos.setLinks(input.links);
   cosmos.setLinkColors(input.linkColors);
-  cosmos.setLinkWidths(input.linkWidths);
+  if (previous?.linkWidths !== input.linkWidths)
+    cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
 }
 
@@ -984,14 +995,44 @@ export function KindsNotDrawn({
   );
 }
 
-export function GraphCanvas({
+export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
+  // A second loss waits for a person, not an endless GPU allocation loop.
+  const [attempt, setAttempt] = useState<0 | 1 | null>(0);
+  const { onUnavailable } = props;
+  const fail = useCallback(
+    (lost: boolean) => {
+      onUnavailable?.();
+      setAttempt((current) => (lost && current === 0 ? 1 : null));
+    },
+    [onUnavailable],
+  );
+  if (attempt === null) {
+    return (
+      <div
+        role="alert"
+        className="flex h-full flex-col items-center justify-center gap-3"
+      >
+        <p>Could not draw the graph.</p>
+        <Button onClick={() => setAttempt(0)}>Retry</Button>
+      </div>
+    );
+  }
+  return <Drawing key={attempt} {...props} onFailure={fail} />;
+}
+
+function Drawing({
+  onFailure,
+  kind = null,
+  searchFocus,
   graph,
   fold,
   selectedFold,
   onReady,
   inspectionComparison = false,
   sheet,
-}: GraphCanvasProps): React.ReactElement {
+}: GraphCanvasProps & {
+  onFailure: (lost: boolean) => void;
+}): React.ReactElement {
   const comparison =
     inspectionComparison &&
     import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true";
@@ -1088,7 +1129,8 @@ export function GraphCanvas({
   selectedFoldRef.current = selectedFold;
   const keyHintId = useId();
   const settleTimerRef = useRef<number | null>(null);
-  const labelLoopRef = useRef<number | null>(null);
+  const restingPositions = useRef<number[] | null>(null);
+  const labelOrder = useRef<Uint32Array | null>(null);
   /** True only once a layout run has finished and the view has been refitted.
    * Points MOVE until then, so a pick taken earlier lands on whatever drifted
    * under the cursor — which is exactly what a user experiences too. */
@@ -1106,7 +1148,7 @@ export function GraphCanvas({
   const probeRaf1Ref = useRef<number | null>(null);
   const probeRaf2Ref = useRef<number | null>(null);
   const projectionReadyRef = useRef(false);
-  const initiallyLoadedInputRef = useRef<CosmosInput | null>(null);
+  const uploadedInputRef = useRef<CosmosInput | null>(null);
   const devRendererGenerationRef = useRef<number | null>(null);
 
   const selection = useGraphStore((state) => state.selection);
@@ -1124,9 +1166,13 @@ export function GraphCanvas({
   );
   const colorsRef = useRef(colors);
   colorsRef.current = colors;
-  const input = useMemo(
+  const projection = useMemo(
     () => toCosmos(graph, fold.hidden, selection, colors, pinned),
     [graph, fold.hidden, selection, colors, pinned],
+  );
+  const input = useMemo(
+    () => filterByKind(projection, kind),
+    [projection, kind],
   );
   inputRef.current = input;
 
@@ -1221,10 +1267,12 @@ export function GraphCanvas({
   /**
    * Re-places the name overlay from wherever the points currently sit.
    *
-   * Called when the picture changes — camera, layout tick, selection —
-   * never on a timer: a graph at rest costs nothing.
+   * Names wait for the points to stop. A camera move changes their screen
+   * coordinates, not their positions in the graph.
    */
   const paintLabels = useCallback(() => {
+    const positions = restingPositions.current;
+    if (!positions) return;
     const cosmos = cosmosRef.current;
     const currentInput = inputRef.current;
     const host = hostRef.current;
@@ -1238,40 +1286,50 @@ export function GraphCanvas({
       return;
     }
     const bounds = host.getBoundingClientRect();
-    const positions = cosmos.getPointPositions();
     const selectedIndex = visiblePointIndex(
       currentInput,
       useGraphStore.getState().selection,
     );
-    const sites: LabelSite[] = [];
-    for (let index = 0; index < currentInput.total; index += 1) {
-      if (!(currentInput.pointSizes[index] > 0)) continue;
-      // While a chain is lit, only its members are named.
-      if (currentInput.lit !== null && currentInput.lit[index] !== 1) continue;
-      const spaceX = positions[index * 2];
-      const spaceY = positions[index * 2 + 1];
-      if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
-      const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      if (
-        x < -LABEL_VIEWPORT_MARGIN_PX ||
-        y < -LABEL_VIEWPORT_MARGIN_PX ||
-        x > bounds.width + LABEL_VIEWPORT_MARGIN_PX ||
-        y > bounds.height + LABEL_VIEWPORT_MARGIN_PX
-      )
-        continue;
-      sites.push({
-        index,
-        degree: currentInput.pointDegrees[index],
-        text: currentInput.pointLabels[index] ?? "",
-        x,
-        y,
-        pinned: isPinnedLabel(index, selectedIndex),
-      });
-    }
+    labelOrder.current ??= rankedPointIndices(currentInput.pointDegrees);
+    const order = labelOrder.current;
+    const sites = function* (): Generator<LabelSite> {
+      for (
+        let rank = selectedIndex === undefined ? 0 : -1;
+        rank < order.length;
+        rank++
+      ) {
+        const index = rank < 0 ? selectedIndex : order[rank];
+        if (index === undefined || (rank >= 0 && index === selectedIndex))
+          continue;
+        if (!(currentInput.pointSizes[index] > 0)) continue;
+        // While a chain is lit, only its members are named.
+        if (currentInput.lit !== null && currentInput.lit[index] !== 1)
+          continue;
+        const spaceX = positions[index * 2];
+        const spaceY = positions[index * 2 + 1];
+        if (!Number.isFinite(spaceX) || !Number.isFinite(spaceY)) continue;
+        const [x, y] = cosmos.spaceToScreenPosition([spaceX, spaceY]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (
+          x < -LABEL_VIEWPORT_MARGIN_PX ||
+          y < -LABEL_VIEWPORT_MARGIN_PX ||
+          x > bounds.width + LABEL_VIEWPORT_MARGIN_PX ||
+          y > bounds.height + LABEL_VIEWPORT_MARGIN_PX
+        )
+          continue;
+        yield {
+          index,
+          degree: currentInput.pointDegrees[index],
+          text: currentInput.pointLabels[index] ?? "",
+          x,
+          y,
+          pinned: isPinnedLabel(index, selectedIndex),
+        };
+      }
+    };
     setLabels(
-      pickLabelSites(
-        sites,
+      pickRankedLabelSites(
+        sites(),
         currentInput.lit === null ? LABEL_BUDGET : LIT_LABEL_BUDGET,
       ).map((site) => {
         const radius = cosmos.spaceToScreenRadius(
@@ -1301,10 +1359,9 @@ export function GraphCanvas({
       window.clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
     }
-    if (labelLoopRef.current !== null) {
-      window.cancelAnimationFrame(labelLoopRef.current);
-      labelLoopRef.current = null;
-    }
+    // stop() can synchronously call onSimulationEnd again.
+    if (settledRef.current || !projectionReadyRef.current) return;
+    settledRef.current = true;
     const cosmos = cosmosRef.current;
     setLayingOut(false);
     try {
@@ -1316,11 +1373,12 @@ export function GraphCanvas({
         // Under a pin this frames the chain, so a layout run after a refetch
         // never undoes the pin's frame.
         if (host !== null && currentInput !== null) {
+          restingPositions.current = cosmos.getPointPositions();
           fitNow(
             cosmos,
             host,
             currentInput,
-            cosmos.getPointPositions(),
+            restingPositions.current,
             FIT_DURATION_MS,
             // Both preview inspectors leave the same central chain visible.
             comparison ? 0.36 : FIT_PADDING,
@@ -1358,6 +1416,8 @@ export function GraphCanvas({
       return;
     }
     setLayingOut(true);
+    restingPositions.current = null;
+    setLabels([]);
     settledRef.current = false;
     // The points move now: a box beside one would be left behind.
     mapHover.clear();
@@ -1379,13 +1439,6 @@ export function GraphCanvas({
       settleLayout();
       return;
     }
-    // Names have to move with the points they name, so the overlay follows the
-    // simulation frame by frame — and only while it runs.
-    const followLayout = (): void => {
-      paintLabelsRef.current();
-      labelLoopRef.current = window.requestAnimationFrame(followLayout);
-    };
-    if (labelLoopRef.current === null) followLayout();
     settleTimerRef.current = window.setTimeout(() => {
       settleTimerRef.current = null;
       settleLayout();
@@ -1410,9 +1463,21 @@ export function GraphCanvas({
 
     let active = true;
     projectionReadyRef.current = false;
-    initiallyLoadedInputRef.current = null;
+    uploadedInputRef.current = null;
     focusedNodeRef.current = null;
     let cosmos: Graph;
+    let gestureStart: number | null = null;
+    let linksVisible = true;
+    const showLinks = (elapsed: number | null) => {
+      if (!active) return;
+      const visible = linksDuringGesture(
+        inputRef.current?.linkCount ?? 0,
+        elapsed,
+      );
+      if (linksVisible === visible) return;
+      linksVisible = visible;
+      cosmos.setConfigPartial({ renderLinks: visible });
+    };
     // The canvas is the largest surface in the window; a renderer default that
     // ignores the theme puts a black rectangle inside a light shell.
     const background = colorsRef.current.background;
@@ -1438,8 +1503,43 @@ export function GraphCanvas({
       lastPointer.pointerType = event.pointerType;
       lastPointer.buttons = event.buttons;
     };
+    const fail = (lost = false) => {
+      if (!active) return;
+      active = false;
+      projectionReadyRef.current = false;
+      pendingReadyRef.current = null;
+      onFailure(lost);
+    };
+    // Keep both luma pins in step with Cosmos: its renderer consumes this
+    // device directly. The pane, not a page-wide shader log, owns errors.
+    const canvas = document.createElement("canvas");
+    const lost = () => fail(true);
+    canvas.addEventListener("webglcontextlost", lost);
+    const device = luma.createDevice({
+      type: "webgl",
+      adapters: [webgl2Adapter],
+      createCanvasContext: {
+        canvas,
+        autoResize: true,
+        useDevicePixels: window.devicePixelRatio,
+      },
+      debugShaders: "never",
+      onError: () => {
+        // Linking can fail before the browser delivers the loss event.
+        fail(canvas.getContext("webgl2")?.isContextLost());
+        return true;
+      },
+    });
+    const dispose = () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.remove();
+      void device.then(
+        (gpu) => gpu.destroy(),
+        () => undefined,
+      );
+    };
     try {
-      cosmos = new Graph(host, {
+      const config: GraphConfig = {
         ...(background === null ? {} : { backgroundColor: background }),
         ...graphRendererConfig({ total: inputRef.current?.total ?? 0 }),
         focusedPointRingColor: colorsRef.current.ring,
@@ -1468,6 +1568,7 @@ export function GraphCanvas({
           mapHover.clear();
         },
         onZoomStart: (_event, userDriven) => {
+          gestureStart = userDriven ? performance.now() : null;
           // The hover box stands beside its point: a camera move ends it.
           mapHover.clear();
           zoomStartLevelRef.current = cosmos.getZoomLevel();
@@ -1478,6 +1579,8 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
+          if (userDriven && gestureStart !== null)
+            showLinks(performance.now() - gestureStart);
           mapHover.clear();
           if (userDriven) placedRef.current = "moved";
           cameraRef.current = {
@@ -1487,7 +1590,7 @@ export function GraphCanvas({
           };
           // A moved camera moves every label; the pick is zoom-dependent BY
           // DESIGN, so the set itself is re-chosen, not merely translated.
-          if (labelLoopRef.current === null) paintLabelsRef.current();
+          paintLabelsRef.current();
           const probe = probeRef.current;
           if (probe && userDriven) {
             probe.userDriven = true;
@@ -1508,6 +1611,8 @@ export function GraphCanvas({
           }
         },
         onZoomEnd: (_event, userDriven) => {
+          gestureStart = null;
+          showLinks(null);
           // A touch pinch never passes the wheel guard, so a zoom the reader
           // leaves past the ceiling is taken back to it, after the gesture.
           if (
@@ -1524,12 +1629,11 @@ export function GraphCanvas({
           probe.completedAt = performance.now();
           probe.userDriven = true;
         },
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      useGraphStore
-        .getState()
-        .setError(`Failed to initialize graph renderer: ${message}`, true);
+      };
+      cosmos = new Graph(host, config, device);
+    } catch {
+      dispose();
+      fail();
       return;
     }
     if (import.meta.env.DEV) {
@@ -1592,6 +1696,7 @@ export function GraphCanvas({
         const currentInput = inputRef.current;
         if (!currentInput) throw new Error("cosmos projection was unavailable");
         loadProjection(cosmos, currentInput);
+        if (!active) return;
         // The first frame shows the seed cloud framed; the layout's own
         // settle frames the laid-out graph after.
         fitNow(
@@ -1603,7 +1708,7 @@ export function GraphCanvas({
           FIT_PADDING,
         );
         zoomGlideEndRef.current = performance.now() + FIT_DURATION_MS;
-        initiallyLoadedInputRef.current = currentInput;
+        uploadedInputRef.current = currentInput;
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
           if (!active) return;
@@ -1617,12 +1722,8 @@ export function GraphCanvas({
             runLayoutRef.current?.();
           });
         });
-      } catch (error) {
-        if (!active) return;
-        const message = error instanceof Error ? error.message : String(error);
-        useGraphStore
-          .getState()
-          .setError(`Failed to initialize graph renderer: ${message}`, true);
+      } catch {
+        fail();
       }
     })();
 
@@ -1631,7 +1732,7 @@ export function GraphCanvas({
       projectionReadyRef.current = false;
       settledRef.current = false;
       pendingReadyRef.current = null;
-      initiallyLoadedInputRef.current = null;
+      uploadedInputRef.current = null;
       focusedNodeRef.current = null;
       cancelCameraProbeFrames();
       probeRef.current = null;
@@ -1655,10 +1756,8 @@ export function GraphCanvas({
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
-      if (labelLoopRef.current !== null) {
-        window.cancelAnimationFrame(labelLoopRef.current);
-        labelLoopRef.current = null;
-      }
+      restingPositions.current = null;
+      labelOrder.current = null;
       setLabels([]);
       if (readyRaf1Ref.current !== null) {
         window.cancelAnimationFrame(readyRaf1Ref.current);
@@ -1684,10 +1783,14 @@ export function GraphCanvas({
       } finally {
         if (cosmosRef.current === cosmos) cosmosRef.current = null;
         devRendererGenerationRef.current = null;
-        cosmos.destroy();
+        try {
+          cosmos.destroy();
+        } finally {
+          dispose();
+        }
       }
     };
-  }, [cancelCameraProbeFrames, onReady, fitNow, mapHover]);
+  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {
@@ -1698,13 +1801,12 @@ export function GraphCanvas({
       readyGeneration === 0
     )
       return;
-    if (initiallyLoadedInputRef.current === input) {
-      initiallyLoadedInputRef.current = null;
-      return;
-    }
-    initiallyLoadedInputRef.current = null;
-    cosmos.setConfigPartial(linkFade(input.lit !== null));
-    updateProjection(cosmos, input);
+    const previous = uploadedInputRef.current;
+    if (previous === input) return;
+    uploadedInputRef.current = input;
+    if (previous?.lit !== input.lit)
+      cosmos.setConfigPartial(linkFade(input.lit !== null));
+    updateProjection(cosmos, input, previous ?? undefined);
   }, [input, readyGeneration]);
 
   // New data ends the hover box: its point may be gone or drawn otherwise.
@@ -2165,6 +2267,14 @@ export function GraphCanvas({
     pickFocusedRef.current = id;
     return true;
   }, []);
+
+  useLayoutEffect(() => {
+    if (!searchFocus) return;
+    searchFocus.current = focusNode;
+    return () => {
+      searchFocus.current = null;
+    };
+  }, [searchFocus, focusNode]);
 
   // The store's pick from outside asks the canvas what it draws: while pinned,
   // that is the pinned chain.
@@ -2918,7 +3028,7 @@ export function GraphCanvas({
           ))}
         </fieldset>
       )}
-      {(!comparison || comparisonPanels.search) && (
+      {!searchFocus && (!comparison || comparisonPanels.search) && (
         <InHost part="search">
           <SearchPane focusNode={focusNode} inBar={framed} />
         </InHost>

@@ -50,6 +50,8 @@ ROWS = [
 ]
 
 DENIED = [
+    '[[ a ]] || "$x"',
+    f'[[ -z "$(kill {DAEMON})" ]]',
     f"kill {DAEMON}",
     f"kill -9 {DAEMON}",
     f"kill -TERM {APP}",
@@ -253,7 +255,15 @@ DENIED = [
     "bash <<< \"$CMD\"",
 ]
 
+WATCH_TEST = '[[ -z "$id" || "$seen" == *" $id "* ]]'
+COMPARISONS = [
+    '[[ $x == y ]]', '[[ $n -lt 5 ]]', '[[ -s "$f" && ! -L "$f" ]]', '[[ $x =~ ^a ]]',
+    '[[ -n "$1" ]]', '[[ -z "${VAR:-}" ]]', '[[ -n "$(git status --porcelain)" ]]',
+    '[[ -s file ]]', '[[ $# -gt 0 ]]', '[[ "$a" =~ ^foo ]]', '[[ -f x ]] # comment',
+]
 ALLOWED = [
+    *COMPARISONS, WATCH_TEST, '! ' + WATCH_TEST, 'time ' + WATCH_TEST,
+    '{ ' + WATCH_TEST + '; }', '(' + WATCH_TEST + ')',
     f"kill {OTHER}",
     f"kill -9 {OTHER} 5002",
     "kill %1",
@@ -532,6 +542,10 @@ def live_cases(failures: list[str]) -> int:
 
 def main() -> int:
     failures: list[str] = []
+    started = time.monotonic()
+    judge('[[ "$' + 'a' * 30_000)
+    if time.monotonic() - started >= 1:
+        failures.append("unclosed conditional took at least one second")
     for command in DENIED:
         if judge(command) != "deny":
             failures.append(f"should DENY: {command!r}")

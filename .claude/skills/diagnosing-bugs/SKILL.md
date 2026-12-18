@@ -20,7 +20,7 @@ this order:
 1. A failing test at the seam that reaches the bug: nextest, vitest or Playwright.
 2. A request against a running dev daemon or MCP tool, checking the reply.
 3. The `hylla` command on a fixture input, compared with known-good output.
-4. A headless Playwright script that drives the app and checks DOM, console or network.
+4. A headless Playwright script that drives the page in a browser engine and checks DOM, console or network.
 5. A captured payload or event log, saved and replayed through the code path alone.
 6. A throwaway harness: the smallest part of the system that reaches the bug in one call.
 7. A property loop over many generated inputs, for "sometimes wrong output". A new crate for it
@@ -28,7 +28,7 @@ this order:
 8. Bisection between two known states: ask orch to run it, or for a worktree at each commit.
 9. A differential loop: the same input through two versions or two settings, outputs compared.
    The other version comes from an orch worktree, never from the stable app.
-10. A person in the loop, last. Drive the real app or simulator yourself first. If a step truly
+10. A person in the loop, last. Drive the page headless yourself first; the real app does not run on this Mac (the shared rule "tests without the app"). If a step truly
     needs a person, put numbered steps and the exact values to report back on a `Q:` card.
 
 **diagnosing-bugs: tighten the loop.**
@@ -40,7 +40,7 @@ the goal.
 **diagnosing-bugs: raise the rate of a flaky bug.**
 Do not wait for a clean repro. Run the trigger many times, in parallel, under stress; narrow the
 timing window; add tagged sleeps. 50% is debuggable; 1% is not. A repeated cargo or e2e run is a
-heavy run, sent the way AGENTS.md "This Mac: build folders and heavy runs" says.
+heavy run, sent the way AGENTS.md "This Mac" says.
 
 **diagnosing-bugs: say so when no loop is possible.**
 Stop. List what you tried on the card. Ask the developer on a `Q:` card for one of: access to the

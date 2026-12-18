@@ -506,15 +506,7 @@ impl SettingsDb {
         // blocking thread for more than one pause; the declared wait would
         // stretch that further, `max_attempts` times over.
         let path = path.as_ref().as_std_path();
-        let mut conn = retry::open_with_lock_budget_on(clock, &budget, |pause| async move {
-            let conn = Connection::open(path).await.seal()?;
-            conn.busy_timeout(pause).await.seal()?;
-            // The switch to WAL is inside the attempt: it needs the file
-            // alone, so a rival's lock there spends the declared budget.
-            migrate::migrate_file(&conn).await?;
-            Ok(conn)
-        })
-        .await?;
+        let mut conn = Self::open_migrated_connection(path, budget, clock, false).await?;
         // Before the declared wait, so the reader takes it too.
         conn.attach_reader(path, None).await.seal()?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
@@ -523,6 +515,37 @@ impl SettingsDb {
             lock_budget: Some(budget),
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
+    }
+
+    async fn open_migrated_connection(
+        path: &std::path::Path,
+        budget: OpenLockBudget,
+        clock: &impl retry::OpenClock,
+        existing_only: bool,
+    ) -> Result<Connection, SettingsError> {
+        retry::open_while_progressing(clock, &budget, |pause| async move {
+            let conn = if existing_only {
+                Connection::open_existing(path).await
+            } else {
+                Connection::open(path).await
+            }
+            .seal()
+            .map_err(|e| (e, None))?;
+            conn.busy_timeout(pause)
+                .await
+                .seal()
+                .map_err(|e| (e, None))?;
+            if let Err(err) = migrate::migrate_file(&conn).await {
+                let version = if retry::open_lock_code(&err).is_some() {
+                    conn.with_conn(migrate::user_version).await.ok()
+                } else {
+                    None
+                };
+                return Err((err, version));
+            }
+            Ok(conn)
+        })
+        .await
     }
 
     /// [`SettingsDb::open_with_lock_budget`] for a caller that must never make the file: a
@@ -537,13 +560,8 @@ impl SettingsDb {
         budget: OpenLockBudget,
     ) -> Result<Self, SettingsError> {
         let path = path.as_ref().as_std_path();
-        let mut conn = retry::open_with_lock_budget(&budget, |pause| async move {
-            let conn = Connection::open_existing(path).await.seal()?;
-            conn.busy_timeout(pause).await.seal()?;
-            migrate::migrate_file(&conn).await?;
-            Ok(conn)
-        })
-        .await?;
+        let mut conn =
+            Self::open_migrated_connection(path, budget, &retry::WallClock::start(), true).await?;
         conn.attach_existing_reader(path).await.seal()?;
         conn.busy_timeout(budget.busy_timeout()).await.seal()?;
         Ok(Self {

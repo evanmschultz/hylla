@@ -17,6 +17,7 @@ import {
 } from "./themeColors";
 import {
   type CosmosInput,
+  filterByKind,
   foldedLeads,
   hoverLinks,
   kindPalette,
@@ -26,12 +27,45 @@ import {
   labelText,
   nodeName,
   pickLabelSites,
+  rankedPointIndices,
   SPACE_SIZE,
   stepItems,
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
 import { type HyllaGraph, toGraphology } from "./toGraphology";
+
+it("filters points and both ends of links without losing the original drawing", () => {
+  const graph = toGraphology(
+    view(
+      [{ ...node("a"), kind: "file" }, node("b"), node("c"), node("d")],
+      [edge("a", "b"), edge("b", "c"), edge("c", "a"), edge("c", "d")],
+    ),
+  );
+  const all = toCosmos(graph, new Set(["d"]));
+  const shown = filterByKind(all, "code.function_item");
+  expect(shown.visibleCount).toBe(2);
+  expect(visiblePointIndex(shown, "a")).toBeUndefined();
+  expect(visiblePointIndex(shown, "d")).toBeUndefined();
+  expect(shown.pointColors[3]).toBe(0);
+  expect(shown.links).toBe(all.links);
+  expect(shown.linkColors[3]).toBe(0);
+  expect(shown.linkColors[7]).toBeGreaterThan(0);
+  expect(shown.linkColors[11]).toBe(0);
+  const hover = hoverLinks(graph, shown, "b");
+  expect(hover?.linkColors[3]).toBe(0);
+  expect(hover?.linkColors[7]).toBeGreaterThan(0);
+  expect(hover?.linkColors[11]).toBe(0);
+  const files = filterByKind(all, "file");
+  expect(files.pointColors[7]).toBe(0);
+  expect(files.pointColors[11]).toBe(0);
+  const restored = filterByKind(all, null);
+  expect(restored.visibleCount).toBe(3);
+  expect(visiblePointIndex(restored, "a")).toBe(0);
+  expect(restored.pointColors[3]).toBeGreaterThan(0);
+  expect(restored.linkCount).toBe(3);
+  expect(restored.linkColors[3]).toBeGreaterThan(0);
+});
 
 /** A theme as the graph reads it, with every colour it uses set. */
 function themeOf(mode: "light" | "dark") {
@@ -902,6 +936,11 @@ describe("toCosmos deterministic seed layout", () => {
 });
 
 describe("label pick rule", () => {
+  it("ranks the whole graph once, with ties in point order", () => {
+    expect([...rankedPointIndices(new Int32Array([2, 8, 0, 8, 1]))]).toEqual([
+      1, 3, 0, 4, 2,
+    ]);
+  });
   /** Sites on one row, far enough apart that only the budget can cull them. */
   function row(count: number, pinnedIndex = -1): LabelSiteFixture[] {
     return Array.from({ length: count }, (_, i) => ({
