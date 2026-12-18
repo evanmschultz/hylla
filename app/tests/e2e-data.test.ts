@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { E2E_RUNS } from "./checkout-own";
 import { backendEnv, runRoot, setRunData } from "./e2e-data";
+import { fixtureOutputDir } from "./playwright-output";
 
 it("replaces the shell data folder before helpers, servers and seeders start", () => {
   const root = runRoot("run-example");
@@ -43,4 +47,35 @@ it("refuses an escaped run or data folder before changing the environment", () =
     expect(env).toEqual({ HYLLA_DATA_DIR: "/imaginary/other" });
   }
   expect(() => runRoot("../other")).toThrow(/run id/);
+});
+
+it("refuses an empty run id instead of using the shared results folder", () => {
+  expect(() => runRoot("")).toThrow(/run id/);
+});
+
+it("refuses a symlinked data folder even when the target is missing", () => {
+  const root = mkdtempSync(join(tmpdir(), "hylla-data-link-"));
+  try {
+    const dir = join(root, "hylla-data");
+    symlinkSync("../imaginary-missing-folder", dir, "dir");
+    const env = {};
+    expect(() => setRunData(env, root, dir)).toThrow(/not a link/);
+    expect(env).toEqual({});
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps each warm probe below an inherited run instead of emptying it", () => {
+  const original = process.env;
+  try {
+    process.env = { ...original, HYLLA_E2E_RUN_ID: "run-example" };
+    for (const probe of ["warm-controls", "warm-expiry"] as const) {
+      const output = fixtureOutputDir(probe);
+      expect(output).toBe(`${E2E_RUNS}/run-example/${probe}`);
+      expect(process.env.HYLLA_DATA_DIR).toBe(output);
+    }
+  } finally {
+    process.env = original;
+  }
 });
