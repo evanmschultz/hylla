@@ -876,11 +876,6 @@ fn the_hosted_plan_leaves_out_local_tools() {
             Want::LocalChecks,
         ),
         (
-            "a contributor hook, which xtask's tests and lint's hook suites read",
-            &[".claude/hooks/signal_guard.py"],
-            Want::LocalChecks,
-        ),
-        (
             "a skill, which the case guard reads",
             &[".claude/skills/handoff/SKILL.md"],
             Want::LocalChecks,

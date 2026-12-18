@@ -93,6 +93,8 @@ pub struct NodeRankDto {
 /// `hylla_god_nodes` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GodNodesOutput {
+    /// The snapshot used for this ranking.
+    pub read_at: i64,
     /// The ranked, scope-visible nodes (highest degree first).
     pub items: Vec<NodeRankDto>,
     /// True when `limit` cut the ranking short.
@@ -131,6 +133,8 @@ pub struct ShortestPathParams {
 /// `hylla_shortest_path` output.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ShortestPathOutput {
+    /// The snapshot used for this path search.
+    pub read_at: i64,
     /// Every hop of the shortest directed path, `from` first and `to` last
     /// inclusive, or `None` if no path exists. Unlike `hylla_graph_nav`,
     /// [`hylla_search::analytics::shortest_path()`] carries no per-hop `kind`
@@ -144,6 +148,8 @@ pub struct ShortestPathOutput {
 /// beyond the type itself is needed.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GraphStatsOutput {
+    /// The snapshot used for these counts.
+    pub read_at: i64,
     /// Total node count across every kind.
     pub node_count: u64,
     /// Total edge count across every kind.
@@ -334,6 +340,7 @@ impl HyllaServer {
             .collect();
 
         Ok(GodNodesOutput {
+            read_at: super::link::read_at(bounded.at),
             items,
             truncated: result.page.truncated,
             kind_filter_applied,
@@ -368,6 +375,7 @@ impl HyllaServer {
         )
         .await?;
         Ok(ShortestPathOutput {
+            read_at: super::link::read_at(bounded.at),
             path: found.map(|hops| hops.into_iter().map(|id| id.to_string()).collect()),
         })
     }
@@ -390,6 +398,7 @@ impl HyllaServer {
         let stats =
             hylla_search::analytics::graph_stats(self.storage(), Some(scope), bounded.at).await?;
         Ok(GraphStatsOutput {
+            read_at: super::link::read_at(bounded.at),
             node_count: stats.node_count,
             edge_count: stats.edge_count,
             nodes_by_kind: stats.nodes_by_kind,

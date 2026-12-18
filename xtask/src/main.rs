@@ -55,7 +55,7 @@
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
 //!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
 //!              `changed` runs the groups the gate map selects for the change set, less
-//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing`, `hook-suites` and `docs` on
+//!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing` and `docs` on
 //!              HEAD whatever changed;
 //!              `release-check` runs all per-push groups on this host
 //!   doctor     OK/MISSING per tool the local CI needs; non-zero on a required miss (doctor.rs)

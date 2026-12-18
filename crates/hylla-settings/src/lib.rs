@@ -111,8 +111,8 @@ mod workbench;
 mod workflow;
 
 pub use agent_hosts::{
-    AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLostPass, HostLockIdentity,
-    NameSave,
+    AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLiveness, AgentLostPass,
+    HostLockIdentity, NameSave,
 };
 pub use agent_name::{
     NameError, NamePattern, NamePatternError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET,
@@ -1074,7 +1074,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 83);
+        assert_eq!(v, 84);
 
         for table in [
             "settings",

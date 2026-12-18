@@ -774,7 +774,6 @@ fn lint_rest(parts: &mut Vec<&str>, rust_changed: bool, cargo_changed: bool) -> 
     if !cargo_changed {
         parts.push("the duplicate scans");
     }
-    parts.push("the hook suites when their inputs changed");
     parts.join(", ")
 }
 

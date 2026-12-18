@@ -62,8 +62,7 @@ deliberate turn from the obvious path; a limit the code does not show; a rejecte
 whose rejection is not obvious.
 
 **domain-modeling: record a ruling.**
-Put the decision to the developer as a full-form question (shared rule "ask once with a clear
-decision"). On his yes, make a ruling card: title `ruling: <decision>`, body one to three
+Put the decision to the developer as a full-form question (skill `asking-the-developer`). On his yes, make a ruling card: title `ruling: <decision>`, body one to three
 sentences (context, decision, why) with his words quoted. Add rejected options or consequences
 only when a reader needs them. Link his answer. If
 it replaces an earlier ruling, the card links that ruling.
