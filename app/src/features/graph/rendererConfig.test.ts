@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   graphRendererConfig,
   linkFade,
+  linksDuringGesture,
   sizeDependentForces,
 } from "./rendererConfig";
 import { SPACE_SIZE } from "./toCosmos";
 
 const STATIC = {
-  enableSimulation: true,
+  enableSimulation: false,
   enableSimulationDuringZoom: false,
   spaceSize: SPACE_SIZE,
   randomSeed: "hylla-graph",
@@ -49,6 +50,17 @@ describe("graphRendererConfig", () => {
   it("switches at 1000 nodes", () => {
     expect(sizeDependentForces({ total: 999 }).simulationDecay).toBe(300);
     expect(sizeDependentForces({ total: 1000 }).simulationDecay).toBe(5000);
+  });
+});
+
+describe("links during camera movement", () => {
+  it("keeps nudges and small drawings intact, and restores every link at rest", () => {
+    expect(linksDuringGesture(1_386_852, 20)).toBe(true);
+    expect(linksDuringGesture(99_999, 80)).toBe(true);
+    expect(linksDuringGesture(100_000, 79)).toBe(true);
+    expect(linksDuringGesture(100_000, 80)).toBe(false);
+    expect(linksDuringGesture(1_386_852, 500)).toBe(false);
+    expect(linksDuringGesture(1_386_852, null)).toBe(true);
   });
 });
 

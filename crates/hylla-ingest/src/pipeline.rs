@@ -87,6 +87,9 @@ use crate::walker::{self, WalkError, WalkedFile};
 mod checkpoint_digest;
 mod checkpoint_receipt;
 
+mod call_coverage;
+pub use call_coverage::{CallCoverage, CallsNotAnswered};
+
 use checkpoint_digest::{EmbeddingRequest, RequestDigestInput, request_digest, write_digest};
 use checkpoint_receipt::{
     ReceiptSeed, assemble_report, decode_result, decode_seed, encode_result, encode_seed,
@@ -2569,6 +2572,7 @@ where
         let mut implements_gaps = Vec::new();
         let mut declared_body_gaps = Vec::new();
         let mut call_hierarchy_gaps = Vec::new();
+        let mut call_gap_kinds = BTreeMap::new();
         let mut unnamed_units = Vec::new();
         let mut unnamed_implementations = Vec::new();
         let mut re_export_gaps = Vec::new();
@@ -2655,7 +2659,7 @@ where
             let folded = folded?;
             trace.check()?;
             let lsp_passes::Folded {
-                calls,
+                mut calls,
                 mut imports,
                 implements,
                 re_exports,
@@ -2669,6 +2673,14 @@ where
                      their server places a call item at, were not queried"
                 );
             }
+            calls.retain_known(
+                &prior_nodes,
+                &prior_edges,
+                &cs.nodes,
+                &cs.edges,
+                &re_exports.edges,
+                version,
+            );
             unnamed_units = calls.unnamed_units;
             // Warn, not info: each is a unit with no `calls` edge that may well
             // call something.
@@ -2680,13 +2692,21 @@ where
                      no calls edge"
                 );
             }
-            call_hierarchy_gaps = calls
-                .unplaced
-                .iter()
-                .map(|id| crate::report::CallHierarchyGap {
-                    node_id: id.to_string(),
-                })
-                .collect();
+            if !calls.missed.is_empty() || !calls.unplaced.is_empty() {
+                for node in &cs.nodes {
+                    let id = &node.core.id;
+                    let reason = calls.missed.get(id);
+                    if reason.is_some() || calls.unplaced.binary_search(id).is_ok() {
+                        call_gap_kinds.insert(id.to_string(), node.core.kind.to_string());
+                        call_hierarchy_gaps.push(crate::report::CallHierarchyGap {
+                            node_id: id.to_string(),
+                            path: crate::ask_again::file_of(node).map(ToString::to_string),
+                            reason: reason.map(|text| (*text).to_owned()),
+                        });
+                    }
+                }
+                call_hierarchy_gaps.sort_unstable();
+            }
             let mut external = calls.external;
             for node in &mut cs.nodes {
                 if let Some(called) = external.remove(&node.core.id) {
@@ -2795,6 +2815,11 @@ where
         // Before the carry-over keeps unchanged rows out of `cs.nodes`, so each
         // gap's declaration is still there to place. An absent server, or one
         // that may still be loading, cannot establish which files are complete.
+        let unnamed_calls = Some(call_coverage::unnamed(
+            &cs.nodes,
+            &unnamed_units,
+            &content_splits,
+        ));
         let gap_files = if can_record_gap_files(
             lease.is_some(),
             servers_without_ready_signal.is_empty(),
@@ -3168,6 +3193,8 @@ where
             implements_gaps,
             declared_body_gaps,
             call_hierarchy_gaps,
+            call_gap_kinds,
+            unnamed_calls,
             re_export_gaps,
             lockfile_dependencies,
             skip_list: SkipListReport {
@@ -9011,6 +9038,25 @@ mod tests {
             stored_gap_files(&storage, &artifact).await,
             Some(BTreeSet::from([Utf8PathBuf::from("bound.ts")]))
         );
+        let at = SnapshotPredicate::At(Snapshot::committed(1).unwrap());
+        let start = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("bound.ts")
+            .segment("Marker")
+            .build();
+        let note = CallCoverage::new(Arc::new(storage))
+            .calls_not_answered(&artifact, at, &start, |_, _| true)
+            .await;
+        assert!(
+            matches!(
+                note,
+                Some(CallsNotAnswered::Gaps {
+                    unnamed: 1,
+                    functions: 0,
+                    ..
+                })
+            ),
+            "{note:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -10319,54 +10365,347 @@ mod tests {
         outcome.expect("a signalled server's answer counts once its signal holds");
     }
 
-    /// A loaded server that stops answering a call-hierarchy request refuses
-    /// the ingest by the declared query deadline, naming the request and the
-    /// file; the silence is never read as "calls nothing".
+    /// Silence is not evidence of an empty call list. Publish with a gap
+    /// (Ashoka's contract, board comment 1fcb7156-abad-4218-ae86-b0eb5bf8d9e1).
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_unanswered_call_hierarchy_request_refuses_by_the_declared_query_deadline() {
+    async fn an_unanswered_call_hierarchy_request_publishes_a_named_gap() {
         let artifact = ArtifactRef::new("github.com/me/silent", "main").unwrap();
         let mut bounds = session_bounds(std::time::Duration::from_secs(30));
         bounds.call_timeout = std::time::Duration::from_millis(200);
         bounds.query_deadline = std::time::Duration::from_millis(300);
-        let (storage, outcome) = ingest_with_loading_server(
+        let lib = format!("{LOADING_LIB}\npub trait Marker {{}}\n");
+        let (storage, outcome) = ingest_fixture_with_server(
+            &[("lib.rs", &lib)],
             loading_server(std::time::Duration::ZERO, "callHierarchy/outgoingCalls"),
+            bounds,
+            &artifact,
+            true,
+        )
+        .await;
+        let report = outcome.expect("a silent outgoing call must not discard the graph");
+        assert_eq!(report.call_hierarchy_gaps.len(), 2);
+        for gap in report.call_hierarchy_gaps {
+            assert_eq!(gap.path.as_deref(), Some("lib.rs"));
+            assert_eq!(
+                gap.reason.as_deref(),
+                Some("The language server did not answer before the deadline.")
+            );
+        }
+        assert_eq!(
+            stored_gap_files(&storage, &artifact).await,
+            Some(BTreeSet::from([Utf8PathBuf::from("lib.rs")]))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_call_keeps_only_a_target_still_exposed_by_its_facade() {
+        for (case, replacement, retain) in [
+            ("redirected", Some("pub use crate::b::run;\n"), false),
+            ("deleted", None, false),
+            ("unrelated", Some("pub use crate::b::Other;\n"), true),
+            (
+                "comment",
+                Some("// Public API\npub use crate::a::run;\n"),
+                true,
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let root = utf8_root(&dir);
+            // Readiness needs a cross-file probe even when the facade is gone.
+            let lib = "mod a;\nmod b;\nmod facade;\nmod other;\nuse a::anchor;\npub fn probe() { anchor(); }\nuse facade::run;\npub fn caller() {\n    run();\n}\n";
+            let implementation = "pub fn run() {}\npub struct Other;\npub fn anchor() {}\n";
+            for (path, source) in [
+                ("lib.rs", lib),
+                ("a.rs", implementation),
+                ("b.rs", implementation),
+                ("facade.rs", "pub use crate::a::run;\n"),
+                ("other.rs", "pub use crate::a::Other;\n"),
+            ] {
+                std::fs::write(root.join(path), source).unwrap();
+            }
+            let artifact = ArtifactRef::new("github.com/me/call-facade", "main").unwrap();
+            let caller = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("lib.rs")
+                .segment("caller")
+                .build();
+            let target = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("a.rs")
+                .segment("run")
+                .build();
+            let storage = embedding_store().await;
+            let (_ws, workspace) = workspace_base();
+            let (_blobs, blob_dir) = blob_store();
+            for snapshot in [1, 2] {
+                let mut args = vec!["0".to_owned()];
+                if snapshot == 2 {
+                    let file = if case == "unrelated" {
+                        "other.rs"
+                    } else {
+                        "facade.rs"
+                    };
+                    match replacement {
+                        Some(text) => std::fs::write(root.join(file), text).unwrap(),
+                        None => std::fs::remove_file(root.join(file)).unwrap(),
+                    }
+                    args.extend(crate::testing::hold(
+                        "textDocument/prepareCallHierarchy",
+                        "fn caller",
+                        &[100],
+                    ));
+                }
+                let run = match (snapshot, case) {
+                    (2, "redirected") => "b.rs#run",
+                    (2, "deleted") => {
+                        args.extend(crate::testing::refuse(
+                            "textDocument/definition",
+                            "run();",
+                            "no target",
+                        ));
+                        "a.rs#run"
+                    }
+                    _ => "a.rs#run",
+                };
+                args.extend(crate::testing::calls(&[("lib.rs#caller", run)]));
+                args.extend(resolves(&[
+                    ("anchor();", "a.rs#anchor"),
+                    ("use a::anchor", "a.rs#anchor"),
+                    ("use facade::run", run),
+                    ("run();", run),
+                    ("crate::a::run", "a.rs#run"),
+                    ("crate::b::run", "b.rs#run"),
+                    ("crate::a::Other", "a.rs#Other"),
+                    ("crate::b::Other", "b.rs#Other"),
+                ]));
+                let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+                bounds.call_timeout = std::time::Duration::from_millis(300);
+                bounds.query_deadline = bounds.call_timeout;
+                let servers = scripted_server(&args, quiescent_signal)
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(bounds)
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO));
+                let report =
+                    embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                        .with_language_servers(servers)
+                        .ingest(
+                            &root,
+                            artifact.clone(),
+                            Snapshot::committed(snapshot).unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                if snapshot == 2 {
+                    assert!(
+                        report.call_hierarchy_gaps.iter().any(|gap| {
+                            gap.node_id == caller.to_string()
+                                && gap.path.as_deref() == Some("lib.rs")
+                                && gap.reason.as_deref()
+                                    == Some(
+                                        "The language server did not answer before the deadline.",
+                                    )
+                        }),
+                        "{case}: {:?}",
+                        report.call_hierarchy_gaps
+                    );
+                }
+                let mut rows = storage.edges(hylla_model::EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    from: Some(caller.clone()),
+                    ..Default::default()
+                });
+                let mut targets = Vec::new();
+                while let Some(edge) = rows.next().await {
+                    let edge = edge.unwrap();
+                    if edge.relation_kind.as_deref() == Some("calls") {
+                        targets.push(edge.to);
+                    }
+                }
+                if snapshot == 1 || retain {
+                    assert_eq!(
+                        targets.as_slice(),
+                        std::slice::from_ref(&target),
+                        "{case} snapshot {snapshot}"
+                    );
+                } else {
+                    assert!(targets.is_empty(), "{case}: {targets:?}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn silence_after_call_readiness_publishes_unsent_imports() {
+        let artifact = ArtifactRef::new("github.com/me/silent-after-ready", "main").unwrap();
+        let mut args = vec![
+            "0".to_owned(),
+            "textDocument/prepareCallHierarchy".to_owned(),
+        ];
+        args.extend(resolves(&[("run();", "b.rs#run")]));
+        // Answer warm-up and call readiness, then leave every definition pending.
+        args.extend(crate::testing::hold(
+            "textDocument/definition",
+            "run();",
+            &[1, 1, 1000],
+        ));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        bounds.ready_deadline = std::time::Duration::from_millis(900);
+        let (_, outcome) = ingest_files_with_server(
+            &[
+                ("lib.rs", "use b::run;\npub fn caller() {\n    run();\n}\n"),
+                ("b.rs", "pub fn run() {}\n"),
+            ],
+            scripted_server(&args, quiescent_signal),
             bounds,
             &artifact,
         )
         .await;
-        let error = outcome.expect_err("the server never answers outgoingCalls");
+        let report = outcome.expect("publish after silence");
+        assert_eq!(report.call_hierarchy_gaps.len(), 2);
+        assert_eq!(report.unresolved_imports.len(), 1);
+        let gap = &report.unresolved_imports[0];
+        assert_eq!(gap.path.as_str(), "lib.rs");
+        assert_eq!(
+            gap.reason.as_deref(),
+            Some("This lookup was not sent after two deadlines.")
+        );
+    }
 
-        let IngestError::CallEdges(CallEdgeError::TimedOut(timed)) = &error else {
-            panic!("expected a call-edge time-bound refusal, got {error:?}");
-        };
-        assert_eq!(
-            (timed.path.as_str(), timed.request.as_str()),
-            ("lib.rs", "`callHierarchy/outgoingCalls`")
-        );
-        assert_eq!(
-            (timed.bound, timed.after),
-            ("query_deadline_ms", std::time::Duration::from_millis(300))
-        );
-        // The remedy names where the bound is declared, and the per-attempt
-        // wait beside it: raising only the deadline re-asks a request the
-        // server is still answering.
-        let told = error.to_string();
-        for setting in [
-            "lsp.session_bounds.query_deadline_ms = 300 ms",
-            "lsp.session_bounds.call_timeout_ms = 200 ms",
-        ] {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_silent_calls_do_not_stop_the_import_pass() {
+        let artifact = ArtifactRef::new("github.com/me/import-after-calls", "main").unwrap();
+        let mut args = vec!["0".to_owned(), "callHierarchy/outgoingCalls".to_owned()];
+        args.extend(crate::testing::calls(&[("caller", "b.rs#run")]));
+        args.extend(resolves(&[("run();", "b.rs#run")]));
+        let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+        bounds.call_timeout = std::time::Duration::from_millis(300);
+        bounds.query_deadline = bounds.call_timeout;
+        let (storage, outcome) = ingest_files_with_server(
+            &[
+                (
+                    "lib.rs",
+                    "mod b;\nuse b::run;\npub fn caller() {\n    run();\n}\n",
+                ),
+                ("b.rs", "pub fn run() {}\n"),
+            ],
+            scripted_server(&args, quiescent_signal),
+            bounds,
+            &artifact,
+        )
+        .await;
+        let report = outcome.unwrap();
+        let caller = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("lib.rs")
+            .segment("caller")
+            .build();
+        let target = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("b.rs")
+            .segment("run")
+            .build();
+        let gaps = report.call_hierarchy_gaps;
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        for id in [&caller, &target] {
             assert!(
-                told.contains(setting),
-                "the refusal does not name {setting}: {told}"
+                gaps.iter().any(|gap| gap.node_id == id.to_string()
+                    && gap.reason.as_deref()
+                        == Some("The language server did not answer before the deadline.")),
+                "{gaps:?}"
             );
         }
-        assert!(
-            matches!(
-                Storage::get_artifact(&storage, &artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "a refused ingest published the artifact"
-        );
+        let mut rows = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            from: Some(caller),
+            ..Default::default()
+        });
+        let mut imports = Vec::new();
+        while let Some(edge) = rows.next().await {
+            let edge = edge.unwrap();
+            if edge.relation_kind.as_deref() == Some("imports") {
+                imports.push(edge.to);
+            }
+        }
+        assert_eq!(imports, [target]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_call_keeps_an_unchanged_call_until_a_complete_answer() {
+        let dir = TempDir::new().unwrap();
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/retain-call", "main").unwrap();
+        let storage = embedding_store().await;
+        let (_ws, workspace) = workspace_base();
+        let (_blobs, blob_dir) = blob_store();
+        for (snapshot, silent, changed, expected) in [
+            (1, false, false, true),
+            (2, true, false, true),
+            (3, true, true, false),
+            (4, false, true, true),
+        ] {
+            let source = if changed {
+                LOADING_LIB.replace("    callee()", "    1 + callee()")
+            } else {
+                LOADING_LIB.to_owned()
+            };
+            std::fs::write(root.join("lib.rs"), source).unwrap();
+            let mute = if silent {
+                "callHierarchy/outgoingCalls"
+            } else {
+                ""
+            };
+            let mut bounds = session_bounds(std::time::Duration::from_secs(30));
+            bounds.call_timeout = std::time::Duration::from_millis(300);
+            bounds.query_deadline = bounds.call_timeout;
+            let servers = loading_server(std::time::Duration::ZERO, mute)
+                .in_workspace_root(workspace.clone())
+                .with_session_bounds(bounds)
+                .with_session_pool_policy(warm(std::time::Duration::ZERO));
+            let report =
+                embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                    .with_language_servers(servers)
+                    .ingest(
+                        &root,
+                        artifact.clone(),
+                        Snapshot::committed(snapshot).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            assert_eq!(
+                report.call_hierarchy_gaps.is_empty(),
+                !silent,
+                "snapshot {snapshot}"
+            );
+            let at = SnapshotPredicate::At(Snapshot::committed(snapshot).unwrap());
+            let start = hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("lib.rs")
+                .segment("caller")
+                .build();
+            let note = CallCoverage::new(Arc::new(storage.clone()))
+                .calls_not_answered(&artifact, at, &start, |_, _| true)
+                .await;
+            if silent {
+                let Some(CallsNotAnswered::Gaps {
+                    functions: 2,
+                    examples,
+                    ..
+                }) = note
+                else {
+                    panic!("snapshot {snapshot}: {note:?}")
+                };
+                assert_eq!(examples[0].0, start.as_str());
+            } else {
+                assert!(note.is_none(), "snapshot {snapshot}: {note:?}");
+            }
+            let edges = call_edges(&storage, &artifact).await;
+            if expected {
+                assert_eq!(
+                    edges,
+                    [("caller".to_owned(), "callee".to_owned())],
+                    "snapshot {snapshot}"
+                );
+            } else {
+                assert!(edges.is_empty(), "snapshot {snapshot}: {edges:?}");
+            }
+        }
     }
 
     /// A server that withdraws its ready signal in the middle of the call pass
@@ -16698,6 +17037,7 @@ mod tests {
                     window.close(Snapshot::new(2)).expect("close")
                 },
                 enrichment: None,
+                position: None,
             }
         };
         let package = |eco: &str, name: &str, version: &str, open: bool| {

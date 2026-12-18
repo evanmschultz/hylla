@@ -405,6 +405,12 @@ HELPER_DENIED = [
     "git cherry-pick abc",
     "git am x.patch",
     "git apply x.patch",
+    *[f"git apply --check {flag} x.patch" for flag in
+      ("--index", "--cached", "--3way", "--reject", "--apply", "--unknown")],
+    'git apply --check "$patch"',
+    'git apply --check x.patch && git apply x.patch',
+    'git apply -- --check',
+    'git apply --stat x.patch',
     "git pull",
     "git push origin x",
     "git fetch origin",
@@ -473,6 +479,8 @@ HELPER_DENIED = [
 ]
 # A helper's reads, which pass.
 HELPER_ALLOWED = [
+    'git apply --check x.patch',
+    'git apply --check patches/a.patch patches/b.patch',
     "# don't git push\ngit status\n# it's read",
     "(echo ')' git push)",
     "git status",

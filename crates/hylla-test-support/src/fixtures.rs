@@ -46,6 +46,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,
+        position: None,
     }
 }
 

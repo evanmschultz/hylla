@@ -17,6 +17,9 @@ import {
 } from "vitest/config";
 
 const require = createRequire(import.meta.url);
+// A separately optimized copy of luma breaks the renderer's instanceof
+// checks when Cosmos releases a pipeline made by the app's device.
+const drawingDeps = ["@cosmos.gl/graph", "@luma.gl/core", "@luma.gl/webgl"];
 const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
 const glBenchEsm = requireFromCosmos.resolve(
   "gl-bench/dist/gl-bench.module.js",
@@ -331,6 +334,7 @@ export default defineConfig(
           // Paired settings also load the desktop shell under the phone graph.
           optimizeDeps: {
             entries: ["mobile.html", "index.html"],
+            include: drawingDeps,
             exclude: TAURI_PACKAGES,
           },
           cacheDir: "node_modules/.vite-mobile",
@@ -338,7 +342,7 @@ export default defineConfig(
       : {
           // Browser fixtures import this outside the HTML entry graph, so their
           // mocks dependency must be known before they mount.
-          optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
+          optimizeDeps: { include: ["@tauri-apps/api/mocks", ...drawingDeps] },
         }),
     resolve: {
       alias: {
