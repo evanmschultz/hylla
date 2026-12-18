@@ -833,6 +833,21 @@ impl Shared {
         (!closed).then(|| self.epoch.subscribe())
     }
 
+    /// CONFIRM may have outlived the offer. Check and subscribe under one
+    /// lock so a rotation either refuses admission or wakes the waiter.
+    pub(super) fn pair_wait(
+        &self,
+        secret: &[u8; PSK_LEN],
+        now: SystemTime,
+    ) -> Option<(watch::Receiver<u64>, PairDeadline)> {
+        let store = self.store();
+        let remaining = store.offer_remaining(secret, now)?;
+        Some((
+            self.admit_epoch(&store)?,
+            PairDeadline(tokio::time::Instant::now() + remaining),
+        ))
+    }
+
     /// Records how `public`'s wait in [`park`] stands, for tests only.
     #[cfg(test)]
     fn park_saw(&self, public: &[u8; KEY_LEN], seen: ParkSeen) {
@@ -927,6 +942,16 @@ enum Waited {
     /// The phone closed, sealed or bare.
     PhoneClosed,
     Gone,
+}
+
+pub(super) struct PairDeadline(tokio::time::Instant);
+
+impl PairDeadline {
+    async fn until(self, wait: impl Future<Output = Waited>) -> Waited {
+        tokio::time::timeout_at(self.0, wait)
+            .await
+            .unwrap_or(Waited::Answered(CLOSE_REVOKED))
+    }
 }
 
 /// Holds a phone that proved the offer until the owner answers on this
@@ -1584,13 +1609,7 @@ async fn admission<S, F>(
         link::settle(&mut socket).await;
         return;
     };
-    if let Some(psk) = pair {
-        // Subscribe before rechecking: rotation during CONFIRM must not leave
-        // a stale request waiting for a change that already happened.
-        let Some(remaining) = shared.store().offer_remaining(&psk, SystemTime::now()) else {
-            return;
-        };
-        let deadline = tokio::time::Instant::now() + remaining;
+    if let Some((psk, deadline)) = pair {
         let public = *session.remote_static();
         let label = session.device_label().unwrap_or_default().to_owned();
         let (Ok(print), Ok(code)) = (fingerprint(&public), match_code(session.handshake_hash()))
@@ -1613,10 +1632,7 @@ async fn admission<S, F>(
             }
             await_owner(&shared, &mut link, epoch, psk, public, label, asked).await
         };
-        match tokio::time::timeout_at(deadline, wait)
-            .await
-            .unwrap_or(Waited::Answered(CLOSE_REVOKED))
-        {
+        match deadline.until(wait).await {
             Waited::Answered(close) => link.close(close).await,
             Waited::PhoneClosed => link.finish().await,
             Waited::Gone => {}
@@ -1718,7 +1734,7 @@ async fn admission<S, F>(
 struct Handshaken {
     session: Session,
     epoch: watch::Receiver<u64>,
-    pair: Option<[u8; PSK_LEN]>,
+    pair: Option<([u8; PSK_LEN], PairDeadline)>,
     /// A RESUME to a paused desktop: proven, held unadmitted by [`park`].
     parked: bool,
     /// A RESUME that proved a key unpaired here: told so, never admitted.
@@ -1832,15 +1848,12 @@ async fn handshake(
         });
     }
     let psk = offer?;
-    // A stopped or paused server lists no request the owner could not grant.
-    let epoch = {
-        let store = shared.store();
-        shared.admit_epoch(&store)?
-    };
+    // A stale offer follows the same uniform pre-ADMIT close as every refusal.
+    let (epoch, deadline) = shared.pair_wait(&psk, SystemTime::now())?;
     Some(Handshaken {
         session,
         epoch,
-        pair: Some(psk),
+        pair: Some((psk, deadline)),
         parked: false,
         removed: false,
     })
@@ -2292,6 +2305,79 @@ mod tests {
             ),
             "{no_queue_max}\n{zero_queue_max}\n{no_fanout}\n{no_filters}\n{bad_selector}\n{zero_hold}\n{no_typing_hold}\n{zero_typing_hold}\n{no_wait_limit}\n{zero_wait_limit}\n{whole:?}"
         );
+    }
+
+    async fn unbound(dir: &std::path::Path) -> RemoteServer {
+        let cascade = declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..],
+                &GATE[..],
+                &[BUCKETS],
+                &PACING[..],
+            ]
+            .concat(),
+        );
+        start_unbound_if_declared(
+            &cascade,
+            testing::store_in(dir),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pruning_only_an_offer_wakes_the_waiter_at_expiry() {
+        let _fresh = testing::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let server = unbound(dir.path()).await;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let shown = server.pairing(now).unwrap();
+        let link = PairingLink::parse(&shown.link()).unwrap();
+        let (epoch, _) = server
+            .shared
+            .pair_wait(link.secret().as_bytes(), now)
+            .unwrap();
+        server
+            .prune_expired(now + Duration::from_secs(599))
+            .unwrap();
+        assert!(!epoch.has_changed().unwrap());
+        server
+            .prune_expired(now + Duration::from_secs(600))
+            .unwrap();
+        assert!(epoch.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_confirm_after_rotation_or_expiry_cannot_start_a_wait() {
+        let _fresh = testing::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let server = unbound(dir.path()).await;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let shown = server.pairing(now).unwrap();
+        let link = PairingLink::parse(&shown.link()).unwrap();
+        let secret = link.secret().as_bytes();
+        assert!(server
+            .shared
+            .pair_wait(secret, shown.expires_at())
+            .is_none());
+        server.rotate().unwrap();
+        server.pairing(now).unwrap();
+        assert!(server.shared.pair_wait(secret, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_elapsed_pair_deadline_ends_a_pending_answer_without_a_prune() {
+        let elapsed = tokio::time::Instant::now() - Duration::from_secs(1);
+        let mut wait = std::pin::pin!(PairDeadline(elapsed).until(std::future::pending()));
+        let result =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx))).await;
+        assert!(matches!(
+            result,
+            std::task::Poll::Ready(Waited::Answered(CLOSE_REVOKED))
+        ));
     }
 
     async fn whole() -> Result<Option<testing::Served>, RemoteError> {
