@@ -38,6 +38,8 @@ use crate::lsp::session::SessionBounds;
 /// extensions, and only one of them might run in a container.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerCandidate {
+    #[cfg(test)]
+    pub(crate) peer: Option<super::peer::Script>,
     /// Executable, bare name or path, exactly as declared.
     pub command: String,
     /// Launch arguments, in order.
@@ -123,6 +125,8 @@ impl ServerCandidate {
     /// status notifications, and Hylla's own home.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
+            #[cfg(test)]
+            peer: None,
             command: command.into(),
             args,
             install_hint: None,
@@ -563,6 +567,10 @@ pub type ProjectDirs = BTreeMap<String, BTreeSet<Utf8PathBuf>>;
 /// spawn is the whole proof. The child is always reaped so a probe never
 /// leaves a zombie.
 fn spawnable(candidate: &ServerCandidate) -> Result<(), String> {
+    #[cfg(test)]
+    if candidate.peer.is_some() {
+        return Ok(());
+    }
     let mut child = Command::new(&candidate.command)
         .args(&candidate.args)
         .stdin(Stdio::null())

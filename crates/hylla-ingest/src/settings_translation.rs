@@ -22,6 +22,8 @@ pub fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandid
         query_bounds,
     } = declared;
     ServerCandidate {
+        #[cfg(test)]
+        peer: None,
         command: command.clone(),
         args: args.clone(),
         install_hint: install_hint.clone(),

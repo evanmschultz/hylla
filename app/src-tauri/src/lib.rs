@@ -1555,6 +1555,7 @@ enum PairingView {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceView {
+    has_resumed: Option<bool>,
     id: String,
     label: String,
     enrolled_at: u64,
@@ -1613,6 +1614,7 @@ impl DeviceView {
         Ok(Self {
             id: device.id.clone(),
             label: device.label.clone(),
+            has_resumed: device.has_resumed,
             enrolled_at: unix_secs(device.enrolled_at)?,
             expires_at: unix_secs(device.expires_at)?,
             fingerprint: device.fingerprint.clone(),

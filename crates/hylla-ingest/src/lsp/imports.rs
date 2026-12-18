@@ -907,7 +907,16 @@ fn definitions(
         in_flight,
         &mut progress,
         deadlines,
-        |asked| symbols::definition_many(client, root, asked, in_flight),
+        |asked| {
+            #[cfg(test)]
+            if let Some(answer) = scope.import_answer {
+                return asked
+                    .iter()
+                    .map(|ask| answer.definition(root, ask))
+                    .collect();
+            }
+            symbols::definition_many(client, root, asked, in_flight)
+        },
     )
 }
 
