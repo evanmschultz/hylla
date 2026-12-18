@@ -49,6 +49,7 @@ it("shows all addresses before the first tap and sends only the selected handle"
   const second = screen.getByRole("heading", { name: "Review pairing link" });
   expect(second).not.toBe(first);
   expect(document.activeElement).toBe(second);
+  expect(second.tabIndex).toBe(-1); // Announce the offer without jumping the Tab order.
   expect(screen.getByText("cccc:dddd")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Use pairing link" }));
   await screen.findByText("482 913");
