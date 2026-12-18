@@ -122,7 +122,7 @@ const NO_RECORDS_CODE: &str = "no-agent-records";
 /// Ends the record that holds a terminal, then marks its agent's board duties: the settings
 /// database and the board in the daemon, a fake in a test.
 pub(crate) trait Records: Send + Sync + 'static {
-    /// Ends the record of the living or lost agent that holds `terminal`, keeping
+    /// Ends the record of the living, lost or unclaimed agent that holds `terminal`, keeping
     /// `exit` (see [`exit_of`]), and gives that agent. When no agent holds it, gives the agent
     /// whose record held it and ended in the last [`LATE_END`], and writes nothing; `None` when
     /// there is no such agent either.

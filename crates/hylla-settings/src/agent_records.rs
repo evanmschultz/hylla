@@ -25,7 +25,7 @@
 //!   name. One that finds another state changes nothing, and its save then
 //!   meets the name as a plain save does. Nor is the end of the holder of a
 //!   terminal that ended: it is found by its terminal, and a terminal no
-//!   living or lost agent holds changes nothing. Nor is a launch's
+//!   eligible agent holds changes nothing. Nor is a launch's
 //!   end of its own record that its terminal's end ended first: it writes only
 //!   how the program ended.
 //! - Two processes on one machine that open the same database file are
@@ -408,14 +408,13 @@ impl SettingsDb {
             .await
     }
 
-    /// Marks ended at `at` the living or lost agent that holds `terminal`,
+    /// Marks ended at `at` the living, lost or unclaimed agent that holds `terminal`,
     /// because that terminal has ended as `exit`, and frees its name and
     /// terminal. Only the state, `ended_at`, `holds_name` and the exit change.
     /// `Ok(None)` when no such agent holds it: nothing is written then.
     ///
-    /// A starting agent is left as it is: the launch that saved it owns it, and
-    /// that launch's undo removes it only while it is starting. A lost one is
-    /// ended, as the end of its terminal is proof its agent is gone from there.
+    /// A starting agent is left to its launcher once it has a host. Before then an
+    /// observed exit races the host bind: only one can move the unclaimed record.
     ///
     /// A plain read looks for the holder first, so the end of a terminal no
     /// agent holds, as most tabs are, takes no write lock.
@@ -430,41 +429,36 @@ impl SettingsDb {
         at: OffsetDateTime,
         exit: AgentExit,
     ) -> Result<Option<AgentRecord>, SettingsError> {
-        let living = Value::Text(AgentState::Living.as_str().to_owned());
-        let lost = Value::Text(AgentState::Lost.as_str().to_owned());
+        // Repeat the entire eligibility check in the write. A bind between the read and
+        // write must protect a starting record, and a replacement must never inherit an exit.
+        const HOLDER: &str = "terminal = ?1 AND holds_name = 1 AND (state IN ('living', 'lost') OR \
+            (state = 'starting' AND host IS NULL AND host_lock IS NULL AND host_boot IS NULL \
+             AND agent_pid IS NULL AND agent_start_time IS NULL))";
         let mut held = self
             .conn()
             .query(
-                "SELECT 1 FROM agent_records \
-                 WHERE terminal = ?1 AND holds_name = 1 AND state IN (?2, ?3) LIMIT 1",
-                vec![
-                    Value::Text(terminal.to_owned()),
-                    living.clone(),
-                    lost.clone(),
-                ],
+                &format!("SELECT short_id FROM agent_records WHERE {HOLDER} LIMIT 1"),
+                [Value::Text(terminal.to_owned())],
             )
             .await
             .seal()?;
-        if held.next().is_none() {
+        let Some(row) = held.next() else {
             return Ok(None);
-        }
-        // The write names the holder's states again, so a holder that changed since the read
-        // is not ended.
+        };
+        let short_id: String = row.get(0).seal()?;
         let sql = format!(
             "UPDATE agent_records SET state = ?2, ended_at = ?3, holds_name = 0, \
-             exit_code = ?6, exit_signal = ?7 \
-             WHERE terminal = ?1 AND holds_name = 1 AND state IN (?4, ?5) \
-             RETURNING {COLUMNS}"
+             exit_code = ?4, exit_signal = ?5 \
+             WHERE {HOLDER} AND short_id = ?6 RETURNING {COLUMNS}"
         );
         let (exit_code, exit_signal) = exit.cells();
         let params = vec![
             Value::Text(terminal.to_owned()),
             Value::Text(AgentState::Ended.as_str().to_owned()),
             Value::Text(utc_rfc3339(at)?),
-            living,
-            lost,
             exit_code,
             exit_signal,
+            Value::Text(short_id),
         ];
         self.conn()
             .with_conn(move |conn| {
@@ -1969,8 +1963,50 @@ mod tests {
         }
     }
 
+    /// Red: leave every starting record to its launcher even when no launcher claimed it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_observed_terminal_end_and_a_host_bind_cannot_both_win() {
+        let (db, ty) = db_with_type().await;
+        let root = tempfile::tempdir().expect("hosts");
+        let host = crate::AgentHost::claim(root.path()).expect("claim");
+        for (id, terminal, bound) in [("aaaaaa", "term-1", false), ("bbbbbb", "term-2", true)] {
+            let start = new_agent(id, id, &ty, terminal);
+            db.agent_record_save(&start).await.expect("save");
+            if bound {
+                db.agent_record_bind_host(&start.short_id, &host)
+                    .await
+                    .expect("bind");
+            }
+            let ended = db
+                .agent_record_end_holding_terminal(terminal, at(1_800_000_100), AgentExit::Unknown)
+                .await
+                .expect("end");
+            assert_eq!(ended.is_some(), !bound);
+            assert!(
+                db.agent_record_bind_host(&start.short_id, &host)
+                    .await
+                    .is_err()
+            );
+            let kept = db
+                .agent_record_get(&start.short_id)
+                .await
+                .expect("read")
+                .expect("kept");
+            assert_eq!(kept.holds_name, bound);
+            assert_eq!(
+                kept.state,
+                if bound {
+                    AgentState::Starting
+                } else {
+                    AgentState::Ended
+                }
+            );
+        }
+    }
+
     /// The end of a terminal ends the living or lost agent that holds it: its state,
-    /// `ended_at`, `holds_name` and exit change, and its name can be saved again. A starting
+    /// `ended_at`, `holds_name` and exit change, and its name can be saved again. A claimed starting
     /// agent that holds it is left to its launch: its row is unchanged, it still holds its
     /// name, and the launch's undo still removes it. The agent of another terminal keeps every
     /// column. Each state meets every exit. Fails when a living or lost holder is left holding
@@ -1978,7 +2014,7 @@ mod tests {
     /// ended (its undo is then refused and an ended record is left for a program that never
     /// ran), or when the other agent's row changes.
     #[tokio::test]
-    async fn agent_record_the_end_of_a_terminal_ends_a_living_or_lost_holder_not_a_starting_one() {
+    async fn agent_record_the_end_of_a_terminal_ends_a_living_or_lost_holder_not_a_claimed_start() {
         let ended_at = at(1_800_000_100);
         let states = [AgentState::Starting, AgentState::Living, AgentState::Lost];
         let cases = states
@@ -1986,7 +2022,12 @@ mod tests {
             .flat_map(|state| EXITS.into_iter().map(move |exit| (state, exit)));
         for (state, (case, exit)) in cases {
             let (db, type_id) = db_with_type().await;
-            let agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            let mut agent = new_agent("aaaaaa", "builder-1", &type_id, "term-1");
+            agent.host = Some(AgentHostMark {
+                id: "123-456-0".to_owned(),
+                lock: HostLockIdentity { dev: 7, ino: 42 },
+                boot: Some("boot-1".to_owned()),
+            });
             let saved = db.agent_record_save(&agent).await.expect("save");
             let other = new_agent("bbbbbb", "builder-2", &type_id, "term-2");
             db.agent_record_save(&other).await.expect("save the other");
