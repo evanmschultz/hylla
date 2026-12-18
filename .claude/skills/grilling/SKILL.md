@@ -16,9 +16,9 @@ design tree: each decision branches into the decisions that hang off it.
 One card is the parent of the whole grilling: the map card when the grilling belongs to a map,
 otherwise one `GRILLING: <the plan>` card in Discussions. Search the board first; use an existing
 parent if one holds this plan. Under it, make one sub-card per group of connected questions, in
-Running. A group holds about five questions at most; split a bigger one. No other card holds a
+Discussions. A group holds about five questions at most; split a bigger one. No other card holds a
 question. Make no "settled" card and no card of your own readings. Without the question tool, give
-the group to the session that started you, as AGENTS.md "Talking" says.
+the group to the session that started you: it asks.
 
 **grilling: every question is a board question.**
 Ask each question with the question tool on its group's sub-card, never as text in a card's body.
@@ -29,19 +29,13 @@ When the choices of a question rest on an agent's reading of an idea of his, quo
 words on it and ask only "is this your meaning" first. Choice questions follow his yes. When his
 words are quoted whole and nothing is read into them, no restatement is asked.
 
-**grilling: a second agent searches his words first.**
-Before a group is asked, an agent that did not write its questions searches his comments and
-answers on the board for an answer he already gave. Link its short report from each question: what
-it searched and what it found. If it finds his answer, do not ask: link that answer as the
-decision. An ambiguity in his words is resolved with him, never by a reading.
-
 **grilling: open every askable group.**
 A group is askable when everything it depends on is answered: what you can ask now without
 guessing at an answer you have not heard. Open every askable group at once; he chooses the order.
 A question that depends on another open question waits in a later group.
 
 **grilling: write each question in full.**
-Each question follows the shared rule "ask once with a clear decision", with a short title. End
+Each question is written as skill `asking-the-developer` says, with a short title. End
 with the reply form: "Reply yes to take the recommendation, or name
 another choice." Write it so yes accepts your recommendation.
 
