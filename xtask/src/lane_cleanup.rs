@@ -1286,10 +1286,6 @@ mod tests {
             assert!(err.is::<Refused>(), "{err:#}");
             err.to_string()
         };
-        assert_eq!(
-            check(Policy::Empty, &std::fs::Metadata::dev),
-            "fresh-volume cleanup requires the marked base target"
-        );
         let ino = sibling.metadata().unwrap().ino();
         assert_eq!(
             check(Policy::Trim, &|m| u64::from(m.ino() == ino)),
@@ -1315,6 +1311,62 @@ mod tests {
             check(Policy::Trim, &std::fs::Metadata::dev),
             "another worktree claims the sibling build folder"
         );
+    }
+
+    #[test]
+    fn only_trim_accepts_a_sibling_with_a_clear_worktree_listing() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let base = root.join("hylla-build-wt-test");
+        let sibling = root.join("hylla-build-wt-test-tauri");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::write(base.join(build_trim::BUILD_FOLDER_MARK), "{}").unwrap();
+        std::fs::write(
+            base.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        let check = |policy, listing| {
+            check_fresh_targets(
+                &root,
+                &base,
+                Path::new("/wt-test"),
+                std::slice::from_ref(&sibling),
+                policy,
+                std::fs::Metadata::dev,
+                || listing,
+            )
+        };
+        let clear = b"worktree /wt-test\0\0";
+        for (policy, listing, reason) in [
+            (
+                Policy::Trim,
+                Ok(b"worktree /wt-test\0\0worktree /wt-test-tauri\0\0".to_vec()),
+                "another worktree claims the sibling build folder",
+            ),
+            (
+                Policy::Trim,
+                Ok(format!("worktree {}\0\0", root.display()).into_bytes()),
+                "lane missing from worktree list",
+            ),
+            (
+                Policy::Trim,
+                Err(anyhow::anyhow!("list failed")),
+                "cannot list worktree claims: list failed",
+            ),
+            (
+                Policy::Empty,
+                Ok(clear.to_vec()),
+                "fresh-volume cleanup requires the marked base target",
+            ),
+        ] {
+            let err = check(policy, listing).unwrap_err();
+            assert!(err.is::<Refused>(), "{err:#}");
+            assert_eq!(err.to_string(), reason);
+        }
+        check(Policy::Trim, Ok(clear.to_vec())).unwrap();
     }
 
     #[test]
@@ -1353,6 +1405,8 @@ mod tests {
         let wrong = "fresh-volume cleanup requires the marked base target";
         for name in [
             "hylla-build-wt-test-tauri-x",
+            "hylla-build-wt-test-TAURI",
+            "hylla-build-wt-test-tauri/",
             "hylla-build-wt-test-other",
             "sub/hylla-build-wt-test-mobile",
         ] {
@@ -1378,6 +1432,12 @@ mod tests {
         std::fs::remove_file(marker).unwrap();
         check(target).unwrap();
         check(&[mobile]).unwrap();
+        std::fs::write(
+            tauri.join(build_empty::OWNER_MARKER),
+            r#"{"worktree":"/wt-test"}"#,
+        )
+        .unwrap();
+        check(target).unwrap();
     }
 
     #[test]
