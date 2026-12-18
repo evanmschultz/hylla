@@ -354,7 +354,7 @@ html[data-keyboard="open"]
  * textarea still has its compact inline height until the next render, so
  * reserve one line with the full py-3 padding and both borders now. */
 html[data-keyboard="open"] [data-card-panel] [data-composer-box] textarea {
-  min-height: calc(1lh + 6 * var(--spacing) + 2px);
+  min-height: calc(1lh + 6.5 * var(--spacing));
 }
 
 html[data-keyboard="open"] [data-card-tight] [data-composer-box] textarea {
