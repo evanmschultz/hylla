@@ -2235,6 +2235,182 @@ fn test_crate(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+/// Collect test declarations independently of the host cfg. Follow the modules
+/// from each target, so neither a helper nor a test in a sibling module counts.
+fn declared_tests(
+    file: &Path,
+    children: &Path,
+    prefix: &str,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(source) = std::fs::read_to_string(file) else {
+        return;
+    };
+    let mut modules: Vec<(usize, &str)> = Vec::new();
+    let mut pending = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        let Some((attrs, text)) = attributes(line) else {
+            // A multiline cfg_attr after #[test] still decorates that same item.
+            if line.trim_start().starts_with("#[tokio::test(") {
+                pending.push("tokio::test");
+            }
+            lines.find(|part| part.trim_end().ends_with(']'));
+            continue;
+        };
+        pending.extend(attrs);
+        if text.is_empty() {
+            continue;
+        }
+        let attrs = std::mem::take(&mut pending);
+        let indent = line.len() - line.trim_start().len();
+        if text == "}" {
+            while modules.last().is_some_and(|(level, _)| *level >= indent) {
+                modules.pop();
+            }
+            continue;
+        }
+        let module = module_item(text);
+        let test = attrs
+            .iter()
+            .any(|a| *a == "test" || *a == "tokio::test" || a.starts_with("tokio::test("));
+        if module.is_none() && !test {
+            continue;
+        }
+        let mut dir = children.to_owned();
+        let mut scope = prefix.to_owned();
+        for (_, part) in &modules {
+            dir.push(unraw(part));
+            scope.push_str(part);
+            scope.push_str("::");
+        }
+        if let Some((_, part, inline)) = module {
+            if inline {
+                modules.push((indent, part));
+                continue;
+            }
+            let path = attrs.iter().find_map(|attr| {
+                let (key, value) = attr.split_once('=')?;
+                (key.trim() == "path").then(|| value.trim().trim_matches('"'))
+            });
+            let (next, subdir) = if let Some(path) = path {
+                let base = if modules.is_empty() {
+                    file.parent().unwrap()
+                } else {
+                    &dir
+                };
+                let next = base.join(path);
+                let subdir = next.parent().unwrap().to_owned();
+                (next, subdir)
+            } else {
+                let subdir = dir.join(unraw(part));
+                let flat = subdir.with_extension("rs");
+                (
+                    if flat.is_file() {
+                        flat
+                    } else {
+                        subdir.join("mod.rs")
+                    },
+                    subdir,
+                )
+            };
+            declared_tests(&next, &subdir, &format!("{scope}{part}::"), names);
+        } else if let Some((_, rest)) = text.split_once("fn ")
+            && let Some((name, _)) = rest.split_once('(')
+        {
+            names.insert(format!("{scope}{name}"));
+        }
+    }
+}
+
+fn missing_real_program_names(dir: &Path, filter: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let src = dir.join("src");
+    let mut roots = vec![src.join("lib.rs"), src.join("main.rs")];
+    for root in [src.join("bin"), dir.join("tests")] {
+        if root.is_dir() {
+            roots.extend(
+                std::fs::read_dir(root)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+    }
+    for path in roots {
+        let binary = if path.parent() == Some(&src) {
+            dir.file_name().unwrap()
+        } else {
+            path.file_stem().unwrap()
+        };
+        let file = if path.is_dir() {
+            path.join("main.rs")
+        } else {
+            path.clone()
+        };
+        if file.extension().is_some_and(|e| e == "rs") && file.is_file() {
+            let mut names = std::collections::BTreeSet::new();
+            declared_tests(&file, file.parent().unwrap(), "", &mut names);
+            targets.push((binary.to_string_lossy().into_owned(), names));
+        }
+    }
+    let mut problems = std::collections::BTreeSet::new();
+    for term in terms(&parse(&tokens(filter)).unwrap(), false) {
+        let binary = term
+            .iter()
+            .find(|l| l.name == "binary" && !l.negated)
+            .and_then(|l| l.arg.strip_prefix('='));
+        for name in term
+            .iter()
+            .filter(|l| l.name == "test")
+            .filter_map(|l| l.arg.strip_prefix('='))
+        {
+            if !targets.iter().any(|(b, tests)| {
+                binary.is_none_or(|expected| expected == b) && tests.contains(name)
+            }) {
+                problems.insert(format!("{}: no test `{name}` in {binary:?}", dir.display()));
+            }
+        }
+    }
+    problems.into_iter().collect()
+}
+
+#[test]
+fn real_program_exact_names_exist() {
+    let config = config(".config/nextest.toml");
+    let mut problems = Vec::new();
+    for filter in members(&config, "real-program") {
+        let package = exact(&filter, "package(=")[0];
+        let dir = if package == "hylla-agent-launch" {
+            repo().join(".hylla/launcher")
+        } else {
+            package_dir(package)
+        };
+        problems.extend(missing_real_program_names(&dir, &filter));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn real_program_marks_and_exceptions_must_name_tests_not_helpers() {
+    let dir = test_crate(&[(
+        "src/lib.rs",
+        concat!(
+            "mod pipeline {\n    #[test]\n    #[cfg_attr(\n        coverage, ignore\n    )]\n",
+            "    fn present() {}\n    fn helper() {}\n}\n",
+            "mod other {\n    #[test]\n    fn renamed() {}\n}\n",
+        ),
+    )]);
+    let filter = "package(=example) & (test(=pipeline::present) | test(=pipeline::helper) | (test(/^pipeline::/) & not test(=pipeline::renamed)))";
+    let problems = missing_real_program_names(dir.path(), filter);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    for name in ["pipeline::helper", "pipeline::renamed"] {
+        assert!(
+            problems.iter().any(|problem| problem.contains(name)),
+            "{problems:?}"
+        );
+    }
+}
+
 /// The name check on a filter whose names are gone, in both layouts: the control on the two
 /// checks above. A nested module the program form names is read in any file, as before.
 #[test]
