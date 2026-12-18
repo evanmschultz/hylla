@@ -187,3 +187,4 @@ pub enum ModelError {
         max: u32,
     },
 }
+// Trial B: change the shared model without changing behavior.
