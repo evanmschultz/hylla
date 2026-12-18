@@ -180,6 +180,134 @@ async fn a_merge_across_artifacts_moves_every_membership_and_leaves_an_alias() {
     );
 }
 
+/// The registry sees one redirect, but retiring that alias version must also
+/// close the projection that outlived its earlier source row.
+#[tokio::test]
+async fn merge_retargets_an_alias_and_closes_its_hidden_projection() {
+    check_hidden_projection_retarget(false).await;
+}
+
+#[tokio::test]
+async fn merge_retargets_an_alias_after_the_hidden_target_was_pruned() {
+    check_hidden_projection_retarget(true).await;
+}
+
+async fn check_hidden_projection_retarget(prune_old: bool) {
+    use hylla_concept::sense_alias_of_edge;
+    use hylla_model::SnapshotPredicate;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStorage::open_local(dir.path().join("concepts.db"))
+        .await
+        .unwrap();
+    store
+        .configure_write_contention(
+            hylla_storage_sqlite::WriteContention::from_millis(5_000, 8, 5, 200).unwrap(),
+        )
+        .await
+        .unwrap();
+    store.ensure_schema().await.unwrap();
+    let one = artifact("github.com/me/one");
+    let alias = sense(&store, &one, "halving", vec![], 1).await;
+    let old = sense(&store, &one, "partition", vec![], 2).await;
+    let current = sense(&store, &one, "bisection", vec![], 3).await;
+    let next = sense(&store, &one, "division", vec![], 4).await;
+    refine_concepts(
+        &store,
+        &RefineOp::Merge {
+            from: alias.clone(),
+            to: old.clone(),
+        },
+        band(2),
+    )
+    .await
+    .expect("create the original alias");
+
+    let corpus = |node, edges| ChangeSet {
+        scope: Scope::Corpus,
+        nodes: vec![node],
+        edges,
+        evict_file_paths: vec![],
+    };
+    let mut row = store
+        .get_node(&Scope::Corpus, alias.as_node_id())
+        .await
+        .unwrap();
+    row.version = row.version.close(band(3)).unwrap();
+    store.apply(corpus(row.clone(), vec![])).await.unwrap();
+    row.version = SnapshotWindow::open(band(4));
+    row.core.content = Some(current.as_str().to_owned());
+    let mut projection = sense_alias_of_edge(&alias, &current).unwrap();
+    projection.version = row.version;
+    store.apply(corpus(row, vec![projection])).await.unwrap();
+
+    if prune_old {
+        refine_concepts(
+            &store,
+            &RefineOp::Prune {
+                sense_id: old.clone(),
+            },
+            band(4),
+        )
+        .await
+        .expect("prune the former target with no visible aliases");
+        assert!(open_kind(&store, &old).await.is_none());
+    }
+
+    let projections = |snapshot| {
+        store
+            .edges(EdgeQuery {
+                scope: Some(Scope::Corpus),
+                from: Some(alias.as_node_id().clone()),
+                kinds: vec!["alias-of".into()],
+                snapshot,
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+    };
+    let history = Some(SnapshotPredicate::AtOrBefore(band(5)));
+    let live = projections(None).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(&live[0].to, current.as_node_id());
+    let stored = projections(history).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    for (target, start) in [(&old, 2), (&current, 4)] {
+        assert!(stored.iter().any(|edge| &edge.to == target.as_node_id()
+            && edge.version == SnapshotWindow::open(band(start))));
+    }
+
+    refine_concepts(
+        &store,
+        &RefineOp::Merge {
+            from: current.clone(),
+            to: next.clone(),
+        },
+        band(5),
+    )
+    .await
+    .expect("merge retargets the live alias and closes both stored-open projections");
+
+    let live = projections(None).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(&live[0].to, next.as_node_id());
+    let stored = projections(history).await.unwrap();
+    assert_eq!(stored.len(), 3);
+    for (target, window) in [
+        (&old, SnapshotWindow::open(band(2)).close(band(5)).unwrap()),
+        (
+            &current,
+            SnapshotWindow::open(band(4)).close(band(5)).unwrap(),
+        ),
+        (&next, SnapshotWindow::open(band(5))),
+    ] {
+        assert!(
+            stored
+                .iter()
+                .any(|edge| &edge.to == target.as_node_id() && edge.version == window)
+        );
+    }
+}
+
 /// Pruning a sense that still has members is refused by the live state, and
 /// nothing is written.
 #[tokio::test]

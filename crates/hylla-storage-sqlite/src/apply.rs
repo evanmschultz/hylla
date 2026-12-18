@@ -2221,11 +2221,16 @@ fn validate_concept_mutation_batch(
                 }
                 if !allowed_alias_sources.contains(&edge.from)
                     || !batch_alias_nodes.contains(&edge.from)
-                    || !anchors.contains_key(&edge.to)
                 {
                     return Err(malformed(
                         edge.from.clone(),
                         "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
+                    ));
+                }
+                if edge.version.is_open() && !anchors.contains_key(&edge.to) {
+                    return Err(malformed(
+                        edge.from.clone(),
+                        "open alias-of edge requires an anchored target",
                     ));
                 }
                 if edge.version.is_open() && retirements.contains(&edge.to) {
@@ -4879,6 +4884,16 @@ fn validate_alias_transitions(
             ));
         }
 
+        for edge in &closed_batch {
+            if !anchors.contains_key(&edge.to) && !retired_alias_target(tx, &edge.to, edge.version)?
+            {
+                return Err(drifted(
+                    edge.to.clone(),
+                    "unanchored projection close requires a retired canonical target".to_string(),
+                ));
+            }
+        }
+
         if let Some(node_end) = node.version.snapshot_end {
             const CLOSE_ONLY: &str = "close-only alias mutation must pair the exact live alias node and every old projection at one close version";
             if target != old_target
@@ -4910,6 +4925,45 @@ fn validate_alias_transitions(
         }
     }
     Ok(())
+}
+
+/// The projection must have pointed at a published canonical row, and the last
+/// published row must be a finally closed concept. An open row of any kind
+/// still requires a live-target anchor, including a working replacement.
+fn retired_alias_target(
+    tx: &Connection,
+    target: &NodeId,
+    projection: SnapshotWindow,
+) -> Result<bool, SqliteError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT kind, snapshot_start, snapshot_end FROM nodes
+         WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = '' AND node_id = ?1
+         ORDER BY snapshot_start DESC",
+    )?;
+    let mut rows = stmt.query([target.as_str()])?;
+    let mut latest_published = true;
+    let mut canonical_at_start = None;
+    while let Some(row) = rows.next()? {
+        let Some(end) = crate::window::end_from_stored(row.get(2)?).map(Snapshot::new) else {
+            return Ok(false);
+        };
+        let start = Snapshot::new(row.get(1)?);
+        if is_gdd_working_band(start) {
+            continue;
+        }
+        let canonical = row.get::<_, String>(0)? == "concept.Concept";
+        if latest_published {
+            if !canonical || is_gdd_working_band(end) || end > projection.last_stamp() {
+                return Ok(false);
+            }
+            latest_published = false;
+        }
+        if start <= projection.snapshot_start && canonical_at_start.is_none() {
+            canonical_at_start =
+                Some(canonical && (is_gdd_working_band(end) || end > projection.snapshot_start));
+        }
+    }
+    Ok(canonical_at_start == Some(true))
 }
 
 /// Transition cleanup must close stored-open projections even when a bound endpoint hides them.
@@ -9315,6 +9369,127 @@ mod tests {
             ));
         }
         (nodes, edges)
+    }
+
+    #[tokio::test]
+    async fn concept_alias_unanchored_projection_close_guards() {
+        let [s1, s2, s3, s4, s5] = [1, 2, 3, 4, 5].map(|n| Snapshot::committed(n).unwrap());
+        for (case, refusal) in [
+            ("retired", None),
+            ("wrong start", Some("close every stored-open")),
+            ("no history", Some("requires a retired canonical target")),
+            ("working close", Some("requires a retired canonical target")),
+            (
+                "live replacement",
+                Some("requires a retired canonical target"),
+            ),
+            (
+                "open",
+                Some("open alias-of edge requires an anchored target"),
+            ),
+            ("unpaired", Some("lack a paired alias node")),
+        ] {
+            let storage = store().await;
+            let corpus = |nodes, edges| ChangeSet {
+                scope: Scope::Corpus,
+                nodes,
+                edges,
+                evict_file_paths: vec![],
+            };
+            let mut old = transition_concept("old", s1);
+            let current = transition_concept("current", s1);
+            let mut alias = transition_alias("x", &old.core.id, SnapshotWindow::open(s1));
+            let source = alias.core.id.clone();
+            let mut hidden =
+                transition_alias_edge(source.clone(), old.core.id.clone(), alias.version);
+            let mut nodes = vec![current.clone(), alias.clone()];
+            if case != "no history" {
+                nodes.push(old.clone());
+            }
+            storage
+                .apply(corpus(nodes, vec![hidden.clone()]))
+                .await
+                .unwrap();
+            alias.version = alias.version.close(s2).unwrap();
+            storage.apply(corpus(vec![alias], vec![])).await.unwrap();
+            let mut alias = transition_alias("x", &current.core.id, SnapshotWindow::open(s3));
+            let mut visible =
+                transition_alias_edge(source.clone(), current.core.id.clone(), alias.version);
+            storage
+                .apply(corpus(vec![alias.clone()], vec![visible.clone()]))
+                .await
+                .unwrap();
+            if case != "no history" {
+                old.version = old.version.close(s3).unwrap();
+                storage
+                    .apply(corpus(vec![old.clone()], vec![]))
+                    .await
+                    .unwrap();
+            }
+            if case == "working close" {
+                storage
+                    .conn
+                    .execute(
+                        "UPDATE nodes SET snapshot_end=?1 WHERE scope_kind='corpus' AND node_id=?2",
+                        (
+                            Snapshot::working(3, 1).unwrap().value(),
+                            old.core.id.as_str(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+            if case == "live replacement" {
+                let replacement =
+                    transition_alias("old", &current.core.id, SnapshotWindow::open(s4));
+                storage
+                    .apply(corpus(vec![replacement], vec![]))
+                    .await
+                    .unwrap();
+            }
+            alias.version = alias.version.close(s5).unwrap();
+            visible.version = visible.version.close(s5).unwrap();
+            hidden.version = match case {
+                "wrong start" => SnapshotWindow::open(s2).close(s5).unwrap(),
+                "open" => SnapshotWindow::open(s5),
+                _ => hidden.version.close(s5).unwrap(),
+            };
+            let nodes = if case == "unpaired" {
+                vec![]
+            } else {
+                vec![alias]
+            };
+            let expect = transition_expectation(
+                &current.core.id,
+                vec![(
+                    current.core.id.clone(),
+                    s1,
+                    BTreeSet::from([source.clone()]),
+                )],
+                BTreeSet::new(),
+            );
+            let before = alias_transition_state(&storage, &source).await;
+            let result = storage
+                .apply_cas(corpus(nodes, vec![hidden, visible]), expect)
+                .await;
+            if let Some(reason) = refusal {
+                let err = result.expect_err(case);
+                assert!(
+                    matches!(&err, SqliteError::CasDrift { detail, .. } if detail.contains(reason)),
+                    "{case}: {err:?}"
+                );
+                assert_eq!(
+                    alias_transition_state(&storage, &source).await,
+                    before,
+                    "{case}"
+                );
+            } else {
+                result.expect("exact stored projection with a retired target");
+                let (_, edges) = alias_transition_state(&storage, &source).await;
+                assert_eq!(edges.len(), 2);
+                assert!(edges.iter().all(|(_, _, end)| *end == Some(s5.value())));
+            }
+        }
     }
 
     #[tokio::test]
