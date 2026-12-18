@@ -30,7 +30,7 @@
 //! host that saved it says nothing of the agent. Lost changes the state alone; the record
 //! keeps its name.
 //!
-//! [`SettingsDb::agent_record_save_taking_over`] also accepts a lost holder in this boot,
+//! [`SettingsDb::agent_record_save_taking_over`] also accepts a proven-gone holder in this boot,
 //! with its original host lock free, no live board claim or terminal and no surviving child
 //! identity. Only across boots may a lock be missing or its device number change after
 //! a remount. A held lock still wins, even with a different boot id.
@@ -885,7 +885,7 @@ pub enum NameSave {
     },
 }
 
-/// Read-only observations for a lost record. Called off the async workers.
+/// Read-only observations for a name holder. Called off the async workers.
 pub trait AgentLiveness: Send + Sync + 'static {
     /// The kernel start stamp, or `None` only for a proven missing pid.
     /// # Errors
@@ -918,7 +918,7 @@ impl NameHolder {
         if !same_boot {
             return self.state != AgentState::Ended;
         }
-        if self.state != AgentState::Lost {
+        if self.state == AgentState::Ended {
             return false;
         }
         if let Some(session) = &self.terminal
@@ -944,7 +944,7 @@ impl NameHolder {
 
 impl SettingsDb {
     /// Saves `agent`, ending a proven-gone holder of the same type in the same transaction.
-    /// Within this boot only a lost holder with a free, matching host lock qualifies.
+    /// Within this boot a free, matching host lock is necessary even for a lost holder.
     /// It must have no running terminal and either a proven-gone child or a legacy row
     /// without an identity. A reboot proves child and terminal gone. The board admission
     /// lock protects all spellings through commit.
@@ -2123,6 +2123,77 @@ mod tests {
             .expect("read")
             .expect("kept");
         assert_eq!(prior.holds_name, !replace);
+    }
+
+    /// Red: require Lost even though neither the terminal nor its child survived.
+    #[tokio::test]
+    async fn a_dead_living_holder_frees_the_name_before_the_lost_pass() {
+        for (starting, legacy, child, running, replace) in [
+            (false, false, Some((42, 123)), Some(false), true),
+            (false, true, None, Some(false), true),
+            (false, false, None, Some(false), false),
+            (true, false, None, Some(false), false),
+            (false, false, Some((42, 123)), Some(true), false),
+            (false, false, Some((42, 123)), None, false),
+        ] {
+            let (db, ty) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("hosts");
+            let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+            let old = save(
+                &db,
+                &ty,
+                "aaaaaa",
+                "orch1",
+                mark(&host),
+                Some("session-448"),
+            )
+            .await;
+            if !starting {
+                db.agent_record_bind_child(&old, child)
+                    .await
+                    .expect("living");
+            }
+            if legacy {
+                upgraded(&db).await;
+            }
+            drop(host);
+            let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+            let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+            let saved = db
+                .agent_record_save_taking_over_with(
+                    &new,
+                    hosts.path(),
+                    hosts.path().join("sessions"),
+                    Observed {
+                        terminal: running,
+                        ..Observed::default()
+                    },
+                    &NOW,
+                    || async {},
+                )
+                .await;
+            assert_eq!(
+                matches!(&saved, Ok(NameSave::Saved { took_over_from: Some(id), .. }) if id == &old),
+                replace,
+                "{saved:?}"
+            );
+            let prior = db
+                .agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept");
+            assert_eq!(prior.holds_name, !replace);
+            assert_eq!(
+                prior.state,
+                if replace {
+                    AgentState::Ended
+                } else if starting {
+                    AgentState::Starting
+                } else {
+                    AgentState::Living
+                }
+            );
+        }
     }
 
     /// Red: accept every missing identity instead of checking the legacy mark.
