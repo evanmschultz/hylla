@@ -1688,6 +1688,48 @@ mod tests {
         assert_eq!(graph.storage.write_contention(), storage.write_contention());
     }
 
+    #[tokio::test]
+    async fn serve_upgrades_head_counts_before_the_published_reader_polls() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite3");
+        let config = pinned_root(dir.path(), &path, &[]).await;
+        let writer = open_storage(&config).await.unwrap();
+        let artifact = hylla_test_support::fixtures::test_artifact();
+        let node = hylla_test_support::fixtures::make_node(&artifact, "before", 7);
+        Storage::apply(
+            &writer,
+            hylla_test_support::fixtures::make_changeset(
+                hylla_model::Scope::Artifact(artifact),
+                vec![node],
+            ),
+        )
+        .await
+        .unwrap();
+        drop(writer);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE IF EXISTS corpus_head_counts")
+            .unwrap();
+        let early = SqliteStorage::open_read_only(&path).await.unwrap();
+        let err = early
+            .graph_head(None)
+            .await
+            .expect_err("no counts before writer upgrade");
+        assert!(
+            err.to_string().contains("hylla search <word> --limit 1"),
+            "{err}"
+        );
+        drop(early);
+        let _daemon = open_corpus_for_serve(&config, false).await.unwrap();
+        let reader = open_corpus_for_serve(&config, true).await.unwrap();
+        let head = reader.storage.graph_head(None).await.unwrap();
+        assert_eq!(
+            (head.node_count, head.edge_count, head.max_snapshot),
+            (1, 0, 7)
+        );
+    }
+
     /// An incoherent declaration refuses BEFORE the corpus file exists.
     #[tokio::test]
     async fn an_invalid_write_contention_declaration_refuses_before_opening() {
