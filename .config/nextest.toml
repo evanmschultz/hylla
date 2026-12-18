@@ -34,6 +34,10 @@ package(hylla-foundation)
     | test(=board_size_budget::a_search_that_finds_nothing_costs_the_same_whatever_the_threads_hold)
     | test(=board_size_budget::short_prefix_search_cost_on_each_format)
 )
+| package(=hylla-harness) & (
+    test(=lagom_gate::tests::board_gate_expires_at_the_host_deadline)
+    | test(=lagom_gate::tests::board_gate_accepts_a_probe_after_the_proxy_default)
+)
 | package(=hylla-work) & binary(=it) & test(/^board_search_held_lock::/)
 | package(=hylla-work) & binary(=it) & (
     test(=board_search::board_search_timing::a_delayed_provider_costs_a_mixed_search_one_query_call_cold_or_warm)
