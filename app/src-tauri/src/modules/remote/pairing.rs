@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::time::SystemTime;
 
 use axum::http::StatusCode;
+use hylla_remote_link::camera;
 use hylla_remote_link::handshake::{fingerprint, LinkError};
 use hylla_remote_link::link::LinkFormatError;
 use qrcode::render::svg;
@@ -164,6 +165,15 @@ pub struct AutoRevoked {
     pub failures: usize,
 }
 
+/// Camera is optional: a wrapper that fails must not hide the original code.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CameraQr {
+    Ready { svg: String },
+    Address,
+    TooLong,
+}
+
 /// What the pairing panel shows. No `Display`: the link holds the one-time
 /// secret, so rendering it is an explicit call.
 pub struct Pairing {
@@ -209,6 +219,27 @@ impl Pairing {
     /// find the code against whatever surrounds the panel.
     pub fn qr_svg(&self) -> &str {
         &self.qr_svg
+    }
+
+    /// Render outside the store lock, using the same decoder as an OS open.
+    pub fn camera_qr(&self) -> CameraQr {
+        const SCHEME: &str = "hylla";
+        let Some(wrapper) = camera::encode(&self.link, SCHEME) else {
+            return CameraQr::TooLong;
+        };
+        if camera::opened(&wrapper, SCHEME).is_none() {
+            return CameraQr::Address;
+        }
+        // Version 16: 81 modules plus the four-module quiet zone on each
+        // side. The panel leaves 200 CSS px after padding, about 2.25 per
+        // module. A larger code fits the wire but gets harder to scan.
+        const MAX_CAMERA_MODULES: usize = 81;
+        match QrCode::with_error_correction_level(wrapper, EcLevel::M) {
+            Ok(qr) if qr.width() <= MAX_CAMERA_MODULES => CameraQr::Ready {
+                svg: qr.render::<svg::Color>().build(),
+            },
+            _ => CameraQr::TooLong,
+        }
     }
 
     pub fn expires_at(&self) -> SystemTime {

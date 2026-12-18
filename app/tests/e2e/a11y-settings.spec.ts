@@ -133,6 +133,7 @@ const PAIRING_ON: PairingOn = {
   state: "on",
   link: "http://100.101.102.103:47823/pair#v=2&o=offer",
   qrSvg: QR_SVG,
+  camera: { kind: "ready", svg: QR_SVG },
   expiresAtUnix: NOW + 600,
   fingerprint: FINGERPRINT,
   devices: [],
@@ -449,6 +450,64 @@ test.describe("settings and pairing accessibility floor", () => {
       }
     });
   }
+
+  for (const [action, announcement] of [
+    ["Deny", "Denied. New code shown."],
+    ["Pair another device", "Pairing code shown for another device."],
+  ] as const) {
+    test(`pairing: ${action} fills an existing status in the accessibility tree`, async ({
+      page,
+    }) => {
+      const paired = { ...PAIRING_ON, devices: PAIRING_BUSY.devices };
+      await openSettings(
+        page,
+        "pairing",
+        "Pairing",
+        LINK_ON,
+        action === "Deny" ? PAIRING_BUSY : paired,
+        {
+          remote_connections: [
+            { connection: 1, deviceId: "dev-1", label: "Work iPhone" },
+          ],
+          remote_pairing_decide: paired,
+        },
+      );
+      const status = page.getByTestId("pairing-code-status");
+      await expect(status).toHaveRole("status");
+      const button = page.getByRole("button", { name: action, exact: true });
+      await expect(button).toBeVisible();
+      await expect(status).toBeEmpty();
+      expect(await status.ariaSnapshot()).not.toContain(announcement);
+      await button.click();
+      await expect(status).toHaveText(announcement);
+      expect(await status.ariaSnapshot()).toContain(announcement);
+    });
+  }
+
+  test("pairing: arrow keys switch the QR and keep focus on the chosen scanner", async ({
+    page,
+  }) => {
+    await openSettings(page, "pairing", "Pairing", LINK_ON, PAIRING_ON);
+    const block = page.getByTestId("pairing-qr-block");
+    const hylla = block.getByRole("radio", { name: /Scan in Hylla/ });
+    const camera = block.getByRole("radio", { name: /Scan with Camera/ });
+    await expect(hylla).toBeChecked();
+    await hylla.press("ArrowDown");
+    await expect(camera).toBeFocused();
+    await expect(camera).toBeChecked();
+    await expect(block.getByRole("img")).toHaveAccessibleName(
+      "Pairing QR code for iPhone or iPad Camera",
+    );
+    await expect(block.getByTestId("scan-instructions")).toContainText(
+      "open Camera",
+    );
+    await camera.press("ArrowUp");
+    await expect(hylla).toBeFocused();
+    await expect(hylla).toBeChecked();
+    await expect(block.getByRole("img")).toHaveAccessibleName(
+      "Pairing QR code for Hylla’s scanner",
+    );
+  });
 
   /**
    * KEYBOARD: every stop on the pairing tab is reachable by Tab from the top
