@@ -244,10 +244,15 @@ export function SearchPane({
   useEffect(() => {
     if (pickNote !== null && selection !== pickNote.selected) setPickNote(null);
   }, [selection, pickNote]);
-  const viewIds = useMemo(
-    () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
-    [view],
-  );
+  const { viewIds, viewKinds } = useMemo(() => {
+    const viewIds = new Map<NodeId, string>();
+    const viewKinds = new Set<string>();
+    for (const n of view?.nodes ?? []) {
+      viewIds.set(n.id, n.name);
+      viewKinds.add(n.kind);
+    }
+    return { viewIds, viewKinds };
+  }, [view]);
 
   const {
     status,
@@ -267,12 +272,10 @@ export function SearchPane({
   // hit's kind may be filtered out of the decl-level view). Sorted for stable,
   // scannable ordering.
   const kindOptions = useMemo(() => {
-    const set = new Set<string>(flowKinds);
-    if (flowKinds === undefined)
-      for (const n of view?.nodes ?? []) set.add(n.kind);
+    const set = new Set<string>(flowKinds ?? viewKinds);
     for (const h of hits) set.add(h.kind);
     return [...set].sort();
-  }, [flowKinds, view, hits]);
+  }, [flowKinds, viewKinds, hits]);
 
   // A chosen kind the options no longer offer (the drawn flow changed and no
   // hit holds it) reads and searches as any kind, never as a hidden filter.
