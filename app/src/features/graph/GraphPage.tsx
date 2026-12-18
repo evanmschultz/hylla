@@ -190,6 +190,7 @@ function GraphBody({
 
   const status = useGraphStore((s) => s.status);
   const view = useGraphStore((s) => s.view);
+  const timing = useGraphStore((s) => s.timing);
   const head = useGraphStore((s) => s.head);
   const error = useGraphStore((s) => s.error);
   const retryable = useGraphStore((s) => s.retryable);
@@ -247,7 +248,12 @@ function GraphBody({
   // projects the completed semantic model into Cosmos's typed-array inputs.
   // The AbortController cancels a superseded build (new view, or StrictMode's
   // throwaway mount) so a stale graph is never handed to the renderer.
-  const [graph, setGraph] = React.useState<HyllaGraph | null>(null);
+  // A new revision must never mount the previous model while its own builds.
+  const [built, setGraph] = React.useState<{
+    view: typeof view;
+    graph: HyllaGraph;
+  } | null>(null);
+  const graph = built?.view === view ? built.graph : null;
   const fold = useFold(graph);
   React.useEffect(() => {
     if (!view) {
@@ -260,7 +266,7 @@ function GraphBody({
     buildGraphChunked(view, ac.signal)
       .then((g) => {
         if (ac.signal.aborted) return;
-        setGraph(g);
+        setGraph({ view, graph: g });
       })
       .catch((err) => {
         // A superseded build (cleanup abort) is EXPECTED — swallow it; anything
@@ -467,6 +473,8 @@ function GraphBody({
             replacement cosmos.gl renderer for a head-delta graph instance. */}
         <GraphCanvas
           key={revision}
+          timing={timing}
+          preparationMs={"compact" in view ? view.preparationMs : undefined}
           graph={graph}
           fold={fold}
           selectedFold={selectedFold}

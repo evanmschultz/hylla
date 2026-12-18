@@ -241,3 +241,30 @@ it("rejects a short desktop graph header instead of publishing a partial view", 
   await expect(read.answer).rejects.toThrow(/graph header/i);
   await expect(read.settled).resolves.toMatchObject({ ok: false });
 });
+
+it("times the current open separately even when it reuses the body", async () => {
+  vi.useFakeTimers();
+  const { header, bytes } = sample();
+  mockIPC((command) => {
+    const opening = command === "hylla_graph_open";
+    vi.advanceTimersByTime(opening ? 7 : 13);
+    return opening ? encode(header) : bytes.buffer;
+  });
+  const client = createHyllaClient({ transport: { kind: "tauri" } });
+  const first = client.graphViewWatched(query);
+  const view = await first.answer;
+  const next = client.graphViewWatched(query);
+  expect(await next.answer).toBe(view);
+  expect(first.timing).toEqual({
+    asked: 0,
+    header: 7,
+    body: 20,
+    cached: false,
+  });
+  expect(next.timing).toEqual({
+    asked: 20,
+    header: 27,
+    body: 27,
+    cached: true,
+  });
+});

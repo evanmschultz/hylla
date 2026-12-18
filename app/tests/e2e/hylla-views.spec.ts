@@ -196,10 +196,9 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
       page.getByRole("button", { name: "Show Hylla" }),
     ).toBeVisible();
     await expect(
-      page.locator('[data-main-view="board"]').getByText("Board", {
-        exact: true,
-      }),
+      main.getByRole("heading", { name: "Board", exact: true, level: 1 }),
     ).toHaveCount(1);
+    await expect(main.locator("[data-view-frame]")).toHaveCount(0);
     await expect(page.locator('[data-main-view="terminal"]')).toBeVisible();
     await shot(page, testInfo, "2-board-beside-the-tabs");
 
@@ -213,6 +212,41 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await shot(page, testInfo, "3-board-back-in-sidebar");
 
     await expectClean(page, errors);
+  });
+
+  test("the board keeps its heading at the narrowest main split", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const side = await showBoardInSidebar(page, await openShell(page));
+    await side.getByRole("button", { name: "Expand board" }).click();
+    const board = page.locator('[data-main-view="board"]');
+    await expect(board.getByTestId("kanban-columns-open")).toBeVisible();
+    const edge = board.locator(
+      "xpath=ancestor::*[@data-panel][1]/preceding-sibling::*[@data-slot='resizable-handle'][1]",
+    );
+    const handle = await edge.boundingBox();
+    if (!handle) throw new Error("Board divider is missing");
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(handle.x + handle.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(760, y, { steps: 8 });
+    await page.mouse.up();
+    await expect
+      .poll(() => board.evaluate((el) => el.clientWidth))
+      .toBeLessThan(160);
+    const heading = board.getByRole("heading", { name: "Board", level: 1 });
+    await expect(heading).toBeVisible();
+    const more = board.getByRole("button", { name: "More for board" });
+    await more.focus();
+    for (const name of ["Search cards", "Columns", "Layout", "New card"]) {
+      await page.keyboard.press("Shift+Tab");
+      const tool = board.getByRole("button", { name, exact: true });
+      await expect(tool).toBeFocused();
+      await expect(tool).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(more).toBeInViewport({ ratio: 1 });
+    }
   });
 
   /**
@@ -524,10 +558,14 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     // Minimize by key from inside the graph, and bring the board forward by key.
     // A click, as a person moves focus: it also ends the swap's short focus
     // hold, which a scripted focus() would lose to.
-    await inMain(page, "graph", "graph")
-      .getByText("Graph", { exact: true })
+    const graph = page
+      .locator('[data-main-view="graph"]')
+      .getByRole("region", { name: "Graph", exact: true });
+    await graph
+      .locator('[data-view-frame="Graph"] [data-panel-title]')
+      .filter({ hasText: /^Graph$/ })
       .click();
-    await expect(inMain(page, "graph", "graph")).toBeFocused();
+    await expect(graph).toBeFocused();
     await page.keyboard.press("Control+Alt+Shift+M");
     await expect(
       page.getByRole("button", { name: "Show graph" }),
