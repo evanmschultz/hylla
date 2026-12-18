@@ -104,12 +104,7 @@ fn mac_settings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(&'a str, &'a s
                         "Cache contents" | "Why cargo rebuilds",
                         "PROBES: aws-lc-sys libsqlite3-sys tokio"
                     )
-                    | (
-                        "Tests",
-                        "PARTITIONS: 2"
-                            | "HANDOVER: ${{ needs.changes.outputs.mac_handover }}"
-                            | "HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}"
-                    )
+                    | ("Tests", "PARTITIONS: 2")
             )
         })
         .collect()

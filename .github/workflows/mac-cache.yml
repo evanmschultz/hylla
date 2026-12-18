@@ -60,7 +60,7 @@ concurrency:
     group: mac-cache
     cancel-in-progress: false
 
-# hosted-gate.yml's own, which cargo reads: a different value would rebuild every unit.
+# nightly.yml's own, which cargo reads: a different value would rebuild every unit.
 env:
     CARGO_TERM_COLOR: always
     RUST_BACKTRACE: 1
