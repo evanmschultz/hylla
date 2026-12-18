@@ -134,6 +134,7 @@ fn real_edge(body: &str) -> bool {
         "spawn_recording_fixture_server(",
         "spawn_silent_server(",
         "spawn_bag_of_words_embeddings_server(",
+        "spawn_bag_of_words_embeddings_server_holding(",
     ]
     .iter()
     .any(|call| body.contains(call))
