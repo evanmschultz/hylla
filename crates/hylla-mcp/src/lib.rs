@@ -458,6 +458,7 @@ pub struct CommitIdentity {
 /// load-bearing, not an optimization.
 #[derive(Clone)]
 pub struct HyllaServer {
+    holes_clock: fn() -> time::OffsetDateTime,
     scope: std::sync::Arc<ScopeBinding>,
     /// Continuations belong to this connection and its clones.
     source_cursors: std::collections::hash_map::RandomState,
@@ -824,6 +825,7 @@ impl HyllaServer {
         >,
     ) -> Self {
         Self {
+            holes_clock: time::OffsetDateTime::now_utc,
             scope: std::sync::Arc::new(scope),
             source_cursors: std::collections::hash_map::RandomState::new(),
             call_coverage: std::sync::Arc::new(hylla_ingest::pipeline::CallCoverage::new(
@@ -5411,6 +5413,7 @@ mod tests_session_end {
 
     /// The client's side: what it writes is the serve's stdin, what it reads is its stdout.
     pub(crate) struct Client {
+        pub(crate) instructions: String,
         writes: Option<DuplexStream>,
         reads: Option<BufReader<DuplexStream>>,
     }
@@ -5473,6 +5476,7 @@ mod tests_session_end {
         let (client_writes, server_reads) = tokio::io::duplex(capacity);
         let (server_writes, client_reads) = tokio::io::duplex(capacity);
         let mut client = Client {
+            instructions: String::new(),
             writes: Some(client_writes),
             reads: Some(BufReader::new(client_reads)),
         };
@@ -5489,6 +5493,10 @@ mod tests_session_end {
                 .await;
             let init = client.line().await.expect("initialize answered");
             assert_eq!(init["id"], serde_json::json!(1), "{init}");
+            client.instructions = init["result"]["instructions"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
             client
                 .send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
                 .await;
