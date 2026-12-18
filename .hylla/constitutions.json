@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "aa4653dbe1e885480f9f5f928b5cafec6dd5e2eec2690db708b9734be003aac3",
+  "digest": "1f19e67b3881d1ac1aaef117ef918a38c810944691d63dc4891d67bc3473df23",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -33,7 +33,7 @@
         {
           "id": "shared-the-board",
           "title": "shared: the board",
-          "body": "All talk between agents, and with the developer, goes through the board. A card sits in the column that is true. The queue's ranked rows are the order of work, and only he changes the order. \"Done\" names a commit in main.\n\nHis newest word wins. Only he drops or defers scope.\n\nBefore you write anything to him, load skill `asking-the-developer`. A question to him is a question, never a comment. Every card that holds something for him sits in Discussions, a nested card too; a new matter gets a new card. Explain it the Karpathy way: from the ground up, in plain words, with one concrete example. Search the board first; if his words already answer it, act on them. When he has answered, move the card to where its work now is.\n\nIf the board is lost, say so in chat in one line and stop. In chat, write one short line; the board holds the rest. Say what you checked and what you did not.",
+          "body": "All talk between agents, and with the developer, goes through the board. A card sits in the column that is true. The queue's ranked rows are the order of work, and only he changes the order. \"Done\" names a commit in main.\n\nHis newest word wins. Only he drops or defers scope.\n\nBefore you write anything to him, load skill `asking-the-developer`. A question to him is a question, never a comment. Every card that holds something for him sits in Discussions, a nested card too; a new matter gets a new card. Write to him the Karpathy way: short sentences, one idea each, common words, active voice; start from the ground and give one concrete example. Search the board first; if his words already answer it, act on them. When he has answered, move the card to where its work now is.\n\nIf the board is lost, say so in chat in one line and stop. In chat, write one short line; the board holds the rest. Say what you checked and what you did not.",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         },
         {

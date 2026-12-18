@@ -14,7 +14,7 @@ Load this before you write anything to the developer: a question, or a reply to 
 
 He asks for every explanation "the karpathy way". Write as a good teacher does for a smart person who has not seen this thing:
 - Start from the ground: what the thing is and what it is for, before any detail.
-- Use plain words. Name no lane, branch, card, flag or file without saying what it is.
+- Short sentences, one idea each, common words, active voice. Name no lane, branch, card, flag or file without saying what it is.
 - Give one concrete example: a real command, a real number, or what he would see happen.
 - Build in small steps, each resting on the one before. Say why, not only what.
 - Then the choices, what each one does, and your pick.

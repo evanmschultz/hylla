@@ -57,7 +57,7 @@ All talk between agents, and with the developer, goes through the board. A card 
 
 His newest word wins. Only he drops or defers scope.
 
-Before you write anything to him, load skill `asking-the-developer`. A question to him is a question, never a comment. Every card that holds something for him sits in Discussions, a nested card too; a new matter gets a new card. Explain it the Karpathy way: from the ground up, in plain words, with one concrete example. Search the board first; if his words already answer it, act on them. When he has answered, move the card to where its work now is.
+Before you write anything to him, load skill `asking-the-developer`. A question to him is a question, never a comment. Every card that holds something for him sits in Discussions, a nested card too; a new matter gets a new card. Write to him the Karpathy way: short sentences, one idea each, common words, active voice; start from the ground and give one concrete example. Search the board first; if his words already answer it, act on them. When he has answered, move the card to where its work now is.
 
 If the board is lost, say so in chat in one line and stop. In chat, write one short line; the board holds the rest. Say what you checked and what you did not.
 
