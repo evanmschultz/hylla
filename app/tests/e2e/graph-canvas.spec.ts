@@ -230,23 +230,33 @@ test("a failed link offers Retry inside the pane without a shader window", async
 test("a lost graphics context rebuilds the drawing", async ({ page }) => {
   await page.goto(GRAPH_URL);
   await awaitCosmosReady(page);
-  const generation = await page.evaluate(() => {
-    const canvas = document.querySelector<HTMLCanvasElement>(
-      '[data-testid="graph-canvas-root"] canvas',
-    );
-    const loss = canvas
-      ?.getContext("webgl2")
-      ?.getExtension("WEBGL_lose_context");
-    if (!loss) throw new Error("WebGL context loss is unavailable");
-    const previous = (window as CosmosWindow).__hyllaCosmos?.rendererGeneration;
-    loss.loseContext();
-    return previous;
-  });
-  await page.waitForFunction((previous) => {
-    const current = (window as CosmosWindow).__hyllaCosmos;
-    return current?.ready && current.rendererGeneration !== previous;
-  }, generation);
+  const loseContext = () =>
+    page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>(
+        '[data-testid="graph-canvas-root"] canvas',
+      );
+      const loss = canvas
+        ?.getContext("webgl2")
+        ?.getExtension("WEBGL_lose_context");
+      if (!loss) throw new Error("WebGL context loss is unavailable");
+      const previous = (window as CosmosWindow).__hyllaCosmos
+        ?.rendererGeneration;
+      loss.loseContext();
+      return previous;
+    });
+  await page.waitForFunction(
+    (previous) => {
+      const current = (window as CosmosWindow).__hyllaCosmos;
+      return current?.ready && current.rendererGeneration !== previous;
+    },
+    await loseContext(),
+  );
+  await loseContext();
+  const alert = page.getByTestId("graph-canvas-root").getByRole("alert");
+  await expect(alert).toContainText("Could not draw the graph");
   await expect(page.getByText("Copy source", { exact: true })).toHaveCount(0);
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await awaitCosmosReady(page);
 });
 
 test.describe("graph canvas render + nav (live devserver)", () => {
