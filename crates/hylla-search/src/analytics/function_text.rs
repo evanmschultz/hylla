@@ -156,6 +156,49 @@ fn siblings<'a>(node: &Node, rows: &'a [Node]) -> Vec<&'a Node> {
     run.into_iter().map(|(_, row, _)| row).collect()
 }
 
+fn is_function(node: &Node) -> bool {
+    let kind = node.core.kind.to_ascii_lowercase();
+    kind.starts_with("code.") && (kind.contains("function") || kind.contains("method"))
+}
+
+/// Resolve a possible piece only at a single snapshot. Never infer a split
+/// from the spelling of a name, or combine rows from different versions.
+pub(super) async fn call_pieces(
+    storage: &dyn Storage,
+    scope: &hylla_model::Scope,
+    at: SnapshotPredicate,
+    id: &NodeId,
+) -> Result<Vec<NodeId>, SearchError> {
+    let SnapshotPredicate::At(pin) = at else {
+        return Ok(Vec::new());
+    };
+    if piece_id(id.as_str()).is_none() {
+        return Ok(Vec::new());
+    }
+    let node = match storage.get_node_at(scope, id, pin).await {
+        Ok(node) => node,
+        Err(hylla_storage::StorageError::NodeNotFound { .. }) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(target) = node.core.locator.as_ref().filter(|_| is_function(&node)) else {
+        return Ok(Vec::new());
+    };
+    let rows: Vec<Node> = storage
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(at),
+            file_path: Some(target.file_path.clone()),
+            kinds: vec![node.core.kind.clone()],
+            ..Default::default()
+        })
+        .try_collect()
+        .await?;
+    Ok(siblings(&node, &rows)
+        .into_iter()
+        .map(|row| row.core.id.clone())
+        .collect())
+}
+
 /// Source metadata survives even if the stored bytes cannot be verified.
 #[derive(Default)]
 pub struct FunctionSource {
@@ -178,8 +221,7 @@ pub async fn fill_function_text(
     visible: impl Fn(&str) -> bool,
     hash: impl Fn(&[u8], usize, usize) -> String,
 ) -> Result<FunctionSource, SearchError> {
-    let kind = node.core.kind.to_ascii_lowercase();
-    if !kind.starts_with("code.") || !(kind.contains("function") || kind.contains("method")) {
+    if !is_function(node) {
         return Ok(FunctionSource::default());
     }
     let Some(target) = &node.core.locator else {

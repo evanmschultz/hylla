@@ -110,6 +110,87 @@ async fn split_function_text_is_whole_by_plain_or_piece_id() {
 }
 
 #[tokio::test]
+async fn split_function_calls_are_one_link_from_any_piece() {
+    use hylla_search::analytics::{Direction, TraversalBounds, neighbourhood};
+    let source = format!(
+        "pub fn lighthouse() {{\n{} }}",
+        "    // light\n".repeat(850)
+    );
+    let (graph, piece) = published_function(&source).await;
+    let base = parse_node_id(piece.rsplit_once('_').unwrap().0);
+    let scope = Scope::Artifact(artifact());
+    let caller = node(&artifact(), "caller", "code.Function", "caller");
+    let callee = node(&artifact(), "callee", "code.Function", "callee");
+    let calls = |from, to| Edge {
+        from,
+        to,
+        scope: scope.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: caller.version,
+    };
+    let a = caller.core.id.clone();
+    let b = callee.core.id.clone();
+    let edges = vec![
+        calls(a.clone(), base.piece(0)),
+        calls(a.clone(), base.piece(1)),
+        calls(base.piece(2), b.clone()),
+    ];
+    graph
+        .storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![],
+            nodes: vec![caller, callee],
+            edges,
+        })
+        .await
+        .unwrap();
+    let at = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+    for start in [
+        base.piece(0),
+        base.piece(1),
+        base.piece(2),
+        base.clone(),
+        a.clone(),
+        b.clone(),
+    ] {
+        let bounds = TraversalBounds {
+            direction: Direction::Both,
+            edge_kinds: vec!["calls".into()],
+            max_hops: 2.try_into().unwrap(),
+            max_nodes: 3.try_into().unwrap(),
+            max_edges_per_node: 1.try_into().unwrap(),
+        };
+        // A text search can also seed the graph with several pieces at once.
+        let mut seeds = vec![start.clone()];
+        if start == base.piece(1) {
+            seeds.push(base.piece(2));
+        }
+        let walk = neighbourhood(graph.storage(), &scope, at, &seeds, &bounds)
+            .await
+            .unwrap();
+        let focus = if start == a || start == b {
+            base.piece(0)
+        } else {
+            start.clone()
+        };
+        let links: Vec<_> = walk.edges.iter().map(|e| (&e.from, &e.to)).collect();
+        assert_eq!(links.len(), 2, "{start}: {links:?}");
+        assert!(
+            links.contains(&(&a, &focus)) && links.contains(&(&focus, &b)),
+            "{start}: {links:?}"
+        );
+        assert_eq!(walk.truncation, Default::default());
+    }
+}
+
+#[tokio::test]
 async fn function_pages_keep_the_original_snapshot_and_utf8_lines() {
     let first_line = "pub fn lighthouse() {\n";
     let expected = format!("{first_line}    // {}\n}}", "é".repeat(18000));

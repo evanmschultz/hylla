@@ -195,8 +195,14 @@ pub async fn neighbourhood_kept(
     let mut presence = Presence::default();
     presence.learn(storage, scope, Some(at), starts).await?;
 
+    let calls = bounds.edge_kinds.is_empty() || bounds.edge_kinds.iter().any(|k| k == "calls");
+    let calls_only =
+        !bounds.edge_kinds.is_empty() && bounds.edge_kinds.iter().all(|k| k == "calls");
     let mut frontier = Vec::new();
     for start in starts {
+        if calls && !presence.seed_function(storage, scope, at, start).await? && calls_only {
+            continue;
+        }
         let Some(label) = presence.present.get(start) else {
             if !walk.missing.contains(start) {
                 walk.missing.push(start.clone());
@@ -291,15 +297,90 @@ pub async fn neighbourhood_kept(
     })
 }
 
+/// Only call links use these aliases. Containment and other relations
+/// continue to describe physical rows. A named piece wins over piece zero.
+#[derive(Default)]
+struct CallGroups {
+    aliases: HashMap<NodeId, NodeId>,
+    members: HashMap<NodeId, Vec<NodeId>>,
+}
+
+impl CallGroups {
+    fn register(&mut self, focus: &NodeId, pieces: Vec<NodeId>) {
+        for piece in &pieces {
+            self.aliases.insert(piece.clone(), focus.clone());
+        }
+        self.members.insert(focus.clone(), pieces);
+    }
+
+    async fn resolve(
+        &mut self,
+        storage: &dyn Storage,
+        scope: &Scope,
+        at: SnapshotPredicate,
+        id: &mut NodeId,
+    ) -> Result<(), SearchError> {
+        if !self.aliases.contains_key(id) {
+            let pieces = super::function_text::call_pieces(storage, scope, at, id).await?;
+            if let Some(first) = pieces.first().cloned() {
+                self.register(&first, pieces);
+            }
+        }
+        if let Some(alias) = self.aliases.get(id) {
+            id.clone_from(alias);
+        }
+        Ok(())
+    }
+}
+
 /// What the walk knows of node presence at its pin: the label of each id found
 /// present, and each id found absent, so no id is read twice.
 #[derive(Default)]
 pub(super) struct Presence {
+    calls: CallGroups,
     pub(super) present: HashMap<NodeId, NodeLabel>,
     absent: HashSet<NodeId>,
 }
 
 impl Presence {
+    /// The first named piece represents the run. An absent plain name is an
+    /// alias only when its first piece belongs to a verified run.
+    async fn seed_function(
+        &mut self,
+        storage: &dyn Storage,
+        scope: &Scope,
+        at: SnapshotPredicate,
+        start: &NodeId,
+    ) -> Result<bool, SearchError> {
+        let missing = !self.present.contains_key(start);
+        let physical = if missing {
+            start.piece(0)
+        } else {
+            start.clone()
+        };
+        if self.calls.aliases.contains_key(&physical) {
+            return Ok(false);
+        }
+        let pieces = super::function_text::call_pieces(storage, scope, at, &physical).await?;
+        if !pieces.is_empty() {
+            if missing {
+                let mut labels = open_node_labels_by_ids(
+                    storage,
+                    scope,
+                    std::slice::from_ref(&physical),
+                    Some(at),
+                )
+                .await?;
+                if let Some(label) = labels.remove(&physical) {
+                    self.present.insert(start.clone(), label);
+                    self.absent.remove(start);
+                }
+            }
+            self.calls.register(start, pieces);
+        }
+        Ok(true)
+    }
+
     /// Reads the rows of every id in `ids` not judged yet, in one label read,
     /// at `at`, or at HEAD when it is `None`.
     pub(super) async fn learn(
@@ -431,15 +512,35 @@ async fn read_followable_side(
             edge.from.clone()
         }
     };
-    let mut rows = storage.edges(EdgeQuery {
-        scope: Some(scope.clone()),
-        kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
-        from: outgoing.then(|| node.clone()),
-        to: (!outgoing).then(|| node.clone()),
-        snapshot: Some(at),
-        version: None,
-        git: None,
+    let members = presence
+        .calls
+        .members
+        .get(node)
+        .cloned()
+        .unwrap_or_else(|| vec![node.clone()]);
+    let mut rows = futures::stream::iter(members).flat_map(|piece| {
+        let kinds = if &piece == node {
+            edge_kinds.iter().map(|k| k.as_str().into()).collect()
+        } else {
+            vec!["calls".into()]
+        };
+        storage.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds,
+            from: outgoing.then(|| piece.clone()),
+            to: (!outgoing).then_some(piece),
+            snapshot: Some(at),
+            ..Default::default()
+        })
     });
+    // A second physical seed still owns its imports and containment, but
+    // its calls have already been assigned to the representative.
+    let secondary = presence
+        .calls
+        .aliases
+        .get(node)
+        .is_some_and(|id| id != node);
+    let mut linked = HashSet::new();
     let ceiling = (cap + 1).saturating_mul(JUDGED_ROWS_PER_SLOT);
     let mut taken = Vec::new();
     let mut followed = 0usize;
@@ -451,14 +552,30 @@ async fn read_followable_side(
             (cap + 1 - followed).max(LABEL_BATCH).min(ceiling - judged)
         };
         let mut batch = Vec::with_capacity(want);
-        while batch.len() < want {
-            match rows.next().await {
-                Some(edge) => batch.push(edge?),
-                None => break,
+        let mut read = 0;
+        while batch.len() < want && judged + read < ceiling {
+            let Some(row) = rows.next().await else { break };
+            read += 1;
+            let mut edge = row?;
+            if edge.label() == "calls" {
+                if secondary {
+                    continue;
+                }
+                let (near, other) = if outgoing {
+                    (&mut edge.from, &mut edge.to)
+                } else {
+                    (&mut edge.to, &mut edge.from)
+                };
+                near.clone_from(node);
+                presence.calls.resolve(storage, scope, at, other).await?;
+                if !linked.insert(other.clone()) {
+                    continue;
+                }
             }
+            batch.push(edge);
         }
-        let ended = batch.len() < want;
-        judged += batch.len();
+        judged += read;
+        let ended = batch.len() < want && judged < ceiling;
         if ended && taken.is_empty() {
             return Ok((batch, None));
         }
@@ -519,7 +636,8 @@ pub(super) async fn read_side(
     Ok((taken, false))
 }
 
-/// The identity one stored edge row has within a pinned read: a both-direction walk
+/// Calls identify a pair of functions even when the pieces opened at different
+/// snapshots. Other links retain their window: a both-direction walk
 /// meets the same row from each end, and it is returned once.
 type EdgeKey = (NodeId, NodeId, &'static str, Option<String>, i64);
 
@@ -529,7 +647,11 @@ fn edge_key(edge: &Edge) -> EdgeKey {
         edge.to.clone(),
         edge.edge_family.as_str(),
         edge.relation_kind.as_ref().map(ToString::to_string),
-        edge.version.snapshot_start.value(),
+        if edge.label() == "calls" {
+            0
+        } else {
+            edge.version.snapshot_start.value()
+        },
     )
 }
 
@@ -695,6 +817,57 @@ mod tests {
         ];
         let nodes = vec![caller, hub, callee, other];
         (store(nodes.clone(), edges).await, nodes)
+    }
+
+    #[tokio::test]
+    async fn mixed_seeds_keep_physical_imports_but_share_calls_at_the_pin() {
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let piece = |id: &str, start| {
+            let mut n = hylla_test_support::fixtures::make_located_node(
+                &a,
+                id,
+                Snapshot::committed(1).unwrap().value(),
+                "1111111111111111",
+            );
+            n.core.name = "run".into();
+            n.core.kind = "code.method".into();
+            let span = n.core.locator.as_mut().unwrap();
+            span.start_byte = start;
+            span.end_byte = start + 10;
+            n
+        };
+        let first = piece("run_0", 0);
+        let mut second = piece("run_1", 10);
+        second.version = second
+            .version
+            .close(Snapshot::committed(2).unwrap())
+            .unwrap();
+        let target = node(&a, "target");
+        let edges = vec![
+            edge(&first, &target, "calls"),
+            edge(&second, &target, "calls"),
+            edge(&second, &target, "imports"),
+        ];
+        let storage = store(vec![first.clone(), second.clone(), target], edges).await;
+        for starts in [
+            [first.core.id.clone(), second.core.id.clone()],
+            [second.core.id.clone(), first.core.id.clone()],
+        ] {
+            let walk = neighbourhood(
+                &storage,
+                &scope,
+                at1(),
+                &starts,
+                &bounds(Direction::Out, 1, 3),
+            )
+            .await
+            .unwrap();
+            let links: Vec<_> = walk.edges.iter().map(|e| (&e.from, e.label())).collect();
+            assert!(links.contains(&(&second.core.id, "imports")), "{links:?}");
+            assert!(links.contains(&(&starts[0], "calls")), "{links:?}");
+            assert_eq!(links.len(), 2);
+        }
     }
 
     #[tokio::test]
