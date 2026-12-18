@@ -11,10 +11,16 @@ use crate::schema::{begin_checked_write, objects_current, trigger_sql};
 use crate::window::{Layout, open, push_edge_endpoint_visibility};
 use crate::{SqliteError, SqliteStorage, StoreRole, scope_columns};
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS corpus_head_counts(
+const TABLE: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS corpus_head_counts(
+    uuid TEXT NOT NULL UNIQUE ",
+    hylla_sqlite::uuid_v4_default!(),
+    ",
     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
     node_count INTEGER NOT NULL, edge_count INTEGER NOT NULL,
-    PRIMARY KEY(scope_kind,artifact_id,branch)) WITHOUT ROWID;";
+    PRIMARY KEY(scope_kind,artifact_id,branch)) WITHOUT ROWID;"
+);
+const FIELDS: &str = "scope_kind,artifact_id,branch,node_count,edge_count";
 const KEY: &str = "scope_kind,artifact_id,branch";
 // The empty kind cannot name either a corpus or an artifact scope.
 const TOTAL: &str = "scope_kind='' AND artifact_id='' AND branch=''";
@@ -80,18 +86,18 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
         ("NEW", "AFTER", "INSERT", 1),
     ] {
         let key = format!("{row}.scope_kind,{row}.artifact_id,{row}.branch");
-        let node_delta = format!("INSERT INTO corpus_head_counts VALUES({key},{delta},0)
-            ON CONFLICT DO UPDATE SET node_count=node_count+excluded.node_count;
-            INSERT INTO corpus_head_counts SELECT {KEY},0,{delta}*count(*) FROM (
+        let node_delta = format!("INSERT INTO corpus_head_counts({FIELDS}) VALUES({key},{delta},0)
+            ON CONFLICT({KEY}) DO UPDATE SET node_count=node_count+excluded.node_count;
+            INSERT INTO corpus_head_counts({FIELDS}) SELECT {KEY},0,{delta}*count(*) FROM (
                 SELECT {KEY} FROM edges INDEXED BY idx_edges_head_from WHERE from_row={row}.uuid AND {visible}
                 UNION ALL
                 SELECT {KEY} FROM edges INDEXED BY idx_edges_head_to WHERE to_row={row}.uuid
                     AND from_row IS NOT {row}.uuid AND {visible}
             ) GROUP BY {KEY}
-            ON CONFLICT DO UPDATE SET edge_count=edge_count+excluded.edge_count;");
+            ON CONFLICT({KEY}) DO UPDATE SET edge_count=edge_count+excluded.edge_count;");
         let edge_delta = format!(
-            "INSERT INTO corpus_head_counts VALUES({key},0,{delta})
-            ON CONFLICT DO UPDATE SET edge_count=edge_count+excluded.edge_count;"
+            "INSERT INTO corpus_head_counts({FIELDS}) VALUES({key},0,{delta})
+            ON CONFLICT({KEY}) DO UPDATE SET edge_count=edge_count+excluded.edge_count;"
         );
         // BEFORE DELETE still sees the node. The existing AFTER DELETE cascade
         // sees a missing binding and cannot debit those edges a second time.
@@ -134,7 +140,10 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
 }
 
 pub(crate) fn current(conn: &Connection, layout: Layout) -> Result<bool, SqliteError> {
-    if !objects_current(conn, TABLE)? || !objects_current(conn, &indexes(layout))? {
+    if !objects_current(conn, TABLE)?
+        || !crate::schema::has_column(conn, "corpus_head_counts", "uuid")?
+        || !objects_current(conn, &indexes(layout))?
+    {
         return Ok(false);
     }
     for (name, sql) in triggers(layout) {
@@ -159,11 +168,21 @@ pub(crate) fn ensure(conn: &mut Connection, layout: Layout) -> Result<(), Sqlite
         for (name, _) in &definitions {
             tx.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}"))?;
         }
+        // A pre-UUID projection is disposable. Rebuild only this derived table,
+        // inside the same transaction as its backfill and trigger replacement.
+        if objects_current(&tx, TABLE)?
+            && !crate::schema::has_column(&tx, "corpus_head_counts", "uuid")?
+        {
+            tx.execute_batch("DROP TABLE corpus_head_counts")?;
+        }
         tx.execute_batch(TABLE)?;
         tx.execute_batch(&indexes(layout))?;
         tx.execute_batch("DELETE FROM corpus_head_counts")?;
         tx.execute(
-            &format!("INSERT INTO corpus_head_counts {}", recount(layout)),
+            &format!(
+                "INSERT INTO corpus_head_counts({FIELDS}) {}",
+                recount(layout)
+            ),
             [],
         )?;
         for (_, sql) in definitions {
@@ -188,8 +207,8 @@ impl SqliteStorage {
                 }
                 let sql = format!(
                     "WITH expected AS ({}) SELECT EXISTS(
-                SELECT * FROM expected EXCEPT SELECT * FROM corpus_head_counts)
-                OR EXISTS(SELECT * FROM corpus_head_counts EXCEPT SELECT * FROM expected)",
+                SELECT * FROM expected EXCEPT SELECT {FIELDS} FROM corpus_head_counts)
+                OR EXISTS(SELECT {FIELDS} FROM corpus_head_counts EXCEPT SELECT * FROM expected)",
                     recount(layout)
                 );
                 if conn.query_row(&sql, [], |r| r.get::<_, bool>(0))? {

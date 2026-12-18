@@ -7152,16 +7152,40 @@ mod tests {
     /// counts each trigger program a run fires as a run too.
     async fn cached_runs(storage: &SqliteStorage, sql: &str) -> i32 {
         let conn = storage.conn.connection().await;
-        conn.prepare_cached(sql)
-            .expect("prepare cached")
-            .get_status(rusqlite::StatementStatus::Run)
+        let stmt = conn.prepare_cached(sql).expect("prepare cached");
+        stmt.get_status(rusqlite::StatementStatus::Run)
     }
 
-    /// Every row of a batch runs on a statement the connection caches: a fresh
-    /// scope's nodes and edges on their full-chunk statements, and on a scope holding rows
-    /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its two insert triggers, keyword index and snapshot
-    /// time, which SQLite counts as runs of the statement that fired them.
+    // Measure the trigger programs independently with single-row writes.
+    // Each insert maintains the snapshot time, scoped HEAD and total HEAD;
+    // a node also maintains FTS. The first scope insert additionally enters
+    // the total UPDATE trigger on the sentinel (its WHEN is false).
+    const NODE_PROGRAMS: i32 = 4;
+    const EDGE_PROGRAMS: i32 = 3;
+    const FIRST_SCOPE: i32 = 1;
+
+    #[tokio::test]
+    async fn a_single_insert_pins_the_trigger_work_per_row() {
+        let storage = store().await;
+        let main = artifact();
+        storage.apply(chain_on(&main, 1, 2, "first")).await.unwrap();
+        // Keep one real edge n0 -> n1, not a one-node ring (a forbidden self-loop).
+        let mut second = chain_on(&main, 2, 2, "second");
+        second.nodes.truncate(1);
+        second.edges.truncate(1);
+        storage.apply(second).await.unwrap();
+        assert_eq!(
+            cached_runs(&storage, NODE_UPSERT_SQL).await - 1,
+            NODE_PROGRAMS
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await - 1,
+            EDGE_PROGRAMS
+        );
+    }
+
+    /// Strip trigger subprograms from SQLite's run count to test that the
+    /// cached statement itself ran once per chunk or per row, without eviction.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         let layout = crate::window::Layout::NullOpen;
@@ -7169,6 +7193,13 @@ mod tests {
         let rows = i32::try_from(ROWS).expect("small");
         let chunk = i32::try_from(FRESH_NODE_ROWS).expect("small");
         let storage = store().await;
+        // Isolate per-row recompilation from the first temp-schema change
+        // when a revision creates its incident copy plan.
+        storage
+            .conn
+            .execute_batch(crate::edge_rows::CREATE_COPY_PLAN)
+            .await
+            .unwrap();
         let main = artifact();
 
         storage
@@ -7176,9 +7207,11 @@ mod tests {
             .await
             .expect("fresh scope at v1");
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 4 * chunk,
-            "two full chunks, each row firing its two triggers"
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await
+                - 2 * chunk * NODE_PROGRAMS
+                - FIRST_SCOPE,
+            2,
+            "two cached node chunks"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
@@ -7186,9 +7219,10 @@ mod tests {
             "a fresh scope takes no row-by-row write"
         );
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, true)).await,
-            2 + 2 * chunk,
-            "two full edge chunks, each row firing its snapshot-time trigger"
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await
+                - 2 * chunk * EDGE_PROGRAMS,
+            2,
+            "two cached edge chunks"
         );
         assert_eq!(
             cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
@@ -7205,18 +7239,34 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Each node upsert also fires the keyword-index and snapshot-time
-        // triggers, and each edge upsert the snapshot-time one.
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
-            2 * rows
+            cached_runs(&storage, NODE_UPSERT_SQL).await - NODE_PROGRAMS * rows,
+            rows
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await
+                - EDGE_PROGRAMS * rows,
+            rows
         );
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL.get(layout)).await,
             rows,
             "only the scope holding rows reads each node's open window"
         );
+        let conn = storage.conn.connection().await;
+        for sql in [
+            &*FULL_FRESH_NODE_SQL,
+            cached_edge_sql(storage.role, true),
+            NODE_UPSERT_SQL,
+            cached_edge_sql(storage.role, false),
+        ] {
+            let stmt = conn.prepare_cached(sql).unwrap();
+            assert_eq!(
+                stmt.get_status(rusqlite::StatementStatus::RePrepare),
+                0,
+                "cached write recompiled: {sql:.50}"
+            );
+        }
     }
 
     /// Only the high-water component of a fixed-size card-shaped forward CAS
@@ -7380,14 +7430,18 @@ mod tests {
             "every v1 window closed"
         );
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await - node_writes,
-            2 + 4 * chunk,
-            "two full node chunks, each new row firing its two insert triggers"
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await
+                - node_writes
+                - 2 * chunk * NODE_PROGRAMS,
+            2,
+            "two cached node chunks"
         );
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, true)).await - edge_writes,
-            2 + 2 * chunk,
-            "two full edge chunks, each new row firing its snapshot-time trigger"
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await
+                - edge_writes
+                - 2 * chunk * EDGE_PROGRAMS,
+            2,
+            "two cached edge chunks"
         );
         for sql in [
             &*FULL_OPEN_NODE_WINDOWS_SQL[layout.index()],
@@ -7418,10 +7472,14 @@ mod tests {
             .apply(chain_on(&main, 3, ROWS, "third"))
             .await
             .expect("plain apply at v3");
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
-            2 * rows
+            cached_runs(&storage, NODE_UPSERT_SQL).await - NODE_PROGRAMS * rows,
+            rows
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await
+                - EDGE_PROGRAMS * rows,
+            rows
         );
     }
 

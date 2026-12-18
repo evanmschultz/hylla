@@ -69,7 +69,11 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, SqliteEr
 }
 
 /// Whether `table` has a column named `column`.
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, SqliteError> {
+pub(crate) fn has_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, SqliteError> {
     Ok(table_columns(conn, table)?
         .iter()
         .any(|name| name == column))

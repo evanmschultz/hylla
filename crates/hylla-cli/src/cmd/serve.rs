@@ -2181,10 +2181,11 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 12] = [
+    const RESIDUE_TABLES: [&str; 13] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
+        "corpus_head_counts", // Corpus opens install the derived HEAD projection.
         "doi_nodes",
         "edges",
         "external_facts",
@@ -2335,7 +2336,7 @@ mod tests {
 
     /// The residue proof: its table set EQUALS [`RESIDUE_TABLES`] — a missing
     /// table and an unexpected extra one both fail — and each table in the set
-    /// the residue itself reported holds zero rows.
+    /// the residue itself reported holds zero rows except the empty HEAD total.
     ///
     /// Rowlessness ranges over the ENUMERATED set, so a table added to the
     /// adapter's DDL later is covered the moment the set equality is updated.
@@ -2366,6 +2367,12 @@ mod tests {
         );
         let mut probed_external_facts = false;
         for table in &tables {
+            if table == "corpus_head_counts" {
+                // Even an empty corpus has exactly one readiness row: its zero global total.
+                let empty: bool = conn.query_row("SELECT count(*)=1 AND count(*) FILTER (WHERE scope_kind='' AND artifact_id='' AND branch='' AND node_count=0 AND edge_count=0)=1 FROM corpus_head_counts", [], |row| row.get(0)).unwrap();
+                assert!(empty, "expected only the empty HEAD total");
+                continue;
+            }
             let column = probe_column(conn, table);
             assert!(
                 !column.rowid_alias,

@@ -3754,9 +3754,11 @@ mod tests {
             })
             .await
             .unwrap();
-        for index in ["sqlite_autoindex_node_embeddings_2", "idx_nodes_review_due"] {
+        // The HEAD index seeks the same three scope keys and omits closed history.
+        for index in ["sqlite_autoindex_node_embeddings_2", "idx_nodes_head_scope"] {
             assert!(
-                plan.iter().any(|step| step.contains(index)
+                plan.iter().any(|step| step.starts_with("SEARCH ")
+                    && step.contains(index)
                     && step.contains("scope_kind=? AND artifact_id=? AND branch=?")),
                 "missing scoped lookup on {index}: {plan:?}"
             );
