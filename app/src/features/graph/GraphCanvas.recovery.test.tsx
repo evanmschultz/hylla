@@ -32,12 +32,25 @@ const graph = toGraphology({
       has_children: false,
       enriched: false,
     },
+    {
+      id: "peer",
+      name: "peer",
+      kind: "item",
+      has_children: false,
+      enriched: false,
+    },
   ],
   edges: [
     { from: "root", to: "child", edge_family: "contains", relation_kind: null },
+    {
+      from: "child",
+      to: "peer",
+      edge_family: "depends_on",
+      relation_kind: "calls",
+    },
   ],
-  node_total: 2,
-  edge_total: 1,
+  node_total: 3,
+  edge_total: 2,
   truncated: false,
   concept_groups: [],
   excluded: {
@@ -68,6 +81,7 @@ class Gpu {
   moving = false;
   linksVisible = true;
   visiblePoints = 0;
+  coloredLinks = 0;
   destroy() {
     this.released = true;
   }
@@ -215,7 +229,11 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
           device.visiblePoints = sizes.filter((size) => size > 0).length;
         },
         setLinks() {},
-        setLinkColors() {},
+        setLinkColors(colors: Float32Array) {
+          device.coloredLinks = colors.filter(
+            (alpha, i) => i % 4 === 3 && alpha > 0,
+          ).length;
+        },
         setLinkWidths() {},
         render() {
           if (failure === "upload") device.error();
@@ -224,7 +242,7 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
         getZoomLevel: () => 1,
         getPointPositions() {
           if (device.invalidProjection) device.readAfterLoss = true;
-          return [0, 0];
+          return [0, 0, 10, 10, 20, 20];
         },
         spaceToScreenPosition(p: number[]) {
           if (device.invalidProjection) device.readAfterLoss = true;
@@ -297,14 +315,29 @@ it("shows points before restoring links and cancels a superseded restore", async
   expect(device.visiblePoints).toBe(1);
   expect(device.linksVisible).toBe(false);
   map.filter(null);
-  expect(device.visiblePoints).toBe(2);
+  expect(device.visiblePoints).toBe(3);
   expect(device.linksVisible).toBe(false);
-  map.filter("item");
+  map.filter("file");
   await new Promise(requestAnimationFrame);
   expect(device.linksVisible).toBe(false);
+  map.filter("item");
+  expect(device.visiblePoints).toBe(2);
+  expect(device.linksVisible).toBe(true);
+  expect(device.coloredLinks).toBe(1);
   map.filter(null);
   await waitFor(() => expect(device.linksVisible).toBe(true));
+  expect(device.coloredLinks).toBe(2);
   expect(device.canvas.isConnected).toBe(true);
+});
+
+it("keeps a link-free kind selected when the drawing recovers", async () => {
+  const map = drawing();
+  map.filter("file");
+  fireEvent(map.devices[0].canvas, new Event("webglcontextlost"));
+  const replacement = map.devices[1];
+  await waitFor(() => expect(replacement.moving).toBe(true));
+  expect(replacement.visiblePoints).toBe(1);
+  expect(replacement.linksVisible).toBe(false);
 });
 
 it("notifies only the current consumer and supports a standalone drawing", () => {
