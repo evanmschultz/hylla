@@ -11892,6 +11892,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn graph_head_unchanged_hub_upsert_skips_incident_edges() {
+        let mut costs = Vec::new();
+        for degree in [1, 100, 10_000] {
+            let storage = store().await;
+            let art = artifact();
+            let mut changes = make_changeset(
+                Scope::Artifact(art.clone()),
+                vec![make_node(&art, "hub", 1)],
+            );
+            let hub = changes.nodes[0].core.id.to_string();
+            for n in 0..degree {
+                let leaf = format!("leaf{n}");
+                changes.nodes.push(make_node(&art, &leaf, 1));
+                changes.edges.push(edge_between(&art, "hub", &leaf, 1));
+            }
+            apply(&storage, changes).await;
+            let layout = storage.layout();
+            let cost = storage.conn.with_conn(move |conn| {
+                let tx = conn.transaction()?;
+                let steps = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<i32, SqliteError> {
+                    let mut stmt = tx.prepare(sql)?;
+                    assert!(stmt.execute(params)? > 0);
+                    Ok(stmt.get_status(rusqlite::StatementStatus::VmStep))
+                };
+                let id = art.artifact_id.as_str();
+                let branch = art.branch.as_str();
+                let null = rusqlite::types::Null;
+                let upsert = steps(crate::node_rows::NODE_UPSERT_SQL, &[&"artifact", &id, &branch, &hub, &"code.Function", &"hub", &null, &null, &1, &null, &null, &null, &null, &null, &null, &null, &0, &null, &null, &0])?;
+                tx.execute_batch("SAVEPOINT before_close")?;
+                let close = steps("UPDATE nodes SET snapshot_end=2 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND snapshot_start=1", &[&id,&branch,&hub])?;
+                tx.execute_batch("ROLLBACK TO before_close")?;
+                let bound: &[&dyn rusqlite::ToSql] = &[&2, &id, &branch];
+                let delete = steps(crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?
+                    + steps(crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?;
+                tx.execute_batch("ROLLBACK TO before_close")?;
+                let edges_first = steps(crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?
+                    + steps(crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?;
+                tx.commit()?;
+                Ok((upsert,close,delete,edges_first))
+            }).await.unwrap();
+            eprintln!("degree={degree} VM steps (upsert,close,nodes first,edges first)={cost:?}");
+            storage.check_corpus_head_counts().await.unwrap();
+            costs.push(cost.0);
+        }
+        assert_eq!(costs, vec![costs[0]; 3]);
+    }
+
+    #[tokio::test]
     async fn graph_head_uncached_work_is_bounded_with_history() {
         let storage = store().await;
         large_view_of(&storage, 2048, 2048, false).await;
@@ -11947,6 +11995,49 @@ mod tests {
                 );
             }
             storage.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_reader_refuses_missing_trigger_until_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER head_edges_INSERT")
+            .await
+            .unwrap();
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        assert!(matches!(
+            reader.check_graph_reader_schema().await,
+            Err(SqliteError::HeadCountsMissing)
+        ));
+        storage.ensure_schema().await.unwrap();
+        reader.check_graph_reader_schema().await.unwrap();
+        reader.check_corpus_head_counts().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn graph_head_follows_edge_scope_relink_and_close_by_upsert() {
+        let store = store().await;
+        large_view_of(&store, 4, 4, false).await;
+        let scope = Scope::Artifact(artifact());
+        for (change, local, global) in [
+            ("UPDATE edges SET branch='other' WHERE from_row=(SELECT uuid FROM temp.n WHERE i=0)",3,4),
+            ("UPDATE nodes SET snapshot_end=2 WHERE uuid IN (SELECT uuid FROM temp.n WHERE i<2)",1,1),
+            ("UPDATE edges SET from_row=(SELECT uuid FROM temp.n WHERE i=2), to_row=NULL WHERE branch='other'",1,2),
+            ("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,
+                 confidence,confidence_tier,snapshot_start,snapshot_end)
+              SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,
+                 confidence,confidence_tier,snapshot_start,3 FROM edges WHERE branch='other'
+              ON CONFLICT DO UPDATE SET snapshot_end=excluded.snapshot_end",1,1),
+        ] {
+            store.conn.execute_batch(change).await.unwrap();
+            assert_eq!(store.graph_head(Some(scope.clone())).await.unwrap().edge_count, local, "{change}");
+            assert_eq!(store.graph_head(None).await.unwrap().edge_count, global, "{change}");
+            store.check_corpus_head_counts().await.unwrap();
         }
     }
 

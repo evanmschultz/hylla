@@ -1780,7 +1780,15 @@ impl SqliteStorage {
                 supported: schema::CORPUS_SCHEMA_VERSION,
             });
         }
-        Ok(())
+        let layout = self.layout();
+        self.conn
+            .with_read(move |conn| {
+                if !head_counts::current(conn, layout)? {
+                    return Err(SqliteError::HeadCountsMissing);
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// The role this store was opened in.

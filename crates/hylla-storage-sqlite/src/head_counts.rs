@@ -19,6 +19,8 @@ const KEY: &str = "scope_kind,artifact_id,branch";
 // The empty kind cannot name either a corpus or an artifact scope.
 const TOTAL: &str = "scope_kind='' AND artifact_id='' AND branch=''";
 
+// Close/reopen seeks only open incident edges; deletion still needs the full
+// endpoint indexes to remove historical edges as well.
 fn indexes(layout: Layout) -> String {
     let open = open(layout, "");
     format!("CREATE INDEX IF NOT EXISTS idx_nodes_head_scope ON nodes({KEY},snapshot_start) WHERE {open};
@@ -50,6 +52,8 @@ fn recount(layout: Layout) -> String {
     )
 }
 
+// A migration rebuilding nodes or edges must drop these triggers first and
+// reinstall them with a recount in the same transaction (card 02bace83).
 fn triggers(layout: Layout) -> Vec<(String, String)> {
     let mut definitions = Vec::new();
     let mut add = |name: String, event: &str, body: &str| {
@@ -111,11 +115,17 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
                 &format!("{when} {action} ON {table} WHEN {predicate}"),
                 body,
             );
+            // Upserts name snapshot_end even when nothing changed. Test null-safe
+            // equality before entering the incident-edge or endpoint lookups.
+            let columns = format!("{KEY},snapshot_end,{identity}");
+            let changed = columns
+                .split(',')
+                .map(|c| format!("OLD.{c} IS NOT NEW.{c}"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
             add(
                 format!("head_{table}_update_{row}"),
-                &format!(
-                    "{when} UPDATE OF {KEY},snapshot_end,{identity} ON {table} WHEN {predicate}"
-                ),
+                &format!("{when} UPDATE OF {columns} ON {table} WHEN ({changed}) AND {predicate}"),
                 body,
             );
         }
