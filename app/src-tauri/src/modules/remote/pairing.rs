@@ -230,11 +230,15 @@ impl Pairing {
         if camera::opened(&wrapper, SCHEME).is_none() {
             return CameraQr::Address;
         }
+        // Version 16: 81 modules plus the four-module quiet zone on each
+        // side. The panel leaves 200 CSS px after padding, about 2.25 per
+        // module. A larger code fits the wire but gets harder to scan.
+        const MAX_CAMERA_MODULES: usize = 81;
         match QrCode::with_error_correction_level(wrapper, EcLevel::M) {
-            Ok(qr) => CameraQr::Ready {
+            Ok(qr) if qr.width() <= MAX_CAMERA_MODULES => CameraQr::Ready {
                 svg: qr.render::<svg::Color>().build(),
             },
-            Err(_) => CameraQr::TooLong,
+            _ => CameraQr::TooLong,
         }
     }
 

@@ -451,6 +451,41 @@ test.describe("settings and pairing accessibility floor", () => {
     });
   }
 
+  for (const [action, announcement] of [
+    ["Deny", "Denied. New code shown."],
+    ["Pair another device", "Pairing code shown for another device."],
+  ] as const) {
+    test(`pairing: ${action} fills an existing status in the accessibility tree`, async ({
+      page,
+    }) => {
+      const paired = { ...PAIRING_ON, devices: PAIRING_BUSY.devices };
+      await openSettings(
+        page,
+        "pairing",
+        "Pairing",
+        LINK_ON,
+        action === "Deny" ? PAIRING_BUSY : paired,
+        {
+          remote_connections: [
+            { connection: 1, deviceId: "dev-1", label: "Work iPhone" },
+          ],
+          remote_pairing_decide: paired,
+        },
+      );
+      const status = page.getByRole("status", {
+        name: "Pairing code",
+        exact: true,
+      });
+      const button = page.getByRole("button", { name: action, exact: true });
+      await expect(button).toBeVisible();
+      await expect(status).toBeEmpty();
+      expect(await status.ariaSnapshot()).not.toContain(announcement);
+      await button.click();
+      await expect(status).toHaveText(announcement);
+      expect(await status.ariaSnapshot()).toContain(announcement);
+    });
+  }
+
   test("pairing: arrow keys switch the QR and keep focus on the chosen scanner", async ({
     page,
   }) => {

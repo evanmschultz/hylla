@@ -264,7 +264,7 @@ describe("PairingPanel: the first screen", () => {
 
   it.each([
     ["address", "one or more addresses"],
-    ["tooLong", "too long"],
+    ["tooLong", "too many addresses for a Camera code"],
   ] as const)("keeps Hylla scanning and explains the Camera limit: %s", async (kind, reason) => {
     desktop(on([], [], [], null, { kind }));
     await mount();
@@ -443,11 +443,15 @@ describe("PairingPanel: a phone that scanned", () => {
       { connection: 1, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await mount();
+    const notice = screen.getByRole("status", { name: "Pairing code" });
+    expect(notice.textContent).toBe("");
     const hidden = {
       qr: screen.queryByTestId("pairing-qr"),
       calls: d.calls("remote_pairing_offering"),
     };
     await click("Pair another device");
+    expect(screen.getByRole("status", { name: "Pairing code" })).toBe(notice);
+    expect(notice.textContent).toBe("Pairing code shown for another device.");
     expect({
       hidden,
       shown: d.calls("remote_pairing_offering"),
@@ -675,22 +679,16 @@ describe("PairingPanel: a phone that scanned", () => {
     d.answer("remote_pairing_decide", () => on([IPHONE]));
     await mount();
 
+    const notice = screen.getByRole("status", { name: "Pairing code" });
+    expect(notice.textContent).toBe("");
     await click("Deny");
-    const after = {
-      said: screen.queryByTestId("pairing-denied")?.textContent ?? null,
-      role: screen.queryByTestId("pairing-denied")?.getAttribute("role"),
-      qr: screen.queryByTestId("pairing-qr") !== null,
-    };
+    expect(screen.getByRole("status", { name: "Pairing code" })).toBe(notice);
+    expect(notice.textContent).toBe("Denied. New code shown.");
+    expect(screen.getByTestId("pairing-qr")).toBeTruthy();
     d.answer("remote_pairing_show", () => on([IPHONE], [], [ASKING]));
     await d.broadcast(REMOTE_PAIR_REQUESTS_EVENT, [ASKING]);
 
-    expect({
-      after,
-      nextScan: screen.queryByTestId("pairing-denied"),
-    }).toEqual({
-      after: { said: "Denied. New code shown.", role: "status", qr: true },
-      nextScan: null,
-    });
+    expect(notice.textContent).toBe("");
   });
 
   it("a Deny that did not land claims nothing", async () => {
@@ -702,7 +700,9 @@ describe("PairingPanel: a phone that scanned", () => {
 
     await click("Deny");
 
-    expect(screen.queryByTestId("pairing-denied")).toBe(null);
+    expect(
+      screen.getByRole("status", { name: "Pairing code" }).textContent,
+    ).toBe("");
   });
 
   it("Pair another phone shows a fresh code", async () => {
@@ -1339,6 +1339,7 @@ describe("PairingPanel: the networks a device connects on", () => {
           : on([]),
     });
     await mount();
+    const instructions = screen.getByTestId("scan-instructions");
     fireEvent.click(screen.getByRole("radio", { name: /Scan with Camera/ }));
     expect(
       screen.getByRole("img", { name: /iPhone or iPad Camera/ }),
@@ -1354,6 +1355,22 @@ describe("PairingPanel: the networks a device connects on", () => {
         .getByRole("img", { name: "Pairing QR code for Hylla’s scanner" })
         .getAttribute("src"),
     ).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`);
+    expect(screen.getByTestId("scan-instructions")).toBe(instructions);
+    expect(instructions.textContent).toMatch(
+      /Camera is unavailable.*open Hylla/,
+    );
+    await act(async () => {
+      fireEvent.click(
+        radio(
+          screen.getByTestId("pairing-next-routes"),
+          /Wi-Fi and Tailscale/i,
+        ),
+      );
+    });
+    expect(
+      screen.getByRole("radio", { name: /Scan in Hylla/, checked: true }),
+    ).toBeTruthy();
+    expect(instructions.textContent).not.toContain("Camera is unavailable");
   });
 
   it("a picked network this computer is not on says so, in words", async () => {

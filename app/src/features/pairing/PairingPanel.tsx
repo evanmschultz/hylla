@@ -272,6 +272,9 @@ function ScanCode({
   const group = useId();
   const [useCamera, setUseCamera] = useState(false);
   const showingCamera = camera.kind === "ready" && useCamera;
+  useEffect(() => {
+    if (camera.kind !== "ready") setUseCamera(false);
+  }, [camera.kind]);
   return (
     <div
       data-testid="pairing-qr-block"
@@ -299,13 +302,7 @@ function ScanCode({
             </label>
           ))}
         </fieldset>
-      ) : (
-        <p className="text-body">
-          {camera.kind === "address"
-            ? "Camera is unavailable because one or more addresses are outside the supported local and Tailscale networks."
-            : "Camera is unavailable because the list of addresses is too long for its QR code."}
-        </p>
-      )}
+      ) : null}
       <img
         data-testid="pairing-qr"
         src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(showingCamera ? camera.svg : qrSvg)}`}
@@ -317,6 +314,10 @@ function ScanCode({
         className="size-56 rounded-lg bg-white p-3"
       />
       <p role="status" data-testid="scan-instructions" className="text-body">
+        {camera.kind === "address" &&
+          "Camera is unavailable because one or more addresses are outside the supported local and Tailscale networks. "}
+        {camera.kind === "tooLong" &&
+          "Camera is unavailable. There are too many addresses for a Camera code. "}
         {showingCamera
           ? "On your iPhone or iPad, open Camera, scan the code and tap Open in Hylla. Review the link before you pair."
           : "On your iPhone or iPad, open Hylla and tap Scan QR code."}
@@ -843,17 +844,22 @@ export function PairingPanel({
                 />
               ))}
             </div>
+            <p
+              role="status"
+              aria-label="Pairing code"
+              className={
+                denied && asking.length === 0 ? "text-body" : "sr-only"
+              }
+            >
+              {asking.length === 0 &&
+                showCode &&
+                another &&
+                (denied
+                  ? "Denied. New code shown."
+                  : "Pairing code shown for another device.")}
+            </p>
             {asking.length > 0 ? null : showCode ? (
               <>
-                {denied && (
-                  <p
-                    role="status"
-                    data-testid="pairing-denied"
-                    className="text-body"
-                  >
-                    Denied. New code shown.
-                  </p>
-                )}
                 {routes !== null ? (
                   <RouteChoice
                     legend="The device you pair next connects on"

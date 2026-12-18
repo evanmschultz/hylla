@@ -3406,6 +3406,12 @@ mod remote_host_tests {
                     .unwrap()
             })
             .collect();
+        // This fits the transport, but not the panel's module budget.
+        let dense = server.test_listing(private, &many[..8]);
+        let dense_link = PairingLink::parse(&dense.link()).unwrap();
+        assert!(hylla_remote_link::camera::encode(&dense_link, "hylla").is_some());
+        assert!(matches!(dense.camera_qr(), remote::CameraQr::TooLong));
+        assert!(decode_svg(dense.qr_svg()) == dense.link());
         let long = server.test_listing(private, &many);
         assert!(matches!(long.camera_qr(), remote::CameraQr::TooLong));
         assert!(!long.qr_svg().is_empty());
