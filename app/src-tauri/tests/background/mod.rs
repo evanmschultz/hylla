@@ -3,7 +3,7 @@
 //! On macOS a binary exec'd straight from a test is not launched in the
 //! background, and tao activates the app as it finishes launching: its window
 //! jumps in front of whatever he is typing into. So the app is placed in a
-//! minimal `.app` beside itself and launched with `open -g`, which the system
+//! minimal `.app` in the shared folder and launched with `open -g`, which the system
 //! denies activation. Elsewhere it is spawned directly.
 //!
 //! Every suite that runs the app binary as the APP (a window, an event loop)
@@ -2381,7 +2381,7 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
 /// Starts `bin` as the app, in the background, with `env` on top of what it
 /// inherits and a home of its own ([`own_home`]); stdout and stderr go to
 /// `log`, or, when none is given, to a file of the launch's own beside the
-/// binary, kept until the drop ([`Reaped::output`]).
+/// wrapper, kept until the drop ([`Reaped::output`]).
 #[cfg(target_os = "macos")]
 pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped {
     // One bundle id per launch site ([`site`]): nextest runs tests in
@@ -2495,6 +2495,22 @@ pub fn launch_held(
     launch_with(bin, env, log, &id, first_look, Some(held))
 }
 
+#[cfg(target_os = "macos")]
+fn launch_log(id: &str) -> PathBuf {
+    // launchd opens stdout before the app starts. It may not write to the
+    // external build volume, even when the test itself can.
+    shared_dir().join(format!("{id}.log"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launch_log_stays_beside_the_wrapper_not_the_binary() {
+    let bin = std::env::current_exe().unwrap();
+    let log = launch_log("app.hylla.test.graph");
+    assert_eq!(log, shared_dir().join("app.hylla.test.graph.log"));
+    assert!(!log.starts_with(beside(&bin)));
+}
+
 /// [`launch_as`]'s whole launch. An app the system kills before it runs a
 /// line of its own is not an app that ended: Gatekeeper's check of the file
 /// the wrapper replaced kills what runs from the wrapper's path ([`wrap_in`]).
@@ -2546,7 +2562,7 @@ fn launch_with(
     let (out, made_log) = match log {
         Some(log) => (log.to_path_buf(), false),
         None => {
-            let made = beside(bin).join(format!("{id}.log"));
+            let made = launch_log(&id);
             // A leftover of the same id is an earlier launch's; its text would
             // read as this one's.
             if made.symlink_metadata().is_ok() {
@@ -3252,7 +3268,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
 }
 
 /// The folder beside `bin`, or beside the bundle it sits in: where a launch's
-/// own home and log go, on the binary's volume.
+/// own home goes, on the binary's volume.
 fn beside(bin: &Path) -> PathBuf {
     let bin = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let mut dir = bin.parent().expect("a binary has a parent").to_path_buf();
