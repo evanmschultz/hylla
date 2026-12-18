@@ -308,14 +308,29 @@ impl SettingsDb {
         &self,
         short_id: &ShortId,
     ) -> Result<AgentRecord, SettingsError> {
+        self.agent_record_bind_child(short_id, None).await
+    }
+
+    /// Marks a starting record living and binds the observed child identity in the same write.
+    /// A missing observation does not confer legacy status.
+    ///
+    /// # Errors
+    /// As for [`Self::agent_record_mark_living`].
+    pub async fn agent_record_bind_child(
+        &self,
+        short_id: &ShortId,
+        child: Option<(i64, i64)>,
+    ) -> Result<AgentRecord, SettingsError> {
         let sql = format!(
-            "UPDATE agent_records SET state = ?2 WHERE short_id = ?1 AND state = ?3 \
+            "UPDATE agent_records SET state = ?2, agent_pid = ?4, agent_start_time = ?5 WHERE short_id = ?1 AND state = ?3 \
              RETURNING {COLUMNS}"
         );
         let params = vec![
             Value::Text(short_id.as_str().to_owned()),
             Value::Text(AgentState::Living.as_str().to_owned()),
             Value::Text(AgentState::Starting.as_str().to_owned()),
+            child.map_or(Value::Null, |(pid, _)| Value::Integer(pid)),
+            child.map_or(Value::Null, |(_, start)| Value::Integer(start)),
         ];
         self.agent_record_guarded(short_id, sql, params, "marked living", row_to_agent_record)
             .await
@@ -756,6 +771,20 @@ impl SettingsDb {
             items.truncate(n);
         }
         Ok(Listing { items, truncated })
+    }
+
+    /// The spawned program's PID and kernel start time, if captured for this record.
+    ///
+    /// # Errors
+    /// Returns a storage error when the record cannot be read.
+    pub async fn agent_child_identity(
+        &self,
+        id: &ShortId,
+    ) -> Result<Option<(i64, i64)>, SettingsError> {
+        let mut rows = self.conn().query("SELECT agent_pid, agent_start_time FROM agent_records WHERE short_id=?1 AND agent_pid IS NOT NULL", [id.as_str()]).await.seal()?;
+        rows.next()
+            .map(|row| Ok((row.get(0).seal()?, row.get(1).seal()?)))
+            .transpose()
     }
 
     /// The names starting, living and lost agents hold, in the form

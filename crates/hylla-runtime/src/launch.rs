@@ -3300,6 +3300,31 @@ async fn own<W: SignalWatch>(
     let _ = reply.send(Box::pin(own_child(owned, child)).await);
 }
 
+/// A kernel start stamp for the still-owned child; never substitute the launcher's own clock.
+#[cfg(target_os = "macos")]
+fn child_start_time(pid: u32) -> Option<i64> {
+    let start = hylla_harness::proc_probe::process_start_time(i32::try_from(pid).ok()?).ok()?;
+    i64::try_from(start).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn child_start_time(pid: u32) -> Option<i64> {
+    // The command field may itself contain spaces or closing parentheses. Field 22
+    // is the start in boot ticks; a comparison must also check the recorded boot.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn child_start_time(_: u32) -> Option<i64> {
+    None
+}
+
 /// Binds the record living, waits for `child`'s end, marks the record ended, then asks the core
 /// to mark the agent's unfinished board duties. The core runs that step, with its own tries;
 /// this side runs none. A failed bind or a failed wait stops the child, and acts on the record
@@ -3317,7 +3342,10 @@ async fn own_child<W: SignalWatch>(
         mut signals,
         core,
     } = owned;
-    if let Err(err) = settings.agent_record_mark_living(&short_id).await {
+    let identity = child
+        .id()
+        .and_then(|pid| child_start_time(pid).map(|start| (i64::from(pid), start)));
+    if let Err(err) = settings.agent_record_bind_child(&short_id, identity).await {
         return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
     }
     // A `hylla launch` killed outright, or a failed wait, leaves the record living. A record a
@@ -6132,7 +6160,7 @@ mod tests {
     fn waiting_stand_in(folder: &Path, word: &str, gate: &Path) {
         let gate = gate.to_str().expect("utf8");
         let script = format!(
-            "#!/bin/sh\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; \
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{gate}.pid'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do sleep 0.05; \
              i=$((i+1)); done\n[ -e '{gate}' ] && : > '{gate}.seen'\nexit 0\n"
         );
         let program = folder.join(word);
@@ -6260,6 +6288,12 @@ mod tests {
         drop(launch);
         let record = f.record(&short_id).await.expect("the record");
         assert_eq!(record.state, AgentState::Living, "the program still runs");
+        #[cfg(target_os = "macos")]
+        let captured = f
+            .settings
+            .agent_child_identity(&short_id)
+            .await
+            .expect("read child identity");
         std::fs::write(&gate, b"").expect("the gate file");
         assert!(
             reaches(&f, &short_id, AgentState::Ended).await,
@@ -6269,6 +6303,17 @@ mod tests {
             f.temp.path().join("gate.seen").exists(),
             "the program ran on after the drop until it saw the gate"
         );
+        #[cfg(target_os = "macos")]
+        {
+            let child_pid: i64 = std::fs::read_to_string(gate.with_extension("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let (stored_pid, start) = captured.expect("living record names the spawned child");
+            assert_eq!(stored_pid, child_pid);
+            assert!(start > 0);
+        }
     }
 
     /// A short folder for a test daemon's socket: a unix socket path is capped near 104 bytes on
