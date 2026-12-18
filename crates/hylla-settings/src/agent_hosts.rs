@@ -874,7 +874,7 @@ pub enum NameSave {
     /// A connected session or a board alias prevents replacement.
     BoardHeld,
     /// A board lock could not be checked.
-    BoardUnreadable,
+    BoardUnreadable(String),
     /// A record of another agent type holds the name. A name is taken over
     /// only for the type its record had, so nothing was written.
     HeldByAnotherType {
@@ -1010,8 +1010,18 @@ impl SettingsDb {
         // Hold admission through the write, not merely while sampling the locks. A serve
         // must not bind between a free observation and the irreversible end.
         let admission = if ends.is_some() {
-            let Some(Ok(guard)) = blocking(move || hold_names_changing(&sessions)).await else {
-                return Ok(NameSave::BoardUnreadable);
+            let guard = match blocking(move || hold_names_changing(&sessions)).await {
+                Some(Ok(guard)) => guard,
+                Some(Err(error)) => {
+                    let why = match &error {
+                        crate::board_claim::BoardNameClaimError::Io { source, .. } => {
+                            format!("{error} ({:?})", source.kind())
+                        }
+                        _ => error.to_string(),
+                    };
+                    return Ok(NameSave::BoardUnreadable(why));
+                }
+                None => return Ok(NameSave::BoardUnreadable("admission cancelled".into())),
             };
             let names = crate::BoardNames::new(self.board_aliases().await?, Vec::new())
                 .all_names_of(&agent.name);
@@ -1023,7 +1033,7 @@ impl SettingsDb {
                     match guard.seen(&name) {
                         LockSeen::Free => (),
                         LockSeen::Held => return Err(NameSave::BoardHeld),
-                        LockSeen::Unknown(_) => return Err(NameSave::BoardUnreadable),
+                        LockSeen::Unknown(why) => return Err(NameSave::BoardUnreadable(why)),
                     }
                 }
                 Ok(guard)
@@ -1032,7 +1042,7 @@ impl SettingsDb {
             match checked {
                 Some(Ok(guard)) => Some(guard),
                 Some(Err(reason)) => return Ok(reason),
-                None => return Ok(NameSave::BoardUnreadable),
+                None => return Ok(NameSave::BoardUnreadable("lock check cancelled".into())),
             }
         } else {
             None
@@ -1070,11 +1080,14 @@ impl SettingsDb {
                     None => None,
                 };
                 let record = Box::new(save_in(&tx, &agent, started_at)?);
-                if admission
-                    .as_ref()
-                    .is_some_and(|guard| guard.check().is_err())
+                if let Some(guard) = &admission
+                    && let Err(error) = guard.check()
                 {
-                    return Ok(NameSave::BoardUnreadable);
+                    return Ok(NameSave::BoardUnreadable(format!(
+                        "could not check {}: {error} ({:?})",
+                        guard.dir().display(),
+                        error.kind()
+                    )));
                 }
                 commit_with_lock_retry(tx)?;
                 Ok(NameSave::Saved {
@@ -2430,7 +2443,7 @@ mod tests {
                 assert!(matches!(&saved, Ok(NameSave::BoardHeld)));
             }
             if case == BoardUnreadable {
-                assert!(matches!(&saved, Ok(NameSave::BoardUnreadable)));
+                assert!(matches!(&saved, Ok(NameSave::BoardUnreadable(_))));
             }
             if case == OtherType {
                 assert!(
@@ -2746,6 +2759,48 @@ mod tests {
             }
         );
         assert_eq!((record_tables(&db).await, other_tables(&db).await), before);
+    }
+
+    #[tokio::test]
+    async fn a_refused_takeover_names_the_failed_admission_path_and_reason() {
+        let (db, ty) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("hosts");
+        let old_host = AgentHost::claim_in_boot(hosts.path(), &EARLIER).expect("old");
+        let old = save(&db, &ty, "aaaaaa", "orch1", mark(&old_host), None).await;
+        drop(old_host);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+        let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+        let blocked = hosts.path().join("not-a-folder");
+        std::fs::write(&blocked, b"").expect("block folder creation");
+        let busy = hosts.path().join("sessions");
+        let _held = hold_names_changing(&busy).expect("hold admission");
+        for (sessions, reason) in [(blocked, "AlreadyExists"), (busy, "stayed held")] {
+            let refusal = db
+                .agent_record_save_taking_over_with(
+                    &new,
+                    hosts.path(),
+                    sessions.clone(),
+                    Observed::default(),
+                    &NOW,
+                    || async {},
+                )
+                .await
+                .expect("board refusal");
+            let NameSave::BoardUnreadable(detail) = refusal else {
+                panic!("{refusal:?}")
+            };
+            assert!(detail.contains(&sessions.display().to_string()), "{detail}");
+            assert!(detail.contains(reason), "{detail}");
+            assert_eq!(
+                db.agent_record_holding_name("orch1")
+                    .await
+                    .expect("read")
+                    .expect("held")
+                    .agent
+                    .short_id,
+                old
+            );
+        }
     }
 
     /// Two launches of one name at once, on two connections to one store, both read the record

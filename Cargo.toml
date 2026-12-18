@@ -137,6 +137,11 @@ inherits = "dev"
 debug = true
 
 [profile.test]
+# A one-line hylla-mcp edit rebuilt lib tests in 38 s at 0 vs 109 s at 1.
+# Keep dependencies optimized for test speed and cache reuse (ea841f15-1e76-49b2-b740-862c36d698bb).
+opt-level = 0
+
+[profile.test.package."*"]
 opt-level = 1
 
 [profile.release]

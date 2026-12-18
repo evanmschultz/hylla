@@ -1752,58 +1752,70 @@ async fn a_serves_move_to_done_finishes_its_own_started_duty() {
         ask: None,
     };
 
-    let alone = board.card("alone", "ready").await;
-    let row = board.assign(&alone, None, "b-an1", Vec::new(), None).await;
-    let row = start(row, "b-an1").await;
-    let serve = board.serve_as("b-an1", None).await;
-    let out = serve
-        .run_card_move(moved("alone", "b-an1"))
-        .await
-        .expect("moved");
-    assert_eq!(out.finished, Some(vec![row.id.to_string()]));
-    assert!(finished_now(&row.id).await, "the duty finished");
+    // Poll each phase separately: at opt-level 0 the inline awaits otherwise
+    // reserve their temporary stack space for the entire test.
+    let single_move = async || {
+        let alone = board.card("alone", "ready").await;
+        let row = board.assign(&alone, None, "b-an1", Vec::new(), None).await;
+        let row = start(row, "b-an1").await;
+        let serve = board.serve_as("b-an1", None).await;
+        let out = serve
+            .run_card_move(moved("alone", "b-an1"))
+            .await
+            .expect("moved");
+        assert_eq!(out.finished, Some(vec![row.id.to_string()]));
+        assert!(finished_now(&row.id).await, "the duty finished");
+        serve
+    };
+    let serve = single_move().await;
 
-    let batched = board.card("batched", "ready").await;
-    let row = board
-        .assign(&batched, None, "b-an1", Vec::new(), None)
-        .await;
-    let row = start(row, "b-an1").await;
-    let out = serve
-        .run_board_batch(BoardBatchParams {
-            author: "b-an1".to_owned(),
-            items: vec![BoardBatchItem::Move {
-                card_key: "batched".to_owned(),
-                column: "done".to_owned(),
-                position: None,
-                ask: None,
-            }],
-        })
-        .await
-        .expect("the batch lands");
-    let item = out.items.into_iter().next().expect("the item");
-    assert_eq!(item.status, BatchItemStatus::Landed, "{item:?}");
-    match item.result {
-        Some(BatchItemResult::Moved(moved)) => {
-            assert_eq!(moved.finished, Some(vec![row.id.to_string()]));
+    let batch_move = async || {
+        let batched = board.card("batched", "ready").await;
+        let row = board
+            .assign(&batched, None, "b-an1", Vec::new(), None)
+            .await;
+        let row = start(row, "b-an1").await;
+        let out = serve
+            .run_board_batch(BoardBatchParams {
+                author: "b-an1".to_owned(),
+                items: vec![BoardBatchItem::Move {
+                    card_key: "batched".to_owned(),
+                    column: "done".to_owned(),
+                    position: None,
+                    ask: None,
+                }],
+            })
+            .await
+            .expect("the batch lands");
+        let item = out.items.into_iter().next().expect("the item");
+        assert_eq!(item.status, BatchItemStatus::Landed, "{item:?}");
+        match item.result {
+            Some(BatchItemResult::Moved(moved)) => {
+                assert_eq!(moved.finished, Some(vec![row.id.to_string()]));
+            }
+            other => panic!("not a move: {other:?}"),
         }
-        other => panic!("not a move: {other:?}"),
-    }
-    assert!(finished_now(&row.id).await, "the batched duty finished");
+        assert!(finished_now(&row.id).await, "the batched duty finished");
+    };
+    batch_move().await;
 
-    let held = board.card("held-name", "ready").await;
-    let row = board.assign(&held, None, "orch", Vec::new(), None).await;
-    let row = start(row, "orch").await;
-    let out = board
-        .serve_as("orch", None)
-        .await
-        .run_card_move(moved("held-name", "orch"))
-        .await
-        .expect("moved");
-    assert_eq!(
-        out.finished, None,
-        "a serve not holding its name speaks for no one"
-    );
-    assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
+    let unheld_name = async || {
+        let held = board.card("held-name", "ready").await;
+        let row = board.assign(&held, None, "orch", Vec::new(), None).await;
+        let row = start(row, "orch").await;
+        let out = board
+            .serve_as("orch", None)
+            .await
+            .run_card_move(moved("held-name", "orch"))
+            .await
+            .expect("moved");
+        assert_eq!(
+            out.finished, None,
+            "a serve not holding its name speaks for no one"
+        );
+        assert!(!finished_now(&row.id).await, "the duty stopped, unfinished");
+    };
+    unheld_name().await;
 }
 
 /// The move tool lists by id the cards under a card that its move into Running moved

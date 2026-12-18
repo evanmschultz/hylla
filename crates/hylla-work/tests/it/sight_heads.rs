@@ -50,21 +50,25 @@ struct Board {
 }
 
 impl Board {
-    async fn card(&self, key: &str, column: &str) -> WorkNode {
-        self.work
-            .create_card(
-                NewCard {
-                    key: key.to_owned(),
-                    author: agent(),
-                    title: format!("Card {key}"),
-                    column: column.to_owned(),
-                    body: format!("text of {key}"),
-                    to: Vec::new(),
-                },
-                &self.columns,
-            )
-            .await
-            .expect("card")
+    // Box repeated fixture calls so their unoptimized callers do not reserve
+    // stack space for a full write future at every await site.
+    fn card(&self, key: &str, column: &str) -> impl Future<Output = WorkNode> {
+        Box::pin(async move {
+            self.work
+                .create_card(
+                    NewCard {
+                        key: key.to_owned(),
+                        author: agent(),
+                        title: format!("Card {key}"),
+                        column: column.to_owned(),
+                        body: format!("text of {key}"),
+                        to: Vec::new(),
+                    },
+                    &self.columns,
+                )
+                .await
+                .expect("card")
+        })
     }
 
     /// A run's step, which holds its column in its body.
