@@ -160,6 +160,21 @@ impl Storage for CountingNodeRows {
         Storage::get_node(&self.inner, scope, id)
     }
 
+    fn get_node_at<'s, 'c, 'i, 'f>(
+        &'s self,
+        scope: &'c Scope,
+        id: &'i NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Fut<'f, Node>
+    where
+        's: 'f,
+        'c: 'f,
+        'i: 'f,
+        Self: 'f,
+    {
+        Storage::get_node_at(&self.inner, scope, id, at)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Self::count(&self.node_rows, Storage::nodes(&self.inner, q))
     }

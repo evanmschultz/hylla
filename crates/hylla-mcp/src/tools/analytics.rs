@@ -369,38 +369,45 @@ impl HyllaServer {
         let from = parse_node_id(params.from);
         let to = parse_node_id(params.to);
 
-        use hylla_search::{SearchError, analytics::shortest_path::DEFAULT_MAX_DEPTH};
-        let (found, reason) = match hylla_search::analytics::shortest_path(
-            self.storage(),
-            Some(scope),
-            bounded.at,
-            from,
-            to,
-        )
-        .await
-        {
-            Ok(Some(path)) => (Some(path), None),
-            Ok(None) => (
-                None,
-                Some(format!(
-                    "no path within {DEFAULT_MAX_DEPTH} steps: search complete"
-                )),
-            ),
-            Err(SearchError::MaxDepthExceeded { max_depth }) => (
-                None,
-                Some(format!(
-                    "no path within {max_depth} steps: step limit reached"
-                )),
-            ),
-            Err(error @ SearchError::LinkBudgetExceeded { .. }) => (None, Some(error.to_string())),
-            Err(SearchError::NodeBudgetExceeded { node_budget }) => (
-                None,
-                Some(format!(
-                    "search stopped at the limit of {node_budget} visited nodes"
-                )),
-            ),
-            Err(error) => return Err(error.into()),
+        use hylla_search::{
+            SearchError,
+            analytics::shortest_path::{DEFAULT_MAX_DEPTH, PathResult, shortest_path_result},
         };
+        let (found, reason) =
+            match shortest_path_result(self.storage(), scope, bounded.at, from, to).await {
+                Ok(PathResult::Found(path)) => (Some(path), None),
+                Ok(PathResult::Missing(ids)) => (
+                    None,
+                    Some(
+                        ids.iter()
+                            .map(|id| format!("node {id} not found at this snapshot"))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    ),
+                ),
+                Ok(PathResult::Unreachable) => (
+                    None,
+                    Some(format!(
+                        "no path within {DEFAULT_MAX_DEPTH} steps: search complete"
+                    )),
+                ),
+                Err(SearchError::MaxDepthExceeded { max_depth }) => (
+                    None,
+                    Some(format!(
+                        "no path within {max_depth} steps: step limit reached"
+                    )),
+                ),
+                Err(error @ SearchError::LinkBudgetExceeded { .. }) => {
+                    (None, Some(error.to_string()))
+                }
+                Err(SearchError::NodeBudgetExceeded { node_budget }) => (
+                    None,
+                    Some(format!(
+                        "search stopped at the limit of {node_budget} visited nodes"
+                    )),
+                ),
+                Err(error) => return Err(error.into()),
+            };
         Ok(ShortestPathOutput {
             reason,
             read_at: super::link::read_at(bounded.at),
@@ -796,6 +803,24 @@ mod tests {
                 c.core.id.to_string()
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_names_missing_endpoints_at_the_snapshot() {
+        let (server, a, c, _) = temporal_server().await;
+        let here = a.core.id.as_str();
+        let absent = c.core.id.as_str();
+        for (from, to) in [(here, absent), (absent, here), (absent, absent)] {
+            let out = server
+                .run_shortest_path(path_params(&artifact(), PIN_BAND_1, from, to))
+                .await
+                .unwrap();
+            assert_eq!(out.path, None);
+            assert_eq!(
+                out.reason,
+                Some(format!("node {absent} not found at this snapshot"))
+            );
+        }
     }
 
     #[tokio::test]

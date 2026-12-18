@@ -81,24 +81,80 @@ pub async fn shortest_path_bounded(
     node_budget: NonZeroU32,
     max_depth: usize,
 ) -> Result<Option<Vec<NodeId>>, SearchError> {
+    Ok(
+        match path_result(storage, scope, at, from, to, node_budget, max_depth).await? {
+            PathResult::Found(path) => Some(path),
+            PathResult::Missing(_) | PathResult::Unreachable => None,
+        },
+    )
+}
+
+/// Distinguish an absent endpoint from a search that exhausted the graph.
+pub enum PathResult {
+    /// Directed route including the endpoints.
+    Found(Vec<NodeId>),
+    /// Endpoints missing at the requested pin, origin first.
+    Missing(Vec<NodeId>),
+    /// Both endpoints exist, but no route connects them.
+    Unreachable,
+}
+
+/// Like [`shortest_path`], preserving missing endpoints for the caller.
+///
+/// # Errors
+/// Returns the same storage and traversal errors as [`shortest_path_bounded`].
+pub async fn shortest_path_result(
+    storage: &dyn Storage,
+    scope: Scope,
+    at: SnapshotPredicate,
+    from: NodeId,
+    to: NodeId,
+) -> Result<PathResult, SearchError> {
+    path_result(
+        storage,
+        Some(scope),
+        at,
+        from,
+        to,
+        NonZeroU32::new(DEFAULT_NODE_BUDGET).unwrap(),
+        DEFAULT_MAX_DEPTH,
+    )
+    .await
+}
+
+async fn path_result(
+    storage: &dyn Storage,
+    scope: Option<Scope>,
+    at: SnapshotPredicate,
+    from: NodeId,
+    to: NodeId,
+    node_budget: NonZeroU32,
+    max_depth: usize,
+) -> Result<PathResult, SearchError> {
     let mut presence = Presence::default();
     let all = if let Some(scope) = &scope {
         presence
             .learn(storage, scope, Some(at), &[from.clone(), to.clone()])
             .await?;
-        if !presence.present.contains_key(&from) || !presence.present.contains_key(&to) {
-            return Ok(None);
-        }
         None
     } else {
-        let open = open_node_ids(storage, None, Some(at)).await?;
-        if !open.contains(&from) || !open.contains(&to) {
-            return Ok(None);
-        }
-        Some(open)
+        Some(open_node_ids(storage, None, Some(at)).await?)
     };
+    let present = |id: &NodeId| match &all {
+        Some(open) => open.contains(id),
+        None => presence.present.contains_key(id),
+    };
+    let mut missing: Vec<_> = [&from, &to]
+        .into_iter()
+        .filter(|id| !present(id))
+        .cloned()
+        .collect();
+    missing.dedup();
+    if !missing.is_empty() {
+        return Ok(PathResult::Missing(missing));
+    }
     if from == to {
-        return Ok(Some(vec![from]));
+        return Ok(PathResult::Found(vec![from]));
     }
     let node_budget = node_budget.get();
     let mut parent_of = HashMap::from([(from.clone(), None)]);
@@ -149,13 +205,13 @@ pub async fn shortest_path_bounded(
                 }
                 parent_of.insert(target.clone(), Some(edge.from));
                 if target == to {
-                    return Ok(Some(reconstruct_path(&parent_of, to)));
+                    return Ok(PathResult::Found(reconstruct_path(&parent_of, to)));
                 }
                 next.push(target);
             }
         }
         if next.is_empty() {
-            return Ok(None);
+            return Ok(PathResult::Unreachable);
         }
         frontier = next;
     }
