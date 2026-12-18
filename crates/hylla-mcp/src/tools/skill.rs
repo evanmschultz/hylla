@@ -236,7 +236,7 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// it. No set carries a count: a number here is a second claim that drifts
 /// silently from the trait it describes.
 ///
-/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page`, `node_counts`,
+/// PINNED — `nodes`, `edges`, `edges_without_calls`, `nodes_page`, `edges_page`, `node_counts`,
 /// `edge_counts`, `graph_nodes`, `graph_edges` and `search` overwrite the
 /// query's `snapshot`; `get_node` and `graph_head` carry no query type and are
 /// answered by draining this view's own pinned streams.
@@ -294,6 +294,13 @@ impl Storage for CommittedOnlyReads<'_> {
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         self.0.edges(EdgeQuery {
+            snapshot: Some(self.1),
+            ..q
+        })
+    }
+
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_without_calls(EdgeQuery {
             snapshot: Some(self.1),
             ..q
         })
@@ -3786,6 +3793,20 @@ mod tests {
             .iter()
             .map(edge_key)
             .collect();
+        let non_calls: Vec<Edge> =
+            futures::TryStreamExt::try_collect(view.edges_without_calls(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::at(
+                    Snapshot::committed(2).unwrap(),
+                )),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            non_calls.iter().map(edge_key).collect::<Vec<_>>(),
+            expected_edges
+        );
         let through_view: Vec<String> = view
             .edges_page(
                 EdgeQuery {
