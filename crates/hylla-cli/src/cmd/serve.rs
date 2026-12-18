@@ -1940,10 +1940,7 @@ mod tests {
             common::HostEnv::from_pairs([("HYLLA_DATA_DIR", temp.path().to_str().expect("path"))]);
         let mut args = unrestricted_args();
         args.board_channel = Some("  a".into());
-        let error = build_server(&env, &args)
-            .await
-            .err()
-            .expect("invalid author");
+        let error = build_server(&env, &args).await.expect_err("invalid author");
         assert!(
             format!("{error:#}").contains("non-blank and unpadded"),
             "{error:#}"
@@ -1963,7 +1960,7 @@ mod tests {
             ]);
             let mut args = unrestricted_args();
             args.board_channel = Some("orch".into());
-            let refused = build_server(&env, &args).await.err().expect("retired key");
+            let refused = build_server(&env, &args).await.expect_err("retired key");
             let said = format!("{refused:#}");
             assert!(
                 said.contains("--board-channel <author>") && said.contains(key),

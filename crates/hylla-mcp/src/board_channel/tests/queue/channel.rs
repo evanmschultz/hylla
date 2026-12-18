@@ -1198,8 +1198,7 @@ fn a_second_serve_on_a_connected_name_is_refused_naming_the_live_one() {
                 asked,
                 name.author.as_str(),
             ))
-            .err()
-            .expect("already connected")
+            .expect_err("already connected")
             .to_string();
         assert!(
             refused.contains("--board-channel orch is already connected"),

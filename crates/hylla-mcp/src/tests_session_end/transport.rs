@@ -28,7 +28,7 @@ async fn a_serve_that_never_starts_records_no_board_name() {
     let settings = server.settings.clone().expect("settings");
     let (client, pipe) = tokio::io::duplex(4096);
     drop(client);
-    let error = server.serve(pipe).await.err().expect("no handshake");
+    let error = server.serve(pipe).await.expect_err("no handshake");
     let said = ServeStdioError::Initialize(Box::new(error)).to_string();
     assert!(said.contains("could not start a session"), "{said}");
     assert!(settings.board_identities().await.expect("names").is_empty());
@@ -53,7 +53,7 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
         let (mut client, pipe) = tokio::io::duplex(4096);
         client.write_all(bytes.as_bytes()).await.expect("write");
         drop(client);
-        let err = server().await.serve(pipe).await.err().expect("bad start");
+        let err = server().await.serve(pipe).await.expect_err("bad start");
         let text = as_the_cli_prints(&ServeStdioError::Initialize(Box::new(err)));
         assert_eq!(text.lines().count(), 1);
         assert_eq!(text.matches(cause).count(), 1, "{text}");
