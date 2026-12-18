@@ -85,8 +85,10 @@ pub mod start_folder;
 /// The gate every spawned agent's MCP entry launches runs inside the host's own Hylla binary.
 /// Re-exported so a host names its program and answers the gate argv without a harness edge.
 pub use hylla_harness::{
-    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation, serve_gate,
+    GATE_SUBCOMMAND, GateInvocation, GateProgram, LagomGateError, gate_invocation,
 };
+mod board_gate_deadline;
+pub use board_gate_deadline::serve_gate;
 
 /// Generation prompt: the declared `(group, node_type, action)` key → a spawn's task text.
 ///
