@@ -1699,6 +1699,8 @@ pub fn shared_dir() -> &'static Path {
             tmp
         };
         let dir = root.join(SHARED_DIR);
+        #[cfg(target_os = "macos")]
+        require_internal("test wrapper folder", &dir);
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
         // Resolved, so every wrapper path names its executable as `ps` does:
         // the system temp dir sits behind a symlink on macOS, and a scratch
@@ -2347,16 +2349,56 @@ struct OwnHome {
     workspace: PathBuf,
 }
 
-/// A home of the launch's own, so the app reaches nothing of the developer's:
-/// not his agent configs, shell startup files or history, nor the folders
-/// macOS guards. Made beside `bin` (on the build volume) under the launch's
-/// `tag`, unless the caller's `env` names a HOME, which is then used; a
-/// variable the caller sets wins over the home's.
-fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
+/// The only mounted scratch volume used for Mac test apps is the internal
+/// HyllaBuild volume. Check the existing parent too for a not-yet-made file.
+#[cfg(target_os = "macos")]
+pub fn internal_path(path: &Path) -> bool {
+    let allowed = |p: &Path| {
+        let p = p.strip_prefix("/System/Volumes/Data").unwrap_or(p);
+        let p = p.strip_prefix("/").unwrap_or(p);
+        !p.starts_with("Volumes") || p.starts_with("Volumes/HyllaBuild")
+    };
+    if !path.is_absolute()
+        || !allowed(path)
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return false;
+    }
+    for ancestor in path.ancestors() {
+        match ancestor.symlink_metadata() {
+            Ok(_) => return ancestor.canonicalize().is_ok_and(|real| allowed(&real)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn require_internal(key: &str, path: &Path) {
+    assert!(
+        internal_path(path),
+        "test app refused {key}: use an absolute path on internal storage"
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn launch_search_path(value: &str) -> String {
+    let paths = std::env::split_paths(value).filter(|path| internal_path(path));
+    let kept = std::env::join_paths(paths).expect("a valid test PATH");
+    assert!(!kept.is_empty(), "test PATH has no internal program folder");
+    kept.into_string().expect("a UTF-8 test PATH")
+}
+
+/// Keep the app's startup files, WebKit storage and initial workspace inside
+/// the launch's home. An explicit home stays owned by its caller.
+fn own_home(root: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
     let (home, made) = match env.iter().find(|(k, _)| *k == "HOME") {
         Some((_, given)) => (PathBuf::from(given), None),
         None => {
-            let made = beside(bin).join(format!("{tag}.home"));
+            let made = root.join(format!("{tag}.home"));
             if made.symlink_metadata().is_ok() {
                 std::fs::remove_dir_all(&made)
                     .unwrap_or_else(|e| panic!("remove the leftover {}: {e}", made.display()));
@@ -2364,6 +2406,8 @@ fn own_home(bin: &Path, tag: &str, env: &[(&str, String)]) -> OwnHome {
             (made.clone(), Some(made))
         }
     };
+    #[cfg(target_os = "macos")]
+    require_internal("HOME", &home);
     let vars = home_env(&home)
         .into_iter()
         .filter(|(key, _)| !env.iter().any(|(k, _)| k == key))
@@ -2495,6 +2539,95 @@ pub fn launch_held(
     launch_with(bin, env, log, &id, first_look, Some(held))
 }
 
+/// Build the complete LaunchServices request before opening any window.
+#[cfg(target_os = "macos")]
+fn open_command(
+    wrapper: &Path,
+    out: &Path,
+    workspace: &Path,
+    env: &[(&str, String)],
+    vars: &[(&str, String)],
+) -> Command {
+    require_internal("wrapper", wrapper);
+    require_internal("output log", out);
+    require_internal("workspace", workspace);
+    let mut open = Command::new("open");
+    open.current_dir(workspace);
+    // `-W` lets the harness detect an exit before LaunchServices lists a pid.
+    open.args(["-g", "-n", "-W", "-a"]).arg(wrapper);
+    open.arg("--stdout").arg(out).arg("--stderr").arg(out);
+    let mut forward = |key: &str, value: &str| {
+        if key == "PATH" {
+            open.arg("--env")
+                .arg(format!("PATH={}", launch_search_path(value)));
+        } else {
+            if value.starts_with('/') || matches!(key, "HOME" | "HYLLA_DATA_DIR") {
+                require_internal(key, Path::new(value));
+            }
+            open.arg("--env").arg(format!("{key}={value}"));
+        }
+    };
+    for (key, value) in env.iter().chain(vars) {
+        forward(key, value);
+    }
+    for key in FORWARDED {
+        if env.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        if let Ok(value) = std::env::var(key) {
+            forward(key, &value);
+        }
+    }
+    open.arg("--args").arg(workspace);
+    open
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn test_app_paths_stay_on_internal_storage() {
+    let root = tempfile::tempdir().expect("test launch root");
+    let own = own_home(root.path(), "test-app", &[]);
+    assert_eq!(own.home, root.path().join("test-app.home"));
+    assert_eq!(own.workspace, own.home.join("workspace"));
+    let wrapper = root.path().join("test.app");
+    let log = root.path().join("test.log");
+    let env = [
+        (
+            "PATH",
+            "/Volumes/Theseus/debug:/usr/bin:/Volumes/Other/bin:/bin".to_owned(),
+        ),
+        ("HYLLA_DATA_DIR", root.path().display().to_string()),
+    ];
+    let open = open_command(&wrapper, &log, &own.workspace, &env, &own.vars);
+    assert_eq!(open.get_current_dir(), Some(own.workspace.as_path()));
+    let args: Vec<_> = open.get_args().collect();
+    assert!(args.contains(&std::ffi::OsStr::new("PATH=/usr/bin:/bin")));
+    assert!(args.contains(&wrapper.as_os_str()));
+    assert!(args.contains(&log.as_os_str()));
+    assert_eq!(args.last().copied(), Some(own.workspace.as_os_str()));
+    for arg in args {
+        let arg = arg.to_str().unwrap();
+        let value = arg.split_once('=').map_or(arg, |(_, v)| v);
+        if value.starts_with('/') {
+            for path in std::env::split_paths(value) {
+                assert!(internal_path(&path));
+            }
+        }
+    }
+    for external in [
+        "/Volumes/Theseus/lane/debug",
+        "/Volumes/Other/data",
+        "/System/Volumes/Data/Volumes/Theseus/test.home",
+        "/Volumes/HyllaBuild/../Theseus/log",
+    ] {
+        let bad = [("HYLLA_DATA_DIR", external.to_owned())];
+        let refused = std::panic::catch_unwind(|| {
+            open_command(&wrapper, &log, &own.workspace, &bad, &own.vars)
+        });
+        assert!(refused.is_err(), "{external}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn launch_log(id: &str) -> PathBuf {
     // launchd opens stdout before the app starts. It may not write to the
@@ -2558,7 +2691,16 @@ fn launch_with(
     };
     let ended_here: Vec<u32> = ended_procs.iter().map(|ended| ended.pid).collect();
     let canon = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
-    let own = own_home(bin, &id, env);
+    if let Some(path) = log {
+        require_internal("output log", path);
+    }
+    for (key, value) in env {
+        if matches!(*key, "HOME" | "HYLLA_DATA_DIR") {
+            require_internal(key, Path::new(value));
+        }
+    }
+    let own = own_home(dir, &id, env);
+    require_internal("workspace", &own.workspace);
     let (out, made_log) = match log {
         Some(log) => (log.to_path_buf(), false),
         None => {
@@ -2704,24 +2846,7 @@ fn open_once(app: &mut Reaped, plan: &Plan<'_>, kills: &[SystemKill]) -> Opened 
     // these files ([`job_label`]).
     let files = wrapper_files(&wrapper);
     app.wrapper = Some((wrapper.clone(), id.to_owned()));
-    let mut open = Command::new("open");
-    // `-W`: `open` stays until the app it launched ends, so its end is the
-    // one sign of an app that ended before LaunchServices ever listed its pid.
-    open.args(["-g", "-n", "-W", "-a"]).arg(&wrapper);
-    open.arg("--stdout").arg(out).arg("--stderr").arg(out);
-    for (key, value) in plan.env.iter().chain(plan.vars) {
-        open.arg("--env").arg(format!("{key}={value}"));
-    }
-    for key in FORWARDED {
-        if plan.env.iter().any(|(k, _)| *k == key) {
-            continue;
-        }
-        if let Ok(value) = std::env::var(key) {
-            open.arg("--env").arg(format!("{key}={value}"));
-        }
-    }
-    // The app reads its first folder argument as the one it opens on.
-    open.arg("--args").arg(plan.workspace);
+    let mut open = open_command(&wrapper, out, plan.workspace, plan.env, plan.vars);
     let open_log =
         std::fs::File::create(open_out).unwrap_or_else(|e| panic!("{}: {e}", open_out.display()));
     let open_err = open_log.try_clone().expect("share the open log");
@@ -3231,7 +3356,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
         ),
         None => Stdio::null(),
     };
-    let own = own_home(bin, &launch_site().id, env);
+    let own = own_home(&beside(bin), &launch_site().id, env);
     let mut command = Command::new(bin);
     // What `open` never forwards on macOS, so both paths start the app alike.
     command.env_remove("RUST_LOG");
@@ -3267,8 +3392,7 @@ pub fn launch(bin: &Path, env: &[(&str, String)], log: Option<&Path>) -> Reaped 
     }
 }
 
-/// The folder beside `bin`, or beside the bundle it sits in: where a launch's
-/// own home goes, on the binary's volume.
+/// The binary's folder outside any bundle. Only non-Mac launches put a home here.
 fn beside(bin: &Path) -> PathBuf {
     let bin = std::fs::canonicalize(bin).unwrap_or_else(|e| panic!("{}: {e}", bin.display()));
     let mut dir = bin.parent().expect("a binary has a parent").to_path_buf();
