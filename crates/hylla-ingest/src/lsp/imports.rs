@@ -546,6 +546,7 @@ pub(crate) fn plan(
                 }
             }
         }
+        let file_start = plan.queries.len();
         let mut seen: HashMap<_, usize> = HashMap::new();
         for occurrence in &scopes.occurrences {
             let byte = occurrence.start_byte as u64;
@@ -553,7 +554,6 @@ pub(crate) fn plan(
             let imported = occurrence.resolution == Resolution::ImportedName;
             let binding = match occurrence.resolution {
                 Resolution::ImportedName => None,
-                _ if call.is_some() => continue,
                 // A macro invocation names a macro, not a value. `!=` is not an invocation.
                 _ if !file.macro_calls.is_empty()
                     && entry.document.text()[occurrence.end_byte..]
@@ -612,6 +612,11 @@ pub(crate) fn plan(
                     })
                 }),
             });
+        }
+        // A silent lead suppresses its siblings. Keep definite imports first
+        // within each call, without changing the order of other lookups.
+        if !calls.is_empty() {
+            plan.queries[file_start..].sort_by_key(|q| q.group.is_some() && !q.imported);
         }
     }
 
@@ -1885,6 +1890,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_macro_arguments_cost_one_lookup_per_name_and_call() {
+        let src = "fn helper() {}\n\
+                   use other::take;\n\
+                   fn check() {\n\
+                       take(helper); take(helper);\n\
+                       check_all!(helper, helper, take, take);\n\
+                       check_all!(helper, helper);\n\
+                   }\n";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let (_, facts) = crate::parser::FileParser::new()
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .unwrap();
+        let mut plans = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &built.name_starts.iter().cloned().collect(),
+            &[facts.unwrap()],
+            &ArtifactRef::new("example/symbols", "main").unwrap(),
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .unwrap();
+        let mut session = plans.plans.remove("rust").unwrap();
+        // Ordinary import, ordinary value, macro import, macro value, follow-up.
+        for (arguments, expected) in [(true, [1, 1, 1, 2, 3]), (false, [1, 1, 1, 0, 1])] {
+            if !arguments {
+                session.queries.retain(|q| q.group.is_none() || q.imported);
+            }
+            let mut counts = [0; 5];
+            let mut progress = symbols::QueryProgress::new(PASS, "rust", session.queries.len());
+            session
+                .lookup(
+                    Utf8Path::new("/root"),
+                    "rust",
+                    FOUR,
+                    &mut progress,
+                    |asks| {
+                        asks.iter()
+                            .map(|ask| {
+                                if (ask.line, ask.character) == (0, 3) {
+                                    counts[4] += 1;
+                                    return Ok(Vec::new());
+                                }
+                                let line = src.lines().nth(ask.line as usize).unwrap();
+                                let name = &line[ask.character as usize..];
+                                let value = name.starts_with("helper");
+                                assert!(value || name.starts_with("take"), "{name}");
+                                counts[2 * usize::from(ask.line >= 4) + usize::from(value)] += 1;
+                                Ok(vec![if value {
+                                    SymbolLocation {
+                                        start_char: 3,
+                                        end_char: 9,
+                                        ..at("/root/lib.rs", 0)
+                                    }
+                                } else {
+                                    at("/root/other.rs", 0)
+                                }])
+                            })
+                            .collect()
+                    },
+                )
+                .unwrap();
+            assert_eq!(counts, expected, "macro values enabled: {arguments}");
+        }
+    }
+
+    #[tokio::test]
     async fn typescript_module_constant_is_referenced() {
         check_value_links([(
             "typescript",
@@ -1899,6 +1972,27 @@ mod tests {
     #[tokio::test]
     async fn value_links_follow_server_positions_not_spelling() {
         check_value_links([
+            (
+                "macro value",
+                "fn helper() -> u32 { 1 }\nfn check() { assert_eq!(helper(), 1); }\n",
+                "helper",
+                3,
+                &["check"],
+            ),
+            (
+                "glob in macro",
+                "fn helper() -> u32 { 1 }\nmod tests { use super::*; fn check() { assert_eq!(helper(), 1); } }\n",
+                "helper",
+                3,
+                &["check"],
+            ),
+            (
+                "local in macro",
+                "fn helper() -> u32 { 1 }\nfn check() { let helper = 2; assert_eq!(helper, 2); }\n",
+                "helper",
+                3,
+                &[],
+            ),
             ("refused follow-up", "fn handler() {}\nfn router() { get(handler); }\n", "handler", 3, &["router"][..]),
             (
                 "static",
