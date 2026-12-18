@@ -62,6 +62,10 @@ case ${0##*/} in
     printf '%s' "$1" >"$SEEN/wait"
     ;;
   xcrun)
+    if [ "$*" = "--sdk iphonesimulator --show-sdk-version" ]; then
+      echo "${FAKE_SDK:-26.4}"
+      exit 0
+    fi
     if [ "${1:-}" = simctl ] && [ -n "${FAKE_PID:-}" ]; then
       printf '%s\n' "$*" >>"$SEEN/calls"
       case $2 in
@@ -86,6 +90,10 @@ case ${0##*/} in
     fi
     ;;
   tauri)
+    if [ -n "${FAKE_BUILD_ERROR:-}" ]; then
+      echo "$FAKE_BUILD_ERROR ($APPLE_DEVELOPMENT_TEAM)" >&2
+      exit 1
+    fi
     if [ -n "${SEEN:-}" ]; then
       printf '%s' "$*" >"$SEEN/args"
       printf '%s' "$APPLE_DEVELOPMENT_TEAM" >"$SEEN/team"

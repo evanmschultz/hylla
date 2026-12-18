@@ -52,9 +52,28 @@ if [[ -z $udid ]]; then
 fi
 echo "simulator $name $udid"
 
-# The signed builder clears the last archive and app before rebuilding. Keep
-# Xcode's output private: its command lines can contain signing settings.
-if ! bash scripts/ios-build-sim-signed.sh Hylla "$@" >/dev/null 2>&1; then
+# SDK and runtime are separate downloads. Warn, but let the build decide:
+# not every Xcode version needs an exact runtime match.
+if sdk=$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null) && [[ -n $sdk ]]; then
+  missing=$(jq -r --arg sdk "$sdk" '
+    [.runtimes[] | select(.platform == "iOS" and .isAvailable) | .version] |
+    if index($sdk) == null then join(", ") else empty end' <<<"$runtimes_json")
+  if [[ -n $missing ]]; then
+    echo "launch-check: Xcode simulator SDK $sdk has no matching iOS runtime. Installed: $missing. Open Xcode to install $sdk if the build fails." >&2
+  fi
+fi
+
+# Resolve the team once so the builder and the output filter know the same
+# value even when it came from the keychain. Never put values in argv.
+APPLE_DEVELOPMENT_TEAM=$(bash scripts/apple-team.sh)
+export APPLE_DEVELOPMENT_TEAM
+redact() {
+  jq -Rr --unbuffered '
+    reduce (env | to_entries[] | select(.key | startswith("APPLE_")) |
+      .value | select(length > 0)) as $value (.; split($value) | join("[redacted]"))'
+}
+# The signed builder clears the last archive and app before rebuilding.
+if ! bash scripts/ios-build-sim-signed.sh Hylla "$@" 2>&1 | redact >&2; then
   echo "launch-check: signed $form simulator build failed" >&2
   exit 1
 fi
@@ -67,6 +86,6 @@ app=src-tauri/gen/apple/build/arm64-sim/Hylla.app
 if ! ALIVE_SECS=20 bash scripts/sim-run.sh "$app" io.hylla.mobile "$udid"; then
   echo "launch-check: $form launch failed; last Hylla messages if available:" >&2
   xcrun simctl spawn "$udid" log show --last 1m --style compact \
-    --predicate 'process == "Hylla"' 2>/dev/null | tail -n 20 >&2 || true
+    --predicate 'process == "Hylla"' 2>/dev/null | tail -n 20 | redact >&2 || true
   exit 1
 fi

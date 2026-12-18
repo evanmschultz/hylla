@@ -42,7 +42,7 @@ const udid = "12345678-1234-1234-1234-123456789ABC";
 const name = "hylla-launch-check";
 const device = { name, udid, state: "Shutdown", deviceTypeIdentifier: "phone" };
 
-function launchFixture() {
+function launchFixture(extra: Record<string, string> = {}) {
   const { root, dir, env, read } = fixture();
   for (const script of ["launch-check.sh", "sim-run.sh", "sim-runtime.sh", "ios-clear-sim-output.sh"]) {
     copyFileSync(join(import.meta.dirname, script), join(root, "mobile/scripts", script));
@@ -71,6 +71,7 @@ function launchFixture() {
         FAKE_PRODUCT: "Hylla",
         FAKE_UDID: udid,
         FAKE_PID: String(pid),
+        ...extra,
       },
     });
     const calls = read("calls");
@@ -133,4 +134,20 @@ it.each([
   expect(out.status).toBe(1);
   expect(out.stderr).toContain("refused");
   expect(out.calls).not.toMatch(/simctl (?!list)/);
+});
+
+it("warns when Xcode needs a simulator runtime newer than the installed ones", () => {
+  const { run } = launchFixture({ FAKE_SDK: "27.3" });
+  const out = run();
+  expect(out.stderr).toContain("27.3");
+  expect(out.stderr).toContain("26.4");
+});
+
+it("shows build errors without the signing team and never boots on build failure", () => {
+  const message = "Xcode Simulator SDK 27.3 is not installed, please open Xcode";
+  const { run } = launchFixture({ FAKE_BUILD_ERROR: message });
+  const out = run();
+  expect(out.status).toBe(1);
+  expect(out.stderr).toContain(message);
+  expect(out.calls).not.toContain("simctl boot");
 });
