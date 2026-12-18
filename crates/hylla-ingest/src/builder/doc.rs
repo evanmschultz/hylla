@@ -991,6 +991,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -1017,6 +1018,7 @@ fn section_node(
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 

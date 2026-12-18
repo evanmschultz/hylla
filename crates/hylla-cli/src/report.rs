@@ -216,49 +216,31 @@ impl Report {
                     ));
                 }
                 // No edge from these is no evidence they call nothing.
-                if !r.ingest.call_hierarchy_gaps.is_empty() {
-                    let unplaced: Vec<&str> = r
-                        .ingest
-                        .call_hierarchy_gaps
-                        .iter()
-                        .map(|g| g.node_id.as_str())
-                        .collect();
-                    line.push_str(&format!(
-                        "; NO calls asked for {} declaration(s) the language server placed no \
-                         callable at: {}",
-                        unplaced.len(),
-                        unplaced.join(", ")
-                    ));
-                }
-                if !r.ingest.unresolved_imports.is_empty() {
-                    use std::collections::{BTreeMap, BTreeSet};
-                    let imports = &r.ingest.unresolved_imports;
-                    let mut files = BTreeMap::new();
-                    for gap in imports {
-                        let (count, reasons) = files
-                            .entry(&gap.path)
-                            .or_insert_with(|| (0usize, BTreeSet::new()));
-                        *count += 1;
-                        reasons.insert(gap.reason.as_deref().unwrap_or("no target found"));
+                use hylla_ingest::report::GapSummary;
+                for (summary, label, detail) in [
+                    (
+                        GapSummary::calls(&r.ingest.call_hierarchy_gaps),
+                        "call hierarchy gap(s)",
+                        "all declarations; ingest of a new commit asks again",
+                    ),
+                    (
+                        GapSummary::imports(&r.ingest.unresolved_imports),
+                        "incomplete import(s)",
+                        "all uses",
+                    ),
+                ] {
+                    if summary.total == 0 {
+                        continue;
                     }
-                    let remaining = files.len().saturating_sub(10);
-                    let shown: Vec<_> = files
-                        .into_iter()
-                        .take(10)
-                        .map(|(path, (count, reasons))| {
-                            let why = reasons.into_iter().collect::<Vec<_>>().join("; ");
-                            format!("{path}: {count} ({why})")
-                        })
-                        .collect();
-                    line.push_str(&format!(
-                        "; WARNING: {} incomplete import(s): {}",
-                        imports.len(),
-                        shown.join(", ")
-                    ));
-                    if remaining > 0 {
-                        line.push_str(&format!(" and {remaining} more files"));
+                    line.push_str(&format!("; WARNING: {} {label}", summary.total));
+                    for (path, file) in summary.files {
+                        let why = file.reasons.into_iter().collect::<Vec<_>>().join("; ");
+                        line.push_str(&format!("; {path}: {} ({why})", file.count));
                     }
-                    line.push_str(" (see --json for all uses)");
+                    if summary.more_files > 0 {
+                        line.push_str(&format!(" and {} more files", summary.more_files));
+                    }
+                    line.push_str(&format!(" (see --json for {detail})"));
                 }
                 // A re-export with no edge is summarised without what it exposes.
                 if !r.ingest.re_export_gaps.is_empty() {
@@ -1672,26 +1654,47 @@ mod tests {
         );
     }
 
-    /// A declaration the server placed no callable at reaches the human line
-    /// by node id, so no edge from it is read as calling nothing.
     #[test]
-    fn ingest_human_line_names_call_hierarchy_gaps() {
-        let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+    fn call_hierarchy_gaps_preview_ten_files_but_json_keeps_every_declaration() {
+        let timeout = "No answer before the deadline.";
+        let mut gaps: Vec<_> = (0..12)
+            .rev()
+            .map(|i| hylla_ingest::CallHierarchyGap {
+                node_id: format!("x@main::src/{i:02}.rs/start"),
+                path: Some(format!("src/{i:02}.rs")),
+                reason: None,
+            })
+            .collect();
+        gaps.push(hylla_ingest::CallHierarchyGap {
+            node_id: "x@main::src/00.rs/stop".into(),
+            path: Some("src/00.rs".into()),
+            reason: Some(timeout.into()),
+        });
+        let expected = serde_json::to_value(&gaps).unwrap();
+        let report = ingest_report(IngestRunReport {
             ingest: hylla_ingest::IngestReport {
-                call_hierarchy_gaps: vec![hylla_ingest::CallHierarchyGap {
-                    node_id: "x@main::src/lib.rs/windows_only".to_string(),
-                }],
+                call_hierarchy_gaps: gaps,
                 ..Default::default()
             },
             doi_bind_error: None,
             artifact: stored_under(),
         });
         let line = report.human();
-        assert!(
-            line.contains("NO calls asked for 1 declaration(s)"),
-            "{line}"
-        );
-        assert!(line.contains("x@main::src/lib.rs/windows_only"), "{line}");
+        assert!(line.contains("13 ") && line.contains("call"), "{line}");
+        assert!(line.contains("src/00.rs: 2"), "{line}");
+        assert!(line.contains(timeout), "{line}");
+        assert!(line.contains("no callable placed"), "{line}");
+        for i in 0..12 {
+            let path = format!("src/{i:02}.rs");
+            assert_eq!(line.contains(&path), i < 10, "{path}: {line}");
+        }
+        assert!(line.contains("and 2 more files"), "{line}");
+        assert!(line.contains("--json"), "{line}");
+        assert!(line.contains("new commit"), "{line}");
+        assert!(line.contains("again") || line.contains("re-ask"), "{line}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["call_hierarchy_gaps"], expected);
+        assert_eq!(json["call_hierarchy_gaps"][12]["reason"], timeout);
     }
 
     #[test]
