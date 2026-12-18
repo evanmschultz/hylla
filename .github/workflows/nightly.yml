@@ -340,10 +340,6 @@ jobs:
                       --profile gate --ignore-default-filter --no-fail-fast \
                       -E 'group(=deadline) | group(=real-server) | group(=real-program)'
 
-            - name: Foundation known-red ratchet
-              if: ${{ !cancelled() && steps.timing.outcome != 'skipped' }}
-              run: cargo xtask foundation --locked
-
     # The whole real-app tier: the desktop app with its WebDriver build, started in the
     # background, driven through its real webview. It needs macOS (Tauri's Apple WebKit target).
     # It holds no merge, so a red night here is a card like any other.

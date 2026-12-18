@@ -106,7 +106,6 @@ fn nightly_runs_the_groups_outside_the_default_filter() {
     );
     assert!(runs.iter().any(|run| run.contains("$PACKAGES")
         && run.contains("-E 'not group(=timing) & not package(=hylla-foundation)'")));
-    assert!(commands.contains("run: cargo xtask foundation --locked"));
     assert!(commands.contains("run: cargo xtask ci-job timing"));
     let ci = std::fs::read_to_string(repo().join("xtask/src/ci_job.rs")).unwrap();
     let timing = ci
@@ -117,6 +116,7 @@ fn nightly_runs_the_groups_outside_the_default_filter() {
         .unwrap()
         .0;
     assert!(timing.contains("\"--ignore-default-filter\""));
+    assert!(timing.contains("foundation_in_workspace"));
 }
 
 /// This catches direct calls and common process fixtures, not arbitrary call chains.
