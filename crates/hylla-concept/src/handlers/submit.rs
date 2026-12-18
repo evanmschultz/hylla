@@ -481,11 +481,22 @@ async fn preflight_sources(
         let required_scope = Scope::Artifact(artifact.clone());
         match store.get_node(&required_scope, source_id).await {
             Ok(node) if node.core.scope == required_scope && visible(node.core.kind.as_str()) => {
-                if node.version.snapshot_start > edge_version {
+                let start = node.version.snapshot_start;
+                // Legacy starts below SCALE are not GDD edits. A working source
+                // binds only to a working edge in the same artifact band.
+                let incompatible_working_source = start.band() > 0
+                    && start.is_working()
+                    && (edge_version.is_committed() || start.band() != edge_version.band());
+                if start > edge_version || incompatible_working_source {
                     return Err(StorageError::CasDrift {
                         id: source_id.clone(),
                         cause: hylla_storage::CasDriftCause::StaleSnapshot,
-                        detail: "membership snapshot predates the live artifact source".into(),
+                        detail: if incompatible_working_source {
+                            "membership snapshot cannot bind the working artifact source"
+                        } else {
+                            "membership snapshot predates the live artifact source"
+                        }
+                        .into(),
                     }
                     .into());
                 }

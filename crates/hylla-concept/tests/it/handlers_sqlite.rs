@@ -47,6 +47,82 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use tokio::sync::Barrier;
 
+#[tokio::test]
+async fn submit_later_working_source_leaves_no_earlier_sense_or_membership_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_shared(&dir.path().join("corpus.sqlite")).await;
+    store.ensure_schema().await.unwrap();
+    let artifact = artifact("github.com/me/working-membership");
+    let scope = Scope::Artifact(artifact.clone());
+    let first = node_id_in(&artifact, "first");
+    let second = node_id_in(&artifact, "second");
+    seed_sources(&store, &artifact, std::slice::from_ref(&first)).await;
+    let working = Snapshot::working(1, 1).unwrap();
+    let mut source = store.get_node(&scope, &first).await.unwrap();
+    source.core.id = second.clone();
+    source.core.name = "working source".into();
+    source.version = SnapshotWindow::open(working);
+    store
+        .advance_working_set(vec![hylla_storage::WorkingSetOp::Open(
+            hylla_storage::WorkingOpen { node: source },
+        )])
+        .await
+        .unwrap();
+    let edge_version = Snapshot::committed(2).unwrap();
+    assert_eq!(
+        store
+            .get_node(&scope, &second)
+            .await
+            .unwrap()
+            .version
+            .snapshot_start,
+        working
+    );
+    assert!(working <= edge_version);
+    let error = submit_concepts(
+        &store,
+        &artifact,
+        edge_version,
+        vec![
+            request(
+                "Binary Search",
+                "Searches a sorted collection by halving the range.",
+                "rust-source",
+                vec![first.clone()],
+            ),
+            request(
+                "Ring Buffer",
+                "A fixed-size queue whose write head wraps to the front.",
+                "rust-source",
+                vec![second.clone()],
+            ),
+        ],
+    )
+    .await
+    .expect_err("a committed membership cannot bind a working-only source");
+    assert!(
+        matches!(&error,SubmitConceptsError::Storage(StorageError::CasDrift {id,cause: hylla_storage::CasDriftCause::StaleSnapshot,..}) if id == &second),
+        "unexpected refusal: {error:?}"
+    );
+    let sense = concept_node_id(&ConceptSlug::derive("Binary Search"));
+    let senses = store.node_windows(&Scope::Corpus, &sense).await.unwrap();
+    let memberships = store
+        .edge_windows(
+            &scope,
+            &first,
+            &sense,
+            EdgeFamily::DependsOn.as_str(),
+            Some("expresses"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (senses.len(), memberships.len()),
+        (0, 0),
+        "the refused batch must leave neither first-plan row in stored history"
+    );
+}
+
 /// See module doc: a real, delegating bridge from `SqliteStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
 struct SqliteAdapter {
