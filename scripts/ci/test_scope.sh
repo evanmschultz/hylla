@@ -39,6 +39,7 @@ done
 expect true true --workspace true app/src/page.tsx crates/core/lib.rs
 for path in .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scope.sh scripts/ci/example.rs \
     crates/hylla-settings/seed/notices.json crates/hylla-settings/seed/notice_read_sync.json \
+    crates/hylla-workflow/src/event.rs mobile/src-tauri/src/phone_lock.rs rust-toolchain.toml \
     unknown app/src-tauri/tauri.conf.json app/src-tauri/Cargo.toml mobile/src-tauri/Cargo.lock \
     app/src-tauri/notes.md app/tests/example.md app/src/lib/remote/rpc-vectors.json \
     app/src/modules/notices/private-words.json app/src/settings/settingLabels.json \

@@ -8207,10 +8207,10 @@ GATE_FLAKES=/owned/flakes
     /// Keep explicit job obligations, not the old blanket lint and mobile checks or
     /// xtask's former all-jobs fallback. Check each path alone so one cannot mask another.
     #[test]
-    fn pull_request_scope_covers_non_rust_inputs() {
+    fn pull_request_scope_covers_non_rust_and_vitest_inputs() {
         let paths: Vec<_> = tracked()
             .into_iter()
-            .filter(|p| !p.ends_with(".rs"))
+            .filter(|p| !p.ends_with(".rs") || VITEST_READS.iter().any(|(_, file)| p == file))
             .collect();
         assert!(!paths.is_empty());
         for batch in paths.chunks(256) {

@@ -7,8 +7,10 @@ packages=
 while IFS= read -r path || [[ -n $path ]]; do
     case "$path" in
         .github/* | scripts/ci/*) rust=true; frontend=true ;;
+        rust-toolchain.toml | crates/hylla-workflow/src/event.rs | mobile/src-tauri/src/phone_lock.rs)
+            rust=true; frontend=true ;;
         *.rs) rust=true ;;
-        # Shared app inputs: pull_request_scope_covers_non_rust_inputs guards the map's list.
+        # Shared app inputs: pull_request_scope_covers_non_rust_and_vitest_inputs guards the map's list.
         app/package.json | app/vite.config.ts | app/playwright.config.ts | \
         app/tests/e2e-bins.ts | app/tests/fixture-bound-protocol.json | \
         app/tests/e2e/fixtures/embedding-declaration.json | app/tests/e2e/settings-algo-models.spec.ts | \
@@ -29,7 +31,7 @@ while IFS= read -r path || [[ -n $path ]]; do
         app/*) frontend=true ;;
         AGENTS.md | README.md | .claude/* | .hylla/constitutions.json | .hylla/launcher/* | \
         .hylla/explain-kit/* | docs/constitution/* | docs/MVP_EXECUTION_PLAN.md | \
-        Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock | rust-toolchain.toml | \
+        Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock | \
         rustfmt.toml | deny.toml | deny-bans.toml | .cargo/* | .config/* | xtask/* | crates/* | \
         tests/* | */tests/* | fixtures/* | */fixtures/*) rust=true ;;
         scripts/* | mobile/* | .githooks/*) rust=true; frontend=true ;;
