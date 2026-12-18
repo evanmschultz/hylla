@@ -120,6 +120,7 @@ Thumbs.db
 # --- Claude Code agent state (settings/skills/tools tracked selectively) ---
 .claude/*
 !.claude/settings.json
+!.claude/hooks/
 !.claude/skills/
 !.claude/tools/
 .claude/tools/__pycache__/
