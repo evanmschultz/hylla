@@ -2104,19 +2104,19 @@ class K {
                 last: "no response".into(),
             })
         };
-        let silent = Err("The language server did not answer before the deadline.");
+        let silent = "The language server did not answer before the deadline.";
         let mut budget = Deadlines::default();
         for _ in 0..2 {
             let partial = budget
                 .batch(&[&query, &query], |_| vec![timeout(), Ok(vec![7])])
                 .unwrap();
-            assert_eq!(partial, [silent.clone(), Ok(vec![7])]);
+            assert_eq!(partial, [Err(silent), Ok(vec![7])]);
         }
         let healthy = budget.batch(&[&query], |_| vec![Ok(vec![8])]).unwrap();
         assert_eq!(healthy, [Ok(vec![8])]);
 
         let miss = |budget: &mut Deadlines| budget.batch(&[&query], |_| vec![timeout()]).unwrap();
-        assert_eq!(miss(&mut budget), [silent.clone()]);
+        assert_eq!(miss(&mut budget), [Err(silent)]);
         // A completed empty answer is progress, unlike an empty outgoing stage.
         assert_eq!(
             budget
@@ -2124,9 +2124,9 @@ class K {
                 .unwrap(),
             [Ok(vec![])]
         );
-        assert_eq!(miss(&mut budget), [silent.clone()]);
+        assert_eq!(miss(&mut budget), [Err(silent)]);
         assert!(budget.batch::<u32>(&[], |_| vec![]).unwrap().is_empty());
-        assert_eq!(miss(&mut budget), [silent]);
+        assert_eq!(miss(&mut budget), [Err(silent)]);
         assert_eq!(
             budget.batch(&[&query], |_| vec![Ok(vec![9])]).unwrap(),
             [Err("This lookup was not sent after two deadlines.")]
