@@ -56,7 +56,9 @@ describe("graphRendererConfig", () => {
 describe("links during camera movement", () => {
   it("keeps nudges and small drawings intact, and restores every link at rest", () => {
     expect(linksDuringGesture(1_386_852, 20)).toBe(true);
-    expect(linksDuringGesture(50, 500)).toBe(true);
+    expect(linksDuringGesture(99_999, 80)).toBe(true);
+    expect(linksDuringGesture(100_000, 79)).toBe(true);
+    expect(linksDuringGesture(100_000, 80)).toBe(false);
     expect(linksDuringGesture(1_386_852, 500)).toBe(false);
     expect(linksDuringGesture(1_386_852, null)).toBe(true);
   });

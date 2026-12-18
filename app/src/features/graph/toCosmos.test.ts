@@ -56,8 +56,15 @@ it("filters points and both ends of links without losing the original drawing", 
   expect(hover?.linkColors[3]).toBe(0);
   expect(hover?.linkColors[7]).toBeGreaterThan(0);
   expect(hover?.linkColors[11]).toBe(0);
-  expect(filterByKind(all, null).visibleCount).toBe(3);
-  expect(all.linkCount).toBe(3);
+  const files = filterByKind(all, "file");
+  expect(files.pointColors[7]).toBe(0);
+  expect(files.pointColors[11]).toBe(0);
+  const restored = filterByKind(all, null);
+  expect(restored.visibleCount).toBe(3);
+  expect(visiblePointIndex(restored, "a")).toBe(0);
+  expect(restored.pointColors[3]).toBeGreaterThan(0);
+  expect(restored.linkCount).toBe(3);
+  expect(restored.linkColors[3]).toBeGreaterThan(0);
 });
 
 /** A theme as the graph reads it, with every colour it uses set. */
@@ -930,8 +937,8 @@ describe("toCosmos deterministic seed layout", () => {
 
 describe("label pick rule", () => {
   it("ranks the whole graph once, with ties in point order", () => {
-    expect([...rankedPointIndices(new Int32Array([0, 8, 2, 8, 1]))]).toEqual([
-      1, 3, 2, 4, 0,
+    expect([...rankedPointIndices(new Int32Array([2, 8, 0, 8, 1]))]).toEqual([
+      1, 3, 0, 4, 2,
     ]);
   });
   /** Sites on one row, far enough apart that only the budget can cull them. */
