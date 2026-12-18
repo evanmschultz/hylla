@@ -12258,6 +12258,52 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    const FETCH_BEFORE: &str =
+        "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}";
+    const FETCH_AFTER: &str =
+        "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}";
+    const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_same_file_reference_restates_the_reader_of_a_changed_constant() {
+        const LIB: &str = "rust/src/lib.rs";
+        let (storage, scope, _, first) = ingested_twice(
+            warm_rust_server(&[&calls(&[])]),
+            vec![
+                (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
+                (LIB, format!("{FETCH_BEFORE}{LONE_FN}")),
+            ],
+            &[],
+            &[
+                (LIB, "pub const MAX_RETRIES"),
+                (LIB, "pub fn fetch"),
+                (LIB, "pub fn lone"),
+            ],
+            &[(LIB, format!("{FETCH_AFTER}{LONE_FN}"))],
+        )
+        .await;
+        let fetch = &first["pub fn fetch"].core.id;
+        let mut edges = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        let mut references = Vec::new();
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge row");
+            if edge.from == *fetch && edge.relation_kind.as_deref() == Some("references") {
+                references.push(edge.to);
+            }
+        }
+        assert_eq!(references, [first["pub const MAX_RETRIES"].core.id.clone()]);
+        let reader = storage.get_node(&scope, fetch).await.unwrap();
+        assert!(reader.enrichment.is_none());
+        let lone = storage
+            .get_node(&scope, &first["pub fn lone"].core.id)
+            .await
+            .unwrap();
+        assert_eq!(lone.enrichment.unwrap().summary, "about pub fn lone");
+    }
+
     /// A use in the same file that no edge carries reaches nothing (card
     /// 7aee5793-16d3-4d8a-845d-aef9c115e398: the missing same-file edge): each row
     /// edits what a unit reads, names or holds, and that unit keeps its
@@ -12269,7 +12315,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_same_file_use_with_no_edge_is_not_restated() {
         const LIB: &str = "rust/src/lib.rs";
-        const LONE_FN: &str = "\n\npub fn lone() -> u32 {\n    7\n}\n";
         let rust = |case,
                     server,
                     before: &str,
@@ -12301,12 +12346,12 @@ mod tests {
             untouched: vec![],
         };
         let rows = [
-            // No edge carries a same-file read (card 7aee5793-16d3-4d8a-845d-aef9c115e398).
+            // Without a server, spelling the constant alone gives no edge.
             rust(
-                "a const changed and a same-file fn that reads it",
-                true,
-                "pub const MAX_RETRIES: u32 = 3;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
-                "pub const MAX_RETRIES: u32 = 5;\n\npub fn fetch() -> u32 {\n    MAX_RETRIES\n}",
+                "a const changed and a same-file fn that reads it without a server",
+                false,
+                FETCH_BEFORE,
+                FETCH_AFTER,
                 vec![(LIB, "pub const MAX_RETRIES")],
                 vec![(LIB, "pub fn fetch")],
             ),
