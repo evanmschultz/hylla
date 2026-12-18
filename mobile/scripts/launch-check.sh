@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Uploading orch only. Run before ios-testflight.sh; --debug is a diagnostic fallback.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+refuse() {
+  echo "launch-check: refused: $*" >&2
+  exit 1
+}
+
+case $#:${1:-} in
+  0:) form=release; set -- --release ;;
+  1:--debug) form=debug; shift ;;
+  *) refuse "usage: launch-check.sh [--debug]" ;;
+esac
+commit=$(git rev-parse HEAD)
+changes=$(git status --porcelain)
+[[ -z $changes ]] || refuse "build from a clean checkout"
+echo "commit $commit ($form)"
+
+# shellcheck source=sim-runtime.sh
+source scripts/sim-runtime.sh
+name=hylla-launch-check
+receipt="$HOME/.hylla-launch-check-udid"
+udid=''
+if [[ -f $receipt ]]; then
+  udid=$(<"$receipt")
+  [[ -n $udid ]] || refuse "empty ownership receipt"
+fi
+
+# Do not adopt somebody else's device, even if it has the right name.
+check_device() {
+  if [[ -n $udid && ! $udid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    refuse "invalid simulator UDID"
+  fi
+  xcrun simctl list devices -j | jq -e --arg name "$name" --arg id "$udid" \
+    --arg rt "$runtime" --arg type "$device_type" '
+    if (.devices | type) != "object" then error("invalid simulator list") end |
+    [.devices | to_entries[] | .key as $runtime | .value[] |
+      select(.name == $name or .udid == $id) | . + {runtime: $runtime}] |
+    if $id == "" then length == 0 else
+      length == 1 and (.[0] | .name == $name and .udid == $id and
+        .runtime == $rt and .deviceTypeIdentifier == $type and .state == "Shutdown")
+    end' >/dev/null || refuse "$name must be unique, owned, shut down and match $runtime/$device_type"
+}
+check_device
+if [[ -z $udid ]]; then
+  udid=$(xcrun simctl create "$name" "$device_type" "$runtime")
+  [[ -n $udid ]] || refuse "create returned no UDID"
+  check_device
+  printf '%s\n' "$udid" >"$receipt"
+fi
+echo "simulator $name $udid"
+
+# The signed builder clears the last archive and app before rebuilding. Keep
+# Xcode's output private: its command lines can contain signing settings.
+if ! bash scripts/ios-build-sim-signed.sh Hylla "$@" >/dev/null 2>&1; then
+  echo "launch-check: signed $form simulator build failed" >&2
+  exit 1
+fi
+# Recheck after the build; another session may have booted the device.
+check_device
+xcrun simctl boot "$udid"
+trap 'xcrun simctl shutdown "$udid"' EXIT
+xcrun simctl bootstatus "$udid"
+app=src-tauri/gen/apple/build/arm64-sim/Hylla.app
+if ! ALIVE_SECS=20 bash scripts/sim-run.sh "$app" io.hylla.mobile "$udid"; then
+  echo "launch-check: $form launch failed; last Hylla messages if available:" >&2
+  xcrun simctl spawn "$udid" log show --last 1m --style compact \
+    --predicate 'process == "Hylla"' 2>/dev/null | tail -n 20 >&2 || true
+  exit 1
+fi

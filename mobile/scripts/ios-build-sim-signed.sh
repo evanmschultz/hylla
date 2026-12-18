@@ -2,7 +2,7 @@
 # Build a SIGNED iOS app: a debug simulator app by default, or with --device
 # the device build `tauri ios build` makes.
 #
-#   ios-build-sim-signed.sh <product name> [tauri args...]
+#   ios-build-sim-signed.sh <product name> [--release] [tauri args...]
 #   ios-build-sim-signed.sh --device [--register-devices] [tauri args...]
 #   e.g. ios-build-sim-signed.sh 'Hylla' --verbose
 #
@@ -53,10 +53,11 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <product-name> | --device [tauri ios build args...]" >&2
+  echo "usage: $0 <product-name> [--release] | --device [tauri ios build args...]" >&2
   exit 2
 fi
 device=0
+release=0
 register=0
 product=""
 if [[ $1 == --device ]]; then
@@ -69,6 +70,10 @@ if [[ $1 == --device ]]; then
 else
   product=$1
   shift
+  if [[ ${1:-} == --release ]]; then
+    release=1
+    shift
+  fi
 fi
 # Anywhere else it would reach tauri, which rejects it, or a simulator build,
 # which has nothing to register.
@@ -249,7 +254,7 @@ restore() {
 }
 trap restore EXIT
 
-if ((device)); then
+if ((device || release)); then
   # On Xcode 27 a release-configuration Swift package keeps the swift-rs
   # runtime's C exports (retain_object, release_object, string_from_bytes) local
   # to its archive, and swift-rs 1.0.8 re-exports only the package's own, so the
@@ -262,6 +267,9 @@ if ((device)); then
   # app's stdout and stderr reach the device's system log. Remove this once a
   # swift-rs release exports its runtime in release builds.
   export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+fi
+
+if ((device)); then
   if ((register)); then
     export PATH="$shim_dir:$PATH"
     echo "ios-build-sim-signed: xcodebuild may register the connected device with the Apple team"
@@ -274,7 +282,11 @@ fi
 echo "ios-build-sim-signed: clearing previous '$product' simulator output"
 bash scripts/ios-clear-sim-output.sh "$build" "$product"
 
-node_modules/.bin/tauri ios build --debug --target aarch64-sim "$@"
+set -- --target aarch64-sim "$@"
+if ((!release)); then
+  set -- --debug "$@"
+fi
+node_modules/.bin/tauri ios build "$@"
 
 if [[ ! -d "$app" ]]; then
   echo "ios-build-sim-signed: tauri exited 0 but left no app at $app" >&2
