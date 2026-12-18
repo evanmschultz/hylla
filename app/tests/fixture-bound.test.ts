@@ -9,6 +9,43 @@ import {
   ownedPlaywrightFailure,
 } from "./fixture-bound";
 import { withinBound } from "./owned-process";
+import { WarmTiming } from "./warm-timing";
+
+it("reports both clocks and resource counts only on failure or request", async () => {
+  let now = 0;
+  const lines: string[] = [];
+  const timing = new WarmTiming(() => now);
+  const request = {};
+  timing.request(request);
+  timing.mark("caller ready");
+  now = 70;
+  timing.closing(1);
+  const failure = new FixtureBoundExpired("context close exceeded 5000ms");
+  await expect(
+    timing.route(async () => {
+      now = 5150;
+      timing.failed(1);
+      throw failure;
+    }),
+  ).rejects.toBe(failure);
+  timing.finish(false, (line) => lines.push(line));
+  expect(lines.join("\n")).toContain("caller ready=0ms");
+  expect(lines.join("\n")).toContain(
+    "close requested=70ms pages=1 requests=1 routes=0",
+  );
+  expect(lines.join("\n")).toContain(
+    "failure=5150ms pages=1 requests=1 routes=1",
+  );
+  expect(lines.join("\n")).toContain(
+    "operationPeakDelay=20ms closePeakDelay=5030ms",
+  );
+  for (const enabled of [false, true]) {
+    const green = new WarmTiming(() => now);
+    const output: string[] = [];
+    green.finish(enabled, (line) => output.push(line));
+    expect(output.length > 0).toBe(enabled);
+  }
+});
 
 const marker = "HYLLA_FIXTURE_BOUND_EXPIRED";
 
