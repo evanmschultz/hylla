@@ -46,6 +46,7 @@ fn node(segment: &str, content: &str, band: i64) -> Node {
         },
         version: at(band),
         enrichment: None,
+        position: None,
     }
 }
 
