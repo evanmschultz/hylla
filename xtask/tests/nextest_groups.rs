@@ -125,9 +125,6 @@ fn real_edge(body: &str) -> bool {
     [
         "thread::sleep(",
         "time::sleep(",
-        "time::timeout(",
-        ".recv_timeout(",
-        ".wait_timeout(",
         "thread::park_timeout(",
         "warm_up::admit(",
         "build_recording_lsp_server(",
@@ -140,6 +137,10 @@ fn real_edge(body: &str) -> bool {
     ]
     .iter()
     .any(|call| body.contains(call))
+        || body.split("time::timeout(").skip(1).any(|tail| {
+            let expression = tail.split(';').next().unwrap_or_default();
+            expression.contains(".is_err()") || expression.contains(".expect_err(")
+        })
         || (body.contains("Command::new(")
             && [".spawn(", ".output(", ".status("]
                 .iter()
@@ -152,7 +153,8 @@ fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
         "#[test]\nfn plan() {\n    let _ = Command::new(\"tool\");\n    // thread::sleep(delay);\n}\n",
         "#[test]\nfn launch() {\n    Command::new(\"tool\").output().unwrap();\n}\n",
         "#[tokio::test(flavor = \"multi_thread\")]\nasync fn bounded() {\n",
-        "    tokio::time::timeout(limit, work).await.unwrap();\n}\n",
+        "    assert!(tokio::time::timeout(limit, work).await.is_err());\n}\n",
+        "#[tokio::test]\nasync fn backstop() {\n    tokio::time::timeout(limit, work).await.unwrap();\n}\n",
         "#[test]\nfn served() {\n    spawn_scripted_chat_server(replies);\n}\n",
     );
     assert_eq!(direct_edges(source), ["launch", "bounded", "served"]);
