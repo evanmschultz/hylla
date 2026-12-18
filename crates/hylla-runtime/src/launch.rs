@@ -8893,6 +8893,7 @@ mod tests {
         );
     }
 
+    /// Red: match terminal names by prefix or ignore the exit state.
     #[test]
     fn lost_orch_matches_the_full_session_string_and_ignores_ended_terminals() {
         let listed = [("tab-448", false), ("tab-448-split", true)];
@@ -8901,6 +8902,7 @@ mod tests {
         assert!(session_running(listed, "tab-448-split"));
     }
 
+    /// Red: split the stat line at the first closing parenthesis.
     #[cfg(target_os = "linux")]
     #[test]
     fn lost_orch_linux_stamp_follows_the_whole_process_name() {
@@ -8929,9 +8931,10 @@ mod tests {
     }
 
     /// A live board lock or an unreadable one must stop the save before the old record ends.
+    /// Red: move the board check after the transaction that ends the old record.
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn a_take_over_stopped_at_the_board_s_check_never_says_the_name_is_free() {
+    async fn a_held_or_unreadable_board_lock_leaves_the_old_holder_unchanged() {
         #[derive(Debug, Clone, Copy)]
         enum Board {
             Holds,

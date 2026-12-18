@@ -5330,6 +5330,7 @@ mod tests {
         }
     }
 
+    /// Red: check board admission only after the save ends the holder.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn lost_orch_draw_keeps_the_holder_until_the_board_is_free() {

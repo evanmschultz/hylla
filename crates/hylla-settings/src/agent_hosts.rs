@@ -2125,11 +2125,13 @@ mod tests {
         assert_eq!(prior.holds_name, !replace);
     }
 
+    /// Red: accept every missing identity instead of checking the legacy mark.
     #[tokio::test]
     async fn lost_orch_same_boot_failed_capture_keeps_the_name() {
         lost_new_record(&NOW, None, None, Observed::default(), false).await;
     }
 
+    /// Red: compare the old child stamp with a pid from the new boot.
     #[tokio::test]
     async fn lost_orch_different_boot_proves_the_child_gone() {
         lost_new_record(
@@ -2145,6 +2147,7 @@ mod tests {
         .await;
     }
 
+    /// Red: require a free session string even across boots.
     #[tokio::test]
     async fn lost_orch_different_boot_ignores_a_reused_terminal() {
         lost_new_record(
@@ -2160,6 +2163,7 @@ mod tests {
         .await;
     }
 
+    /// Red: read the terminal list before checking the boot.
     #[tokio::test]
     async fn lost_orch_different_boot_needs_no_running_daemon() {
         lost_new_record(
@@ -2172,6 +2176,7 @@ mod tests {
         .await;
     }
 
+    /// Red: refuse every holder whose boot matches today’s.
     #[tokio::test]
     async fn lost_orch_legacy_without_identity_frees_its_name() {
         let (db, builder) = store_with_type().await;
@@ -2220,6 +2225,7 @@ mod tests {
         );
     }
 
+    /// Red: treat a held board lock as free before the save.
     #[tokio::test]
     async fn lost_orch_board_lock_preserves_the_old_record() {
         let (db, ty) = store_with_type().await;
@@ -2256,6 +2262,7 @@ mod tests {
         );
     }
 
+    /// Red: accept an unreadable terminal list or ignore a matching child stamp.
     #[tokio::test]
     async fn lost_orch_evidence() {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2448,6 +2455,7 @@ mod tests {
         }
     }
 
+    /// Red: omit both child identity predicates from the guarded update.
     #[tokio::test]
     async fn lost_orch_changed_after_probe_is_not_ended() {
         let (db, ty) = store_with_type().await;
