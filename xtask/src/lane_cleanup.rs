@@ -24,14 +24,55 @@ fn hold_volume(root: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+// Only the account database supplies the home. Never use HOME or search PATH.
+fn lane_program(
+    home: Option<PathBuf>,
+    uid: u32,
+    metadata: impl Fn(&Path) -> std::io::Result<(u32, u32)>,
+) -> Result<PathBuf> {
+    let home = home
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| Refused("cannot find the real user's home folder".into()))?;
+    let folder = home.join(".local/share/hylla-tools");
+    let program = folder.join("lane");
+    for (path, kind, expected) in [
+        (&folder, libc::S_IFDIR, "folder"),
+        (&program, libc::S_IFREG, "regular file"),
+    ] {
+        let (owner, mode) =
+            metadata(path).map_err(|e| Refused(format!("cannot check {}: {e}", path.display())))?;
+        if mode & u32::from(libc::S_IFMT) != u32::from(kind) {
+            return Err(Refused(format!(
+                "{} must be a {expected}, not a link or other type",
+                path.display()
+            ))
+            .into());
+        }
+        if owner != uid || mode & 0o022 != 0 {
+            return Err(Refused(format!(
+                "{} must belong to the real user and not be writable by group or others",
+                path.display()
+            ))
+            .into());
+        }
+        if mode & 0o100 == 0 {
+            return Err(
+                Refused(format!("{} needs owner execute permission", path.display())).into(),
+            );
+        }
+    }
+    Ok(program)
+}
+
 fn verifier(
+    program: &Path,
     main: &Path,
     lane: &str,
     base: &Path,
     operation: &str,
     targets: &[PathBuf],
 ) -> std::process::Command {
-    let mut verifier = std::process::Command::new("/Volumes/HyllaBuild/lane-bin/lane");
+    let mut verifier = std::process::Command::new(program);
     verifier
         .arg("check-cleanup-request-scope")
         .arg(main)
@@ -146,18 +187,31 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 pub(crate) fn run(main: &Path, args: &[String]) -> Result<i32> {
-    scoped_run(main, args, std::env::var_os("LANE_BUILD_VOLUME"), |cmd| {
-        cmd.stdin(std::process::Stdio::null()).output()
-    })
+    scoped_run(
+        main,
+        args,
+        std::env::var_os("LANE_BUILD_VOLUME"),
+        || {
+            use std::os::unix::fs::MetadataExt as _;
+            // SAFETY: getuid takes no arguments and accesses no caller memory.
+            let uid = unsafe { libc::getuid() };
+            lane_program(hylla_config::account_database_home(), uid, |path| {
+                let meta = std::fs::symlink_metadata(path)?;
+                Ok((meta.uid(), meta.mode()))
+            })
+        },
+        |cmd| cmd.stdin(std::process::Stdio::null()).output(),
+    )
 }
 
 fn scoped_run(
     main: &Path,
     args: &[String],
     volume: Option<std::ffi::OsString>,
+    program: impl Fn() -> Result<PathBuf>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
-    exit_verdict(run_checked(main, args, volume, verify))
+    exit_verdict(run_checked(main, args, volume, program, verify))
 }
 
 pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
@@ -174,6 +228,7 @@ fn run_checked(
     main: &Path,
     args: &[String],
     volume: Option<std::ffi::OsString>,
+    program: impl Fn() -> Result<PathBuf>,
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
     let started = std::time::Instant::now();
@@ -202,8 +257,8 @@ fn run_checked(
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
     let checked_lock = || -> Result<PathBuf> {
-        let verdict = verify(&mut verifier(main, lane, base, command, &targets))
-            .context("run lane check-cleanup-request-scope")?;
+        let mut check = verifier(&program()?, main, lane, base, command, &targets);
+        let verdict = verify(&mut check).context("run lane check-cleanup-request-scope")?;
         if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
             return Err(Refused(format!(
                 "lane check-cleanup-request-scope: {}",
@@ -925,7 +980,7 @@ mod tests {
         let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
         for status in [77, 1] {
             let called = std::cell::Cell::new(false);
-            let result = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
+            let result = scoped_run(Path::new("/fixture"), &args, None, fixture_program, |cmd| {
                 if cmd.get_program() == "hylla-build" {
                     return Ok(std::process::Output {
                         status: std::process::ExitStatus::from_raw(0),
@@ -1004,13 +1059,19 @@ mod tests {
             base.to_str().unwrap(),
         ]
         .map(str::to_owned);
-        let verdict = run_checked(&root, &args, Some(root.clone().into_os_string()), |_| {
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: b"checked-lock\n".to_vec(),
-                stderr: vec![],
-            })
-        });
+        let verdict = run_checked(
+            &root,
+            &args,
+            Some(root.clone().into_os_string()),
+            fixture_program,
+            |_| {
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: b"checked-lock\n".to_vec(),
+                    stderr: vec![],
+                })
+            },
+        );
         let err = verdict.unwrap_err();
         assert!(
             err.is::<Refused>() && err.to_string().contains("build-dir"),
@@ -1033,18 +1094,19 @@ mod tests {
                     .chain(tail)
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                let verdict = scoped_run(Path::new("/fixture"), &args, None, |cmd| {
-                    if cmd.get_program() == "hylla-build" {
-                        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
-                        Ok(std::process::Output {
-                            status: std::process::ExitStatus::from_raw(0),
-                            stdout: b"/Volumes/Theseus\n".to_vec(),
-                            stderr: vec![],
-                        })
-                    } else {
-                        Err(std::io::Error::other("reached installed verifier"))
-                    }
-                });
+                let verdict =
+                    scoped_run(Path::new("/fixture"), &args, None, fixture_program, |cmd| {
+                        if cmd.get_program() == "hylla-build" {
+                            assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["fresh-root"]);
+                            Ok(std::process::Output {
+                                status: std::process::ExitStatus::from_raw(0),
+                                stdout: b"/Volumes/Theseus\n".to_vec(),
+                                stderr: vec![],
+                            })
+                        } else {
+                            Err(std::io::Error::other("reached installed verifier"))
+                        }
+                    });
                 if root == "/Volumes/Theseus" {
                     assert_eq!(
                         format!("{:#}", verdict.unwrap_err()),
@@ -1280,14 +1342,87 @@ mod tests {
     }
 
     #[test]
+    fn home_outside_the_account_cannot_redirect_lane() {
+        // One inherited HOME cannot match both records. Changing the account
+        // must change the chosen program without changing the environment.
+        for (home, expected) in [
+            ("/Users/first", "/Users/first/.local/share/hylla-tools/lane"),
+            (
+                "/Users/second",
+                "/Users/second/.local/share/hylla-tools/lane",
+            ),
+        ] {
+            let path = lane_program(Some(home.into()), 501, |path| {
+                Ok((
+                    501,
+                    if path.ends_with("lane") {
+                        0o100755
+                    } else {
+                        0o040755
+                    },
+                ))
+            })
+            .unwrap();
+            assert_eq!(path, Path::new(expected));
+        }
+    }
+
+    fn fixture_program() -> Result<PathBuf> {
+        lane_program(Some("/Users/fixture".into()), 501, fixture_metadata)
+    }
+
+    fn fixture_metadata(path: &Path) -> std::io::Result<(u32, u32)> {
+        match path.to_str() {
+            Some("/Users/fixture/.local/share/hylla-tools") => Ok((501, 0o040755)),
+            Some("/Users/fixture/.local/share/hylla-tools/lane") => Ok((501, 0o100755)),
+            _ => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    #[test]
+    fn untrusted_lane_or_parent_refuses_cleanup() {
+        let home = || Some(PathBuf::from("/Users/fixture"));
+        for (entry, good_mode) in [("hylla-tools", 0o040755), ("lane", 0o100755)] {
+            for bad in [
+                None,
+                Some((502, good_mode)),
+                Some((501, good_mode | 0o020)),
+                Some((501, good_mode | 0o002)),
+                Some((501, good_mode & !0o100)),
+                Some((501, 0o120755)), // symlink
+            ] {
+                let result = lane_program(home(), 501, |path| {
+                    if path.ends_with(entry) {
+                        bad.ok_or_else(|| std::io::ErrorKind::NotFound.into())
+                    } else {
+                        fixture_metadata(path)
+                    }
+                });
+                let err = result.unwrap_err();
+                assert!(
+                    err.is::<Refused>() && err.to_string().contains(entry),
+                    "{err}"
+                );
+            }
+        }
+        let err = lane_program(None, 501, fixture_metadata).unwrap_err();
+        assert!(err.is::<Refused>() && err.to_string().contains("home"));
+    }
+
+    #[test]
     fn worker_names_the_operation_and_exact_targets_to_the_verifier() {
         for operation in ["build-trim", "build-empty", "object-prune"] {
             let cmd = verifier(
+                &fixture_program().unwrap(),
                 Path::new("main"),
                 "lane",
                 Path::new("base"),
                 operation,
                 &[PathBuf::from("target")],
+            );
+            assert_eq!(
+                cmd.get_program(),
+                "/Users/fixture/.local/share/hylla-tools/lane"
             );
             assert_eq!(
                 cmd.get_args().collect::<Vec<_>>(),

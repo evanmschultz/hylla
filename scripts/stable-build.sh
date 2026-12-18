@@ -43,7 +43,15 @@
 # 5 the build ran, but the checkout changed meanwhile or a part is missing; 64 usage.
 set -uo pipefail
 
-LANE_TOOL=/Volumes/HyllaBuild/lane-bin/lane
+# Read the real uid's home from the account database, never from HOME.
+LANE_TOOL="$(/usr/bin/perl -T -e '
+  my $home = (getpwuid($<))[7];
+  defined $home && $home =~ m{^/} or exit 1;
+  print "$home/.local/share/hylla-tools/lane";
+')" || {
+  printf '%s\n' 'ABORT: /usr/bin/perl could not read the account home; nothing built' >&2
+  exit 3
+}
 BUILD_VOLUMES='/Volumes/HyllaBuild /Volumes/HyllaGate'
 STABLE_LANE=wt-stabledda8
 
@@ -145,6 +153,10 @@ build_main() {
   checkout_at "$co" "$commit" || { say "ABORT: $WHY; nothing built"; exit 2; }
   say "checkout: $co at $commit, clean"
 
+  if [[ ! -f "$LANE_TOOL" || ! -x "$LANE_TOOL" || -L "$LANE_TOOL" ]]; then
+    say "ABORT: expected an executable lane file in the account's .local/share/hylla-tools folder; nothing built"
+    exit 3
+  fi
   # The lane tool finds the repository from the folder it runs in: the checkout's own.
   out="$(cd -- "$co" && "$LANE_TOOL" prepare --as "$as" "$co" 2>&1)"
   rc=$?
