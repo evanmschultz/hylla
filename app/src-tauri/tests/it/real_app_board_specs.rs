@@ -766,7 +766,7 @@ async fn relaunch_between(
     let data = tempfile::tempdir().expect("data dir");
     // One home for both launches, kept past the first: the relaunch restores
     // the first launch's tabs, and their folder is in this home.
-    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home_dir = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("app's home");
     let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
     let made = data.path().join("relaunch.json");
     let phase = |name: &'static str| {

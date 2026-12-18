@@ -178,8 +178,12 @@ function ReadAnnouncer(): React.ReactElement {
  */
 function GraphBody({
   paneLayout,
+  kind,
+  focus,
 }: {
   paneLayout: GraphPaneLayout;
+  kind: string | null;
+  focus: React.RefObject<((id: string) => boolean) | null>;
 }): React.ReactElement {
   const layout = useGraphLayout();
   const bar = useGraphBar();
@@ -200,6 +204,7 @@ function GraphBody({
   useGraphPresent(view !== null && status !== "empty" && status !== "error");
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
+  const markUnavailable = React.useCallback(() => setRendererReady(false), []);
   // Back on the map a new canvas mounts, and it says when it is ready.
   React.useEffect(() => {
     if (paneLayout === "flow") setRendererReady(false);
@@ -466,6 +471,9 @@ function GraphBody({
           fold={fold}
           selectedFold={selectedFold}
           onReady={markRendererReady}
+          onUnavailable={markUnavailable}
+          kind={kind}
+          searchFocus={focus}
           sheet={sheetRef}
         />
         {/* A background refetch keeps the canvas, also when it is overdue or
@@ -520,6 +528,8 @@ function GraphFrame(): React.ReactElement {
   const layout = useContainerLayout(rootRef);
   const [paneLayout, setPaneLayout, layoutKnown] = useGraphPaneLayout();
   const [packages, setPackages, packagesKnown] = useGraphPackages();
+  const [kind, setKind] = React.useState<string | null>(null);
+  const focus = React.useRef<((id: string) => boolean) | null>(null);
   React.useEffect(() => {
     useGraphStore.getState().setFlowShown(paneLayout === "flow");
     return () => useGraphStore.getState().setFlowShown(false);
@@ -556,7 +566,25 @@ function GraphFrame(): React.ReactElement {
       {packagesKnown && <GraphReader />}
       {/* Neither layout is drawn for the fallback while the kept one is read,
           so a kept Flow never starts the map's surface first. */}
-      {layoutKnown && <GraphBody paneLayout={paneLayout} />}
+      {layoutKnown && paneLayout !== "flow" && (
+        <InHost part="search">
+          <SearchPane
+            inBar
+            focusNode={(id) => focus.current?.(id) ?? false}
+            onKindChange={setKind}
+          />
+          <Button
+            variant="outline"
+            aria-label="Reload graph"
+            onClick={() => useGraphStore.getState().retry()}
+          >
+            ↻
+          </Button>
+        </InHost>
+      )}
+      {layoutKnown && (
+        <GraphBody paneLayout={paneLayout} kind={kind} focus={focus} />
+      )}
       <ReadAnnouncer />
       <ArtifactPane />
       <IngestLauncher />

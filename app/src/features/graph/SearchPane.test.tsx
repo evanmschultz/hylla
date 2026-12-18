@@ -515,8 +515,21 @@ describe("the kind filter", () => {
         ],
       } as never,
     });
-    render(<SearchPane focusNode={() => true} />);
+    let drawn: string | null = null;
+    render(
+      <SearchPane
+        focusNode={() => true}
+        onKindChange={(kind) => {
+          drawn = kind;
+        }}
+      />,
+    );
     expect(options()).toEqual(["__any__", "code.mod_item", "file.Source"]);
+    const menu = screen.getByTestId("search-kind");
+    fireEvent.change(menu, { target: { value: "file.Source" } });
+    expect(drawn).toBe("file.Source");
+    fireEvent.change(menu, { target: { value: "__any__" } });
+    expect(drawn).toBeNull();
   });
 
   it("drops a chosen kind the options no longer hold: the select reads Any kind and the search filters nothing", async () => {

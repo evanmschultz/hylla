@@ -498,6 +498,31 @@ def _handed_text(group: list[str], k: int | None, reader: str | None,
     return texts
 
 
+# Recognize only simple string and file tests. In particular, do not interpret
+# arithmetic, array subscripts or shell-specific pattern syntax as plain data.
+_TEST_WORD = r'''(?:[a-zA-Z0-9_./:*?-]|"(?:[ a-zA-Z0-9_./:*?-]|\$[a-zA-Z_][a-zA-Z0-9_]*+)*")+'''
+_TEST_ATOM = rf'(?:!?[ \t]*(?:(?:-[nzefd])[ \t]+{_TEST_WORD}|{_TEST_WORD}(?:[ \t]+(?:==|!=|=)[ \t]+{_TEST_WORD})?))'
+_TEST_CLAUSE = re.compile(rf'\[\[[ \t]+{_TEST_ATOM}(?:[ \t]+(?:\|\||&&)[ \t]+{_TEST_ATOM})*[ \t]+\]\](?=[ \t]*(?:$|[;|&)\n]))')
+
+
+def _simple_tests(command: str) -> str | None:
+    """Replace only complete, understood tests at the start of a shell segment."""
+    from shell_words import _segments_with_separators
+    start = copied = 0
+    pieces = []
+    for segment, sep in _segments_with_separators(command):
+        stop = start + len(segment) + len(sep)
+        if start >= copied and (opening := re.match(r'[ \t]*(?:(?:if|while|until|elif|then|do|!|time|\{)[ \t]+|\([ \t]*)?(?=\[\[(?:[ \t]|$))', segment)):
+            pos = start + opening.end()
+            match = _TEST_CLAUSE.match(command, pos)
+            if match is None:
+                return None
+            pieces.extend((command[copied:pos], ':'))
+            copied = match.end()
+        start = stop
+    return ''.join(pieces) + command[copied:]
+
+
 def _built_program(command: str, depth: int = 0, heredocs: dict | None = None,
                    lone_ok: bool = False) -> str | None:
     """The first command word anywhere in `command`, substitutions and subshells included, that
@@ -515,6 +540,10 @@ def _built_program(command: str, depth: int = 0, heredocs: dict | None = None,
         found = _built_program(body, depth + 1, heredocs, lone_ok)
         if found:
             return found
+    if "[[" in masked:
+        comparison = _simple_tests(masked)
+        if comparison is not None:
+            masked = comparison
     in_case = bool(CASE_WORD.search(masked))
     for seg in split_segments(masked):
         tokens = split_tokens(seg.strip())
