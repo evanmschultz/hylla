@@ -13359,6 +13359,47 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn corpus_guards_skip_same_key_history() {
+        let storage = store().await;
+        let [retire, aliases, _, children] =
+            crate::apply::corpus_guard_benchmark_sql(storage.layout());
+        storage.conn.with_conn(move |conn| {
+            let mut costs = Vec::new();
+            for (first, last) in [(1, 16), (17, 4096)] {
+                for (scope, artifact, branch, family, relation) in [
+                    ("artifact", "repo", "main", "depends_on", "expresses"),
+                    ("corpus", "", "", "depends_on", "alias-of"),
+                    ("artifact", "repo", "main", "contains", ""),
+                ] {
+                    conn.execute("WITH RECURSIVE seq(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM seq WHERE n < ?2)
+                        INSERT INTO edges(scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                            relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start, snapshot_end)
+                        SELECT ?3, ?4, ?5, 'source', 'target', ?6, ?7, 'test', 1, 'extracted', n, n+1 FROM seq",
+                        rusqlite::params![first,last,scope,artifact,branch,family,relation])?;
+                }
+                conn.execute_batch("ANALYZE edges")?;
+                let mut stage = Vec::new();
+                for (name, query, keys) in [
+                    ("retirement", retire, vec!["target"]),
+                    ("aliases", aliases, vec!["target"]),
+                    ("children", children, vec!["artifact", "repo", "main", "source"]),
+                ] {
+                    let params = keys.into_iter().map(|k| Value::Text(k.into())).collect::<Vec<_>>();
+                    let plan = benchmark_plan(conn, query, &params)?;
+                    let mut stmt = conn.prepare(query)?;
+                    assert!(stmt.query(rusqlite::params_from_iter(&params))?.next()?.is_none());
+                    let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    eprintln!("{name} history={last} steps={steps} plan={plan:?}");
+                    stage.push(steps);
+                }
+                costs.push(stage);
+            }
+            assert_eq!(costs[0], costs[1]);
+            Ok(())
+        }).await.unwrap();
+    }
+
     /// The transaction keeps guard-specific edges out of the aggregate fixture.
     async fn measure_guard_reads(storage: &SqliteStorage, closed: i64) {
         let sql = crate::apply::corpus_guard_benchmark_sql(storage.layout());

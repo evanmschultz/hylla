@@ -81,6 +81,16 @@ CREATE TRIGGER IF NOT EXISTS nodes_delete_incident_edges AFTER DELETE ON nodes B
     DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
 END;";
 
+fn guard_indexes(layout: Layout) -> String {
+    let candidate = crate::window::guard_candidate_sql(layout);
+    format!("CREATE INDEX IF NOT EXISTS idx_edges_guard_members ON edges(to_id,scope_kind,artifact_id,branch,from_id)
+             WHERE edge_family='depends_on' AND relation_kind='expresses' AND {candidate};
+             CREATE INDEX IF NOT EXISTS idx_edges_guard_aliases ON edges(to_id,from_id)
+             WHERE edge_family='depends_on' AND relation_kind='alias-of' AND {candidate};
+             CREATE INDEX IF NOT EXISTS idx_edges_guard_children ON edges(scope_kind,artifact_id,branch,from_id)
+             WHERE edge_family='contains' AND {candidate};")
+}
+
 fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
         && objects_current(conn, ENDPOINT_SCHEMA_SQL)?)
@@ -957,6 +967,7 @@ impl SqliteStorage {
         }
         if self.role == StoreRole::Corpus {
             ensure_endpoint_rows(conn)?;
+            conn.execute_batch(&guard_indexes(layout))?;
         }
         Ok(format)
     }
@@ -1100,6 +1111,12 @@ impl SqliteStorage {
             (
                 "corpus edge endpoints",
                 look(move |conn| Ok(role != StoreRole::Corpus || endpoint_rows_current(conn)?)),
+            ),
+            (
+                "corpus guard indexes",
+                look(move |conn| {
+                    Ok(role != StoreRole::Corpus || objects_current(conn, &guard_indexes(layout))?)
+                }),
             ),
         ]
     }
@@ -4778,6 +4795,9 @@ END;"
             [
                 "idx_edges_closed",
                 "idx_edges_from_row",
+                "idx_edges_guard_aliases",
+                "idx_edges_guard_children",
+                "idx_edges_guard_members",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",

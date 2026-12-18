@@ -3739,7 +3739,7 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
 ));
 
 /// A persistent write must preserve both current links and links that abandon can restore.
-fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str) -> String {
+fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str, index: &str) -> String {
     let open = in_layout!(layout, |w| w::open!());
     let prefix = sql
         .get(layout)
@@ -3751,13 +3751,32 @@ fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str) -> String {
     let mut params = Vec::new();
     push_edge_endpoint_visibility(layout, &mut head, &mut params, None);
     assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
-    format!("{prefix}(({published}) OR ({})){tail}", head.join(" AND "))
+    let prefix = prefix.replace("FROM edges", &format!("FROM edges INDEXED BY {index}"));
+    let candidate = crate::window::guard_candidate_sql(layout);
+    format!(
+        "{prefix}{candidate} AND (({published}) OR ({})){tail}",
+        head.join(" AND ")
+    )
 }
 
 fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
     static CORPUS_SQL: [LazyLock<String>; 2] = [
-        LazyLock::new(|| corpus_head_edge_sql(Layout::NullOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
-        LazyLock::new(|| corpus_head_edge_sql(Layout::MaxOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
+        LazyLock::new(|| {
+            corpus_head_edge_sql(
+                Layout::NullOpen,
+                LIVE_CONTAINMENT_CHILDREN_SQL,
+                "",
+                "idx_edges_guard_children",
+            )
+        }),
+        LazyLock::new(|| {
+            corpus_head_edge_sql(
+                Layout::MaxOpen,
+                LIVE_CONTAINMENT_CHILDREN_SQL,
+                "",
+                "idx_edges_guard_children",
+            )
+        }),
     ];
     match role {
         StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
@@ -4585,6 +4604,7 @@ fn live_alias_inventory_sql(layout: Layout, role: StoreRole) -> &'static str {
             layout,
             LIVE_ALIAS_INVENTORY_SQL,
             live_alias_inventory_tail!(),
+            "idx_edges_guard_aliases",
         )
     }
     static CORPUS_SQL: [LazyLock<String>; 2] = [
@@ -5007,6 +5027,7 @@ fn first_live_expresses_member_sql(layout: Layout, role: StoreRole) -> &'static 
             layout,
             FIRST_LIVE_EXPRESSES_MEMBER_SQL,
             first_live_expresses_member_tail!(),
+            "idx_edges_guard_members",
         )
     }
     static CORPUS_SQL: [LazyLock<String>; 2] = [

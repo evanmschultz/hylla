@@ -342,6 +342,16 @@ fn published_window_sql(layout: Layout, id: SnapshotIdentity) -> String {
     )
 }
 
+/// A persistent write can only see an open edge or one provisionally closed
+/// in the working band. Match the partial indexes before checking successors.
+pub(crate) fn guard_candidate_sql(layout: Layout) -> String {
+    let open = open(layout, "");
+    format!(
+        "({open} OR ({END} >= {scale} AND {END} % {scale} <> 0))",
+        scale = Snapshot::SCALE
+    )
+}
+
 /// A persistent Corpus write guards the published edge and its exact bound
 /// endpoints. A NULL binding supplies no endpoint row to check.
 pub(crate) fn published_edge_sql(layout: Layout) -> String {
