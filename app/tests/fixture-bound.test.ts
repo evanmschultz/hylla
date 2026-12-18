@@ -39,12 +39,32 @@ it("reports both clocks and resource counts only on failure or request", async (
   expect(lines.join("\n")).toContain(
     "operationPeakDelay=20ms closePeakDelay=5030ms",
   );
+  timing.mark("context closed");
+  expect(lines.at(-1)).toBe("context closed=5150ms");
   for (const enabled of [false, true]) {
     const green = new WarmTiming(() => now);
     const output: string[] = [];
     green.finish(enabled, (line) => output.push(line));
     expect(output.length > 0).toBe(enabled);
   }
+});
+
+it("reports both clocks without charging later teardown to a settled close", async () => {
+  let now = 300;
+  const lines: string[] = [];
+  const timing = new WarmTiming(() => now);
+  const request = {};
+  timing.request(request);
+  await timing.route(async () => timing.ended(request));
+  timing.closing(1);
+  now = 390;
+  timing.mark("close promise settled");
+  now = 700;
+  timing.failed(0);
+  timing.finish(false, (line) => lines.push(line));
+  expect(lines).toEqual([
+    "close requested=0ms pages=1 requests=0 routes=0; close promise settled=90ms; failure=400ms pages=0 requests=0 routes=0; operationPeakDelay=0ms closePeakDelay=40ms",
+  ]);
 });
 
 const marker = "HYLLA_FIXTURE_BOUND_EXPIRED";
