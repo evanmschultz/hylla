@@ -224,6 +224,8 @@ pub(super) fn exit_verdict(result: Result<i32>) -> Result<i32> {
     }
 }
 
+const VERSION_GAP: &str = "cleanup needs v2; install the lane tool 0.0.14 or newer and retry";
+
 fn run_checked(
     main: &Path,
     args: &[String],
@@ -232,9 +234,17 @@ fn run_checked(
     verify: impl Fn(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> Result<i32> {
     let started = std::time::Instant::now();
-    let [lane, base, command, rest @ ..] = args else {
-        bail!("missing cleanup scope");
+    let malformed = || Refused("malformed cleanup request".into());
+    let [lane, base, version, command, rest @ ..] = args else {
+        return Err(malformed().into());
     };
+    if matches!(
+        version.as_str(),
+        "build-trim" | "build-empty" | "object-prune"
+    ) {
+        return Err(Refused(VERSION_GAP.into()).into());
+    }
+    anyhow::ensure!(version == "v2", malformed());
     let (folders, policy) = match (command.as_str(), rest) {
         ("object-prune", [target]) if target == base => (rest, Policy::Prune(Path::new(lane))),
         ("build-trim", [_, delete]) if delete == "--delete" => (&rest[..1], Policy::Trim),
@@ -243,7 +253,7 @@ fn run_checked(
         {
             (paths, Policy::Empty)
         }
-        _ => bail!("unknown scoped cleanup arguments"),
+        _ => return Err(malformed().into()),
     };
     let targets: Vec<_> = folders.iter().map(PathBuf::from).collect();
     use std::io::Read as _;
@@ -256,7 +266,7 @@ fn run_checked(
         None => true,
     };
     anyhow::ensure!(approved, Refused("not an approved volume".into()));
-    let checked_lock = || -> Result<PathBuf> {
+    let checked_locks = || -> Result<(PathBuf, PathBuf)> {
         let mut check = verifier(&program()?, main, lane, base, command, &targets);
         let verdict = verify(&mut check).context("run lane check-cleanup-request-scope")?;
         if verdict.status.code() == Some(build_empty::EXIT_REFUSED) {
@@ -271,13 +281,15 @@ fn run_checked(
             "lane check-cleanup-request-scope failed: {}",
             String::from_utf8_lossy(&verdict.stderr).trim()
         );
-        Ok(PathBuf::from(
-            std::str::from_utf8(&verdict.stdout)?
-                .strip_suffix('\n')
-                .ok_or_else(|| anyhow::anyhow!("no checked lane lock"))?,
-        ))
+        let (version, lane, guard): (String, PathBuf, PathBuf) =
+            serde_json::from_slice(&verdict.stdout).map_err(|_| Refused(VERSION_GAP.into()))?;
+        anyhow::ensure!(
+            version == "v2" && lane.is_absolute() && guard.is_absolute(),
+            Refused(VERSION_GAP.into())
+        );
+        Ok((lane, guard))
     };
-    let lock = checked_lock()?;
+    let (lock, guard) = checked_locks()?;
     check_single_build_root(
         Path::new(lane),
         base,
@@ -312,45 +324,109 @@ fn run_checked(
     let Some(held_lane) = cleanup_lock(claim, policy, "lane", std::io::stdout())? else {
         return Ok(0);
     };
-    guarded_policy_since(
-        main,
-        root,
-        &targets,
-        policy,
-        started,
-        std::io::stdout(),
-        || {
-            use std::os::unix::fs::MetadataExt as _;
-            let current = std::fs::symlink_metadata(checked_lock()?)?;
-            if fresh && !matches!(policy, Policy::Prune(_)) {
-                check_fresh_targets(
-                    root,
-                    base,
-                    Path::new(lane),
-                    &targets,
-                    policy,
-                    std::fs::Metadata::dev,
-                    || {
-                        let out =
-                            verify(std::process::Command::new("git").current_dir(main).args([
-                                "worktree",
-                                "list",
-                                "--porcelain",
-                                "-z",
-                            ]))?;
-                        anyhow::ensure!(out.status.success(), "git worktree list failed");
-                        Ok(out.stdout)
-                    },
-                )?;
-            }
-            let held = held_lane.metadata()?;
-            anyhow::ensure!(
-                (current.dev(), current.ino()) == (held.dev(), held.ino()),
-                "lane lock changed"
-            );
-            Ok(())
-        },
-    )
+    with_reservation(held_lane, &guard, policy, |held_lane, held_guard| {
+        guarded_policy_since(
+            main,
+            root,
+            &targets,
+            policy,
+            started,
+            std::io::stdout(),
+            || {
+                use std::os::unix::fs::MetadataExt as _;
+                let (current_lock, current_guard) = checked_locks()?;
+                if fresh && !matches!(policy, Policy::Prune(_)) {
+                    check_fresh_targets(
+                        root,
+                        base,
+                        Path::new(lane),
+                        &targets,
+                        policy,
+                        std::fs::Metadata::dev,
+                        || {
+                            let out = verify(
+                                std::process::Command::new("git").current_dir(main).args([
+                                    "worktree",
+                                    "list",
+                                    "--porcelain",
+                                    "-z",
+                                ]),
+                            )?;
+                            anyhow::ensure!(out.status.success(), "git worktree list failed");
+                            Ok(out.stdout)
+                        },
+                    )?;
+                }
+                verify_identity(held_lane, held_guard, &current_lock, &current_guard)
+            },
+        )
+    })
+}
+
+fn verify_identity(
+    git: &std::fs::File,
+    reservation: &std::fs::File,
+    lane: &Path,
+    guard: &Path,
+) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    for (file, path, what) in [
+        (git, lane, "lane lock"),
+        (reservation, guard, "build folder guard"),
+    ] {
+        let held = file.metadata()?;
+        let named = std::fs::symlink_metadata(path)?;
+        anyhow::ensure!(
+            (named.dev(), named.ino()) == (held.dev(), held.ino()),
+            "{what} changed"
+        );
+    }
+    Ok(())
+}
+
+fn with_reservation(
+    held_lane: std::fs::File,
+    guard: &Path,
+    policy: Policy<'_>,
+    remove: impl FnOnce(&std::fs::File, &std::fs::File) -> Result<i32>,
+) -> Result<i32> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // The lane's release guard reserves the base and siblings against lane writers.
+    // Cargo honors only the policy's profile locks, not this guard: a new profile can start.
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(guard)?;
+    anyhow::ensure!(file.metadata()?.is_file(), "not a build folder guard");
+    let claim = match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) if !matches!(policy, Policy::Prune(_)) => {
+            return Err(Refused(
+                "another cleanup or a release holds this lane's build folder; retry when it ends"
+                    .into(),
+            )
+            .into());
+        }
+        result => result.map(|()| file).map_err(Into::into),
+    };
+    let Some(reservation) = cleanup_lock(claim, policy, "build folder", std::io::stdout())? else {
+        return Ok(0);
+    };
+    // A timed-out release can leave a live child even after dropping the guard.
+    // Match lane's writable check under the reservation, before giving git back.
+    for suffix in ["tmp", "out", "err", ""] {
+        let path = guard.with_extension(suffix);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+            Ok(_) => return Err(Refused(format!("release pending: {}", path.display())).into()),
+        }
+    }
+    held_lane.unlock()?;
+    remove(&held_lane, &reservation)
 }
 
 #[cfg(test)]
@@ -927,7 +1003,16 @@ mod tests {
         let mut output = Vec::new();
         scoped_prune(
             tmp.path(),
-            |_, _| Open::Clear,
+            |_, locked| {
+                if locked {
+                    let build = std::fs::File::open(profile.join(".cargo-build-lock")).unwrap();
+                    assert!(matches!(
+                        build.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                }
+                Open::Clear
+            },
             &Clock(unit(1, "rlib")),
             &mut output,
         )
@@ -1109,7 +1194,7 @@ mod tests {
     fn theseus_prune_reaches_scope_check_and_preserves_its_verdict() {
         use std::os::unix::process::ExitStatusExt as _;
         let base = "/Volumes/Theseus/hylla-build-wt-example";
-        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        let args = ["/wt-example", base, "v2", "object-prune", base].map(str::to_owned);
         for status in [77, 1] {
             let called = std::cell::Cell::new(false);
             let result = scoped_run(Path::new("/fixture"), &args, None, fixture_program, |cmd| {
@@ -1187,6 +1272,7 @@ mod tests {
         let args = [
             lane.to_str().unwrap(),
             base.to_str().unwrap(),
+            "v2",
             "object-prune",
             base.to_str().unwrap(),
         ]
@@ -1199,7 +1285,7 @@ mod tests {
             |_| {
                 Ok(std::process::Output {
                     status: std::process::ExitStatus::from_raw(0),
-                    stdout: b"checked-lock\n".to_vec(),
+                    stdout: br#"["v2","/checked-lock","/guard"]"#.to_vec(),
                     stderr: vec![],
                 })
             },
@@ -1221,7 +1307,7 @@ mod tests {
                 vec!["build-empty", &base, "--delete", "--skip-busy"],
                 vec!["object-prune", &base],
             ] {
-                let args = ["/wt-test", &base]
+                let args = ["/wt-test", &base, "v2"]
                     .into_iter()
                     .chain(tail)
                     .map(str::to_owned)
@@ -1469,7 +1555,135 @@ mod tests {
     }
 
     #[test]
-    fn scoped_requests_accept_legacy_forms_and_only_a_fixed_base_prune() {
+    fn swapped_identity_after_handoff_never_reaches_removal() {
+        for (name, expected) in [
+            ("lane.lock", "lane lock changed"),
+            ("lane-release-x.lock", "build folder guard changed"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let lane = root.join("lane.lock");
+            let guard = root.join("lane-release-x.lock");
+            let artifact = root.join("artifact");
+            std::fs::write(&artifact, "keep").unwrap();
+            let claim = std::fs::File::create(&lane).unwrap();
+            claim.try_lock().unwrap();
+            let result = with_reservation(claim, &guard, Policy::Trim, |git, reservation| {
+                let sync = std::fs::File::open(&lane)?;
+                sync.try_lock()?;
+                let replacement = root.join("replacement");
+                std::fs::write(&replacement, "")?;
+                std::fs::rename(replacement, root.join(name))?;
+                verify_identity(git, reservation, &lane, &guard)?;
+                std::fs::remove_file(&artifact)?;
+                Ok(0)
+            });
+            assert_eq!(result.unwrap_err().to_string(), expected);
+            assert_eq!(std::fs::read_to_string(artifact).unwrap(), "keep");
+        }
+    }
+
+    #[test]
+    fn guard_contention_refuses_trim_and_empty_but_skips_prune() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = tmp.path().join("lane-release-test.lock");
+        let busy = std::fs::File::create(&guard).unwrap();
+        busy.try_lock().unwrap();
+        for policy in [Policy::Trim, Policy::Empty, Policy::Prune(tmp.path())] {
+            let claim = std::fs::File::create(tmp.path().join("lane.lock")).unwrap();
+            claim.try_lock().unwrap();
+            let result = with_reservation(claim, &guard, policy, |_, _| panic!("second deletion"));
+            if matches!(policy, Policy::Prune(_)) {
+                assert_eq!(result.unwrap(), 0);
+            } else {
+                assert_eq!(exit_verdict(result).unwrap(), 77);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_request_does_not_recommend_an_install() {
+        for args in [
+            &[][..],
+            &["lane", "base", "v2"],
+            &["lane", "base", "v2", "garbage"],
+            &["lane", "base", "v2", "object-prune", "other"],
+        ] {
+            let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let error = run_checked(
+                Path::new("/"),
+                &args,
+                None,
+                fixture_program,
+                |_| unreachable!(),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "malformed cleanup request");
+            assert_eq!(exit_verdict(Err(error)).unwrap(), 77);
+        }
+    }
+
+    #[test]
+    fn pending_release_after_scope_check_stops_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guard = tmp.path().join("lane-release-test.lock");
+        for suffix in ["out", "err", "tmp", ""] {
+            let pending = guard.with_extension(suffix);
+            std::fs::write(&pending, "pending").unwrap();
+            let claim = std::fs::File::create(tmp.path().join("lane.lock")).unwrap();
+            claim.try_lock().unwrap();
+            let result =
+                with_reservation(claim, &guard, Policy::Trim, |_, _| panic!("stale removal"));
+            assert!(result.unwrap_err().to_string().contains("release pending"));
+            std::fs::remove_file(pending).unwrap();
+        }
+    }
+
+    #[test]
+    fn paused_removal_excludes_another_cleanup_but_not_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lane = tmp.path().join("lane.lock");
+        let guard = tmp.path().join("lane-release-test.lock");
+        let claim = std::fs::File::create(&lane).unwrap();
+        claim.try_lock().unwrap();
+        let probe = std::fs::File::create(&guard).unwrap();
+        with_reservation(claim, &guard, Policy::Trim, |_, _| {
+            let sync = std::fs::File::open(&lane)?;
+            sync.try_lock()
+                .expect("sync must be able to take lane.lock");
+            assert!(matches!(
+                probe.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            let second = with_reservation(sync, &guard, Policy::Empty, |_, _| {
+                panic!("second deletion")
+            });
+            assert!(second.is_err());
+            Ok(0)
+        })
+        .unwrap();
+        probe.try_lock().unwrap();
+    }
+
+    #[test]
+    fn old_parent_refused_before_scope_or_consumption() {
+        let args = ["lane", "/", "build-trim", "/", "--delete"].map(str::to_owned);
+        let err = run_checked(
+            Path::new("/"),
+            &args,
+            None,
+            fixture_program,
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(
+            err.is::<Refused>() && err.to_string().contains("install the lane tool"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn scoped_requests_accept_versioned_forms_and_only_a_fixed_base_prune() {
         // A root with no parent stops every accepted form before verification or removal.
         for (tail, accepted) in [
             (&["build-trim", "/", "--delete"][..], true),
@@ -1480,18 +1694,26 @@ mod tests {
             (&["object-prune", "/", "--max-age-hours", "1"], false),
             (&["object-prune", "/", "/other"], false),
         ] {
-            let args: Vec<_> = ["lane", "/"]
+            let args: Vec<_> = ["lane", "/", "v2"]
                 .iter()
                 .chain(tail)
                 .map(|s| s.to_string())
                 .collect();
-            let error = run(Path::new("/"), &args).unwrap_err().to_string();
+            let error = run_checked(
+                Path::new("/"),
+                &args,
+                None,
+                fixture_program,
+                |_| unreachable!(),
+            )
+            .unwrap_err()
+            .to_string();
             assert_eq!(
                 error,
                 if accepted {
                     "no volume"
                 } else {
-                    "unknown scoped cleanup arguments"
+                    "malformed cleanup request"
                 },
                 "{tail:?}"
             );
@@ -1596,7 +1818,7 @@ mod tests {
     fn cleanup_request_accepts_only_the_exact_scope_once() {
         let tmp = tempfile::tempdir().unwrap();
         let lock = tmp.path().join("lane.lock");
-        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let args = ["lane", "base", "v2", "build-trim", "base", "--delete"].map(str::to_owned);
         let main = tmp.path();
         let issue = |digest| {
             let record = serde_json::to_string(&(digest, 10, main, &args)).unwrap();
@@ -1631,7 +1853,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path();
         let lock = main.join("lane.lock");
-        let args = ["lane", "base", "build-trim", "base", "--delete"].map(str::to_owned);
+        let args = ["lane", "base", "v2", "build-trim", "base", "--delete"].map(str::to_owned);
         let record = serde_json::to_string(&("fresh", 10, main, &args)).unwrap();
         for inherit in [false, true] {
             std::fs::write(&lock, format!("free\n{record}")).unwrap();
@@ -1706,7 +1928,7 @@ mod tests {
     #[test]
     fn missing_lane_returns_77_without_running_the_verifier() {
         let base = "/Volumes/HyllaBuild/hylla-build-wt-example";
-        let args = ["/wt-example", base, "object-prune", base].map(str::to_owned);
+        let args = ["/wt-example", base, "v2", "object-prune", base].map(str::to_owned);
         let result = scoped_run(
             Path::new("/fixture"),
             &args,
