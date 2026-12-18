@@ -1244,6 +1244,15 @@ impl Storage for Faulty {
         self.inner.graph_head(scope).await
     }
 
+    async fn visit_graph(
+        &self,
+        artifact: &ArtifactRef,
+        at: Snapshot,
+        visitor: Arc<dyn hylla_storage::GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        self.inner.visit_graph(artifact, at, visitor).await
+    }
+
     async fn node_counts(
         &self,
         q: NodeQuery,

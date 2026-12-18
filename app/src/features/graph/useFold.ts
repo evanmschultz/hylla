@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { HyllaGraph } from "./toGraphology";
+import type { GraphEdgeAttributes, HyllaGraph } from "./toGraphology";
 
 /** Fold controls surfaced to GraphCanvas + assertable in tests. */
 export interface FoldControls {
@@ -63,14 +63,19 @@ export function collectDescendants(
     if (!graph.hasNode(root)) continue;
     const visited = new Set([root]);
     const stack = [root];
+    const descend = (
+      _edge: string,
+      attrs: GraphEdgeAttributes,
+      _source: string,
+      target: string,
+    ) => {
+      if (attrs.edgeFamily !== "contains" || visited.has(target)) return;
+      visited.add(target);
+      hidden.add(target);
+      stack.push(target);
+    };
     while (stack.length > 0) {
-      const node = stack.pop() as string;
-      graph.forEachOutEdge(node, (_edge, attrs, _source, target) => {
-        if (attrs.edgeFamily !== "contains" || visited.has(target)) return;
-        visited.add(target);
-        hidden.add(target);
-        stack.push(target);
-      });
+      graph.forEachOutEdge(stack.pop() as string, descend);
     }
   }
   return hidden;
@@ -90,14 +95,18 @@ export function foldsAbove(
   if (!graph.hasNode(node)) return found;
   const visited = new Set([node]);
   const stack = [node];
+  const ascend = (
+    _edge: string,
+    attrs: GraphEdgeAttributes,
+    source: string,
+  ) => {
+    if (attrs.edgeFamily !== "contains" || visited.has(source)) return;
+    visited.add(source);
+    if (folded.has(source)) found.add(source);
+    stack.push(source);
+  };
   while (stack.length > 0) {
-    const at = stack.pop() as string;
-    graph.forEachInEdge(at, (_edge, attrs, source) => {
-      if (attrs.edgeFamily !== "contains" || visited.has(source)) return;
-      visited.add(source);
-      if (folded.has(source)) found.add(source);
-      stack.push(source);
-    });
+    graph.forEachInEdge(stack.pop() as string, ascend);
   }
   return found;
 }

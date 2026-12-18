@@ -565,9 +565,18 @@ export function watchedTauriInvoke<T>(
   args?: Record<string, unknown>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): { answer: Promise<T>; settled: Promise<InvokeOutcome<T>> } {
+  return watchedTauriCall(command, () => invoke<T>(command, args), timeoutMs);
+}
+
+/** One deadline covers a complete read, even when it needs several commands. */
+export function watchedTauriCall<T>(
+  command: string,
+  run: () => Promise<T>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
+): { answer: Promise<T>; settled: Promise<InvokeOutcome<T>> } {
   let call: Promise<T>;
   try {
-    call = invoke<T>(command, args);
+    call = run();
   } catch (cause) {
     call = Promise.reject(cause);
   }
