@@ -556,7 +556,7 @@ mod tests {
         CoreHost, CoreRegistry, ForkLock, HostConfig, HostLimits, HostReport, LEAST_ROUND_GAP,
         SystemClock,
     };
-    use hylla_runtime::{GateProgram, board_admission};
+    use hylla_runtime::{GateProgram, agent_end::test_board};
     use hylla_settings::launcher_arguments::VALUE_LIMIT;
     use hylla_settings::{LaunchCall, ProfileName, SettingsDb, StartEntry, StartPart};
 
@@ -885,7 +885,7 @@ mod tests {
             let unheard: TellUnheard = Arc::new(|_: &Unheard| {});
             let one = OneStart {
                 settings: self.settings.clone(),
-                admission: board_admission(&self.dirs).expect("the board sessions folder"),
+                admission: test_board::admit_all(),
                 hylla_made_start_folder: false,
                 working_folder: None,
                 host: None,

@@ -157,6 +157,7 @@ pub(crate) struct Asks {
     fork_lock: &'static Mutex<()>,
     account: AccountFn,
     login_path: LoginPath,
+    admission: fn(&DataDirs) -> std::io::Result<hylla_runtime::AdmissionRead>,
 }
 
 /// What the settings database gave for one launch.
@@ -184,6 +185,7 @@ impl Asks {
             fork_lock,
             account,
             login_path: Arc::new(login_search_path),
+            admission: board_admission,
         }
     }
 
@@ -257,7 +259,7 @@ impl Asks {
             call.profile.clone(),
             folder.clone(),
         )?;
-        let admission = board_admission(&dirs).map_err(|_| {
+        let admission = (self.admission)(&dirs).map_err(|_| {
             refused(
                 "settings-unreadable",
                 "the board sessions folder could not be made; nothing was started",
@@ -956,6 +958,7 @@ mod tests {
         let mut asks = asks(&host, &socket);
         let path = home.clone().into_std_path_buf().into_os_string();
         asks.login_path = Arc::new(move |_, _, _| Some(path.clone()));
+        asks.admission = |_| Ok(hylla_runtime::agent_end::test_board::admit_all());
         asks.account = Arc::new(move || {
             Ok(Account {
                 home: home.clone(),

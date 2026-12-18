@@ -475,6 +475,15 @@ pub mod test_board {
     /// The one column every card of these tests is in.
     const COLUMN: &str = "ready";
 
+    /// A post-save admission read for a board with no connected sessions.
+    pub fn admit_all() -> crate::AdmissionRead {
+        Box::new(|_| {
+            Box::pin(std::future::ready(
+                hylla_work::queue_holder::Admission::Admitted,
+            ))
+        })
+    }
+
     /// A lock read that finds every lock free.
     pub fn all_free() -> LockRead {
         Box::new(|_: &[String]| HolderObservation::Free)
