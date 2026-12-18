@@ -564,7 +564,7 @@ async fn real_app_update_listener_uses_only_its_explicit_data_root() {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     let bin = bin("real_app_update_listener_uses_only_its_explicit_data_root");
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let root = PathBuf::from(crate::real_app::fixture_root());
     assert!(root.is_absolute(), "the owned root must be absolute");
     let data = tempfile::Builder::new()
         .prefix("a")
@@ -626,7 +626,7 @@ async fn real_app_update_listener_collision_preserves_the_file_and_reports_why()
     use hylla_app_lib::update_now::SOCKET_FILE;
 
     let bin = bin("real_app_update_listener_collision_preserves_the_file_and_reports_why");
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let root = PathBuf::from(crate::real_app::fixture_root());
     assert!(root.is_absolute(), "the owned root must be absolute");
     let data = tempfile::Builder::new()
         .prefix("c")
@@ -738,7 +738,7 @@ async fn real_app_an_update_keeps_an_unsaved_file_and_reopens_it_unsaved() {
     let data = tempfile::tempdir().expect("data dir");
     // One home for both launches, kept past the first: the relaunch restores
     // the first launch's tabs, and the unsaved file is in this home.
-    let home_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("app's home");
+    let home_dir = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("app's home");
     let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
     let made = data.path().join("update-waits.json");
     let env = [

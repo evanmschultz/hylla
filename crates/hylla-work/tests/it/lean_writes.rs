@@ -1207,6 +1207,7 @@ async fn seed_question(work: &WorkGraph, card: &NodeId, key: &str) -> NodeId {
         },
         version: open,
         enrichment: None,
+        position: None,
     };
     let edge = Edge {
         from: id.clone(),
@@ -1417,6 +1418,7 @@ async fn an_answer_ends_the_cards_saved_order_and_keeps_the_two_guards() {
                             },
                             version: open,
                             enrichment: None,
+                            position: None,
                         },
                         maker: "bob".into(),
                     },
