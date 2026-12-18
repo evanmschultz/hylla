@@ -521,6 +521,16 @@ fn an_unguarded_prompt_follows_the_value_of_a_one_value_flag() {
         ],
     };
     assert_eq!(shipped.validate(), Ok(()));
+    let both = Template {
+        before: "",
+        components: &[
+            required(&[&[Text("claude")]]),
+            required(&shipped_pair),
+            required(&[&[Text("--system-prompt")], &[Text("Be brief.")]]),
+            optional(&prompt),
+        ],
+    };
+    assert_eq!(both.validate(), Ok(()));
     let in_one_place = Template {
         before: "",
         components: &[required(&[
@@ -639,52 +649,35 @@ fn a_bare_prompt_after_an_unlisted_flag_is_refused_and_a_guard_lets_it_stand() {
     assert_eq!(template.validate(), Ok(()));
 }
 
-/// Positive control: the listed pair `claude`, `--append-system-prompt`, then its value and
-/// the bare prompt, is accepted and fills as typed. Control: drop that pair from
-/// `ONE_VALUE_FLAGS` and this line is refused.
+/// Either system prompt flag takes one value for Claude, but neither guards a Codex prompt.
 #[test]
-fn a_bare_prompt_after_a_listed_pair_is_accepted() {
-    let words: [Argument<'_>; 4] = [
-        &[Text("claude")],
-        &[Text("--append-system-prompt")],
-        &[Text("Be brief.")],
-        &[Slot("prompt")],
-    ];
-    let template = Template {
-        before: "",
-        components: &[required(&words)],
-    };
+fn a_bare_prompt_after_a_listed_pair_is_accepted_only_for_claude() {
     let values = Values {
         prompt: Some("Read your card."),
         ..Values::default()
     };
-    assert_eq!(
-        typed(&template, &values).unwrap(),
-        [
-            "claude",
-            "--append-system-prompt",
-            "Be brief.",
-            "Read your card."
-        ]
-    );
-}
-
-/// Pair control: a flag listed for `claude` gives nothing to `codex`, so the same words run
-/// by `codex` with the bare prompt after the value are refused. Control: make
-/// `one_value_flag` match the flag alone, not the program and the flag, and this passes.
-#[test]
-fn a_flag_listed_for_claude_gives_nothing_to_codex() {
-    let words: [Argument<'_>; 4] = [
-        &[Text("codex")],
-        &[Text("--append-system-prompt")],
-        &[Text("Be brief.")],
-        &[Slot("prompt")],
-    ];
-    let template = Template {
-        before: "",
-        components: &[required(&words)],
-    };
-    prompt_refused_at(&template, Location::Argument(0, 3));
+    for flag in ["--append-system-prompt", "--system-prompt"] {
+        for program in ["claude", "codex"] {
+            let words: [Argument<'_>; 4] = [
+                &[Text(program)],
+                &[Text(flag)],
+                &[Text("Be brief.")],
+                &[Slot("prompt")],
+            ];
+            let template = Template {
+                before: "",
+                components: &[required(&words)],
+            };
+            if program == "claude" {
+                assert_eq!(
+                    typed(&template, &values).unwrap(),
+                    ["claude", flag, "Be brief.", "Read your card."]
+                );
+            } else {
+                prompt_refused_at(&template, Location::Argument(0, 3));
+            }
+        }
+    }
 }
 
 /// A place that every fill keeps, here one with no slot, ends the left neighbour check:

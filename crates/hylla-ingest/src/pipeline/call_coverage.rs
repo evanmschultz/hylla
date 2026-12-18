@@ -7,7 +7,10 @@ use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot, SnapshotPredicate}
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
-use crate::report::{CallHierarchyGap, ContentSplitReport, UnservedLanguage};
+use crate::report::{
+    CallHierarchyGap, ContentSplitReport, NO_READY_SIGNAL_WARNING, ServerWithoutReadySignal,
+    UnservedLanguage,
+};
 use crate::router::{Route, node_language, route};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +78,8 @@ pub enum CallsNotAnswered {
         unnamed: usize,
         /// Node ids and reasons, with the queried declaration first.
         examples: Vec<(String, String)>,
+        /// Even answered lookups may have been empty while the server loaded.
+        ready_signal_warning: Option<&'static str>,
     },
 }
 
@@ -84,9 +89,43 @@ pub(super) struct Coverage {
     call_gap_kinds: BTreeMap<String, String>,
     unnamed_calls: Vec<UnnamedCalls>,
     unserved_languages: Vec<UnservedLanguage>,
+    #[serde(default)]
+    servers_without_ready_signal: Vec<ServerWithoutReadySignal>,
 }
 
 impl Coverage {
+    /// Estimate retained bytes, not the unrelated files and reports in the seed.
+    /// Count inline ids conservatively and allow two slots per tree entry.
+    fn retained_bytes(&self) -> usize {
+        fn slots<T>(items: &Vec<T>) -> usize {
+            items.capacity() * size_of::<T>()
+        }
+        let mut bytes = size_of::<Self>()
+            + slots(&self.call_hierarchy_gaps)
+            + slots(&self.unnamed_calls)
+            + slots(&self.unserved_languages)
+            + slots(&self.servers_without_ready_signal);
+        for gap in &self.call_hierarchy_gaps {
+            bytes += gap.node_id.capacity()
+                + gap.reason.as_ref().map_or(0, String::capacity)
+                + gap.path.as_ref().map_or(0, String::capacity);
+        }
+        for (id, kind) in &self.call_gap_kinds {
+            bytes += 2 * size_of::<(String, String)>() + id.capacity() + kind.capacity();
+        }
+        for group in &self.unnamed_calls {
+            bytes += group.language.capacity() + group.kind.capacity() + slots(&group.ids);
+            bytes += group.ids.iter().map(|id| id.as_str().len()).sum::<usize>();
+        }
+        for unserved in &self.unserved_languages {
+            bytes += unserved.language.capacity();
+        }
+        for server in &self.servers_without_ready_signal {
+            bytes += server.language.capacity() + server.command.capacity();
+        }
+        bytes
+    }
+
     fn note(
         &self,
         language: &str,
@@ -126,9 +165,14 @@ impl Coverage {
                 gaps.push(gap);
             }
         }
+        let ready_signal_warning = self
+            .servers_without_ready_signal
+            .iter()
+            .any(|server| family(&server.language) == wanted)
+            .then_some(NO_READY_SIGNAL_WARNING);
         let functions = gaps.len();
         if functions == 0 && unnamed == 0 {
-            return None;
+            return ready_signal_warning.map(CallsNotAnswered::Unknown);
         }
         gaps.sort_unstable_by_key(|gap| {
             (
@@ -146,6 +190,7 @@ impl Coverage {
             functions,
             unnamed,
             examples,
+            ready_signal_warning,
         })
     }
 }
@@ -191,7 +236,7 @@ impl CallCoverage {
         let checkpoint = self.storage.ingest_checkpoint(artifact).await.ok()??;
         let coverage = Arc::new(super::checkpoint_receipt::call_coverage(&checkpoint, at)?);
         // Large receipts remain readable without permanently growing the cache.
-        if at.is_committed() && checkpoint.receipt_seed.len() <= 16 * 1024 * 1024 {
+        if at.is_committed() && coverage.retained_bytes() <= 16 * 1024 * 1024 {
             let mut entries = self.entries.lock().ok()?;
             entries.retain(|e| e.artifact != *artifact || e.at != at);
             entries.truncate(3);

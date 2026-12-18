@@ -33,7 +33,7 @@ import {
   toCosmos,
   visiblePointIndex,
 } from "./toCosmos";
-import { type HyllaGraph, toGraphology } from "./toGraphology";
+import { type JsonGraph, toGraphology } from "./toGraphology";
 
 it("filters points and both ends of links without losing the original drawing", () => {
   const graph = toGraphology(
@@ -1200,7 +1200,7 @@ function seeded(seed: number): () => number {
  * are toCosmos's lit and off-chain values.
  */
 function walkEveryEdge(
-  graph: HyllaGraph,
+  graph: JsonGraph,
   input: CosmosInput,
   id: string,
   colors: GraphColors,
@@ -1331,7 +1331,7 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
         ],
       ),
     );
-    const cases: [string, HyllaGraph, CosmosInput, string[]][] = [
+    const cases: [string, JsonGraph, CosmosInput, string[]][] = [
       [
         "nothing folded",
         g,
@@ -1433,7 +1433,7 @@ describe("hoverLinks lights a hovered node's chain as a selection does", () => {
     const second = make(1500);
     const firstInput = toCosmos(first, new Set(), null, LIGHT);
     const secondInput = toCosmos(second, new Set(), null, DARK);
-    const steps: [string, HyllaGraph, CosmosInput, string, GraphColors][] = [
+    const steps: [string, JsonGraph, CosmosInput, string, GraphColors][] = [
       ["first, a root", first, firstInput, "n0", LIGHT],
       ["first, a leaf right after", first, firstInput, "n1999", LIGHT],
       ["second, between", second, secondInput, "n7", DARK],

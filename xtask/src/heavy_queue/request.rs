@@ -1301,6 +1301,35 @@ enum Sub {
 /// run's output bound like any other output.
 const TEST_BINARY_FLAGS: [&str; 4] = ["--list", "--nocapture", "--show-output", "--exact"];
 
+/// Cargo adds explicit targets together. A name or nextest filter alone still selects
+/// integration binaries, including `it` (startup tests as well as `real_app_*`).
+#[derive(Default)]
+struct TestTargets {
+    build_only: bool,
+    explicit: bool,
+    launches_app: bool,
+}
+
+impl TestTargets {
+    fn record(&mut self, flag: &str, value: Option<&str>) {
+        match flag {
+            "--no-run" => self.build_only = true,
+            "--lib" | "--bin" | "--bins" | "--doc" => self.explicit = true,
+            "--test" if value == Some("fs_protected_cmd") => self.explicit = true,
+            // Include globs and new integration binaries until known safe.
+            "--tests" | "--all-targets" | "--test" => self.launches_app = true,
+            _ => {}
+        }
+    }
+
+    fn check_desktop(&self) -> Result<(), Denied> {
+        if !self.build_only && (!self.explicit || self.launches_app) {
+            return deny(crate::tauri_crates::NIGHTLY_ONLY);
+        }
+        Ok(())
+    }
+}
+
 /// The words of an allowed cargo argv after the program, and the [`TAURI_MANIFESTS`] entry it
 /// names with `--manifest-path`, if any.
 fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static str)>, Denied> {
@@ -1335,6 +1364,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
     let mut filtered = false;
     // `--run-ignored` with `only` or `all`.
     let mut wide_ignored = false;
+    let mut targets = TestTargets::default();
     let mut rest = rest.iter();
     while let Some(&arg) = rest.next() {
         if arg == "--" {
@@ -1348,6 +1378,7 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
             // Only `cargo test` hands these words to the test binaries: nextest reads the words
             // after `--` itself.
             let libtest = sub == Sub::Test;
+            targets.build_only |= libtest && rest.as_slice().contains(&"--list");
             filtered |= rest.clone().next().is_some();
             if let Some(flag) = rest
                 .by_ref()
@@ -1427,10 +1458,14 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
         };
         let value = match (takes_value, inline) {
             (false, Some(_)) => return deny(format!("cargo flag {} takes no value", echo(name))),
-            (false, None) => continue,
+            (false, None) => None,
             (true, Some(value)) => Some(value),
             (true, None) => rest.next().copied(),
         };
+        targets.record(name, value);
+        if !takes_value {
+            continue;
+        }
         if !is_value(value) {
             return deny(format!("cargo flag {} needs a value", echo(name)));
         }
@@ -1467,9 +1502,14 @@ fn check_cargo(args: &[&str]) -> Result<Option<&'static (&'static str, &'static 
         if tauri.is_some() {
             return deny(
                 "cargo flag \"--run-ignored\" with only or all is not allowed for a Tauri crate: \
-                 its ignored tests start test apps",
+                 its ignored app tests run only in the nightly on GitHub.",
             );
         }
+    }
+    if testing
+        && tauri.is_some_and(|(manifest, _)| *manifest == crate::tauri_crates::DESKTOP_MANIFEST)
+    {
+        targets.check_desktop()?;
     }
     Ok(tauri)
 }
@@ -4575,9 +4615,68 @@ mod tests {
         &["build"],
         &["check"],
         &["clippy"],
-        &["test"],
-        &["nextest", "run"],
+        &["test", "--lib"],
+        &["nextest", "run", "--lib"],
     ];
+
+    #[test]
+    fn desktop_app_launch_targets_are_nightly_only() {
+        for sub in [&["test"][..], &["nextest", "run"]] {
+            for extra in [
+                &[][..],
+                &["--test", "background_launch"],
+                &["--test=background_exit"],
+                &["--test", "it", "real_app_ipc"],
+                &["--test", "app_serve"],
+                &["--lib", "--tests"],
+                &["--all-targets", "--lib"],
+                &["--test=fs_protected_cmd", "--test=it"],
+                &["--test=it", "--lib"],
+                &["--test=background_*"],
+                &["--", "startup_migration"],
+            ] {
+                let mut argv = tauri_argv(sub, "app/src-tauri/Cargo.toml", true);
+                argv.extend(extra.iter().map(|word| word.to_string()));
+                let why = denied(&config(), &tauri_request(&argv), &facts());
+                assert!(why.contains("nightly on GitHub"), "{argv:?}: {why}");
+            }
+            for extra in [&["--lib"][..], &["--test=fs_protected_cmd"], &["--no-run"]] {
+                let mut argv = tauri_argv(sub, "app/src-tauri/Cargo.toml", false);
+                argv.extend(extra.iter().map(|word| word.to_string()));
+                check(&config(), &tauri_request(&argv), &facts()).unwrap();
+            }
+            let mobile = tauri_argv(sub, "mobile/src-tauri/Cargo.toml", false);
+            check(&config(), &tauri_request(&mobile), &facts()).unwrap();
+        }
+    }
+
+    #[test]
+    fn listing_desktop_tests_runs_none() {
+        let req = request(&[
+            "cargo",
+            "test",
+            "--locked",
+            "--manifest-path=app/src-tauri/Cargo.toml",
+            "--",
+            "--list",
+        ]);
+        check(&config(), &req, &facts()).unwrap();
+    }
+
+    #[test]
+    fn a_filter_does_not_limit_which_desktop_test_binaries_can_run() {
+        let why = denied_argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--manifest-path",
+            "app/src-tauri/Cargo.toml",
+            "-E",
+            "test(startup_migration)",
+        ]);
+        assert!(why.contains("nightly on GitHub"), "{why}");
+    }
 
     /// `cargo <sub> --locked` on `manifest`, in one of the two spellings of the flag.
     fn tauri_argv(sub: &[&str], manifest: &str, inline: bool) -> Vec<String> {
