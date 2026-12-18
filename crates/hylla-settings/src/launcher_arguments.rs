@@ -229,7 +229,11 @@ const WRAPPER_SIGNS: &[u8] = b"._+-";
 /// - `claude`, `--append-system-prompt`: the Claude Code CLI reference shows one text after
 ///   it and then the prompt: `claude -p --append-system-prompt-file ./style.md
 ///   --append-system-prompt "Always reply in French" "Summarize README.md"`.
-const ONE_VALUE_FLAGS: &[(&str, &str)] = &[("claude", "--append-system-prompt")];
+/// - `claude`, `--system-prompt`: one text replaces the system prompt instead of extending it.
+const ONE_VALUE_FLAGS: &[(&str, &str)] = &[
+    ("claude", "--append-system-prompt"),
+    ("claude", "--system-prompt"),
+];
 
 /// The `(program, flag)` pairs that the agent type fills on its start line, so the line holds
 /// each at most once: a caller's extra word may not give the flag again. A flag counts only
@@ -682,7 +686,10 @@ mod tests {
             .iter()
             .map(|(program, flag)| format!("{program} {flag}"))
             .collect();
-        assert_eq!(pairs, ["claude --append-system-prompt"]);
+        assert_eq!(
+            pairs,
+            ["claude --append-system-prompt", "claude --system-prompt"]
+        );
     }
 
     /// An extra `--model` or `--model=` word is refused on a claude line that holds
