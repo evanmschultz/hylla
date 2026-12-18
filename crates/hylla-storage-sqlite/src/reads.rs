@@ -40,15 +40,85 @@ use hylla_storage::{
     NodeLabelRow, WorkReceiptRow, WorkingBandState,
 };
 
-use crate::conn::Conn;
+use crate::conn::{Conn, ReadSteps};
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
 use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::window::{
-    EDGE_IDENTITY, Layout, NODE_IDENTITY, PerLayout, end_from_stored, open_end, per_layout,
+    Layout, NODE_IDENTITY, PerLayout, end_from_stored, open_end, per_layout, push_edge_visibility,
     push_snapshot_predicate, without_start_seek,
 };
-use crate::{SqliteError, SqliteStorage, scope_columns};
+use crate::{SqliteError, SqliteStorage, StoreRole, scope_columns};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EdgeRead {
+    layout: Layout,
+    role: StoreRole,
+}
+
+/// One generation on one physical, query-only connection. Oldest scopes leave first.
+#[derive(Default)]
+pub(crate) struct ScopedHeads {
+    version: Option<i64>,
+    entries: std::collections::VecDeque<(Scope, EdgeRead, GraphHead)>,
+}
+
+impl ScopedHeads {
+    fn get_or_read(
+        &mut self,
+        version: i64,
+        scope: &Scope,
+        read: EdgeRead,
+        count: impl FnOnce() -> Result<GraphHead, SqliteError>,
+    ) -> Result<GraphHead, SqliteError> {
+        const MAX_ENTRIES: usize = 32;
+        if self.version != Some(version) {
+            self.entries.clear();
+            self.version = Some(version);
+        }
+        if let Some((_, _, head)) = self
+            .entries
+            .iter()
+            .find(|(s, r, _)| s == scope && *r == read)
+        {
+            return Ok(*head);
+        }
+        let head = count()?;
+        if self.entries.len() == MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((scope.clone(), read, head));
+        Ok(head)
+    }
+}
+
+impl EdgeRead {
+    fn work(layout: Layout) -> Self {
+        Self {
+            layout,
+            role: StoreRole::Work,
+        }
+    }
+}
+
+impl From<&SqliteStorage> for EdgeRead {
+    fn from(store: &SqliteStorage) -> Self {
+        Self {
+            layout: store.layout(),
+            role: store.role(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<Layout> for EdgeRead {
+    fn from(layout: Layout) -> Self {
+        Self {
+            layout,
+            role: StoreRole::Corpus,
+        }
+    }
+}
 
 /// `kind`, `name` and `content` are cast to BLOB because each is raw text that
 /// may legally contain U+0000 — a tier-2 node's `name` is its whole source
@@ -209,7 +279,8 @@ pub(crate) const WORKING_BAND_STATE_SQL: PerLayout = per_layout!(|w| {
     w::not_open_end!(),
     "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
-                   + (SELECT COUNT(*) FROM edges
+                     AS node_rows,
+                     (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
@@ -217,7 +288,7 @@ pub(crate) const WORKING_BAND_STATE_SQL: PerLayout = per_layout!(|w| {
     " AND ",
     w::not_open_end!(),
     "
-                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS edge_rows,
                      (SELECT MAX(v) FROM (
                           SELECT snapshot_start AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -342,6 +413,66 @@ impl SqliteStorage {
             .await
     }
 
+    pub(crate) async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, SqliteError> {
+        if band == 0 {
+            return Ok(false); // Raw band-zero stamps are not GDD edits.
+        }
+        let lower = Snapshot::committed(band)?.value();
+        let upper = lower.saturating_add(Snapshot::SCALE); // i64::MAX is the reserved open end.
+        let layout = self.layout();
+        let scope = scope.clone();
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut params = vec![
+                    Value::Text(kind.into()),
+                    Value::Text(artifact.into()),
+                    Value::Text(branch.into()),
+                    Value::Integer(lower),
+                    Value::Integer(upper),
+                ];
+                let mut sql = format!(
+                    "SELECT EXISTS(SELECT 1 FROM edges w WHERE w.scope_kind = ? AND w.artifact_id = ?
+                       AND w.branch = ? AND w.snapshot_start > ? AND w.snapshot_start < ? AND {}",
+                    crate::window::open(layout, "w.")
+                );
+                if let Some(at) = baseline {
+                    // Compare the raw logical link, not its window or the endpoint UUIDs
+                    // that change when an incident link follows a replacement node row.
+                    let id = crate::window::EDGE_IDENTITY;
+                    let mut same = id
+                        .identity_cols
+                        .iter()
+                        .map(|col| format!("edges.{col} = w.{col}"))
+                        .collect::<Vec<_>>();
+                    for col in [
+                        "algo_provenance", "confidence", "confidence_tier", "veracity",
+                        "span_ordinal", "span_start", "span_end",
+                    ] {
+                        same.push(format!("edges.{col} IS w.{col}"));
+                    }
+                    push_snapshot_predicate(
+                        layout,
+                        &mut same,
+                        &mut params,
+                        Some(SnapshotPredicate::at(at)),
+                        id,
+                    );
+                    sql.push_str(" AND NOT EXISTS(SELECT 1 FROM edges WHERE ");
+                    sql.push_str(&same.join(" AND "));
+                    sql.push(')');
+                }
+                sql.push(')');
+                Ok(conn.query_row(&sql, rusqlite::params_from_iter(params), |row| row.get(0))?)
+            })
+            .await
+    }
+
     /// Backs [`hylla_storage::Storage::working_band_state`]: the cheap aggregate
     /// read the MCP first-write gate consults to tell a crashed session's STRANDED
     /// working band from a fresh one (crash-recovery SESSION half). `None` when no
@@ -420,8 +551,10 @@ impl SqliteStorage {
         let row = rows.next()?.ok_or_else(|| {
             SqliteError::CorruptRow("working_band_state aggregate returned no row".into())
         })?;
-        let row_count: i64 = row.get(0)?;
-        let max_working: Option<i64> = row.get(1)?;
+        let node_rows = row_count(row.get(0)?)?;
+        let edge_row_count = row_count(row.get(1)?)?;
+        let row_count = node_rows + edge_row_count;
+        let max_working: Option<i64> = row.get(2)?;
         match (row_count, max_working) {
             // Empty band: no stranded working rows → a genuinely fresh band.
             (0, _) => Ok(None),
@@ -432,32 +565,21 @@ impl SqliteStorage {
             (_, None) => Err(SqliteError::CorruptRow(
                 "working_band_state: stranded row_count > 0 but no working stamp".into(),
             )),
-            (n, Some(v)) => {
+            (row_count, Some(v)) => {
                 let s = Snapshot::new(v);
-                // COUNT(*) is always >= 0; cast to the u64 the report field carries.
-                #[allow(clippy::cast_sign_loss)]
-                let row_count = n as u64;
                 Ok(Some(WorkingBandState {
                     band: s.band(),
                     max_seq: s.seq(),
                     row_count,
+                    edge_row_count,
                 }))
             }
         }
     }
 
-    /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
-    /// marker for `scope` — open (HEAD) node/edge counts + the greatest open
-    /// `snapshot_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
-    /// drain (that would defeat a poll marker's whole point).
-    ///
-    /// `snapshot_end IS NULL` restricts to the currently-open window — the SAME
-    /// HEAD predicate `get_node`/`nodes(snapshot=None)` use — so a closed
-    /// history row never inflates a count, and a re-ingest that closes then
-    /// reopens windows advances `max_snapshot`. `max_snapshot` folds the max
-    /// over BOTH tables so an edges-only write (a new relationship between
-    /// existing nodes) still moves the marker. Empty scope → all-zero
-    /// (`COALESCE(MAX, 0)`), never a `NULL`/error.
+    /// Backs [`hylla_storage::Storage::graph_head`]. Counts follow HEAD visibility.
+    /// The marker uses all stored-open starts, even on a corpus edge hidden by a
+    /// closed endpoint. An empty scope returns all zeros.
     ///
     /// # Errors
     /// [`SqliteError::Backend`] on a driver/transport failure.
@@ -465,22 +587,41 @@ impl SqliteStorage {
         // One operation over both aggregates: a write committing between them
         // would pair one table's pre-write count with the other's post-write
         // count.
-        let layout = self.layout();
+        let read = EdgeRead::from(self);
+        let steps = self.conn.read_steps();
+        let heads = self.conn.scoped_heads();
         self.conn
             .with_read(move |conn| {
-                let (node_count, node_max) = head_count_max(conn, layout, "nodes", scope.as_ref())?;
-                let (edge_count, edge_max) = head_count_max(conn, layout, "edges", scope.as_ref())?;
-                Ok(GraphHead {
-                    node_count,
-                    edge_count,
-                    max_snapshot: node_max.max(edge_max),
-                })
+                let count = || {
+                    if read.role == StoreRole::Corpus {
+                        return crate::head_counts::read(conn, read.layout, scope.as_ref(), &steps);
+                    }
+                    let (node_count, node_max) =
+                        head_count_max(conn, read, "nodes", scope.as_ref(), Some(&steps))?;
+                    let (edge_count, edge_max) =
+                        head_count_max(conn, read, "edges", scope.as_ref(), Some(&steps))?;
+                    Ok(GraphHead {
+                        node_count,
+                        edge_count,
+                        max_snapshot: node_max.max(edge_max),
+                    })
+                };
+                let (Some(heads), Some(scope)) = (&heads, &scope) else {
+                    return count();
+                };
+                // The token must not be newer than the counts it protects.
+                let version = conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))?;
+                heads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_read(version, scope, read, count)
             })
             .await
     }
 
-    /// One statement keeps both maxima on the same side of a publication.
+    /// The same stored-open maximum as `graph_head`, without the counts.
     pub(crate) async fn latest_open_snapshot(&self, scope: &Scope) -> Result<i64, SqliteError> {
+        self.refuse_on_lean("the latest open snapshot")?;
         let (kind, artifact, branch) = scope_columns(scope);
         let params = [kind.to_string(), artifact.to_string(), branch.to_string()];
         let open = crate::window::open(self.layout(), "");
@@ -549,7 +690,7 @@ impl SqliteStorage {
     /// [`SqliteError::Backend`] on a driver/transport failure;
     /// [`SqliteError::CorruptRow`] for a stored family or tier no writer makes.
     pub async fn edge_counts(&self, q: EdgeQuery) -> Result<Vec<EdgeLabelCount>, SqliteError> {
-        let (sql, params) = edge_count_sql(self.layout(), &q);
+        let (sql, params) = edge_count_sql(self, &q);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -640,32 +781,56 @@ pub(crate) fn row_count(stored: i64) -> Result<u64, SqliteError> {
     u64::try_from(stored).map_err(|_| SqliteError::CorruptRow(format!("a row count read {stored}")))
 }
 
-/// Runs the `SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0)` open-window
-/// aggregate for one `table`, optionally scope-filtered. `table` is one of
-/// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
-/// input — so interpolating it is injection-safe; every VALUE is a bound
-/// param, matching this module's zero-string-interpolation posture.
+/// Counts visible rows and reads the raw open maximum for `nodes` or `edges`.
 fn head_count_max(
     conn: &Connection,
-    layout: Layout,
+    read: EdgeRead,
     table: &str,
     scope: Option<&Scope>,
+    steps: Option<&ReadSteps>,
 ) -> Result<(u64, i64), SqliteError> {
-    let mut clauses = vec![crate::window::open(layout, "")];
-    let mut params: Vec<Value> = Vec::new();
-    if let Some(scope) = scope {
-        let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        clauses.push("scope_kind = ?".to_string());
-        params.push(Value::Text(scope_kind.to_string()));
-        clauses.push("artifact_id = ?".to_string());
-        params.push(Value::Text(artifact_id.to_string()));
-        clauses.push("branch = ?".to_string());
-        params.push(Value::Text(branch.to_string()));
-    }
+    let open = crate::window::open(read.layout, "");
+    let params = scope.map(scope_columns);
+    let scoped = |alias: &str| {
+        if params.is_some() {
+            format!(
+                " AND {alias}scope_kind = ?1 AND {alias}artifact_id = ?2 AND {alias}branch = ?3"
+            )
+        } else {
+            String::new()
+        }
+    };
+    let discount = if table == "edges" && read.role == StoreRole::Corpus {
+        // Writers bind UUIDs only within the edge's scope. Start at closed nodes
+        // so a mostly live graph needs no two endpoint probes per open edge.
+        let closed = crate::window::in_layout!(read.layout, |w| w::closed!("n."));
+        let edge_open = crate::window::open(read.layout, "e.");
+        let node_scope = scoped("n.");
+        let incident = |column: &str| {
+            format!(
+                "SELECT e.rowid FROM nodes n INDEXED BY idx_nodes_closed
+                 CROSS JOIN edges e INDEXED BY idx_edges_{column}
+                 WHERE {closed}{node_scope} AND e.{column} = n.uuid AND {edge_open}"
+            )
+        };
+        // UNION counts the edge once even if both ends refer to closed rows.
+        format!(
+            " - (SELECT COUNT(*) FROM ({} UNION {}))",
+            incident("from_row"),
+            incident("to_row")
+        )
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0) FROM {table} WHERE {}",
-        clauses.join(" AND ")
+        "SELECT COUNT(*){discount}, COALESCE(MAX(snapshot_start), 0) FROM {table} WHERE {open}{}",
+        scoped("")
     );
+    #[cfg(test)]
+    tests::capture_head_plan_sql(&sql);
+    let params = params
+        .into_iter()
+        .flat_map(|(kind, id, branch)| [kind, id, branch]);
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
     // A `COUNT`/`MAX` aggregate over any (even empty) table always yields
@@ -674,11 +839,12 @@ fn head_count_max(
     let row = rows.next()?.ok_or_else(|| {
         SqliteError::CorruptRow(format!("aggregate over {table} returned no row"))
     })?;
-    let count: i64 = row.get(0)?;
-    // COUNT(*) is always >= 0; cast to the u64 the count field carries.
-    #[allow(clippy::cast_sign_loss)]
-    let count = count as u64;
+    let count = row_count(row.get(0)?)?;
     let max: i64 = row.get(1)?;
+    drop(rows);
+    if let Some(steps) = steps {
+        steps.add(&stmt);
+    }
     Ok((count, max))
 }
 
@@ -1048,12 +1214,11 @@ impl SqliteStorage {
         kind: &str,
         at: Snapshot,
     ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
-        let layout = self.layout();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let (mut clauses, params) = edge_predicates(
-            layout,
+        let (mut clauses, params) = visible_edge_predicates(
+            self.into(),
             &EdgeQuery {
                 scope: Some(scope.clone()),
                 kinds: vec![kind.into()],
@@ -1748,11 +1913,10 @@ impl SqliteStorage {
         kinds: &[String],
         at: Snapshot,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
-        let layout = self.layout();
         if ids.is_empty() {
             return Box::pin(futures::stream::empty());
         }
-        let read = bulk_edge_keyset_read(layout, scope, ids, incoming, kinds, at);
+        let read = bulk_edge_keyset_read(self, scope, ids, incoming, kinds, at);
         Box::pin(row_stream(
             self.conn.clone(),
             read,
@@ -1781,7 +1945,14 @@ impl SqliteStorage {
             // A Compact file keeps no Legacy receipt projection, so every
             // receipt edge into `ids` is read, as on a Legacy file whose
             // projection is not ready.
-            bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at)
+            bulk_edge_keyset_read(
+                EdgeRead::work(layout),
+                scope,
+                ids,
+                true,
+                &["receipt_of".into()],
+                at,
+            )
         } else {
             Self::work_receipt_edge_read(layout, scope, ids, recipients, at)
         };
@@ -1800,7 +1971,14 @@ impl SqliteStorage {
         recipients: &[String],
         at: Snapshot,
     ) -> KeysetRead {
-        let mut read = bulk_edge_keyset_read(layout, scope, ids, true, &["receipt_of".into()], at);
+        let mut read = bulk_edge_keyset_read(
+            EdgeRead::work(layout),
+            scope,
+            ids,
+            true,
+            &["receipt_of".into()],
+            at,
+        );
         let (mut clauses, params) = node_predicates(
             layout,
             &NodeQuery {
@@ -2016,10 +2194,9 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<GraphEdgeRow, SqliteError>> {
-        let layout = self.layout();
         Box::pin(row_stream(
             self.conn.clone(),
-            graph_edge_keyset_read(layout, &q),
+            graph_edge_keyset_read(self, &q),
             row_to_graph_edge,
             chunk_rows,
         ))
@@ -2130,11 +2307,10 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
-        let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = edge_keyset_read(layout, &q);
+        let read = edge_keyset_read(self, &q);
         Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
 
@@ -2151,9 +2327,8 @@ impl SqliteStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, SqliteError> {
-        let layout = self.layout();
         refuse_axis_filters(q.version.as_ref(), q.git.as_ref())?;
-        let read = edge_keyset_read(layout, &q);
+        let read = edge_keyset_read(self, &q);
         self.keyset_page(read, ResumeKind::Edge, row_to_edge, limit, after)
             .await
     }
@@ -2664,6 +2839,10 @@ fn node_predicates(layout: Layout, q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
 pub(crate) fn edge_predicates(layout: Layout, q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+    visible_edge_predicates(EdgeRead::work(layout), q)
+}
+
+fn visible_edge_predicates(read: EdgeRead, q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -2700,7 +2879,13 @@ pub(crate) fn edge_predicates(layout: Layout, q: &EdgeQuery) -> (Vec<String>, Ve
         params.push(Value::Text(to.as_str().to_string()));
     }
 
-    push_snapshot_predicate(layout, &mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
+    push_edge_visibility(
+        read.layout,
+        read.role,
+        &mut clauses,
+        &mut params,
+        q.snapshot,
+    );
 
     (clauses, params)
 }
@@ -2860,8 +3045,8 @@ fn id_prefix_read(layout: Layout, scope: &Scope, prefix: &str) -> KeysetRead {
 
 /// The statement [`SqliteStorage::edge_counts`] runs for `q`, and its bound
 /// params.
-fn edge_count_sql(layout: Layout, q: &EdgeQuery) -> (String, Vec<Value>) {
-    let (mut clauses, params) = edge_predicates(layout, q);
+fn edge_count_sql(read: impl Into<EdgeRead>, q: &EdgeQuery) -> (String, Vec<Value>) {
+    let (mut clauses, params) = visible_edge_predicates(read.into(), q);
     if q.scope.is_some() && q.from.is_some() {
         // As in [`edge_keyset_read`]: a usable pin bound draws the planner to a
         // range over every edge opened before the pin, not the seek on `from_id`.
@@ -2878,8 +3063,9 @@ fn edge_count_sql(layout: Layout, q: &EdgeQuery) -> (String, Vec<Value>) {
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
-fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
-    let (mut clauses, params) = edge_predicates(layout, q);
+fn edge_keyset_read(read: impl Into<EdgeRead>, q: &EdgeQuery) -> KeysetRead {
+    let read = read.into();
+    let (mut clauses, params) = visible_edge_predicates(read, q);
     let mut keys = Vec::new();
     if q.scope.is_none() {
         keys.extend(["scope_kind", "artifact_id", "branch"]);
@@ -2900,6 +3086,9 @@ fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
         // to choose, the planner walks the whole scope in primary-key order to
         // spare that sort.
         "edges INDEXED BY idx_edges_open_by_to"
+    } else if one_target && read.role == StoreRole::Corpus && !selects_several_windows(q.snapshot) {
+        // Seek the requested target before testing either endpoint's visibility.
+        "edges INDEXED BY idx_edges_into"
     } else {
         "edges"
     };
@@ -2927,7 +3116,7 @@ fn edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
 
 /// [`edge_keyset_read`] with [`GRAPH_EDGE_COLUMNS`] as the projection: the
 /// same predicates, keys and order, fewer columns.
-fn graph_edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
+fn graph_edge_keyset_read(layout: impl Into<EdgeRead>, q: &EdgeQuery) -> KeysetRead {
     KeysetRead {
         projection: GRAPH_EDGE_COLUMNS,
         ..edge_keyset_read(layout, q)
@@ -2935,7 +3124,7 @@ fn graph_edge_keyset_read(layout: Layout, q: &EdgeQuery) -> KeysetRead {
 }
 
 fn bulk_edge_keyset_read(
-    layout: Layout,
+    layout: impl Into<EdgeRead>,
     scope: &Scope,
     ids: &[NodeId],
     incoming: bool,
@@ -5881,14 +6070,21 @@ mod tests {
             .conn
             .with_conn(move |conn| {
                 conn.execute(
+                    &format!("WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES})
+                         INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, uuid, kind, name, snapshot_start)
+                         SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i), printf('row-%d', i), 'code.Function', 'f', {start} FROM n"),
+                    (&columns.0, &columns.1, &columns.2, &columns.3),
+                )?;
+                conn.execute(
                     &format!(
                         "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {NODES}),
                               k(j) AS (VALUES(1) UNION ALL SELECT j + 1 FROM k WHERE j < {FAN_OUT})
                          INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
-                             relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
+                             relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start, from_row, to_row)
                          SELECT ?1, ?2, ?3, ?4 || printf('fn_%05d', i),
                                 ?4 || printf('fn_%05d', (i * 7 + j * 1009) % {NODES}),
-                                'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start}
+                                'depends_on', 'calls', 'test', 0.9, 'EXTRACTED', {start},
+                                printf('row-%d', i), printf('row-%d', (i * 7 + j * 1009) % {NODES})
                          FROM n, k"
                     ),
                     (&columns.0, &columns.1, &columns.2, &columns.3),
@@ -6158,10 +6354,9 @@ mod tests {
                 .collect();
             let kinds = vec!["on".to_owned(), "answers".to_owned()];
             let at = Snapshot::committed(5).expect("pin");
-            let (sql, params) =
-                bulk_edge_keyset_read(Layout::NullOpen, &scope, &ids, false, &kinds, at)
-                    .chunk_sql(None, 256)
-                    .expect("chunk");
+            let (sql, params) = bulk_edge_keyset_read(&storage, &scope, &ids, false, &kinds, at)
+                .chunk_sql(None, 256)
+                .expect("chunk");
             let plan = plan_of(&storage, sql, params).await;
             let what = format!("the outgoing bulk edge read, analyzed {analyzed}");
             // The id list itself is the one scan the read may make.
@@ -10420,7 +10615,8 @@ mod tests {
         let id = ghost.core.id.clone();
         let edge = edge_between(&artifact, "ghost", "other", working.value());
         let target = edge.to.clone();
-        let mut changes = make_changeset(scope.clone(), vec![ghost]);
+        let other = make_node(&artifact, "other", working.value());
+        let mut changes = make_changeset(scope.clone(), vec![ghost, other]);
         changes.edges.push(edge);
         storage.seed_raw(changes).await.expect("working fixture");
 
@@ -10724,6 +10920,14 @@ mod tests {
         assert!(faults.is_empty(), "{faults:#?}");
     }
 
+    // A recursive call has two real endpoints without adding a second node identity.
+    fn recursive_call(artifact: &ArtifactRef, name: &str, version: i64) -> Edge {
+        Edge {
+            relation_kind: Some("calls".into()),
+            ..edge_between(artifact, name, name, version)
+        }
+    }
+
     #[tokio::test]
     async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
         let storage = store().await;
@@ -10737,7 +10941,7 @@ mod tests {
         // fold would leave them mid-session.
         let ghost = make_node(&artifact, "ghost", w.value());
         let mut cs = make_changeset(scope.clone(), vec![ghost]);
-        cs.edges = vec![edge_between(&artifact, "ghost", "other", w.value())];
+        cs.edges = vec![recursive_call(&artifact, "ghost", w.value())];
         storage.seed_raw(cs).await.expect("seed working overlay");
 
         // HEAD keeps the overlay (the live GDD Phase-A read).
@@ -10927,7 +11131,7 @@ mod tests {
             .expect("seed later committed truth");
 
         // EDGE: same shape on the edge stream (both streams carve out).
-        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        let mut stale_e = recursive_call(&artifact, "orig", c1.value());
         stale_e.version.snapshot_end = Some(w1);
         storage
             .seed_raw({
@@ -10937,7 +11141,7 @@ mod tests {
             })
             .await
             .expect("seed stranded edge residue");
-        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        let truth_e = recursive_call(&artifact, "orig", c3.value());
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);
@@ -11060,7 +11264,7 @@ mod tests {
             .await
             .expect("seed later truth");
 
-        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        let mut stale_e = recursive_call(&artifact, "orig", c1.value());
         stale_e.version.snapshot_end = Some(w31);
         storage
             .seed_raw({
@@ -11070,7 +11274,7 @@ mod tests {
             })
             .await
             .expect("seed boundary edge residue");
-        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        let truth_e = recursive_call(&artifact, "orig", c3.value());
         storage
             .seed_raw({
                 let mut cs = make_changeset(scope.clone(), vec![]);
@@ -11470,8 +11674,7 @@ mod tests {
         assert_eq!(historical[0].relation_kind.as_deref(), Some("imports"));
     }
 
-    /// `graph_head` reports the OPEN node/edge counts + the greatest open
-    /// `snapshot_start` in scope, via the aggregate — the F1 poll marker.
+    /// The poll marker includes both tables when all rows are live.
     #[tokio::test]
     async fn graph_head_reports_open_counts_and_max_snapshot() {
         let storage = store().await;
@@ -11490,6 +11693,133 @@ mod tests {
         assert_eq!(head.node_count, 2);
         assert_eq!(head.edge_count, 1);
         assert_eq!(head.max_snapshot, 1);
+    }
+
+    #[tokio::test]
+    async fn head_changes_uses_the_scope_update_not_the_nested_zero_row_delete() {
+        let storage = store().await;
+        let art = artifact();
+        let scope = Scope::Artifact(art.clone());
+        // First UPDATE misses, so changes() must allow the scope INSERT.
+        // Second UPDATE hits. Its total trigger ends with a DELETE matching
+        // zero rows: using that zero would try to insert the same key again.
+        for (name, expected) in [("first", 1), ("second", 2)] {
+            apply(
+                &storage,
+                make_changeset(scope.clone(), vec![make_node(&art, name, 1)]),
+            )
+            .await;
+            for key in [None, Some(scope.clone())] {
+                assert_eq!(storage.graph_head(key).await.unwrap().node_count, expected);
+            }
+            storage.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_counts_live_edges_but_takes_max_from_all_open_rows() {
+        use hylla_storage::Storage;
+
+        enum OtherScope {
+            None,
+            ForeignTarget,
+            OverlappingIds,
+        }
+        for (case, closed, other, scoped, global) in [
+            (
+                "closed source",
+                [true, false],
+                OtherScope::None,
+                (3, 1, 2),
+                (3, 1, 2),
+            ),
+            (
+                "closed target",
+                [false, true],
+                OtherScope::None,
+                (3, 1, 2),
+                (3, 1, 2),
+            ),
+            (
+                "both endpoints closed",
+                [true, true],
+                OtherScope::None,
+                (2, 1, 2),
+                (2, 1, 2),
+            ),
+            (
+                "unbound foreign target",
+                [false, false],
+                OtherScope::ForeignTarget,
+                (4, 2, 2),
+                (4, 2, 2),
+            ),
+            (
+                "same logical IDs in another scope",
+                [false, true],
+                OtherScope::OverlappingIds,
+                (3, 1, 2),
+                (5, 2, 7),
+            ),
+        ] {
+            let storage = store().await;
+            let art = artifact();
+            let scope = Scope::Artifact(art.clone());
+            let branch = ArtifactRef::new(art.artifact_id.as_str(), "main/topic").unwrap();
+            let branch_scope = Scope::Artifact(branch.clone());
+            let close = |mut node: Node| {
+                node.version = node.version.close(Snapshot::new(4)).unwrap();
+                node
+            };
+            let mut edge = edge_between(&art, "topic/source", "topic/target", 2);
+            let mut nodes = vec![make_node(&art, "a", 1), make_node(&art, "b", 1)];
+            nodes.extend(
+                ["topic/source", "topic/target"]
+                    .into_iter()
+                    .zip(closed)
+                    .map(|(id, closed)| {
+                        let node = make_node(&art, id, 1);
+                        if closed { close(node) } else { node }
+                    }),
+            );
+            match other {
+                OtherScope::None => {}
+                OtherScope::ForeignTarget => {
+                    let target = close(make_node(&branch, "foreign", 1));
+                    edge.to = target.core.id.clone();
+                    apply(&storage, make_changeset(branch_scope, vec![target])).await;
+                }
+                OtherScope::OverlappingIds => {
+                    // The slash in the branch makes the rendered IDs equal, not the scopes.
+                    let source = make_node(&branch, "source", 1);
+                    let target = make_node(&branch, "target", 1);
+                    assert_eq!(source.core.id, edge.from);
+                    assert_eq!(target.core.id, edge.to);
+                    let mut changes = make_changeset(branch_scope, vec![source, target]);
+                    changes
+                        .edges
+                        .push(edge_between(&branch, "source", "target", 7));
+                    apply(&storage, changes).await;
+                }
+            }
+            // The older live edge remains even when the newer edge loses both endpoints.
+            let mut changes = make_changeset(scope.clone(), nodes);
+            changes.edges = vec![edge_between(&art, "a", "b", 1), edge];
+            apply(&storage, changes).await;
+
+            for (label, scope, expected) in
+                [("scoped", Some(scope), scoped), ("global", None, global)]
+            {
+                let head = Storage::graph_head(&storage, scope)
+                    .await
+                    .expect("graph head");
+                assert_eq!(
+                    (head.node_count, head.edge_count, head.max_snapshot),
+                    expected,
+                    "{case}: {label}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -11637,6 +11967,80 @@ mod tests {
         assert_eq!(after, steady, "steady state repeats the same marker");
     }
 
+    #[tokio::test]
+    async fn graph_head_does_no_aggregate_work_on_unchanged_file_polls() {
+        let dir = tempfile::tempdir().expect("temporary corpus directory");
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local_waiting(&path).await;
+        storage.ensure_schema().await.expect("create corpus schema");
+        let independent = SqliteStorage::open_local_waiting(&path).await;
+
+        // Declared contention routes every poll to this handle's one persistent reader.
+        let query_only: bool = storage
+            .conn
+            .with_read(|conn| Ok(conn.pragma_query_value(None, "query_only", |row| row.get(0))?))
+            .await
+            .expect("read connection mode");
+        assert!(query_only, "polls must not use the writer connection");
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = ArtifactRef::new(artifact.artifact_id.as_str(), "other").unwrap();
+        let mut off_scope = make_changeset(
+            Scope::Artifact(other.clone()),
+            vec![make_node(&other, "a", 9), make_node(&other, "b", 9)],
+        );
+        off_scope.edges.push(edge_between(&other, "a", "b", 9));
+        apply(&storage, off_scope).await;
+
+        let mut seed = make_changeset(
+            scope.clone(),
+            vec![make_node(&artifact, "a", 1), make_node(&artifact, "b", 1)],
+        );
+        seed.edges.push(edge_between(&artifact, "a", "b", 1));
+        let local = make_changeset(scope.clone(), vec![make_node(&artifact, "c", 2)]);
+        let mut external = make_changeset(scope.clone(), vec![]);
+        external.edges.push(edge_between(&artifact, "a", "c", 3));
+
+        let poll = || async {
+            let before = storage.reader_vm_step_count();
+            let head = hylla_storage::Storage::graph_head(&storage, Some(scope.clone()))
+                .await
+                .expect("scoped graph head");
+            (head, storage.reader_vm_step_count() - before)
+        };
+        let mut unchanged_steps = [0; 3];
+        for ((label, writer, changes, (node_count, edge_count, max_snapshot)), steady) in [
+            ("cold read", &storage, seed, (2, 1, 1)),
+            ("own writer commit", &storage, local, (3, 1, 2)),
+            ("independent commit", &independent, external, (3, 2, 3)),
+        ]
+        .into_iter()
+        .zip(&mut unchanged_steps)
+        {
+            apply(writer, changes).await;
+            let expected = GraphHead {
+                node_count,
+                edge_count,
+                max_snapshot,
+            };
+            let (head, steps) = poll().await;
+            assert_eq!(head, expected, "{label}");
+            assert!(steps > 0, "{label}: expected real aggregate VM steps");
+
+            for _ in 0..3 {
+                let (same_head, steps) = poll().await;
+                assert_eq!(same_head, head, "unchanged poll after {label}");
+                *steady += steps;
+            }
+        }
+        assert_eq!(
+            unchanged_steps,
+            [0, 0, 0],
+            "unchanged polls must run no graph head aggregates (cold, own writer, independent)"
+        );
+    }
+
     /// A CLOSED history row (a re-ingested identity's prior window) never
     /// inflates the count — `graph_head` aggregates the OPEN window only,
     /// distinguishing it from a blunt whole-table scan and locking that a poll
@@ -11662,6 +12066,213 @@ mod tests {
         let head = storage.graph_head(Some(scope)).await.expect("head");
         assert_eq!(head.node_count, 1, "closed v1 row excluded, only open v2");
         assert_eq!(head.max_snapshot, 2, "open window's version_start");
+    }
+
+    #[tokio::test]
+    async fn graph_head_upgrades_an_existing_corpus_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        large_view_of(&storage, 4, 4, false).await;
+        storage
+            .conn
+            .execute_batch(
+                "UPDATE nodes SET snapshot_end=3 WHERE uuid=(SELECT uuid FROM temp.n WHERE i=0);
+            DROP TABLE IF EXISTS corpus_head_counts;",
+            )
+            .await
+            .unwrap();
+        drop(storage);
+        let early = SqliteStorage::open_read_only(&path).await.unwrap();
+        let err = early
+            .graph_head(None)
+            .await
+            .expect_err("old file needs a writer");
+        assert!(
+            err.to_string().contains("hylla search <word> --limit 1"),
+            "{err}"
+        );
+        drop(early);
+        let writer = SqliteStorage::open_local(&path).await.unwrap();
+        writer.ensure_schema().await.unwrap();
+        writer.ensure_schema().await.unwrap();
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        for scope in [None, Some(Scope::Artifact(artifact()))] {
+            let head = reader.graph_head(scope).await.unwrap();
+            assert_eq!(
+                (head.node_count, head.edge_count, head.max_snapshot),
+                (3, 2, 1)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_unchanged_hub_upsert_skips_incident_edges() {
+        let mut costs = Vec::new();
+        for degree in [1, 100, 10_000] {
+            let storage = store().await;
+            let art = artifact();
+            let mut changes = make_changeset(
+                Scope::Artifact(art.clone()),
+                vec![make_node(&art, "hub", 1)],
+            );
+            let hub = changes.nodes[0].core.id.to_string();
+            for n in 0..degree {
+                let leaf = format!("leaf{n}");
+                changes.nodes.push(make_node(&art, &leaf, 1));
+                changes.edges.push(edge_between(&art, "hub", &leaf, 1));
+            }
+            apply(&storage, changes).await;
+            let layout = storage.layout();
+            let cost = storage.conn.with_conn(move |conn| {
+                let tx = conn.transaction()?;
+                let steps = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<i32, SqliteError> {
+                    let mut stmt = tx.prepare(sql)?;
+                    assert!(stmt.execute(params)? > 0);
+                    Ok(stmt.get_status(rusqlite::StatementStatus::VmStep))
+                };
+                let id = art.artifact_id.as_str();
+                let branch = art.branch.as_str();
+                let null = rusqlite::types::Null;
+                let upsert = steps(crate::node_rows::NODE_UPSERT_SQL, &[&"artifact", &id, &branch, &hub, &"code.Function", &"hub", &null, &null, &1, &null, &null, &null, &null, &null, &null, &null, &0, &null, &null, &0])?;
+                tx.execute_batch("SAVEPOINT before_close")?;
+                let close = steps("UPDATE nodes SET snapshot_end=2 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND snapshot_start=1", &[&id,&branch,&hub])?;
+                tx.execute_batch("ROLLBACK TO before_close")?;
+                let bound: &[&dyn rusqlite::ToSql] = &[&2, &id, &branch];
+                let delete = steps(crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?
+                    + steps(crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?;
+                tx.execute_batch("ROLLBACK TO before_close")?;
+                let edges_first = steps(crate::edge_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?
+                    + steps(crate::node_rows::CLOSE_OPEN_OF_ARTIFACT_SQL.get(layout),bound)?;
+                tx.commit()?;
+                Ok((upsert,close,delete,edges_first))
+            }).await.unwrap();
+            eprintln!("degree={degree} VM steps (upsert,close,nodes first,edges first)={cost:?}");
+            storage.check_corpus_head_counts().await.unwrap();
+            costs.push(cost.0);
+        }
+        assert_eq!(costs, vec![costs[0]; 3]);
+    }
+
+    #[tokio::test]
+    async fn graph_head_uncached_work_is_bounded_with_history() {
+        let storage = store().await;
+        large_view_of(&storage, 2048, 2048, false).await;
+        let mut work = Vec::new();
+        for closed in [0, 1024] {
+            if closed != 0 {
+                storage.conn.execute_batch("UPDATE nodes SET snapshot_end=2 WHERE uuid IN (SELECT uuid FROM temp.n WHERE i<1024)").await.unwrap();
+            }
+            for scope in [None, Some(Scope::Artifact(artifact()))] {
+                let before = storage.reader_vm_step_count();
+                let head = storage.graph_head(scope).await.unwrap();
+                let steps = storage.reader_vm_step_count() - before;
+                work.push(steps);
+                assert_eq!(
+                    (head.node_count, head.edge_count, head.max_snapshot),
+                    if closed == 0 {
+                        (2048, 2048, 1)
+                    } else {
+                        (1024, 1023, 1)
+                    }
+                );
+            }
+        }
+        eprintln!("uncached HEAD global/scoped before and after closes: {work:?}");
+        assert!(work.iter().all(|&v| (1..500).contains(&v)), "{work:?}");
+    }
+
+    #[tokio::test]
+    async fn graph_head_missing_binding_is_not_an_unbound_endpoint() {
+        let storage = store().await;
+        large_view_of(&storage, 2, 2, false).await;
+        storage.conn.execute_batch("UPDATE edges SET to_row=CASE WHEN from_row=(SELECT uuid FROM temp.n WHERE i=0) THEN 'missing' END").await.unwrap();
+        assert_eq!(storage.graph_head(None).await.unwrap().edge_count, 1);
+    }
+
+    #[tokio::test]
+    async fn graph_head_tracks_self_loop_reopen_rollback_and_delete() {
+        let storage = store().await;
+        large_view_of(&storage, 1, 1, false).await;
+        for (change, visible) in [
+            ("BEGIN; DELETE FROM nodes; ROLLBACK;", 1),
+            ("UPDATE nodes SET snapshot_end=2", 0),
+            ("UPDATE nodes SET snapshot_end=NULL", 1),
+            ("DELETE FROM nodes", 0),
+        ] {
+            storage.conn.execute_batch(change).await.unwrap();
+            for scope in [None, Some(Scope::Artifact(artifact()))] {
+                let head = storage.graph_head(scope).await.unwrap();
+                assert_eq!(
+                    (head.node_count, head.edge_count),
+                    (visible, visible),
+                    "{change}"
+                );
+            }
+            storage.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_reader_refuses_missing_trigger_until_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER head_edges_INSERT")
+            .await
+            .unwrap();
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        assert!(matches!(
+            reader.check_graph_reader_schema().await,
+            Err(SqliteError::HeadCountsMissing)
+        ));
+        storage.ensure_schema().await.unwrap();
+        reader.check_graph_reader_schema().await.unwrap();
+        reader.check_corpus_head_counts().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn graph_head_follows_edge_scope_relink_and_close_by_upsert() {
+        let store = store().await;
+        large_view_of(&store, 4, 4, false).await;
+        let scope = Scope::Artifact(artifact());
+        for (change, local, global) in [
+            ("UPDATE edges SET branch='other' WHERE from_row=(SELECT uuid FROM temp.n WHERE i=0)",3,4),
+            ("UPDATE nodes SET snapshot_end=2 WHERE uuid IN (SELECT uuid FROM temp.n WHERE i<2)",1,1),
+            ("UPDATE edges SET from_row=(SELECT uuid FROM temp.n WHERE i=2), to_row=NULL WHERE branch='other'",1,2),
+            ("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,
+                 confidence,confidence_tier,snapshot_start,snapshot_end)
+              SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,
+                 confidence,confidence_tier,snapshot_start,3 FROM edges WHERE branch='other'
+              ON CONFLICT DO UPDATE SET snapshot_end=excluded.snapshot_end",1,1),
+        ] {
+            store.conn.execute_batch(change).await.unwrap();
+            assert_eq!(store.graph_head(Some(scope.clone())).await.unwrap().edge_count, local, "{change}");
+            assert_eq!(store.graph_head(None).await.unwrap().edge_count, global, "{change}");
+            store.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_read_only_doctor_reports_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        large_view_of(&storage, 3, 3, false).await;
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        reader.check_corpus_head_counts().await.unwrap();
+        storage
+            .conn
+            .execute_batch("UPDATE corpus_head_counts SET edge_count=4 WHERE scope_kind='artifact'")
+            .await
+            .unwrap();
+        let err = reader.check_corpus_head_counts().await.unwrap_err();
+        assert!(err.to_string().contains("HEAD count drift"), "{err}");
     }
 
     /// An empty scope is an all-zero marker (`COALESCE(MAX, 0)`), never a
@@ -12549,16 +13160,18 @@ mod tests {
                 };
                 reads.push((
                     format!("{label} nodes {window}"),
+                    "SEARCH nodes ",
                     node_keyset_read(Layout::NullOpen, &node_q, NODE_COLUMNS),
                 ));
                 reads.push((
                     format!("{label} edges {window}"),
+                    "SEARCH edges ",
                     edge_keyset_read(Layout::NullOpen, &edge_q),
                 ));
             }
         }
         assert_eq!(reads.len(), 8);
-        for (name, read) in reads {
+        for (name, outer_search, read) in reads {
             let after: Vec<Value> = read
                 .keys
                 .iter()
@@ -12588,8 +13201,8 @@ mod tests {
                 "{name}: the chunk sorts instead of walking an index: {plan:?}"
             );
             assert!(
-                plan.iter().any(|step| step.starts_with("SEARCH")),
-                "{name}: the chunk scans instead of seeking: {plan:?}"
+                plan.iter().any(|step| step.starts_with(outer_search)),
+                "{name}: the chunk does not seek the outer table: {plan:?}"
             );
         }
     }
@@ -12643,6 +13256,7 @@ mod tests {
     /// Nodes and edges written straight into the tables, cloned from one real
     /// row each so every clone decodes: `count` of each, alternating between
     /// the `main` and `mirror` branches so an unscoped read spans two scopes.
+    /// Each node has one edge to the next node in its own branch.
     async fn corpus_of(storage: &SqliteStorage, count: i64) {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -12664,15 +13278,12 @@ mod tests {
                  CREATE TEMP TABLE seed_edge AS SELECT * FROM edges;
                  DELETE FROM nodes; DELETE FROM edges;
                  UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
-                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
-                                      to_id = replace(to_id, '/fn_1', '/h_');",
+                 UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_');",
                 last = count - 1
             ))
             .await
             .expect("scratch tables");
-        // Every clone is a version row of its own and takes a fresh uuid.
-        let mut node_columns = column_list(storage, "nodes").await;
-        node_columns.retain(|c| c != "uuid");
+        let node_columns = column_list(storage, "nodes").await;
         let mut edge_columns = column_list(storage, "edges").await;
         edge_columns.retain(|c| c != "uuid");
         let pick = |columns: &[String], renamed: &[(&str, &str)]| {
@@ -12688,21 +13299,37 @@ mod tests {
                 .join(", ")
         };
         let branch = "CASE WHEN n.i % 2 = 0 THEN 'main' ELSE 'mirror' END";
-        let node_id = "node_id || printf('%06d', n.i)";
-        let from_id = "from_id || printf('%06d', n.i)";
-        let to_id = "to_id || printf('%06d', n.i)";
+        let clone_id = |column: &str, i: &str| {
+            format!(
+                "(CASE WHEN n.i % 2 = 0 THEN {column} \
+                  ELSE replace({column}, '@main/', '@mirror/') END) || printf('%06d', {i})"
+            )
+        };
+        let node_id = clone_id("node_id", "n.i");
+        let from_row = fixture_node_uuid("n.i");
         storage
             .conn
             .execute(
                 &format!(
                     "INSERT INTO nodes ({}) SELECT {} FROM temp.seed_node, temp.n",
                     node_columns.join(", "),
-                    pick(&node_columns, &[("branch", branch), ("node_id", node_id)])
+                    pick(
+                        &node_columns,
+                        &[
+                            ("branch", branch),
+                            ("node_id", &node_id),
+                            ("uuid", &from_row)
+                        ]
+                    )
                 ),
                 (),
             )
             .await
             .expect("clone nodes");
+        let target = format!("CASE WHEN n.i + 2 < {count} THEN n.i + 2 ELSE n.i % 2 END");
+        let from_id = clone_id("from_id", "n.i");
+        let to_id = clone_id("from_id", &target);
+        let to_row = fixture_node_uuid(&target);
         storage
             .conn
             .execute(
@@ -12711,7 +13338,13 @@ mod tests {
                     edge_columns.join(", "),
                     pick(
                         &edge_columns,
-                        &[("branch", branch), ("from_id", from_id), ("to_id", to_id)]
+                        &[
+                            ("branch", branch),
+                            ("from_id", &from_id),
+                            ("to_id", &to_id),
+                            ("from_row", &from_row),
+                            ("to_row", &to_row)
+                        ]
                     )
                 ),
                 (),
@@ -12723,6 +13356,11 @@ mod tests {
             .execute_batch("ANALYZE")
             .await
             .expect("analyze");
+    }
+
+    /// A stable fixture UUID for node `i`, shared by the node and its incident edges.
+    fn fixture_node_uuid(i: &str) -> String {
+        format!("printf('00000000-0000-4000-8000-%012x', {i})")
     }
 
     async fn column_list(storage: &SqliteStorage, table: &str) -> Vec<String> {
@@ -12791,7 +13429,7 @@ mod tests {
             .expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let filled = std::time::Instant::now();
-        large_view_of(&storage, NODES, EDGES_PER_NODE).await;
+        large_view_of(&storage, NODES, NODES * EDGES_PER_NODE, true).await;
         println!("GRAPH_READ_BENCH fill={:?}", filled.elapsed());
         let scope = Scope::Artifact(artifact());
         let node_q = NodeQuery {
@@ -12900,11 +13538,427 @@ mod tests {
         );
     }
 
-    /// One scope of `nodes` rows written straight into the tables, cloned from
-    /// one real row so every clone decodes, each with a body of about 1 KB and
-    /// every other one enriched, and `edges_per_node` edges out of each node
-    /// to the nodes after it.
-    async fn large_view_of(storage: &SqliteStorage, nodes: i64, edges_per_node: i64) {
+    /// Compare uncached scoped HEAD polls on the same graph as its closed history grows.
+    #[tokio::test]
+    #[ignore = "local measurement on a temporary million-node corpus"]
+    async fn measure_corpus_head_count_max_3a() {
+        large_head_fixture(true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "large generated corpus migration; run explicitly with graph_head_million_closed"]
+    async fn graph_head_million_closed() {
+        large_head_fixture(false).await;
+    }
+
+    async fn large_head_fixture(compare_plans: bool) {
+        const NODES: i64 = 1_000_000;
+        const EDGES: i64 = 1_270_000;
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let storage = SqliteStorage::open_local_as(dir.path().join("bench.db"), StoreRole::Corpus)
+            .await
+            .expect("open corpus fixture");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .conn
+            .execute_batch("PRAGMA temp_store=FILE; PRAGMA temp.cache_size=-8192;")
+            .await
+            .expect("bounded fixture scratch");
+        large_view_of(&storage, NODES, EDGES, false).await;
+        // Each block of 1000 has ten adjacent superseded originals. Count the
+        // union independently from the SQL, including the ring's wraparound.
+        let closed_end = |i: i64| i % 1000 < 10;
+        let hidden = (0..EDGES)
+            .filter(|&j| closed_end(j % NODES) || closed_end((j % NODES + 1 + j / NODES) % NODES))
+            .count() as u64;
+        assert_eq!(hidden, 14_240); // 11,000 next-neighbour edges and 3,240 second neighbours.
+        let columns = column_list(&storage, "nodes").await;
+        let columns = columns
+            .into_iter()
+            .filter(|c| c != "uuid")
+            .collect::<Vec<_>>();
+        let copy_versions = |start: i64, end: &str, predicate: &str| {
+            let values = columns
+                .iter()
+                .map(|c| match c.as_str() {
+                    "snapshot_start" => start.to_string(),
+                    "snapshot_end" => end.to_string(),
+                    "node_id" => "node_id || printf('%06d', n.i)".into(),
+                    _ => c.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "INSERT INTO nodes ({}) SELECT {values} FROM temp.seed_node, temp.n WHERE {predicate}",
+                columns.join(", ")
+            )
+        };
+        storage
+            .conn
+            .execute_batch(&format!(
+                "BEGIN; UPDATE nodes SET snapshot_end=3 WHERE uuid IN
+             (SELECT uuid FROM temp.n WHERE i % 1000 < 10); {}; COMMIT;",
+                copy_versions(3, "NULL", "n.i % 1000 < 10")
+            ))
+            .await
+            .expect("supersede incident nodes without rebinding edges");
+
+        storage.conn.with_conn(|conn| {
+            assert_eq!(conn.execute(
+                "UPDATE edges SET snapshot_start=2 WHERE from_row=(SELECT uuid FROM temp.n WHERE i=0)
+                 AND to_row=(SELECT uuid FROM temp.n WHERE i=1)", [],
+            )?, 1);
+            Ok(())
+        }).await.expect("mark hidden edge for raw maximum");
+        let mut history = 0;
+        for closed in [31_000, 1_000_000] {
+            // The remaining closed versions have no incident edges. Limit each
+            // write journal to a batch, not a second million-row transaction.
+            while history < closed - 10_000 {
+                let next = (history + 10_000).min(closed - 10_000);
+                storage
+                    .conn
+                    .execute_batch(&copy_versions(
+                        0,
+                        "1",
+                        &format!("n.i >= {history} AND n.i < {next}"),
+                    ))
+                    .await
+                    .expect("seed unreferenced closed history");
+                history = next;
+            }
+            storage
+                .conn
+                .execute_batch("ANALYZE")
+                .await
+                .expect("fixture statistics");
+            if !compare_plans && closed == 1_000_000 {
+                storage
+                    .conn
+                    .execute_batch("DROP TABLE corpus_head_counts")
+                    .await
+                    .unwrap();
+                storage.ensure_schema().await.unwrap();
+                storage.check_corpus_head_counts().await.unwrap();
+            }
+            let reader = SqliteStorage::open_local_waiting(dir.path().join("bench.db")).await;
+            reader
+                .conn
+                .with_read(move |conn| {
+                    let actual: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM nodes WHERE snapshot_end IS NOT NULL",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(actual, closed);
+                    let unbound: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM edges WHERE from_row IS NULL OR to_row IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(unbound, 0);
+                    Ok(())
+                })
+                .await
+                .expect("validate fixture");
+            let expected = (NODES as u64, EDGES as u64 - hidden, 3);
+            let scope = Scope::Artifact(artifact());
+            if !compare_plans {
+                for requested in [None, Some(scope)] {
+                    let before = reader.reader_vm_step_count();
+                    let head = reader.graph_head(requested).await.unwrap();
+                    let steps = reader.reader_vm_step_count() - before;
+                    assert_eq!(
+                        (head.node_count, head.edge_count, head.max_snapshot),
+                        expected
+                    );
+                    eprintln!("HEAD history={closed} uncached steps={steps}");
+                    assert!((1..500).contains(&steps));
+                }
+                continue;
+            }
+            for poll in 0..7 {
+                let before = reader.reader_vm_step_count();
+                let start = std::time::Instant::now();
+                let head = hylla_storage::Storage::graph_head(&reader, Some(scope.clone()))
+                    .await
+                    .expect("public poll");
+                let elapsed = start.elapsed();
+                let steps = reader.reader_vm_step_count() - before;
+                assert_eq!(
+                    (head.node_count, head.edge_count, head.max_snapshot),
+                    expected
+                );
+                assert_eq!(steps > 0, poll == 0);
+                println!(
+                    "HEAD_CACHE_BENCH closed={closed} hidden={hidden} poll={poll} ms={:.3} aggregate_steps={steps}",
+                    elapsed.as_secs_f64() * 1000.0
+                );
+            }
+            measure_head_aggregates(&reader, scope, closed, NODES as u64, EDGES as u64, hidden)
+                .await;
+            measure_guard_reads(&storage, closed).await;
+        }
+    }
+
+    thread_local! {
+        static HEAD_PLAN_SQL: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn capture_head_plan_sql(sql: &str) {
+        HEAD_PLAN_SQL.with(|slot| {
+            if let Some(save) = slot.borrow_mut().as_mut() {
+                save.push(sql.to_owned());
+            }
+        });
+    }
+
+    fn benchmark_plan(
+        conn: &Connection,
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Vec<(i64, i64, String)>, SqliteError> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let plan = stmt
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(plan)
+    }
+
+    async fn measure_head_aggregates(
+        reader: &SqliteStorage,
+        scope: Scope,
+        closed: i64,
+        nodes: u64,
+        edges: u64,
+        hidden: u64,
+    ) {
+        let read = EdgeRead::from(reader);
+        assert!(read.role == StoreRole::Corpus);
+        for (label, scope) in [
+            ("scoped", Some(scope)),
+            ("unscoped", None),
+            ("empty", Some(Scope::Corpus)),
+        ] {
+            reader.conn.with_read(move |conn| {
+                let params: Vec<Value> = scope.as_ref().map(scope_columns).into_iter()
+                    .flat_map(|(kind, id, branch)| [kind, id, branch])
+                    .map(|s| Value::Text(s.to_owned())).collect();
+                let scope_filter = |prefix: &str| if scope.is_some() {
+                    format!(" AND {prefix}scope_kind=?1 AND {prefix}artifact_id=?2 AND {prefix}branch=?3")
+                } else { String::new() };
+                let open = crate::window::open(read.layout, "edges.");
+                let node_open = crate::window::open(read.layout, "n.");
+                let mut checks = vec![];
+                let mut endpoint_params = vec![];
+                crate::window::push_edge_endpoint_visibility(read.layout, &mut checks, &mut endpoint_params, None);
+                assert!(endpoint_params.is_empty());
+                let endpoints = checks.join(" AND ");
+                let edge_scope = scope_filter("edges.");
+                // FILTER restricts the count, never the maximum. A NULL binding is not a missing UUID.
+                let aggregate = |check: &str, source: &str| format!(
+                    "SELECT COUNT(*) FILTER (WHERE {check}), COALESCE(MAX(edges.snapshot_start),0) \
+                     FROM {source} WHERE {open}{edge_scope}"
+                );
+                let forward = aggregate(&endpoints, "edges");
+                let open_edges = "edges INDEXED BY idx_edges_open_by_to";
+                let indexed = aggregate(&endpoints, open_edges);
+                let node_scope = scope_filter("n.");
+                let set = format!(
+                    "WITH live(uuid) AS MATERIALIZED (SELECT n.uuid FROM nodes n INDEXED BY idx_nodes_open \
+                     WHERE {node_open}{node_scope}) {}",
+                    aggregate("(edges.from_row IS NULL OR edges.from_row IN live) AND \
+                               (edges.to_row IS NULL OR edges.to_row IN live)", open_edges)
+                );
+                let empty = label == "empty";
+                let want_nodes = if empty { (0, 0) } else { (nodes, 3) };
+                let want_raw = if empty { (0, 0) } else { (edges, 2) };
+                let want_visible = if empty { (0, 0) } else { (edges-hidden, 2) };
+                HEAD_PLAN_SQL.with(|slot| *slot.borrow_mut() = Some(vec![]));
+                let capture = (|| -> Result<_, SqliteError> {
+                    let n = head_count_max(conn, read, "nodes", scope.as_ref(), None)?;
+                    let raw = head_count_max(conn, EdgeRead::work(read.layout), "edges", scope.as_ref(), None)?;
+                    let visible = head_count_max(conn, read, "edges", scope.as_ref(), None)?;
+                    Ok((n,raw,visible))
+                })();
+                let sql = HEAD_PLAN_SQL.with(|slot| slot.borrow_mut().take().unwrap());
+                assert_eq!(capture?, (want_nodes, want_raw, want_visible));
+                let [node_sql, plain, reverse]: [String; 3] = sql.try_into().expect("three production aggregates");
+                let variants = [("plain", &plain), ("reverse", &reverse), ("forward", &forward),
+                                ("forward-open-index", &indexed), ("open-uuid-set", &set)];
+                for (variant, sql) in std::iter::once(("nodes", &node_sql)).chain(variants) {
+                    let plan = benchmark_plan(conn, sql, &params)?;
+                    println!("HEAD_PLAN closed={closed} scope={label} variant={variant} sql={sql:?} plan={plan:?}");
+                }
+                let measure = |sql: &str| -> Result<_, SqliteError> {
+                    let mut stmt = conn.prepare(sql)?;
+                    let (count,max): (i64,i64) = stmt.query_row(rusqlite::params_from_iter(params.iter()),
+                        |row| Ok((row.get(0)?,row.get(1)?)))?;
+                    Ok(((row_count(count)?,max), i64::from(stmt.get_status(rusqlite::StatementStatus::VmStep))))
+                };
+                for round in 0..if empty { 1 } else { 3 } {
+                    for i in 0..variants.len() {
+                        let (variant, sql) = variants[(i + round * 2) % variants.len()];
+                        let start = std::time::Instant::now();
+                        let (n, ns) = measure(&node_sql)?;
+                        let (e, es) = measure(sql)?;
+                        let ms = start.elapsed().as_secs_f64()*1000.0;
+                        assert_eq!(n,want_nodes);
+                        assert_eq!(e,if variant == "plain" {want_raw} else {want_visible});
+                        assert!(ns > 0 && es > 0);
+                        let total = ns + es;
+                        println!("HEAD_VM closed={closed} scope={label} variant={variant} round={round} node_steps={ns} edge_steps={es} aggregate_steps={total} nodes={n:?} edges={e:?}");
+                        println!("HEAD_TIME closed={closed} scope={label} variant={variant} round={round} aggregate_ms={ms:.3}");
+                    }
+                }
+                Ok(())
+            }).await.expect("measure uncached HEAD aggregates");
+        }
+    }
+
+    #[tokio::test]
+    async fn corpus_guards_skip_same_key_history() {
+        let storage = store().await;
+        let [retire, aliases, _, children] =
+            crate::apply::corpus_guard_benchmark_sql(storage.layout());
+        storage.conn.with_conn(move |conn| {
+            let mut costs = Vec::new();
+            for (first, last) in [(1, 16), (17, 4096)] {
+                for (scope, artifact, branch, family, relation) in [
+                    ("artifact", "repo", "main", "depends_on", "expresses"),
+                    ("corpus", "", "", "depends_on", "alias-of"),
+                    ("artifact", "repo", "main", "contains", ""),
+                ] {
+                    conn.execute("WITH RECURSIVE seq(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM seq WHERE n < ?2)
+                        INSERT INTO edges(scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                            relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start, snapshot_end)
+                        SELECT ?3, ?4, ?5, 'source', 'target', ?6, ?7, 'test', 1, 'extracted', n, n+1 FROM seq",
+                        rusqlite::params![first,last,scope,artifact,branch,family,relation])?;
+                }
+                conn.execute_batch("ANALYZE edges")?;
+                let mut stage = Vec::new();
+                for (name, query, keys) in [
+                    ("retirement", retire, vec!["target"]),
+                    ("aliases", aliases, vec!["target"]),
+                    ("children", children, vec!["artifact", "repo", "main", "source"]),
+                ] {
+                    let params = keys.into_iter().map(|k| Value::Text(k.into())).collect::<Vec<_>>();
+                    let plan = benchmark_plan(conn, query, &params)?;
+                    let mut stmt = conn.prepare(query)?;
+                    assert!(stmt.query(rusqlite::params_from_iter(&params))?.next()?.is_none());
+                    let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    eprintln!("{name} history={last} steps={steps} plan={plan:?}");
+                    stage.push(steps);
+                }
+                costs.push(stage);
+            }
+            assert_eq!(costs[0], costs[1]);
+            Ok(())
+        }).await.unwrap();
+    }
+
+    /// The transaction keeps guard-specific edges out of the aggregate fixture.
+    async fn measure_guard_reads(storage: &SqliteStorage, closed: i64) {
+        let sql = crate::apply::corpus_guard_benchmark_sql(storage.layout());
+        storage.conn.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            let scope = Scope::Artifact(artifact());
+            let (kind, artifact, branch) = scope_columns(&scope);
+            let namespace = hylla_model::corpus_concept_namespace();
+            let concept = |name| NodeIdBuilder::new(&namespace).segment(name).build().to_string();
+            let target = concept("guard-target");
+            let alias = concept("guard-alias");
+            for (id, kind, content) in [(&target, "concept.Concept", None), (&alias, "concept.ConceptAlias", Some(&target))] {
+                tx.execute("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,name,kind,content,snapshot_start)
+                            VALUES ('corpus','','',?1,?1,?2,?3,1)", rusqlite::params![id, kind, content])?;
+            }
+            let node = |i| -> Result<(String,String),rusqlite::Error> {
+                tx.query_row("SELECT node_id, nodes.uuid FROM temp.n JOIN nodes ON nodes.uuid=n.uuid WHERE n.i=?", [i], |r| Ok((r.get(0)?,r.get(1)?)))
+            };
+            let (parent, parent_row) = node(20)?;
+            let (child, child_row) = node(21)?;
+            let (hidden, hidden_row) = node(0)?;
+            let (miss, miss_row) = node(22)?;
+            let alias_row: String = tx.query_row("SELECT uuid FROM nodes WHERE scope_kind='corpus' AND artifact_id='' AND branch='' AND node_id=?", [&alias], |r| r.get(0))?;
+            let target_row: String = tx.query_row("SELECT uuid FROM nodes WHERE scope_kind='corpus' AND artifact_id='' AND branch='' AND node_id=?", [&target], |r| r.get(0))?;
+            let insert = "INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,
+                          snapshot_start,snapshot_end,from_row,to_row,algo_provenance,confidence,confidence_tier)
+                          SELECT ?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,algo_provenance,confidence,confidence_tier FROM temp.seed_edge";
+            let alias_miss = concept("guard-closed-alias");
+            let target_miss = concept("guard-closed-target");
+            for (s,a,b,from,to,family,relation,end,fr,tr) in [
+                (kind,artifact,branch,&parent,&target,"depends_on","expresses",None,Some(&parent_row),None),
+                (kind,artifact,branch,&hidden,&target_miss,"depends_on","expresses",None,Some(&hidden_row),None),
+                ("corpus","","",&alias,&target,"depends_on","alias-of",None,Some(&alias_row),Some(&target_row)),
+                ("corpus","","",&alias_miss,&target_miss,"depends_on","alias-of",Some(2),None,None),
+                (kind,artifact,branch,&parent,&child,"contains","",None,Some(&parent_row),Some(&child_row)),
+                (kind,artifact,branch,&miss,&hidden,"contains","",None,Some(&miss_row),Some(&hidden_row)),
+            ] {
+                assert_eq!(tx.execute(insert, rusqlite::params![s,a,b,from,to,family,relation,end,fr,tr])?,1);
+            }
+            // Neither arm alone covers both retirement blockers: abandon can restore
+            // a provisionally closed edge, and a working-only open edge blocks now.
+            let provisional = concept("guard-provisional-close");
+            let working_only = concept("guard-working-only");
+            let working = Snapshot::working(1, 1).unwrap().value();
+            for (id, end) in [(&provisional, Some(working)), (&working_only, None)] {
+                assert_eq!(tx.execute(insert, rusqlite::params![kind,artifact,branch,parent,id,"depends_on","expresses",end,parent_row,None::<String>])?,1);
+            }
+            assert_eq!(tx.execute("UPDATE edges SET snapshot_start=? WHERE scope_kind=? AND artifact_id=? AND branch=? AND from_id=? AND to_id=?", rusqlite::params![working,kind,artifact,branch,parent,working_only])?,1);
+            // These finally closed import versions are unrelated to all guard inputs.
+            let closed_imports = if closed == 31_000 { 4_096 } else { 32_768 };
+            assert_eq!(tx.execute("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,
+                      snapshot_start,snapshot_end,from_row,to_row,algo_provenance,confidence,confidence_tier)
+                      SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,0,1,from_row,to_row,
+                      algo_provenance,confidence,confidence_tier FROM edges WHERE relation_kind='imports' LIMIT ?", [closed_imports as i64])?,closed_imports);
+            println!("GUARD_FIXTURE closed_nodes={closed} unrelated_closed_imports={closed_imports} unrelated_open_imports=1270000");
+            tx.execute_batch("ANALYZE edges")?;
+            for ((guard, hit, absent, expected, version), sql) in [
+                ("retirement", &target, &target_miss, &parent, None),
+                ("alias-inventory", &target, &target_miss, &alias, None),
+                ("stored-alias-projections", &alias, &alias_miss, &target, Some(1_i64)),
+                ("containment", &parent, &miss, &child, Some(1)),
+            ].into_iter().zip(sql) {
+                let mut cases = vec![("hit",hit),("miss",absent)];
+                if guard == "retirement" {
+                    cases.extend([("published-only", &provisional), ("working-only", &working_only)]);
+                }
+                for (case, key) in cases {
+                    let mut params = Vec::new();
+                    if guard == "containment" {
+                        params.extend([kind, artifact, branch].map(|s| Value::Text(s.to_owned())));
+                    }
+                    params.push(Value::Text(key.clone()));
+                    let plan = benchmark_plan(&tx, sql, &params)?;
+                    println!("GUARD_PLAN closed_nodes={closed} guard={guard} case={case} sql={sql:?} params={params:?} plan={plan:?}");
+                    let mut stmt = tx.prepare(sql)?;
+                    let start = std::time::Instant::now();
+                    let mut rows = stmt.query(rusqlite::params_from_iter(&params))?;
+                    let mut actual = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        actual.push((row.get::<_,String>(0)?, if version.is_some() {Some(row.get::<_,i64>(1)?)} else {None}));
+                        if guard == "retirement" { break; } // Its production lookup consumes at most one row.
+                    }
+                    drop(rows);
+                    let ms = start.elapsed().as_secs_f64()*1000.0;
+                    let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    assert_eq!(actual, if case == "miss" {vec![]} else {vec![(expected.clone(),version)]});
+                    assert!(steps > 0);
+                    println!("GUARD_VM closed_nodes={closed} guard={guard} case={case} vm_steps={steps} rows={actual:?}");
+                    println!("GUARD_TIME closed_nodes={closed} guard={guard} case={case} query_ms={ms:.3}");
+                }
+            }
+            tx.rollback()?;
+            Ok(())
+        }).await.expect("measure corpus guard queries");
+    }
+
+    /// One scope with edges to successive neighbours. Only the graph payload benchmark
+    /// needs generated 1 KB bodies; the aggregate benchmark keeps seed-sized rows.
+    async fn large_view_of(storage: &SqliteStorage, nodes: i64, edges: i64, large_bodies: bool) {
+        let edges_per_node = (edges + nodes - 1) / nodes;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let mut seed = make_many_nodes(&artifact, 2, 1);
@@ -12928,9 +13982,9 @@ mod tests {
         storage
             .conn
             .execute_batch(&format!(
-                "CREATE TEMP TABLE n(i INTEGER PRIMARY KEY);
+                "CREATE TEMP TABLE n(i INTEGER PRIMARY KEY{uuid_column});
                  WITH RECURSIVE c(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM c WHERE i < {last})
-                 INSERT INTO n SELECT i FROM c;
+                 INSERT INTO n(i) SELECT i FROM c;
                  CREATE TEMP TABLE k(j INTEGER PRIMARY KEY);
                  WITH RECURSIVE c(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM c WHERE j < {edges_per_node})
                  INSERT INTO k SELECT j FROM c;
@@ -12940,12 +13994,12 @@ mod tests {
                  UPDATE seed_node SET node_id = replace(node_id, '/fn_0', '/g_');
                  UPDATE seed_edge SET from_id = replace(from_id, '/fn_0', '/g_'),
                                       to_id = replace(to_id, '/fn_1', '/g_');",
+                uuid_column = if large_bodies { "" } else { concat!(", uuid TEXT NOT NULL ", hylla_sqlite::uuid_v4_default!()) },
                 last = nodes - 1
             ))
             .await
             .expect("scratch tables");
-        let mut node_columns = column_list(storage, "nodes").await;
-        node_columns.retain(|c| c != "uuid");
+        let node_columns = column_list(storage, "nodes").await;
         let mut edge_columns = column_list(storage, "edges").await;
         edge_columns.retain(|c| c != "uuid");
         let pick = |columns: &[String], renamed: &[(&str, &str)]| {
@@ -12961,8 +14015,17 @@ mod tests {
                 .join(", ")
         };
         let node_id = "node_id || printf('%06d', n.i)";
-        let content = "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))";
+        let content = if large_bodies {
+            "printf('fn g_%06d() { %s }', n.i, hex(randomblob(500)))"
+        } else {
+            "content"
+        };
         let enrichment = "CASE WHEN n.i % 2 = 0 THEN enrichment_json END";
+        let from_row = if large_bodies {
+            fixture_node_uuid("n.i")
+        } else {
+            "n.uuid".into()
+        };
         storage
             .conn
             .execute(
@@ -12974,7 +14037,8 @@ mod tests {
                         &[
                             ("node_id", node_id),
                             ("content", content),
-                            ("enrichment_json", enrichment)
+                            ("enrichment_json", enrichment),
+                            ("uuid", &from_row)
                         ]
                     )
                 ),
@@ -12983,16 +14047,28 @@ mod tests {
             .await
             .expect("clone nodes");
         let from_id = "from_id || printf('%06d', n.i)";
-        let to_id = format!("to_id || printf('%06d', (n.i + k.j) % {nodes})");
+        let target = format!("(n.i + k.j) % {nodes}");
+        let to_id = format!("to_id || printf('%06d', {target})");
+        let to_row = if large_bodies {
+            fixture_node_uuid(&target)
+        } else {
+            format!("(SELECT dest.uuid FROM temp.n dest WHERE dest.i = {target})")
+        };
         storage
             .conn
             .execute(
                 &format!(
-                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n, temp.k",
+                    "INSERT INTO edges ({}) SELECT {} FROM temp.seed_edge, temp.n, temp.k
+                     WHERE n.i + (k.j - 1) * {nodes} < {edges}",
                     edge_columns.join(", "),
                     pick(
                         &edge_columns,
-                        &[("from_id", from_id), ("to_id", to_id.as_str())]
+                        &[
+                            ("from_id", from_id),
+                            ("to_id", &to_id),
+                            ("from_row", &from_row),
+                            ("to_row", &to_row)
+                        ]
                     )
                 ),
                 (),

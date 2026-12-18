@@ -14,6 +14,7 @@
 //! write primitive).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
@@ -31,7 +32,9 @@ use crate::{
     SqliteError, SqliteStorage, StoreRole,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
     edge_rows, node_rows, scope_columns,
-    window::{Layout, PerLayout, in_layout, per_layout},
+    window::{
+        Layout, PerLayout, in_layout, per_layout, published_edge_sql, push_edge_endpoint_visibility,
+    },
 };
 
 /// One structurally retired node plus the exact snapshot that closes its
@@ -234,7 +237,8 @@ impl SqliteStorage {
     ///
     /// `ConceptMutation` anchors exact live corpus concepts on
     /// `snapshot_start` + set-equal live alias inventory. Artifact batches are
-    /// edge-only `expresses` writes whose targets are an anchor subset. Corpus
+    /// edge-only `expresses` writes whose targets are an anchor subset. On a
+    /// corpus store, each open membership must bind its live artifact source. Corpus
     /// retirement also proves global zero live `expresses` membership inside
     /// this transaction. Membership writes and prune calls that use this intent
     /// cannot both succeed from one stale zero-member read; wiring plain submit
@@ -530,12 +534,17 @@ impl SqliteStorage {
         gate_concept_anchors(
             &tx,
             layout,
+            role,
             &write.anchors,
             &write.retirements,
             None,
             write.corpus.as_ref().map_or(empty_nodes, |cs| &cs.nodes),
             write.corpus.as_ref().map_or(empty_edges, |cs| &cs.edges),
         )?;
+
+        for batch in &write.memberships {
+            gate_membership_sources(&tx, layout, role, batch)?;
+        }
 
         let mut report = ApplyReport::default();
         let mut versions = versioned.iter();
@@ -578,7 +587,7 @@ impl SqliteStorage {
         // concept are the membership batches above, and they are in THIS
         // transaction. Reading the predicate first would refuse every merge that
         // had any member at all.
-        gate_retirements_have_no_members(&tx, layout, &write.retirements)?;
+        gate_retirements_have_no_members(&tx, layout, role, &write.retirements)?;
 
         crate::vector::sweep_orphan_embedding_windows(
             &tx,
@@ -1019,10 +1028,15 @@ impl SqliteStorage {
         cas_gate(
             &tx,
             &cas_scope,
+            role,
             expect,
             &cs_attempt.nodes,
             &cs_attempt.edges,
         )?;
+
+        if matches!(&expect.intent, CasIntent::ConceptMutation { .. }) {
+            gate_membership_sources(&tx, layout, role, &cs_attempt)?;
+        }
 
         // After the anchors, so a lost race on the rows themselves reports as
         // the drift it is; before the batch, so the mark is what every other
@@ -2207,11 +2221,16 @@ fn validate_concept_mutation_batch(
                 }
                 if !allowed_alias_sources.contains(&edge.from)
                     || !batch_alias_nodes.contains(&edge.from)
-                    || !anchors.contains_key(&edge.to)
                 {
                     return Err(malformed(
                         edge.from.clone(),
                         "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
+                    ));
+                }
+                if edge.version.is_open() && !anchors.contains_key(&edge.to) {
+                    return Err(malformed(
+                        edge.from.clone(),
+                        "open alias-of edge requires an anchored target",
                     ));
                 }
                 if edge.version.is_open() && retirements.contains(&edge.to) {
@@ -2458,6 +2477,24 @@ fn write_batch_with(
             .extend(eviction.retired_embedding_windows);
     }
 
+    // The validated batch has unique identities. With both tables empty in
+    // scope and every input open, each row inserts exactly once and a binding
+    // can only resolve to another open row in this batch or remain unbound.
+    // No raw seeds, retained history, or small writes take the bulk path.
+    if role == StoreRole::Corpus
+        && !probes.nodes
+        && !probes.edges
+        && cs.nodes.len() + cs.edges.len() >= FRESH_NODE_ROWS
+        && cs.nodes.iter().all(|n| n.version.snapshot_end.is_none())
+        && cs.edges.iter().all(|e| e.version.snapshot_end.is_none())
+    {
+        crate::head_counts::write_fresh(tx, scope, cs, || {
+            insert_fresh_nodes(tx, scope_kind, artifact_id, branch, &cs.nodes)?;
+            insert_fresh_edges(tx, role, scope_kind, artifact_id, branch, &cs.edges)
+        })?;
+        return Ok(outcome);
+    }
+
     // A scope holding no node row has no window for a row to close, so its rows
     // need no probe and are written many to a statement.
     let probed_nodes: &[Node] = if probes.nodes {
@@ -2528,45 +2565,56 @@ fn write_batch_with(
     }
 
     if !successors.is_empty() {
-        outcome.copied_edges = copy_incident_edges(tx, scope, &successors)?;
+        outcome.copied_edges = copy_incident_edges(tx, scope, IncidentWriter::Apply(&successors))?;
         outcome.windows_closed += outcome.copied_edges;
     }
     Ok(outcome)
 }
 
+pub(crate) enum IncidentWriter<'a> {
+    /// Node ID and successor start. Ingest carries across adjacent windows only.
+    Apply(&'a [(&'a str, i64)]),
+    /// Node ID, successor start and exact predecessor start from the working plan.
+    Working(&'a [(&'a str, i64, i64)]),
+}
+
 /// Only still-open edges are carried: a fresh close or restatement in this
 /// batch has already retired its previous generation.
-fn copy_incident_edges(
+pub(crate) fn copy_incident_edges(
     tx: &Connection,
     scope: &LayoutScope<'_>,
-    successors: &[(&str, i64)],
+    writer: IncidentWriter<'_>,
 ) -> Result<u64, SqliteError> {
-    let params = (
-        serde_json::to_string(successors)?,
-        scope.scope_kind,
-        scope.artifact_id,
-        scope.branch,
-    );
+    let (plan, input) = match writer {
+        IncidentWriter::Apply(nodes) => (edge_rows::PLAN_COPIES, serde_json::to_string(nodes)?),
+        IncidentWriter::Working(nodes) => (
+            edge_rows::PLAN_WORKING_COPIES,
+            serde_json::to_string(nodes)?,
+        ),
+    };
     tx.execute_batch(edge_rows::CREATE_COPY_PLAN)?;
-    tx.prepare_cached(edge_rows::PLAN_COPIES)?.execute(params)?;
-    let mut check = tx.prepare_cached(
-        "SELECT e.from_id, e.snapshot_start FROM incident_copy_plan p
-         CROSS JOIN edges e WHERE e.rowid=p.edge AND e.snapshot_start >= ?1
-         AND e.snapshot_start % ?1 <> 0 LIMIT 1",
-    )?;
-    if let Some((id, prior)) = check
-        .query_row([Snapshot::SCALE], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        })
-        .optional()?
-    {
-        reject_working_clobber(
-            &id,
-            prior,
-            WindowBound::Start,
-            "carry incident edge",
-            ClobberRemedy::Ingest,
+    tx.prepare_cached(plan)?
+        .execute((input, scope.scope_kind, scope.artifact_id, scope.branch))?;
+    if matches!(writer, IncidentWriter::Apply(_)) {
+        let mut check = tx.prepare_cached(
+            "SELECT e.from_id, e.snapshot_start FROM incident_copy_plan p
+             CROSS JOIN edges e WHERE e.rowid=p.edge AND e.snapshot_start >= ?1
+             AND e.snapshot_start % ?1 <> 0 LIMIT 1",
         )?;
+        if let Some((id, prior)) = check
+            .query_row([Snapshot::SCALE], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?
+        {
+            reject_working_clobber(
+                &id,
+                prior,
+                WindowBound::Start,
+                "carry incident edge",
+                ClobberRemedy::Ingest,
+            )?;
+        }
     }
     tx.execute(edge_rows::REBIND_AT_START, ())?;
     tx.execute(edge_rows::REMOVE_REBOUND, ())?;
@@ -3699,7 +3747,7 @@ fn gate_initialize_content(
     Ok(())
 }
 
-/// The live containment children [`cas_gate`] reads for a frontier check.
+/// The live containment frontier query before applying Corpus endpoint visibility.
 pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT to_id, snapshot_start FROM edges
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -3707,6 +3755,87 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
                        AND ",
     w::open!()
 ));
+
+/// A persistent write must preserve both current links and links that abandon can restore.
+fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str, index: &str) -> String {
+    let open = in_layout!(layout, |w| w::open!());
+    let prefix = sql
+        .get(layout)
+        .strip_suffix(tail)
+        .and_then(|sql| sql.strip_suffix(open))
+        .expect("edge gate ends with its window and SQL tail");
+    let published = published_edge_sql(layout);
+    let mut head = vec![open.to_owned()];
+    let mut params = Vec::new();
+    push_edge_endpoint_visibility(layout, &mut head, &mut params, None);
+    assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
+    let prefix = prefix.replace("FROM edges", &format!("FROM edges INDEXED BY {index}"));
+    let candidate = crate::window::guard_candidate_sql(layout);
+    format!(
+        "{prefix}{candidate} AND (({published}) OR ({})){tail}",
+        head.join(" AND ")
+    )
+}
+
+fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| {
+            corpus_head_edge_sql(
+                Layout::NullOpen,
+                LIVE_CONTAINMENT_CHILDREN_SQL,
+                "",
+                "idx_edges_guard_children",
+            )
+        }),
+        LazyLock::new(|| {
+            corpus_head_edge_sql(
+                Layout::MaxOpen,
+                LIVE_CONTAINMENT_CHILDREN_SQL,
+                "",
+                "idx_edges_guard_children",
+            )
+        }),
+    ];
+    match role {
+        StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
+
+/// An opening membership must bind the live source on its own artifact clock.
+/// A close may name a historical source.
+fn gate_membership_sources(
+    tx: &rusqlite::Transaction<'_>,
+    layout: Layout,
+    role: StoreRole,
+    batch: &ChangeSet,
+) -> Result<(), SqliteError> {
+    if role != StoreRole::Corpus || !matches!(batch.scope, Scope::Artifact(_)) {
+        return Ok(());
+    }
+    let (scope_kind, artifact_id, branch) = scope_columns(&batch.scope);
+    let mut source = tx.prepare_cached(edge_rows::live_membership_source_sql(layout))?;
+    for edge in batch.edges.iter().filter(|edge| edge.version.is_open()) {
+        let live: bool = source.query_row(
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                edge.from.as_str(),
+                edge.version.snapshot_start.value(),
+            ),
+            |row| row.get(0),
+        )?;
+        if !live {
+            return Err(SqliteError::CasDrift {
+                id: edge.from.clone(),
+                cause: CasDriftCause::StaleSnapshot,
+                detail: "membership snapshot does not bind the live artifact source".into(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// The compare-and-set predicate, run inside the same
 /// `IMMEDIATE` transaction as the write it gates, dispatching on
@@ -3756,6 +3885,7 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
 fn cas_gate(
     tx: &Connection,
     scope: &LayoutScope<'_>,
+    role: StoreRole,
     expect: &CasExpectation,
     batch_nodes: &[Node],
     batch_edges: &[Edge],
@@ -3907,6 +4037,7 @@ fn cas_gate(
             gate_concept_anchors(
                 tx,
                 layout,
+                role,
                 anchors,
                 retirements,
                 mint.as_deref(),
@@ -3917,7 +4048,7 @@ fn cas_gate(
             // artifact membership lives in another scope this single-scope batch
             // cannot reach. `apply_concept_refine` is exactly the caller that
             // can, and it runs this predicate AFTER its own membership closes.
-            gate_retirements_have_no_members(tx, layout, retirements)
+            gate_retirements_have_no_members(tx, layout, role, retirements)
         }
         CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
@@ -3978,7 +4109,7 @@ fn cas_gate(
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
             let mut live_children = BTreeSet::<NodeId>::new();
-            let mut stmt = tx.prepare_cached(LIVE_CONTAINMENT_CHILDREN_SQL.get(layout))?;
+            let mut stmt = tx.prepare_cached(live_containment_children_sql(layout, role))?;
             let mut rows =
                 stmt.query((scope_kind, artifact_id, branch, expect.node_id.as_str()))?;
             while let Some(edge_row) = rows.next()? {
@@ -4468,25 +4599,51 @@ fn validate_retire_batch(
     Ok(())
 }
 
-/// The live alias edges into a concept, as [`live_alias_inventory`] reads them.
+macro_rules! live_alias_inventory_tail {
+    () => {
+        "
+             ORDER BY from_id"
+    };
+}
+
+/// The Work inventory statement and the base for the Corpus statement.
 pub(crate) const LIVE_ALIAS_INVENTORY_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT from_id FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'alias-of' AND ",
     w::open!(),
-    "
-             ORDER BY from_id"
+    live_alias_inventory_tail!()
 ));
+
+fn live_alias_inventory_sql(layout: Layout, role: StoreRole) -> &'static str {
+    fn corpus_sql(layout: Layout) -> String {
+        corpus_head_edge_sql(
+            layout,
+            LIVE_ALIAS_INVENTORY_SQL,
+            live_alias_inventory_tail!(),
+            "idx_edges_guard_aliases",
+        )
+    }
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| corpus_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_sql(Layout::MaxOpen)),
+    ];
+    match role {
+        StoreRole::Work => LIVE_ALIAS_INVENTORY_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
 
 /// Exact source-id inventory of live corpus `depends_on/alias-of` edges
 /// targeting `concept_id`.
 fn live_alias_inventory(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     concept_id: &NodeId,
 ) -> Result<BTreeSet<NodeId>, SqliteError> {
-    let mut stmt = tx.prepare_cached(LIVE_ALIAS_INVENTORY_SQL.get(layout))?;
+    let mut stmt = tx.prepare_cached(live_alias_inventory_sql(layout, role))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     let mut aliases = BTreeSet::new();
     while let Some(row) = rows.next()? {
@@ -4497,7 +4654,7 @@ fn live_alias_inventory(
 }
 
 #[derive(Debug)]
-struct LiveAliasProjection {
+struct StoredOpenAliasProjection {
     to: NodeId,
     snapshot_start: Snapshot,
 }
@@ -4505,14 +4662,16 @@ struct LiveAliasProjection {
 /// The in-transaction anchor half of the concept substrate's gate: every
 /// anchored corpus concept is live, `concept.Concept`, at its expected
 /// `snapshot_start`, with a set-equal live alias inventory, and every alias
-/// transition in the batch matches live projection state.
+/// transition in the batch accounts for its stored-open projections.
 ///
 /// Split from the retirement predicate because the two run at DIFFERENT points
 /// for a multi-scope refine: anchors before any write, zero-member after the
 /// membership closes that make it true.
+#[allow(clippy::too_many_arguments)]
 fn gate_concept_anchors(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
     retirements: &BTreeSet<NodeId>,
     mint: Option<&hylla_storage::traits::ConceptMint>,
@@ -4567,7 +4726,7 @@ fn gate_concept_anchors(
                 ),
             });
         }
-        let actual_aliases = live_alias_inventory(tx, layout, id)?;
+        let actual_aliases = live_alias_inventory(tx, layout, role, id)?;
         if actual_aliases != anchor.expected_aliases {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
@@ -4587,10 +4746,11 @@ fn gate_concept_anchors(
 fn gate_retirements_have_no_members(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     retirements: &BTreeSet<NodeId>,
 ) -> Result<(), SqliteError> {
     for id in retirements {
-        if let Some(member) = first_live_expresses_member(tx, layout, id)? {
+        if let Some(member) = first_live_expresses_member(tx, layout, role, id)? {
             return Err(SqliteError::CasDrift {
                 id: id.clone(),
                 cause: CasDriftCause::AnchorDrift,
@@ -4675,7 +4835,7 @@ fn validate_alias_transitions(
             .iter()
             .filter(|edge| edge.from == *source && edge.version.is_closed())
             .collect::<Vec<_>>();
-        let live = live_alias_projections(tx, layout, source)?;
+        let stored_open = stored_open_alias_projections(tx, layout, source)?;
 
         if retirements.contains(source) {
             let anchor = anchors
@@ -4693,7 +4853,7 @@ fn validate_alias_transitions(
             if !closed_batch.is_empty() {
                 return Err(malformed(source.clone(), NO_OLD_PROJECTION.to_string()));
             }
-            if !live.is_empty() {
+            if !stored_open.is_empty() {
                 return Err(drifted(source.clone(), NO_OLD_PROJECTION.to_string()));
             }
             if open_batch.len() != 1
@@ -4726,8 +4886,8 @@ fn validate_alias_transitions(
                     .to_string(),
             ));
         }
-        let every_live_closed_once = closed_batch.len() == live.len()
-            && live.iter().all(|projection| {
+        let every_stored_open_closed_once = closed_batch.len() == stored_open.len()
+            && stored_open.iter().all(|projection| {
                 closed_batch
                     .iter()
                     .filter(|edge| {
@@ -4738,17 +4898,27 @@ fn validate_alias_transitions(
                     == 1
             })
             && closed_batch.iter().all(|edge| {
-                live.iter().any(|projection| {
+                stored_open.iter().any(|projection| {
                     edge.to == projection.to
                         && edge.version.snapshot_start == projection.snapshot_start
                 })
             });
-        if !every_live_closed_once {
+        if !every_stored_open_closed_once {
             return Err(drifted(
                 source.clone(),
-                "alias retarget/close must close every old live alias-of projection exactly once"
+                "alias retarget/close must close every stored-open alias-of projection exactly once"
                     .to_string(),
             ));
+        }
+
+        for edge in &closed_batch {
+            if !anchors.contains_key(&edge.to) && !retired_alias_target(tx, &edge.to, edge.version)?
+            {
+                return Err(drifted(
+                    edge.to.clone(),
+                    "unanchored projection close requires a retired canonical target".to_string(),
+                ));
+            }
         }
 
         if let Some(node_end) = node.version.snapshot_end {
@@ -4784,9 +4954,47 @@ fn validate_alias_transitions(
     Ok(())
 }
 
-/// The live alias edges out of an alias, as [`live_alias_projections`] reads
-/// them.
-pub(crate) const LIVE_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!(
+/// The projection must have pointed at a published canonical row, and the last
+/// published row must be a finally closed concept. An open row of any kind
+/// still requires a live-target anchor, including a working replacement.
+fn retired_alias_target(
+    tx: &Connection,
+    target: &NodeId,
+    projection: SnapshotWindow,
+) -> Result<bool, SqliteError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT kind, snapshot_start, snapshot_end FROM nodes
+         WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = '' AND node_id = ?1
+         ORDER BY snapshot_start DESC",
+    )?;
+    let mut rows = stmt.query([target.as_str()])?;
+    let mut latest_published = true;
+    let mut canonical_at_start = None;
+    while let Some(row) = rows.next()? {
+        let Some(end) = crate::window::end_from_stored(row.get(2)?).map(Snapshot::new) else {
+            return Ok(false);
+        };
+        let start = Snapshot::new(row.get(1)?);
+        if is_gdd_working_band(start) {
+            continue;
+        }
+        let canonical = row.get::<_, String>(0)? == "concept.Concept";
+        if latest_published {
+            if !canonical || is_gdd_working_band(end) || end > projection.last_stamp() {
+                return Ok(false);
+            }
+            latest_published = false;
+        }
+        if start <= projection.snapshot_start && canonical_at_start.is_none() {
+            canonical_at_start =
+                Some(canonical && (is_gdd_working_band(end) || end > projection.snapshot_start));
+        }
+    }
+    Ok(canonical_at_start == Some(true))
+}
+
+/// Transition cleanup must close stored-open projections even when a bound endpoint hides them.
+pub(crate) const STORED_OPEN_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT to_id, snapshot_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
@@ -4796,17 +5004,17 @@ pub(crate) const LIVE_ALIAS_PROJECTIONS_SQL: PerLayout = per_layout!(|w| concat!
              ORDER BY to_id, snapshot_start"
 ));
 
-fn live_alias_projections(
+fn stored_open_alias_projections(
     tx: &Connection,
     layout: Layout,
     alias_id: &NodeId,
-) -> Result<Vec<LiveAliasProjection>, SqliteError> {
-    let mut stmt = tx.prepare_cached(LIVE_ALIAS_PROJECTIONS_SQL.get(layout))?;
+) -> Result<Vec<StoredOpenAliasProjection>, SqliteError> {
+    let mut stmt = tx.prepare_cached(STORED_OPEN_ALIAS_PROJECTIONS_SQL.get(layout))?;
     let mut rows = stmt.query([alias_id.as_str()])?;
     let mut projections = Vec::new();
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
-        projections.push(LiveAliasProjection {
+        projections.push(StoredOpenAliasProjection {
             to: crate::reads::parse_node_id(&raw)?,
             snapshot_start: Snapshot::new(row.get(1)?),
         });
@@ -4814,17 +5022,51 @@ fn live_alias_projections(
     Ok(projections)
 }
 
-/// The first live `expresses` source into a concept, as
-/// [`first_live_expresses_member`] reads it.
+macro_rules! first_live_expresses_member_tail {
+    () => {
+        "
+             ORDER BY scope_kind, artifact_id, branch, from_id
+             LIMIT 1"
+    };
+}
+
+/// The Work statement and the base for the Corpus statement.
 pub(crate) const FIRST_LIVE_EXPRESSES_MEMBER_SQL: PerLayout = per_layout!(|w| concat!(
     "SELECT from_id FROM edges
              WHERE to_id = ?1 AND edge_family = 'depends_on'
                AND relation_kind = 'expresses' AND ",
     w::open!(),
-    "
-             ORDER BY scope_kind, artifact_id, branch, from_id
-             LIMIT 1"
+    first_live_expresses_member_tail!()
 ));
+
+fn first_live_expresses_member_sql(layout: Layout, role: StoreRole) -> &'static str {
+    fn corpus_sql(layout: Layout) -> String {
+        corpus_head_edge_sql(
+            layout,
+            FIRST_LIVE_EXPRESSES_MEMBER_SQL,
+            first_live_expresses_member_tail!(),
+            "idx_edges_guard_members",
+        )
+    }
+    static CORPUS_SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| corpus_sql(Layout::NullOpen)),
+        LazyLock::new(|| corpus_sql(Layout::MaxOpen)),
+    ];
+    match role {
+        StoreRole::Work => FIRST_LIVE_EXPRESSES_MEMBER_SQL.get(layout),
+        StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn corpus_guard_benchmark_sql(layout: Layout) -> [&'static str; 4] {
+    [
+        first_live_expresses_member_sql(layout, StoreRole::Corpus),
+        live_alias_inventory_sql(layout, StoreRole::Corpus),
+        STORED_OPEN_ALIAS_PROJECTIONS_SQL.get(layout),
+        live_containment_children_sql(layout, StoreRole::Corpus),
+    ]
+}
 
 /// One globally live `expresses` source targeting `concept_id`, if any.
 ///
@@ -4833,9 +5075,10 @@ pub(crate) const FIRST_LIVE_EXPRESSES_MEMBER_SQL: PerLayout = per_layout!(|w| co
 fn first_live_expresses_member(
     tx: &Connection,
     layout: Layout,
+    role: StoreRole,
     concept_id: &NodeId,
 ) -> Result<Option<String>, SqliteError> {
-    let mut stmt = tx.prepare_cached(FIRST_LIVE_EXPRESSES_MEMBER_SQL.get(layout))?;
+    let mut stmt = tx.prepare_cached(first_live_expresses_member_sql(layout, role))?;
     let mut rows = stmt.query([concept_id.as_str()])?;
     match rows.next()? {
         Some(row) => Ok(Some(row.get(0)?)),
@@ -6426,6 +6669,105 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn concept_mint_cas_rejects_a_stale_membership_source_without_writes() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, NodeQuery, SnapshotPredicate};
+        use hylla_storage::traits::{ConceptMint, ConceptMutationAnchor};
+
+        let storage = store().await;
+        let membership_snapshot = Snapshot::committed(1).expect("membership snapshot");
+        let replacement_snapshot = Snapshot::committed(2).expect("replacement snapshot");
+        let concept_snapshot = Snapshot::committed(3).expect("corpus mint snapshot");
+        let source = node_at(membership_snapshot.value());
+        let source_id = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        storage
+            .apply(changeset_with(vec![source]))
+            .await
+            .expect("seed membership source");
+
+        let concept = transition_concept("stale-membership-mint", concept_snapshot);
+        let concept_id = concept.core.id.clone();
+        let membership = Edge {
+            from: source_id.clone(),
+            to: concept_id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope: scope.clone(),
+            algo_provenance: "fixture".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(membership_snapshot),
+            span: None,
+        };
+        let mut replacement = node_at(replacement_snapshot.value());
+        replacement.core.content = Some("changed source".into());
+        storage
+            .apply(changeset_with(vec![replacement]))
+            .await
+            .expect("replace source before the mint lands");
+
+        let err = storage
+            .apply_cas(
+                ChangeSet {
+                    edges: vec![membership],
+                    ..changeset_with(vec![])
+                },
+                CasExpectation {
+                    node_id: concept_id.clone(),
+                    expected_snapshot_start: concept_snapshot,
+                    intent: CasIntent::ConceptMutation {
+                        anchors: BTreeMap::from([(
+                            concept_id.clone(),
+                            ConceptMutationAnchor {
+                                expected_snapshot_start: concept_snapshot,
+                                expected_aliases: BTreeSet::new(),
+                            },
+                        )]),
+                        retirements: BTreeSet::new(),
+                        mint: Some(Box::new(ConceptMint {
+                            node: concept,
+                            expected: InitializeContentExpected::Missing,
+                        })),
+                    },
+                },
+            )
+            .await
+            .expect_err("mint must reject a membership bound to the replaced source row");
+        assert!(
+            matches!(&err, SqliteError::CasDrift { id, cause: CasDriftCause::StaleSnapshot, .. }
+                if id == &source_id),
+            "expected stale snapshot for the source, got {err:?}"
+        );
+
+        let concepts: Vec<_> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Corpus),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(concept_snapshot)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("read corpus history");
+        assert!(concepts.is_empty(), "rejected mint stored a corpus concept");
+
+        // Point reads could hide a stored edge bound to the replaced row.
+        let memberships: Vec<_> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                from: Some(source_id),
+                to: Some(concept_id),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(membership_snapshot)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("read membership history");
+        assert!(memberships.is_empty(), "rejected mint stored a membership");
+    }
+
     /// The refine route's corpus batch closes a concept's node window (a
     /// prune), and the same write closes the concept's open vector at that
     /// close. Nothing else on this route retires a corpus vector, so the
@@ -6828,16 +7170,144 @@ mod tests {
     /// counts each trigger program a run fires as a run too.
     async fn cached_runs(storage: &SqliteStorage, sql: &str) -> i32 {
         let conn = storage.conn.connection().await;
-        conn.prepare_cached(sql)
-            .expect("prepare cached")
-            .get_status(rusqlite::StatementStatus::Run)
+        let stmt = conn.prepare_cached(sql).expect("prepare cached");
+        stmt.get_status(rusqlite::StatementStatus::Run)
     }
 
-    /// Every row of a batch runs on a statement the connection caches: a fresh
-    /// scope's nodes and edges on their full-chunk statements, and on a scope holding rows
-    /// each node's open-window read and write, and every edge write. Each node
-    /// written also fires its two insert triggers, keyword index and snapshot
-    /// time, which SQLite counts as runs of the statement that fired them.
+    #[tokio::test]
+    async fn failed_fresh_edges_roll_back_nodes_counts_and_bulk_marker() {
+        let storage = store().await;
+        storage.conn.execute_batch("CREATE TEMP TRIGGER fail_bulk BEFORE INSERT ON edges
+            WHEN EXISTS(SELECT 1 FROM corpus_head_counts WHERE scope_kind='' AND artifact_id='fresh')
+             AND (SELECT count(*) FROM nodes)=500 BEGIN SELECT RAISE(ABORT,'bulk edge failure'); END;").await.unwrap();
+        let err = storage
+            .apply(chain_on(&artifact(), 1, 500, "first"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("bulk edge failure"), "{err}");
+        // The independent recount rejects any extra key, including a stranded marker.
+        storage.check_corpus_head_counts().await.unwrap();
+        let head = storage.graph_head(None).await.unwrap();
+        assert_eq!((head.node_count, head.edge_count), (0, 0));
+        storage
+            .apply(chain_on(&artifact(), 1, 2, "small"))
+            .await
+            .unwrap();
+        storage.check_corpus_head_counts().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_writer_cannot_see_or_use_the_bulk_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let rival = rusqlite::Connection::open(&path).unwrap();
+        rival.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let batch = chain_on(&artifact(), 1, 500, "first");
+        let (scope_kind, artifact_id, branch) = scope_columns(&batch.scope);
+        let scope = LayoutScope {
+            layout: storage.layout(),
+            scope_kind,
+            artifact_id,
+            branch,
+        };
+        {
+            let mut conn = storage.conn.connection().await;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            crate::head_counts::write_fresh(&tx,&scope,&batch,|| {
+                insert_fresh_nodes(&tx,scope_kind,artifact_id,branch,&batch.nodes)?;
+                let marker="SELECT EXISTS(SELECT 1 FROM corpus_head_counts WHERE scope_kind='' AND artifact_id='fresh')";
+                assert!(tx.query_row(marker,[],|r|r.get::<_,bool>(0))?);
+                assert!(!rival.query_row(marker,[],|r|r.get::<_,bool>(0))?);
+                let err=rival.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+                assert!(matches!(err,rusqlite::Error::SqliteFailure(ref code,_) if code.code == rusqlite::ErrorCode::DatabaseBusy),"{err}");
+                insert_fresh_edges(&tx,storage.role,scope_kind,artifact_id,branch,&batch.edges)
+            }).unwrap();
+            tx.commit().unwrap();
+        }
+        rival
+            .execute(
+                "UPDATE nodes SET snapshot_end=2 WHERE rowid=(SELECT min(rowid) FROM nodes)",
+                [],
+            )
+            .unwrap();
+        storage.check_corpus_head_counts().await.unwrap();
+        let head = storage.graph_head(None).await.unwrap();
+        assert_eq!((head.node_count, head.edge_count), (499, 498));
+    }
+
+    #[tokio::test]
+    async fn fresh_thousand_row_write_steps() {
+        let storage = store().await;
+        let mut previous = [0; 2];
+        for version in [1, 2] {
+            ingest_write(
+                &storage,
+                chain_on(&artifact(), version, 1000, "first"),
+                HeldScopeWrite::Batched,
+            )
+            .await
+            .unwrap();
+            storage.check_corpus_head_counts().await.unwrap();
+            let conn = storage.conn.connection().await;
+            for (i, sql) in [&**FULL_FRESH_NODE_SQL, cached_edge_sql(storage.role, true)]
+                .into_iter()
+                .enumerate()
+            {
+                let steps = conn
+                    .prepare_cached(sql)
+                    .unwrap()
+                    .get_status(rusqlite::StatementStatus::VmStep);
+                let cost = steps - previous[i];
+                eprintln!("version {version} table {i}: {cost}");
+                previous[i] = steps;
+                assert!(cost > 0);
+                if version == 1 {
+                    assert!(
+                        cost < [245_000, 330_000][i],
+                        "per-row HEAD maintenance returned: {cost}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Measure the trigger programs independently with single-row writes.
+    // Each insert maintains the snapshot time, scoped HEAD and total HEAD;
+    // a node also maintains FTS. The first scope insert additionally enters
+    // the total UPDATE trigger on the sentinel (its WHEN is false).
+    const NODE_PROGRAMS: i32 = 4;
+    const EDGE_PROGRAMS: i32 = 3;
+    // The fresh bulk path enters the HEAD trigger but skips its body,
+    // so the total trigger only runs once outside the chunk statements.
+    const BULK_NODE_PROGRAMS: i32 = 3;
+    const BULK_EDGE_PROGRAMS: i32 = 2;
+
+    #[tokio::test]
+    async fn a_single_insert_pins_the_trigger_work_per_row() {
+        let storage = store().await;
+        let main = artifact();
+        storage.apply(chain_on(&main, 1, 2, "first")).await.unwrap();
+        // Keep one real edge n0 -> n1, not a one-node ring (a forbidden self-loop).
+        let mut second = chain_on(&main, 2, 2, "second");
+        second.nodes.truncate(1);
+        second.edges.truncate(1);
+        storage.apply(second).await.unwrap();
+        assert_eq!(
+            cached_runs(&storage, NODE_UPSERT_SQL).await - 1,
+            NODE_PROGRAMS
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await - 1,
+            EDGE_PROGRAMS
+        );
+    }
+
+    /// Strip trigger subprograms from SQLite's run count to test that the
+    /// cached statement itself ran once per chunk or per row, without eviction.
     #[tokio::test]
     async fn every_row_of_a_batch_runs_on_one_cached_statement() {
         let layout = crate::window::Layout::NullOpen;
@@ -6845,6 +7315,13 @@ mod tests {
         let rows = i32::try_from(ROWS).expect("small");
         let chunk = i32::try_from(FRESH_NODE_ROWS).expect("small");
         let storage = store().await;
+        // Isolate per-row recompilation from the first temp-schema change
+        // when a revision creates its incident copy plan.
+        storage
+            .conn
+            .execute_batch(crate::edge_rows::CREATE_COPY_PLAN)
+            .await
+            .unwrap();
         let main = artifact();
 
         storage
@@ -6852,9 +7329,9 @@ mod tests {
             .await
             .expect("fresh scope at v1");
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await,
-            2 + 4 * chunk,
-            "two full chunks, each row firing its two triggers"
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await - 2 * chunk * BULK_NODE_PROGRAMS,
+            2,
+            "two cached node chunks"
         );
         assert_eq!(
             cached_runs(&storage, NODE_UPSERT_SQL).await,
@@ -6862,9 +7339,10 @@ mod tests {
             "a fresh scope takes no row-by-row write"
         );
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, true)).await,
-            2 + 2 * chunk,
-            "two full edge chunks, each row firing its snapshot-time trigger"
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await
+                - 2 * chunk * BULK_EDGE_PROGRAMS,
+            2,
+            "two cached edge chunks"
         );
         assert_eq!(
             cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
@@ -6881,18 +7359,34 @@ mod tests {
             2 * ROWS as u64,
             "every v1 window closed"
         );
-        // Each node upsert also fires the keyword-index and snapshot-time
-        // triggers, and each edge upsert the snapshot-time one.
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
-            2 * rows
+            cached_runs(&storage, NODE_UPSERT_SQL).await - NODE_PROGRAMS * rows,
+            rows
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await
+                - EDGE_PROGRAMS * rows,
+            rows
         );
         assert_eq!(
             cached_runs(&storage, OPEN_NODE_WINDOW_SQL.get(layout)).await,
             rows,
             "only the scope holding rows reads each node's open window"
         );
+        let conn = storage.conn.connection().await;
+        for sql in [
+            &*FULL_FRESH_NODE_SQL,
+            cached_edge_sql(storage.role, true),
+            NODE_UPSERT_SQL,
+            cached_edge_sql(storage.role, false),
+        ] {
+            let stmt = conn.prepare_cached(sql).unwrap();
+            assert_eq!(
+                stmt.get_status(rusqlite::StatementStatus::RePrepare),
+                0,
+                "cached write recompiled: {sql:.50}"
+            );
+        }
     }
 
     /// Only the high-water component of a fixed-size card-shaped forward CAS
@@ -7056,14 +7550,18 @@ mod tests {
             "every v1 window closed"
         );
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await - node_writes,
-            2 + 4 * chunk,
-            "two full node chunks, each new row firing its two insert triggers"
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await
+                - node_writes
+                - 2 * chunk * NODE_PROGRAMS,
+            2,
+            "two cached node chunks"
         );
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, true)).await - edge_writes,
-            2 + 2 * chunk,
-            "two full edge chunks, each new row firing its snapshot-time trigger"
+            cached_runs(&storage, cached_edge_sql(storage.role, true)).await
+                - edge_writes
+                - 2 * chunk * EDGE_PROGRAMS,
+            2,
+            "two cached edge chunks"
         );
         for sql in [
             &*FULL_OPEN_NODE_WINDOWS_SQL[layout.index()],
@@ -7094,10 +7592,14 @@ mod tests {
             .apply(chain_on(&main, 3, ROWS, "third"))
             .await
             .expect("plain apply at v3");
-        assert_eq!(cached_runs(&storage, NODE_UPSERT_SQL).await, 3 * rows);
         assert_eq!(
-            cached_runs(&storage, cached_edge_sql(storage.role, false)).await,
-            2 * rows
+            cached_runs(&storage, NODE_UPSERT_SQL).await - NODE_PROGRAMS * rows,
+            rows
+        );
+        assert_eq!(
+            cached_runs(&storage, cached_edge_sql(storage.role, false)).await
+                - EDGE_PROGRAMS * rows,
+            rows
         );
     }
 
@@ -8840,6 +9342,187 @@ mod tests {
         (a, b, alias, old_edge)
     }
 
+    #[tokio::test]
+    async fn concept_alias_inventory_matches_corpus_head_after_source_closes() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let start = Snapshot::committed(1).unwrap();
+        let alias_end = Snapshot::committed(2).unwrap();
+        let concept_end = Snapshot::committed(3).unwrap();
+        let (concept, _, mut alias, _) =
+            seed_alias_transition(&storage, "inventory-a", "inventory-b", "inventory-x", start)
+                .await;
+        let id = concept.core.id.clone();
+        let alias_id = alias.core.id.clone();
+        let query = EdgeQuery {
+            scope: Some(Scope::Corpus),
+            to: Some(id.clone()),
+            kinds: vec!["alias-of".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let live = head().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].from, alias_id);
+
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        let mut retired = concept;
+        retired.version = retired.version.close(concept_end).unwrap();
+        let retire_with_empty_inventory = || {
+            storage.apply_cas(
+                corpus(retired.clone()),
+                concept_race_expectation(&id, start, true),
+            )
+        };
+        let err = retire_with_empty_inventory()
+            .await
+            .expect_err("an empty inventory omits the visible alias");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    id: ref drifted_id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if drifted_id == &id && detail.starts_with("live alias inventory drifted:")
+            ),
+            "expected inventory drift, got {err:?}"
+        );
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, &id).await.unwrap().version,
+            SnapshotWindow::open(start)
+        );
+
+        alias.version = alias.version.close(alias_end).unwrap();
+        storage
+            .apply(corpus(alias))
+            .await
+            .expect("close the alias source without restating its projection");
+        assert!(head().await.unwrap().is_empty());
+        let history = storage
+            .edges(EdgeQuery {
+                snapshot: Some(SnapshotPredicate::AtOrBefore(alias_end)),
+                ..query.clone()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].from, alias_id);
+        assert!(history[0].version.is_open(), "only the alias source closed");
+
+        retire_with_empty_inventory()
+            .await
+            .expect("CAS must accept the empty alias inventory visible at HEAD");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn concept_alias_close_requires_hidden_stored_open_projection() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let [s1, s2, s3, s4, s5] = [1, 2, 3, 4, 5].map(|n| Snapshot::committed(n).unwrap());
+        let (a, b, original, mut hidden) =
+            seed_alias_transition(&storage, "cleanup-a", "cleanup-b", "cleanup-x", s1).await;
+        let corpus = |node, edges| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges,
+            evict_file_paths: vec![],
+        };
+        let id = &original.core.id;
+        let query = EdgeQuery {
+            scope: Some(Scope::Corpus),
+            from: Some(id.clone()),
+            kinds: vec!["alias-of".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let history = || {
+            storage
+                .edges(EdgeQuery {
+                    snapshot: Some(SnapshotPredicate::AtOrBefore(s4)),
+                    ..query.clone()
+                })
+                .try_collect::<Vec<_>>()
+        };
+
+        let mut closed = original.clone();
+        closed.version = closed.version.close(s2).unwrap();
+        storage.apply(corpus(closed, vec![])).await.unwrap();
+        let mut current = transition_alias("cleanup-x", &b.core.id, SnapshotWindow::open(s3));
+        let mut visible = transition_alias_edge(id.clone(), b.core.id.clone(), current.version);
+        storage
+            .apply(corpus(current.clone(), vec![visible.clone()]))
+            .await
+            .unwrap();
+        let live = head().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].to, b.core.id);
+        let stored = history().await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|edge| edge.version.is_open()));
+
+        let expect = || {
+            transition_expectation(
+                &b.core.id,
+                vec![
+                    (a.core.id.clone(), s1, BTreeSet::new()),
+                    (b.core.id.clone(), s1, BTreeSet::from([id.clone()])),
+                ],
+                BTreeSet::new(),
+            )
+        };
+        current.version = current.version.close(s4).unwrap();
+        visible.version = visible.version.close(s4).unwrap();
+        hidden.version = hidden.version.close(s4).unwrap();
+        let err = storage
+            .apply_cas(corpus(current.clone(), vec![visible.clone()]), expect())
+            .await
+            .expect_err("the close omitted the hidden projection");
+        assert!(
+            matches!(err, SqliteError::CasDrift {
+                id: ref source, cause: CasDriftCause::AnchorDrift, ref detail,
+            } if source == id && detail.contains("close every stored-open alias-of projection")),
+            "{err:?}"
+        );
+        storage
+            .apply_cas(corpus(current, vec![visible, hidden]), expect())
+            .await
+            .expect("close both stored projections");
+
+        storage
+            .apply(corpus(
+                transition_alias("cleanup-x", &a.core.id, SnapshotWindow::open(s5)),
+                vec![],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, id).await.unwrap().version,
+            SnapshotWindow::open(s5)
+        );
+        assert!(head().await.unwrap().is_empty());
+        let stored = history().await.unwrap();
+        assert_eq!(stored.len(), 2);
+        for (target, start) in [(&a.core.id, s1), (&b.core.id, s3)] {
+            assert!(stored.iter().any(|edge| &edge.to == target
+                && edge.version == SnapshotWindow::open(start).close(s4).unwrap()));
+        }
+    }
+
     type AliasNodeHistory = Vec<(String, Option<String>, i64, Option<i64>)>;
     type AliasEdgeHistory = Vec<(String, i64, Option<i64>)>;
 
@@ -8891,6 +9574,127 @@ mod tests {
             ));
         }
         (nodes, edges)
+    }
+
+    #[tokio::test]
+    async fn concept_alias_unanchored_projection_close_guards() {
+        let [s1, s2, s3, s4, s5] = [1, 2, 3, 4, 5].map(|n| Snapshot::committed(n).unwrap());
+        for (case, refusal) in [
+            ("retired", None),
+            ("wrong start", Some("close every stored-open")),
+            ("no history", Some("requires a retired canonical target")),
+            ("working close", Some("requires a retired canonical target")),
+            (
+                "live replacement",
+                Some("requires a retired canonical target"),
+            ),
+            (
+                "open",
+                Some("open alias-of edge requires an anchored target"),
+            ),
+            ("unpaired", Some("lack a paired alias node")),
+        ] {
+            let storage = store().await;
+            let corpus = |nodes, edges| ChangeSet {
+                scope: Scope::Corpus,
+                nodes,
+                edges,
+                evict_file_paths: vec![],
+            };
+            let mut old = transition_concept("old", s1);
+            let current = transition_concept("current", s1);
+            let mut alias = transition_alias("x", &old.core.id, SnapshotWindow::open(s1));
+            let source = alias.core.id.clone();
+            let mut hidden =
+                transition_alias_edge(source.clone(), old.core.id.clone(), alias.version);
+            let mut nodes = vec![current.clone(), alias.clone()];
+            if case != "no history" {
+                nodes.push(old.clone());
+            }
+            storage
+                .apply(corpus(nodes, vec![hidden.clone()]))
+                .await
+                .unwrap();
+            alias.version = alias.version.close(s2).unwrap();
+            storage.apply(corpus(vec![alias], vec![])).await.unwrap();
+            let mut alias = transition_alias("x", &current.core.id, SnapshotWindow::open(s3));
+            let mut visible =
+                transition_alias_edge(source.clone(), current.core.id.clone(), alias.version);
+            storage
+                .apply(corpus(vec![alias.clone()], vec![visible.clone()]))
+                .await
+                .unwrap();
+            if case != "no history" {
+                old.version = old.version.close(s3).unwrap();
+                storage
+                    .apply(corpus(vec![old.clone()], vec![]))
+                    .await
+                    .unwrap();
+            }
+            if case == "working close" {
+                storage
+                    .conn
+                    .execute(
+                        "UPDATE nodes SET snapshot_end=?1 WHERE scope_kind='corpus' AND node_id=?2",
+                        (
+                            Snapshot::working(3, 1).unwrap().value(),
+                            old.core.id.as_str(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+            if case == "live replacement" {
+                let replacement =
+                    transition_alias("old", &current.core.id, SnapshotWindow::open(s4));
+                storage
+                    .apply(corpus(vec![replacement], vec![]))
+                    .await
+                    .unwrap();
+            }
+            alias.version = alias.version.close(s5).unwrap();
+            visible.version = visible.version.close(s5).unwrap();
+            hidden.version = match case {
+                "wrong start" => SnapshotWindow::open(s2).close(s5).unwrap(),
+                "open" => SnapshotWindow::open(s5),
+                _ => hidden.version.close(s5).unwrap(),
+            };
+            let nodes = if case == "unpaired" {
+                vec![]
+            } else {
+                vec![alias]
+            };
+            let expect = transition_expectation(
+                &current.core.id,
+                vec![(
+                    current.core.id.clone(),
+                    s1,
+                    BTreeSet::from([source.clone()]),
+                )],
+                BTreeSet::new(),
+            );
+            let before = alias_transition_state(&storage, &source).await;
+            let result = storage
+                .apply_cas(corpus(nodes, vec![hidden, visible]), expect)
+                .await;
+            if let Some(reason) = refusal {
+                let err = result.expect_err(case);
+                assert!(
+                    matches!(&err, SqliteError::CasDrift { detail, .. } if detail.contains(reason)),
+                    "{case}: {err:?}"
+                );
+                assert_eq!(
+                    alias_transition_state(&storage, &source).await,
+                    before,
+                    "{case}"
+                );
+            } else {
+                result.expect("exact stored projection with a retired target");
+                let (_, edges) = alias_transition_state(&storage, &source).await;
+                assert_eq!(edges.len(), 2);
+                assert!(edges.iter().all(|(_, _, end)| *end == Some(s5.value())));
+            }
+        }
     }
 
     #[tokio::test]
@@ -9218,6 +10022,313 @@ mod tests {
             before_b,
             "B history is byte-stable after retiring-target rejection"
         );
+    }
+
+    #[tokio::test]
+    async fn unbound_membership_target_does_not_hide_the_edge_or_allow_retirement() {
+        use futures::TryStreamExt;
+        use hylla_model::{EdgeQuery, SnapshotPredicate};
+
+        let storage = store().await;
+        let project_pin = Snapshot::committed(2).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let mut concept = race_concept(concept_start);
+        let source = node_at(project_pin.value());
+        let member = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        let query = EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(member.clone()),
+            snapshot: Some(SnapshotPredicate::At(project_pin)),
+            ..Default::default()
+        };
+        let id = concept.core.id.clone();
+        let edge = Edge {
+            from: member.clone(),
+            to: id.clone(),
+            scope: scope.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(project_pin),
+        };
+        storage
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![source],
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .unwrap();
+        let read = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        assert_eq!(
+            read().await.unwrap().len(),
+            1,
+            "a NULL target imposes no point-read condition"
+        );
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        let live = read().await.unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].to, id);
+        concept.version = concept
+            .version
+            .close(Snapshot::committed(21).unwrap())
+            .unwrap();
+        let err = storage
+            .apply_cas(
+                corpus(concept),
+                concept_race_expectation(&id, concept_start, true),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, SqliteError::CasDrift { detail, .. } if detail.contains(member.as_str()))
+        );
+    }
+
+    #[tokio::test]
+    async fn working_only_expresses_member_blocks_concept_retirement_until_abandon() {
+        use futures::TryStreamExt;
+        use hylla_storage::{WorkingEdgeOpen, WorkingSetOp};
+        let storage = store().await;
+        let start = Snapshot::committed(2).unwrap();
+        let working = Snapshot::working(2, 1).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let source = located_lib_node("working-only-member", start.value());
+        let member = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        storage.apply(changeset_with(vec![source])).await.unwrap();
+        let mut concept = race_concept(concept_start);
+        let id = concept.core.id.clone();
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        let members = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(member.clone()),
+            to: Some(id.clone()),
+            kinds: vec!["expresses".into()],
+            ..Default::default()
+        };
+        let at_head = || storage.edges(members.clone()).try_collect::<Vec<_>>();
+        storage
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: Edge {
+                    from: member.clone(),
+                    to: id.clone(),
+                    scope,
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("expresses".into()),
+                    algo_provenance: "human-curated".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    span: None,
+                    version: SnapshotWindow::open(working),
+                },
+            })])
+            .await
+            .unwrap();
+        let visible = at_head().await.unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].version, SnapshotWindow::open(working));
+        concept.version = concept
+            .version
+            .close(Snapshot::committed(21).unwrap())
+            .unwrap();
+        let retire = || {
+            storage.apply_cas(
+                corpus(concept.clone()),
+                concept_race_expectation(&id, concept_start, true),
+            )
+        };
+        let err = retire()
+            .await
+            .expect_err("the working member is visible at HEAD");
+        assert!(
+            matches!(err, SqliteError::CasDrift { id: ref concept_id, cause: CasDriftCause::AnchorDrift, ref detail } if concept_id == &id && detail.ends_with(member.as_str())),
+            "wrong refusal: {err:?}"
+        );
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, &id).await.unwrap().version,
+            SnapshotWindow::open(concept_start)
+        );
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        assert!(at_head().await.unwrap().is_empty());
+        retire().await.expect("abandon removed the only membership");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn concept_retirement_counts_only_visible_expresses_members() {
+        let storage = store().await;
+        let project_start = Snapshot::committed(2).unwrap();
+        let project_end = Snapshot::committed(3).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let concept_end = Snapshot::committed(21).unwrap();
+        let concept = race_concept(concept_start);
+        let id = concept.core.id.clone();
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        // The hidden member sorts first, so a raw open-row scan names the wrong blocker.
+        let mut closed = plain_node("a-closed-member", project_start.value());
+        let mut live = located_lib_node("z-live-member", project_start.value());
+        let scope = closed.core.scope.clone();
+        let membership = |source: &Node| Edge {
+            from: source.core.id.clone(),
+            to: id.clone(),
+            scope: scope.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(project_start),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                nodes: vec![closed.clone(), live.clone()],
+                edges: vec![membership(&closed), membership(&live)],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("seed both artifact memberships");
+
+        closed.version = closed.version.close(project_end).unwrap();
+        let closed_id = closed.core.id.clone();
+        storage
+            .apply(changeset_with(vec![closed]))
+            .await
+            .expect("close the first source without restating its membership");
+        use futures::TryStreamExt;
+        let members = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(id.clone()),
+            kinds: vec!["expresses".into()],
+            ..Default::default()
+        };
+        let at_head = storage
+            .edges(members.clone())
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(at_head.len(), 1);
+        assert_eq!(at_head[0].from, live.core.id);
+        let history = storage
+            .edges(hylla_model::EdgeQuery {
+                from: Some(closed_id),
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(project_end)),
+                ..members
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert!(history[0].version.is_open(), "only the source closed");
+
+        let mut retired = concept;
+        retired.version = retired.version.close(concept_end).unwrap();
+        let retire = || {
+            storage.apply_cas(
+                corpus(retired.clone()),
+                concept_race_expectation(&id, concept_start, true),
+            )
+        };
+        let err = retire()
+            .await
+            .expect_err("the live source blocks retirement");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    id: ref concept_id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if concept_id == &id && detail.ends_with(live.core.id.as_str())
+            ),
+            "the refusal must name the visible member, not the earlier closed member: {err:?}"
+        );
+
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: scope.clone(),
+                    id: live.core.id.clone(),
+                    expected_snapshot: project_start,
+                    expected_region_hash: live.core.locator.as_ref().unwrap().region_hash.clone(),
+                },
+            )])
+            .await
+            .expect("provisionally close the only published member");
+        let provisional_retirement = retire().await;
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        let restored = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(live.core.id.clone()),
+                to: Some(id.clone()),
+                kinds: vec!["expresses".into()],
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.len(),
+            1,
+            "abandon restores the published membership"
+        );
+        assert!(
+            matches!(
+                provisional_retirement,
+                Err(SqliteError::CasDrift {
+                    cause: CasDriftCause::AnchorDrift,
+                    ..
+                })
+            ),
+            "retirement must not orphan a published membership after abandon: {provisional_retirement:?}"
+        );
+        storage
+            .get_node(&Scope::Corpus, &id)
+            .await
+            .expect("published concept survives");
+
+        live.version = live.version.close(project_end).unwrap();
+        storage
+            .apply(changeset_with(vec![live]))
+            .await
+            .expect("close the last visible source without restating its membership");
+        retire().await.expect("no visible member blocks retirement");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
     }
 
     /// Two independent real-SQLite handles start from the same exact live
@@ -12197,6 +13308,182 @@ mod tests {
         let mut node = parent.clone();
         node.enrichment = Some(enrichment);
         changeset_with(vec![node])
+    }
+
+    #[tokio::test]
+    async fn enrichment_submit_cannot_omit_a_published_child_with_a_working_close() {
+        use futures::TryStreamExt;
+        let storage = vector_store().await;
+        let start = Snapshot::committed(1).unwrap();
+        let (parent, live_child, live_edge) = enrichment_seed(start.value());
+        let child = located_lib_node("esubmit-provisional-child", start.value());
+        let scope = parent.core.scope.clone();
+        let query = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(parent.core.id.clone()),
+            to: Some(child.core.id.clone()),
+            kinds: vec!["contains".into()],
+            ..Default::default()
+        };
+        let head = || storage.edges(query.clone()).try_collect::<Vec<_>>();
+        let child_edge = Edge {
+            to: child.core.id.clone(),
+            ..live_edge.clone()
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec![],
+                nodes: vec![parent.clone(), live_child.clone(), child.clone()],
+                edges: vec![live_edge, child_edge],
+            })
+            .await
+            .unwrap();
+        assert_eq!(head().await.unwrap().len(), 1);
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: scope.clone(),
+                    id: child.core.id.clone(),
+                    expected_snapshot: start,
+                    expected_region_hash: child.core.locator.as_ref().unwrap().region_hash.clone(),
+                },
+            )])
+            .await
+            .unwrap();
+        assert!(head().await.unwrap().is_empty());
+        let result = storage
+            .apply_enrichment_submit(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "grounded in one child")),
+                enrichment_expectation(&parent, &live_child, None),
+                vec![1.0; 8],
+            )
+            .await;
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        assert_eq!(head().await.unwrap().len(), 1, "abandon restores the link");
+        assert!(
+            matches!(result, Err(SqliteError::CasDrift { ref id, cause: CasDriftCause::AnchorDrift, ref detail }) if id == &parent.core.id && detail.starts_with("containment child set drifted:")),
+            "submit must reject omission of the provisionally closed child: {result:?}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn enrichment_submit_frontier_matches_corpus_head_with_a_closed_endpoint() {
+        use futures::TryStreamExt;
+        use hylla_model::EdgeQuery;
+
+        let storage = vector_store().await;
+        assert_eq!(storage.role, StoreRole::Corpus);
+        let start = Snapshot::committed(1).unwrap();
+        let end = Snapshot::committed(2).unwrap();
+        let (parent, live_child, live_edge) = enrichment_seed(start.value());
+        let mut closed_child = plain_node("esubmit-closed-child", start.value());
+        let closed_edge = Edge {
+            to: closed_child.core.id.clone(),
+            ..live_edge.clone()
+        };
+        let scope = parent.core.scope.clone();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), live_child.clone(), closed_child.clone()],
+                edges: vec![live_edge, closed_edge],
+            })
+            .await
+            .expect("seed both bound containment links");
+        closed_child.version = closed_child.version.close(end).unwrap();
+        let closed_id = closed_child.core.id.clone();
+        storage
+            .apply(changeset_with(vec![closed_child]))
+            .await
+            .expect("close the endpoint without restating the link");
+
+        let history = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(parent.core.id.clone()),
+                to: Some(closed_id),
+                kinds: vec!["contains".into()],
+                snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(end)),
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read stored containment history");
+        assert_eq!(history.len(), 1);
+        assert!(history[0].version.is_open(), "only the endpoint closed");
+
+        let head = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(parent.core.id.clone()),
+                kinds: vec!["contains".into()],
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read HEAD containment");
+        assert_eq!(
+            head.iter().map(|edge| &edge.to).collect::<Vec<_>>(),
+            vec![&live_child.core.id],
+            "HEAD sees only the live child"
+        );
+
+        let summary = submit_enrichment(1, "grounded in the live child");
+        let batch = enrichment_submit_cs(&parent, summary.clone());
+        let correct = enrichment_expectation(&parent, &live_child, None);
+        let mut wrong = correct.clone();
+        let CasIntent::EnrichmentSubmit { children, .. } = &mut wrong.intent else {
+            unreachable!("enrichment expectation must check the child set");
+        };
+        children.clear();
+        let summary_vector = vec![1.0; 8];
+        let err = storage
+            .apply_enrichment_submit(batch.clone(), wrong, summary_vector.clone())
+            .await
+            .expect_err("CAS must reject a frontier missing the live child");
+        assert!(
+            matches!(
+                err,
+                SqliteError::CasDrift {
+                    ref id,
+                    cause: CasDriftCause::AnchorDrift,
+                    ref detail,
+                } if id == &parent.core.id && detail.starts_with("containment child set drifted:")
+            ),
+            "expected containment child set drift, got {err:?}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            None,
+            "the refused submit must not write enrichment"
+        );
+
+        storage
+            .apply_enrichment_submit(batch, correct, summary_vector)
+            .await
+            .expect("CAS must accept the same containment frontier as HEAD");
+        assert_eq!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            Some(summary)
+        );
     }
 
     /// A frontier refusal stops a submit that closes NOTHING, so the clobber

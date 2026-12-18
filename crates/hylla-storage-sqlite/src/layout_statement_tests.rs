@@ -58,8 +58,8 @@ fn statements(layout: Layout) -> Vec<(&'static str, String)> {
                 .to_owned(),
         ),
         (
-            "apply::LIVE_ALIAS_PROJECTIONS_SQL",
-            crate::apply::LIVE_ALIAS_PROJECTIONS_SQL
+            "apply::STORED_OPEN_ALIAS_PROJECTIONS_SQL",
+            crate::apply::STORED_OPEN_ALIAS_PROJECTIONS_SQL
                 .get(layout)
                 .to_owned(),
         ),
@@ -574,7 +574,7 @@ const TODAY: &[(&str, &str)] = &[
              ORDER BY from_id"#,
     ),
     (
-        "apply::LIVE_ALIAS_PROJECTIONS_SQL",
+        "apply::STORED_OPEN_ALIAS_PROJECTIONS_SQL",
         r#"SELECT to_id, snapshot_start FROM edges
              WHERE scope_kind = 'corpus' AND artifact_id = '' AND branch = ''
                AND from_id = ?1 AND edge_family = 'depends_on'
@@ -1760,11 +1760,12 @@ END"#,
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
-                   + (SELECT COUNT(*) FROM edges
+                     AS node_rows,
+                     (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (snapshot_end IS NOT NULL AND snapshot_end < 9223372036854775807
-                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS edge_rows,
                      (SELECT MAX(v) FROM (
                           SELECT snapshot_start AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4

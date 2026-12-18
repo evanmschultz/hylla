@@ -84,8 +84,10 @@ async fn seeded_store(seeded: Seeded) -> SqliteStorage {
             match seeded {
                 Seeded::Node => NodeRow::new(scope, &id("c"), open_end).insert(conn)?,
                 Seeded::Edge => {
-                    EdgeRow::new(scope, &id("a"), &id("b"), "depends_on", "imports", open_end)
-                        .insert(conn)?
+                    let inserted = EdgeRow::new(scope, &id("a"), &id("b"), "depends_on", "imports", open_end)
+                        .insert(conn)?;
+                    conn.execute("UPDATE edges SET from_row = (SELECT uuid FROM nodes WHERE node_id = ?1), to_row = (SELECT uuid FROM nodes WHERE node_id = ?2) WHERE from_id = ?1 AND to_id = ?2", (id("a"), id("b")))?;
+                    inserted
                 }
                 Seeded::Embedding => EmbeddingRow::new(
                     scope,

@@ -4942,7 +4942,9 @@ mod tests {
             &hylla_ingest::EditSessionOpen {
                 artifact: artifact.clone(),
                 band: 1,
-                row_count: 2,
+                // The Markdown node and its incident link each close and reopen.
+                row_count: 4,
+                edge_row_count: 2,
             }
         );
         let data = serde_json::to_value(refusal).expect("serializes");
@@ -4954,6 +4956,12 @@ mod tests {
             .expect("body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
         assert_eq!(json["edit_session_open"], data, "{json}");
+        assert!(
+            json["error"].as_str().unwrap().contains(
+                "4 stored rows, including 2 link rows. Editing a node also carries its links."
+            ),
+            "{json}"
+        );
         assert!(
             json["error"]
                 .as_str()

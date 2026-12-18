@@ -287,8 +287,41 @@ END;",
         )
         .expect("the legacy board must lack all corpus-only endpoint objects");
     let corpus_path = dir.path().join(format!("{:?}.db", StoreRole::Corpus));
-    assert_eq!(master(&corpus_path), master(&board_path));
-    assert_eq!(master(&previous), master(&board_path));
+    // Fresh and upgraded corpora have identical DDL. Only the corpus gets
+    // the guard indexes and HEAD projection in addition to the endpoints.
+    let mut corpus = master(&corpus_path);
+    assert_eq!(master(&previous), corpus);
+    let board = master(&board_path);
+    for name in [
+        "idx_edges_guard_members",
+        "idx_edges_guard_aliases",
+        "idx_edges_guard_children",
+        "idx_nodes_head_scope",
+        "idx_nodes_head_global",
+        "idx_edges_head_scope",
+        "idx_edges_head_global",
+        "idx_edges_head_from",
+        "idx_edges_head_to",
+        "corpus_head_counts",
+        "sqlite_autoindex_corpus_head_counts_1",
+        "head_total_INSERT",
+        "head_total_UPDATE",
+        "head_nodes_INSERT",
+        "head_nodes_DELETE",
+        "head_nodes_update_OLD",
+        "head_nodes_update_NEW",
+        "head_edges_INSERT",
+        "head_edges_DELETE",
+        "head_edges_update_OLD",
+        "head_edges_update_NEW",
+    ] {
+        let at = corpus
+            .iter()
+            .position(|(_, n, _)| n == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        corpus.remove(at);
+    }
+    assert_eq!(corpus, board);
     assert_eq!(stamp(&previous), 4);
 }
 
@@ -810,6 +843,7 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
         "keyword_terms_of",
         "work_entry_hits",
         "high_water",
+        "latest_open_snapshot",
         "work_changes_since",
         "work_receipt_edges_at",
         "work_receipt_projection_state",
@@ -856,6 +890,12 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
                     .await,
             ),
             "high_water" => door_outcome(store.high_water(&scope()).await),
+            "latest_open_snapshot" => match Storage::latest_open_snapshot(&store, &scope()).await {
+                Err(hylla_storage::StorageError::NotBuiltForLean { .. }) => {
+                    "not built for lean".into()
+                }
+                other => format!("{other:?}"),
+            },
             "work_changes_since" => door_outcome(
                 store
                     .work_changes_since(&scope(), &readers, at, std::num::NonZeroU32::MIN)

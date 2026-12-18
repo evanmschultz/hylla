@@ -737,8 +737,8 @@ mod tests {
     /// Adds a band-4 recursive `a -> a` call to the fixture. At HEAD every
     /// reason fires: the five anchors and the stub (non-member nodes), the
     /// stub's edge row (non-member endpoint), the `ghost` row, the dangling
-    /// alias and the row onto retired `d` (not open), the self call, and the
-    /// zero-weight `references` row.
+    /// alias (not open), the self call, and the zero-weight `references` row.
+    /// Under ruling 2 the read already excludes `c -> d` because `d` has closed.
     async fn fixture_with_self_call() -> Fixture {
         let f = fixture().await;
         let mut recursive = edge(&f.a, &f.a, "calls");
@@ -767,7 +767,7 @@ mod tests {
             DroppedRows {
                 non_member_node: 6,
                 non_member_endpoint: 1,
-                endpoint_not_open: 3,
+                endpoint_not_open: 2,
                 self_link: 1,
                 zero_weight: 1,
             }

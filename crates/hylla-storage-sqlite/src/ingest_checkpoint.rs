@@ -193,6 +193,7 @@ impl SqliteStorage {
                         return Err(SqliteError::IngestWorkingStateDrift {
                             artifact: request.artifact.clone(),
                             rows: state.row_count,
+                            edge_rows: state.edge_row_count,
                             band: state.band,
                         });
                     }

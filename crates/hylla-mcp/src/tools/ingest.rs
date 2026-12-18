@@ -1136,6 +1136,15 @@ impl Storage for StorageAdapter {
         self.0.abandon_working_band(r).await
     }
 
+    async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        self.0.has_open_working_edge(scope, band, baseline).await
+    }
+
     async fn working_band_state(
         &self,
         r: &ArtifactRef,
@@ -3562,6 +3571,7 @@ mod tests {
                 artifact: ArtifactRef::new("trace-primary", "main").unwrap(),
                 band: 1,
                 row_count: 1,
+                edge_row_count: 0,
             })
         };
         let direct: rmcp::ErrorData = IngestToolError::from(primary()).into();
@@ -4763,10 +4773,12 @@ mod tests {
         );
         assert_eq!(data["artifact"]["branch"], "main", "{data}");
         assert_eq!(data["band"], 1, "{data}");
-        assert_eq!(
-            data["row_count"], 2,
-            "the open edit plus its closed original"
-        );
+        // The located Rust node and its three incident links each close and reopen.
+        assert_eq!(data["row_count"], 8);
+        assert_eq!(data["edge_row_count"], 6);
+        assert!(wire.message.contains(
+            "8 stored rows, including 6 link rows. Editing a node also carries its links."
+        ));
         assert!(wire.message.contains("gdd commit"), "{}", wire.message);
         let head = server
             .storage()

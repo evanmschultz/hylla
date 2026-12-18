@@ -47,6 +47,82 @@ use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use tokio::sync::Barrier;
 
+#[tokio::test]
+async fn submit_later_working_source_leaves_no_earlier_sense_or_membership_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_shared(&dir.path().join("corpus.sqlite")).await;
+    store.ensure_schema().await.unwrap();
+    let artifact = artifact("github.com/me/working-membership");
+    let scope = Scope::Artifact(artifact.clone());
+    let first = node_id_in(&artifact, "first");
+    let second = node_id_in(&artifact, "second");
+    seed_sources(&store, &artifact, std::slice::from_ref(&first)).await;
+    let working = Snapshot::working(1, 1).unwrap();
+    let mut source = store.get_node(&scope, &first).await.unwrap();
+    source.core.id = second.clone();
+    source.core.name = "working source".into();
+    source.version = SnapshotWindow::open(working);
+    store
+        .advance_working_set(vec![hylla_storage::WorkingSetOp::Open(
+            hylla_storage::WorkingOpen { node: source },
+        )])
+        .await
+        .unwrap();
+    let edge_version = Snapshot::committed(2).unwrap();
+    assert_eq!(
+        store
+            .get_node(&scope, &second)
+            .await
+            .unwrap()
+            .version
+            .snapshot_start,
+        working
+    );
+    assert!(working <= edge_version);
+    let error = submit_concepts(
+        &store,
+        &artifact,
+        edge_version,
+        vec![
+            request(
+                "Binary Search",
+                "Searches a sorted collection by halving the range.",
+                "rust-source",
+                vec![first.clone()],
+            ),
+            request(
+                "Ring Buffer",
+                "A fixed-size queue whose write head wraps to the front.",
+                "rust-source",
+                vec![second.clone()],
+            ),
+        ],
+    )
+    .await
+    .expect_err("a committed membership cannot bind a working-only source");
+    assert!(
+        matches!(&error,SubmitConceptsError::Storage(StorageError::CasDrift {id,cause: hylla_storage::CasDriftCause::StaleSnapshot,..}) if id == &second),
+        "unexpected refusal: {error:?}"
+    );
+    let sense = concept_node_id(&ConceptSlug::derive("Binary Search"));
+    let senses = store.node_windows(&Scope::Corpus, &sense).await.unwrap();
+    let memberships = store
+        .edge_windows(
+            &scope,
+            &first,
+            &sense,
+            EdgeFamily::DependsOn.as_str(),
+            Some("expresses"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (senses.len(), memberships.len()),
+        (0, 0),
+        "the refused batch must leave neither first-plan row in stored history"
+    );
+}
+
 /// See module doc: a real, delegating bridge from `SqliteStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
 struct SqliteAdapter {
@@ -774,6 +850,133 @@ async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
     let slug = ConceptSlug::derive("Binary Search");
     assert_eq!(outcome[0].sense_id.as_node_id(), &concept_node_id(&slug));
     assert!(outcome[0].created);
+}
+
+#[tokio::test]
+async fn stale_function_submission_cannot_claim_invisible_membership() {
+    let store = store().await.storage;
+    let artifact = artifact("github.com/me/stale-function");
+    let scope = Scope::Artifact(artifact.clone());
+    let source = node_id_in(&artifact, "search");
+    let old = Snapshot::committed(1).unwrap();
+    let current = Snapshot::committed(2).unwrap();
+    for (snapshot, body) in [
+        (old, "fn search() { scan() }"),
+        (current, "fn search() { bisect() }"),
+    ] {
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![Node {
+                    core: NodeCore {
+                        id: source.clone(),
+                        scope: scope.clone(),
+                        kind: "code.Function".into(),
+                        name: "search".into(),
+                        locator: None,
+                        content: Some(body.to_owned()),
+                        veracity: None,
+                        embedding_rejected: false,
+                        external_calls: Vec::new(),
+                        split_label: None,
+                        structural_only: false,
+                    },
+                    version: SnapshotWindow::open(snapshot),
+                    enrichment: None,
+                    position: None,
+                }],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("write function revision");
+    }
+    let at_old = Some(hylla_model::SnapshotPredicate::at(old));
+    let historical = NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: at_old,
+        ..Default::default()
+    };
+    let before = store
+        .nodes(historical.clone())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].core.content.as_deref(),
+        Some("fn search() { scan() }")
+    );
+    let head = store.get_node(&scope, &source).await.unwrap();
+    assert_eq!(head.version.snapshot_start, current);
+
+    let concept = concept_node_id(&ConceptSlug::derive("Search"));
+    let membership = EdgeQuery {
+        scope: Some(scope),
+        from: Some(source.clone()),
+        to: Some(concept.clone()),
+        kinds: vec!["expresses".into()],
+        ..Default::default()
+    };
+    let result = submit_concepts(
+        &store,
+        &artifact,
+        old,
+        vec![request(
+            "Search",
+            "Finds an item in a collection.",
+            "rust-source",
+            vec![source.clone()],
+        )],
+    )
+    .await;
+    let live = store
+        .edges(membership.clone())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    match result {
+        Ok(outcomes) => {
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].sense_id.as_node_id(), &concept);
+            assert_eq!(outcomes[0].expresses_written, 1);
+            assert_eq!(
+                live.len(),
+                1,
+                "the reported membership must be readable at HEAD"
+            );
+        }
+        Err(SubmitConceptsError::Storage(StorageError::CasDrift {
+            id,
+            cause: hylla_storage::CasDriftCause::StaleSnapshot,
+            ..
+        })) if id == source => {
+            assert!(live.is_empty());
+            assert!(matches!(
+                Storage::get_node(&store, &Scope::Corpus, &concept).await,
+                Err(StorageError::NodeNotFound { .. })
+            ));
+        }
+        Err(error) => panic!("expected a stale-source refusal, got {error:?}"),
+    }
+    let old_edges = store
+        .edges(EdgeQuery {
+            snapshot: at_old,
+            ..membership
+        })
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert!(
+        old_edges.is_empty(),
+        "submission changed the older snapshot"
+    );
+    let after = store
+        .nodes(historical)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(after, before);
 }
 
 /// ORACLE: a submission spanning the corpus and artifact scopes lands whole or
@@ -1822,7 +2025,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
     let first_submit = submit_concepts(
         &first,
         &first_artifact,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "Binary Search",
             FIRST,
@@ -1833,7 +2036,7 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
     let second_submit = submit_concepts(
         &second,
         &second_artifact,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "binary search",
             SECOND,
@@ -1944,7 +2147,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
         submit_concepts(
             &first,
             &first_artifact,
-            Snapshot::new(1),
+            Snapshot::committed(1).unwrap(),
             vec![request(
                 "Binary Search",
                 FIRST,
@@ -1955,7 +2158,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
         submit_concepts(
             &second,
             &second_artifact,
-            Snapshot::new(1),
+            Snapshot::committed(1).unwrap(),
             vec![request(
                 "binary search",
                 SECOND,
@@ -2004,11 +2207,12 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     let b_node = node_id_in(&artifact_b, "bisect.rs");
     seed_sources(&store, &artifact_a, std::slice::from_ref(&a_node)).await;
     seed_sources(&store, &artifact_b, std::slice::from_ref(&b_node)).await;
+    let source_pin = Snapshot::committed(1).unwrap();
 
     let first = submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(1),
+        source_pin,
         vec![request(
             "Binary Search",
             "A search algorithm over sorted collections.",
@@ -2024,7 +2228,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     let second = submit_concepts(
         &store,
         &artifact_b,
-        Snapshot::new(1),
+        source_pin,
         vec![request(
             "binary search",
             "A different but equivalent grounding.",
@@ -2106,12 +2310,22 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         )
     };
 
-    submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
-        .await
-        .expect("first submit");
-    let second = submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
-        .await
-        .expect("re-submit must not error");
+    submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::committed(1).unwrap(),
+        vec![req()],
+    )
+    .await
+    .expect("first submit");
+    let second = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::committed(1).unwrap(),
+        vec![req()],
+    )
+    .await
+    .expect("re-submit must not error");
     assert!(!second[0].created, "re-submit converges, never re-mints");
 
     let concept_nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
@@ -2157,7 +2371,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
     submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "Binary Search",
             FIRST_SUMMARY,
@@ -2186,7 +2400,7 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
     let second = submit_concepts(
         &store,
         &artifact_b,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "binary search",
             "A different, later grounding that must NOT clobber the canonical one.",
@@ -2230,7 +2444,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2283,7 +2497,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(2),
+        Snapshot::committed(2).unwrap(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,
@@ -2328,7 +2542,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
     let first = submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request("Binary Search", FIRST, "rust-source", vec![a_node])],
     )
     .await
@@ -2338,7 +2552,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
     let second = submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(2),
+        Snapshot::committed(2).unwrap(),
         vec![request(
             "binary search",
             "A LATER, different grounding that must not win.",
@@ -2384,7 +2598,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(1),
+        Snapshot::committed(1).unwrap(),
         vec![request(
             "Binary Search",
             "placeholder",
@@ -2436,7 +2650,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     submit_concepts(
         &store,
         &artifact_a,
-        Snapshot::new(2),
+        Snapshot::committed(2).unwrap(),
         vec![request(
             "Binary Search",
             REAL_SUMMARY,

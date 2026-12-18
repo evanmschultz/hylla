@@ -520,6 +520,8 @@ pub enum StorageError {
         artifact: ArtifactRef,
         /// Exact working-row count observed inside the transaction.
         rows: u64,
+        /// How many of those working rows are links.
+        edge_rows: u64,
         /// Committed band the working rows scale within.
         band: i64,
     },

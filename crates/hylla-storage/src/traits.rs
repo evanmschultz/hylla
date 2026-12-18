@@ -1113,9 +1113,11 @@ pub enum WorkingSetOp {
     /// Close the node's open window at `working(N, next seq)` with NO successor
     /// row (a mid-session deletion).
     Close(WorkingClose),
-    /// Open the FIRST working row for a node identity that has NO open row (a
-    /// mid-session create / move destination) — see [`WorkingOpen`].
+    /// Open a working row for a mid-session create with no open row — see [`WorkingOpen`].
     Open(WorkingOpen),
+    /// Open a move destination with the same checks as [`Self::Open`], without
+    /// inheriting incident links from a previously closed node at that path.
+    OpenMoveDestination(WorkingOpen),
     /// Open the FIRST working row for an EDGE identity that has NO open row (a
     /// mid-session relationship create / move-dest re-link, D3s-1a) — see
     /// [`WorkingEdgeOpen`]. D3s-2 wired the edge leg through
@@ -1137,7 +1139,7 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => &a.node.core.scope,
             Self::Close(c) => &c.scope,
-            Self::Open(o) => &o.node.core.scope,
+            Self::Open(o) | Self::OpenMoveDestination(o) => &o.node.core.scope,
             Self::EdgeOpen(o) => &o.edge.scope,
             Self::EdgeClose(c) => &c.scope,
         }
@@ -1158,7 +1160,7 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => &a.node.core.id,
             Self::Close(c) => &c.id,
-            Self::Open(o) => &o.node.core.id,
+            Self::Open(o) | Self::OpenMoveDestination(o) => &o.node.core.id,
             Self::EdgeOpen(_) | Self::EdgeClose(_) => {
                 unreachable!("id() is node-only; edge legs expose their identity via identity()")
             }
@@ -1174,7 +1176,9 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => WorkingSetOpIdentity::Node(&a.node.core.id),
             Self::Close(c) => WorkingSetOpIdentity::Node(&c.id),
-            Self::Open(o) => WorkingSetOpIdentity::Node(&o.node.core.id),
+            Self::Open(o) | Self::OpenMoveDestination(o) => {
+                WorkingSetOpIdentity::Node(&o.node.core.id)
+            }
             Self::EdgeOpen(o) => WorkingSetOpIdentity::Edge {
                 from: &o.edge.from,
                 to: &o.edge.to,
@@ -1191,7 +1195,7 @@ impl WorkingSetOp {
     }
 
     /// The snapshot the open row must still carry for this op's CAS to pass.
-    /// For the two OPEN legs there is NO prior row to CAS — this returns the
+    /// For OPEN legs there is NO prior row to CAS — this returns the
     /// snapshot the fresh row OPENS at (`version.snapshot_start`); the open leg's
     /// gate is open-row ABSENCE, not this value.
     #[must_use]
@@ -1199,15 +1203,15 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => a.expected_snapshot,
             Self::Close(c) => c.expected_snapshot,
-            Self::Open(o) => o.node.version.snapshot_start,
+            Self::Open(o) | Self::OpenMoveDestination(o) => o.node.version.snapshot_start,
             Self::EdgeOpen(o) => o.edge.version.snapshot_start,
             Self::EdgeClose(c) => c.expected_snapshot,
         }
     }
 
     /// The `region_hash` the open row's locator must still anchor — a NODE-only
-    /// anchor. For an [`WorkingSetOp::Open`] there is no prior row to anchor —
-    /// this returns the fresh node's OWN locator `region_hash`.
+    /// anchor. A node open has no prior row to anchor — this returns the fresh
+    /// node's own locator `region_hash`.
     ///
     /// # Panics
     /// Edge legs ([`WorkingSetOp::EdgeOpen`]/[`WorkingSetOp::EdgeClose`]) carry
@@ -1221,7 +1225,7 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => &a.expected_region_hash,
             Self::Close(c) => &c.expected_region_hash,
-            Self::Open(o) => {
+            Self::Open(o) | Self::OpenMoveDestination(o) => {
                 &o.node
                     .core
                     .locator
@@ -1245,12 +1249,14 @@ impl WorkingSetOp {
         matches!(self, Self::Close(_) | Self::EdgeClose(_))
     }
 
-    /// `true` for an OPEN leg ([`WorkingSetOp::Open`] or
-    /// [`WorkingSetOp::EdgeOpen`]) — the write leg INSERTs a fresh open row and
-    /// asserts open-row absence rather than running a CAS.
+    /// `true` for a node or edge OPEN leg, including a move destination.
+    /// These legs insert a fresh row and check open-row absence rather than running a CAS.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open(_) | Self::EdgeOpen(_))
+        matches!(
+            self,
+            Self::Open(_) | Self::OpenMoveDestination(_) | Self::EdgeOpen(_)
+        )
     }
 }
 
@@ -1499,17 +1505,18 @@ pub struct WorkingBandState {
     /// Working rows (nodes + edges, open edits + closed mid-session residue) the
     /// band holds — the stranded-state volume, reported verbatim.
     pub row_count: u64,
+    /// Subset of `row_count` stored in edges, including links carried by node edits.
+    pub edge_row_count: u64,
 }
 
-/// Cheap O(1) live-head marker for one scope — the poll target of the FE
+/// Live-head marker for one scope — the poll target of the FE
 /// live-growth seam (F1).
 ///
-/// Computed by a single `COUNT`/`MAX` aggregate over the OPEN (HEAD) window
-/// (`snapshot_end IS NULL`), NEVER a cursor-drain of `nodes`/`edges`: a poll
-/// marker must stay O(1) so the FE can hit it frequently and refetch the
-/// expensive `graph_view` only when this value moves. Because it reads the
-/// db itself (not a process-lifetime in-memory `ingest_status` signal), it
-/// picks up writes from ANY writer sharing the db — an MCP/CLI ingest or a
+/// Counts visible HEAD rows without draining `nodes` or `edges`. The maximum
+/// comes from all stored-open rows, including edges hidden by closed endpoints.
+/// The FE can refetch the expensive `graph_view` only when this value moves.
+/// Reading the database rather than a process-local `ingest_status` signal
+/// picks up writes from any writer sharing it — an MCP/CLI ingest or a
 /// GDD promotion running in a separate process.
 ///
 /// All three fields together form a GROWTH token, NOT a general change token: a
@@ -3036,6 +3043,22 @@ pub trait Storage: Send + Sync {
     ///   OVERRIDES this with the real atomic row surgery.
     /// - [`StorageError::Backend`] on a backend failure — zero writes.
     async fn abandon_working_band(&self, _r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Does `scope` have an open edge stored in this GDD working band, even if
+    /// an endpoint is no longer visible? With a baseline, count only links whose
+    /// identity or payload differs from the stored edge at that snapshot. A new
+    /// row binding for the same logical link is not a file-revert delta.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::WorkingAdvanceUnsupported`] without working-band support.
+    async fn has_open_working_edge(
+        &self,
+        _scope: &Scope,
+        _band: i64,
+        _baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 

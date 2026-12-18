@@ -6,7 +6,7 @@
 //! readers stop agreeing on where a window is stored.
 //!
 //! - A node is read with `SqliteStorage::get_node_at`, at a snapshot pin.
-//! - An edge is read with `SqliteStorage::edges_page`, at a snapshot pin.
+//! - An edge is read with `SqliteStorage::edges_page` at a pin and over committed history.
 //! - An embedding has no production read at a pin: vector search reads the
 //!   open rows only. So an embedding is read two ways. `VectorIndex::top_k`
 //!   says whether its window is open. The refusal of
@@ -104,20 +104,31 @@ async fn node_at(storage: &SqliteStorage, scope: &Scope, id: &NodeId, pin: i64) 
     }
 }
 
-/// Production read: `SqliteStorage::edges_page` with a point-in-time
-/// predicate, narrowed to one pair of endpoints.
-async fn edge_at(
+/// Each fixture has one edge and one node row per endpoint identity.
+fn bind_endpoints(conn: &rusqlite::Connection, from: &NodeId, to: &NodeId) {
+    let bound = conn
+        .execute(
+            "UPDATE edges SET from_row = (SELECT uuid FROM nodes WHERE node_id = ?1),
+                              to_row = (SELECT uuid FROM nodes WHERE node_id = ?2)
+             WHERE from_id = ?1 AND to_id = ?2",
+            [from.as_str(), to.as_str()],
+        )
+        .expect("bind the fixture edge to its endpoint rows");
+    assert_eq!(bound, 1);
+}
+
+async fn edge_window(
     storage: &SqliteStorage,
     scope: &Scope,
     from: &NodeId,
     to: &NodeId,
-    pin: i64,
+    snapshot: SnapshotPredicate,
 ) -> Seen {
     let query = EdgeQuery {
         scope: Some(scope.clone()),
         from: Some(from.clone()),
         to: Some(to.clone()),
-        snapshot: Some(SnapshotPredicate::At(Snapshot::new(pin))),
+        snapshot: Some(snapshot),
         ..EdgeQuery::default()
     };
     let limit = NonZeroU32::new(8).expect("limit");
@@ -199,7 +210,7 @@ async fn a_closed_node_row_is_read_inside_its_window_only() {
 }
 
 #[tokio::test]
-async fn a_closed_edge_row_is_read_inside_its_window_only() {
+async fn a_closed_edge_row_retains_its_start_and_end() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("edge.sqlite3");
     let storage = open_store(&path).await;
@@ -226,12 +237,19 @@ async fn a_closed_edge_row_is_read_inside_its_window_only() {
             window,
         );
         assert_eq!(edge.insert(&conn).expect("insert the edge row"), 1);
+        bind_endpoints(&conn, &from, &to);
     }
 
     for (pin, expected, why) in four_pins(start, end) {
-        let seen = edge_at(&storage, &scope, &from, &to, pin).await;
+        let at = SnapshotPredicate::At(Snapshot::new(pin));
+        let seen = edge_window(&storage, &scope, &from, &to, at).await;
         assert_eq!(seen, expected, "{why}");
     }
+    let history = SnapshotPredicate::AtOrBefore(Snapshot::new(FAR));
+    assert_eq!(
+        edge_window(&storage, &scope, &from, &to, history).await,
+        Some((start, Some(end)))
+    );
 }
 
 #[tokio::test]
@@ -332,6 +350,7 @@ async fn an_open_row_of_each_kind_is_read_from_its_start_on() {
         )
         .insert(&conn)
         .expect("insert the open edge");
+        bind_endpoints(&conn, &from, &to);
         let window = Window::open(vector_start);
         EmbeddingRow::new(
             key(&artifact),
@@ -363,8 +382,14 @@ async fn an_open_row_of_each_kind_is_read_from_its_start_on() {
         (FAR, edge_seen),
         (edge_start - SCALE, None),
     ] {
-        let seen = edge_at(&storage, &scope, &from, &to, pin).await;
-        assert_eq!(seen, expected, "the open edge at pin {pin}");
+        let snapshot = Snapshot::new(pin);
+        for predicate in [
+            SnapshotPredicate::At(snapshot),
+            SnapshotPredicate::AtOrBefore(snapshot),
+        ] {
+            let seen = edge_window(&storage, &scope, &from, &to, predicate).await;
+            assert_eq!(seen, expected, "the open edge at pin {pin}");
+        }
     }
 
     // Vector search has no pin: an open row is in its answer at every later

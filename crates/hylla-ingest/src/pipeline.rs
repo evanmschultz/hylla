@@ -156,7 +156,7 @@ fn bind_operation_identity(
 /// the detail.
 #[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
 #[error(
-    "ingest stopped: {artifact} has unsaved edits. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
+    "ingest stopped: {artifact} has unsaved edits. {row_count} stored rows, including {edge_row_count} link rows. Editing a node also carries its links. Save them (gdd commit) or drop them (gdd abandon), then ingest again."
 )]
 pub struct EditSessionOpen {
     /// The artifact whose edit session blocked the ingest.
@@ -165,6 +165,8 @@ pub struct EditSessionOpen {
     pub band: i64,
     /// Working rows the session holds (nodes + edges).
     pub row_count: u64,
+    /// Link rows included in `row_count`, not a count of explicit link edits.
+    pub edge_row_count: u64,
 }
 
 /// Errors from one [`IngestPipeline::ingest`] call. Generic over the
@@ -1795,6 +1797,7 @@ where
                 artifact: artifact.clone(),
                 band: state.band,
                 row_count: state.row_count,
+                edge_row_count: state.edge_row_count,
             }));
         }
         #[cfg(test)]
@@ -3233,11 +3236,13 @@ where
                 StorageError::IngestWorkingStateDrift {
                     artifact,
                     rows,
+                    edge_rows,
                     band,
                 } => IngestError::EditSessionOpen(EditSessionOpen {
                     artifact,
                     band,
                     row_count: rows,
+                    edge_row_count: edge_rows,
                 }),
                 other => IngestError::CheckpointApply(other),
             })?;
@@ -5836,6 +5841,22 @@ mod tests {
         );
     }
 
+    async fn assert_three_incident_links(storage: &SqliteStorage, scope: &Scope, target: &Node) {
+        use futures::StreamExt;
+        let mut edges = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        let mut incident = 0;
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("fixture edge");
+            if edge.from == target.core.id || edge.to == target.core.id {
+                incident += 1;
+            }
+        }
+        assert_eq!(incident, 3, "incident committed links before the edit");
+    }
+
     /// A re-ingest REFUSES while working rows exist, and the rows SURVIVE.
     ///
     /// The band carries no liveness predicate, so "stranded" is unprovable from
@@ -5884,6 +5905,7 @@ mod tests {
             .into_iter()
             .find(|n| n.core.locator.is_some())
             .expect("a located node to edit");
+        assert_three_incident_links(&storage, &scope, &target).await;
         let region = target.core.locator.as_ref().unwrap().region_hash.clone();
         storage
             .advance_working(hylla_storage::WorkingAdvance {
@@ -5911,12 +5933,12 @@ mod tests {
                 artifact: refused,
                 band,
                 row_count,
+                edge_row_count,
             }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
-                // A first edit opens the working row AND closes the committed
-                // original into the band; both carry a working stamp.
-                assert_eq!(*row_count, 2, "the open edit plus its closed original");
+                // The located Rust node and its three incident links each close and reopen.
+                assert_eq!((*row_count, *edge_row_count), (8, 6));
             }
             other => panic!("expected EditSessionOpen, got {other:?}"),
         }
@@ -5975,6 +5997,7 @@ mod tests {
         .into_iter()
         .find(|n| n.core.locator.is_some())
         .expect("a located node to edit");
+        assert_three_incident_links(&storage, &scope, &target).await;
         let region = target.core.locator.as_ref().unwrap().region_hash.clone();
 
         // The agent's edit, landing while the second ingest is in flight.
@@ -6005,10 +6028,12 @@ mod tests {
                 artifact: refused,
                 band,
                 row_count,
+                edge_row_count,
             }) => {
                 assert_eq!(refused, &artifact);
                 assert_eq!(*band, 1);
-                assert_eq!(*row_count, 2, "the open edit plus its closed original");
+                // The located Rust node and its three incident links each close and reopen.
+                assert_eq!((*row_count, *edge_row_count), (8, 6));
             }
             other => panic!("expected EditSessionOpen, got {other:?}"),
         }
