@@ -90,6 +90,16 @@ fn landing_guards_stay_in_the_pull_request_round() {
         let filter = entry["filter"].as_str().unwrap();
         let expr = parse(&tokens(filter)).expect("grouped filter");
         for term in terms(&expr, false) {
+            if term
+                .iter()
+                .any(|lit| lit.name == "package" && lit.arg == "=xtask")
+            {
+                assert!(
+                    term.iter()
+                        .any(|lit| !lit.negated && lit.name == "test" && lit.arg.starts_with('=')),
+                    "xtask nightly marks must name individual tests: {term:?}"
+                );
+            }
             let safe = term.iter().any(|lit| match (lit.name, lit.negated) {
                 ("package", false) => {
                     lit.arg == "hylla-foundation" || lit.arg.starts_with('=') && lit.arg != "=xtask"
