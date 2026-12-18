@@ -5,7 +5,7 @@
 # none, the newest under the prefix, so older entries of a lock hash are never read, yet they
 # count against the repository's cache limit, and space above the free part is billed.
 # scripts/prune-actions-cache.sh keeps one per job, system, toolchain and lock hash.
-# Older hashes expire after 48 hours unread. The newest hash always stays.
+# Older hashes expire after 48 hours unread. Main’s hashes and the last save always stay.
 #
 # No `node-cache-` prefix is pruned on main: setup-node restores only its exact key, and app-update.yml
 # hashes other lock files than hosted-gate.yml and nightly.yml under the same key prefix, so
@@ -57,12 +57,17 @@ jobs:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  ref: refs/heads/main
                   persist-credentials: false
 
             - name: Prune
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
+                  # Match hosted-gate and nightly crates, nightly Tauri, and app-update respectively.
+                  MAIN_RUST_HASH: ${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
+                  MAIN_TAURI_HASH: ${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
+                  MAIN_UPDATE_HASH: ${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
               run: >-
                   bash scripts/prune-actions-cache.sh
                   rust-v1-tests-

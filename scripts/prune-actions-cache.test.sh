@@ -39,6 +39,7 @@ C4=dddddddddddddddddddddddddddddddddddddddd
 
 # Each test runs in its own subshell and calls this first, with the JSON the stand-in gh lists.
 setup() {
+  export MAIN_RUST_HASH="$CURRENT" MAIN_TAURI_HASH="$L1" MAIN_UPDATE_HASH="$L2"
   CASE="$(mktemp -d "$ROOT/case.XXXXXX")" || exit 99
   trap 'rm -rf -- "$CASE"' EXIT
   OUT="$CASE/out"
@@ -124,6 +125,38 @@ CURRENT=6e17883ae85d8205df0472ccd0a4a7960cf33102da4cd81b658c32a9865701ad
 PREVIOUS=f556ec3b8257d3a65cf8926f7c53282f9a81fa06e6869a69dd20df9fe2c7c068
 OLD=eb050412b751491bf0dbf037e2b314ef09897cfaf8c7e2472e8b791bee006322
 TESTS=rust-v1-tests-Linux-X64-1.99.0
+
+t_current_hash_survives_a_late_save_and_quiet_weekend() (
+  setup "[
+    {\"id\":1,\"key\":\"$TESTS-$CURRENT-$C1\",\"last_accessed_at\":\"2026-12-16T15:10:24.922002Z\"},
+    {\"id\":2,\"key\":\"$TESTS-$PREVIOUS-$C2\",\"last_accessed_at\":\"2026-12-16T16:10:24.922002Z\"}
+  ]"
+  run; want_rc $? 0
+  want_out "keep   1 "
+  want_out "keep   2 "
+  want_no_out "  delete "
+)
+
+t_any_missing_or_invalid_main_hash_disables_expiry_for_all_families() (
+  setup "[
+    {\"id\":1,\"key\":\"$TESTS-$OLD-$C1\",\"last_accessed_at\":\"2026-12-16T15:10:24.922002Z\"},
+    {\"id\":2,\"key\":\"$TESTS-$CURRENT-$C2\"}
+  ]"
+  MAIN_TAURI_HASH=''
+  run; want_rc $? 0
+  want_out 'keep   1 '
+  want_out 'hash expiry disabled'
+  MAIN_TAURI_HASH=$L1
+  MAIN_UPDATE_HASH=invalid
+  run; want_rc $? 0
+  want_out 'keep   1 '
+  want_out 'hash expiry disabled'
+  MAIN_UPDATE_HASH=$L2
+  unset MAIN_RUST_HASH
+  run; want_rc $? 0
+  want_out 'keep   1 '
+  want_out 'hash expiry disabled'
+)
 
 t_only_older_groups_unread_for_48_hours_expire() (
   setup "[

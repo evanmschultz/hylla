@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/prune-actions-cache.sh [--dry-run] <Rust key prefix>...
 # On main keep the newest entry per job, OS, architecture, toolchain and lock hash.
-# Prefix restores read the newest match. Always keep the newest hash of each family;
+# Prefix restores read the newest match. Keep both main’s hashes and each family’s last save;
 # retire other hashes only after 48 hours without a read anywhere in the group.
 # A branch returning later with an old lock falls back to the family prefix: slower,
 # not broken. A missing access time is not evidence of disuse.
@@ -42,15 +42,26 @@ listing() {
 
 before=$(listing)
 cutoff=$(($(date +%s) - 48 * 3600))
+# Without all three hashes we can still remove duplicates, but never a whole group.
+for hash in "${MAIN_RUST_HASH:-}" "${MAIN_TAURI_HASH:-}" "${MAIN_UPDATE_HASH:-}"; do
+    if [[ ! $hash =~ ^[0-9a-f]{64}$ ]]; then
+        echo "::warning::Missing or invalid main hash; hash expiry disabled for this run"
+        cutoff=null
+        break
+    fi
+done
 # shellcheck disable=SC2016
 readonly PLAN='
     def unread: try ((.last_accessed_at | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601) < $cutoff) catch false;
-    map(select(.ref == "refs/heads/main" and (.key | startswith($prefix))))
+    [env.MAIN_RUST_HASH, env.MAIN_TAURI_HASH, env.MAIN_UPDATE_HASH] as $current
+    | map(select(.ref == "refs/heads/main" and (.key | startswith($prefix))))
     | map(. + {group: (.key | sub("-[0-9a-f]{40}$"; ""))})
     | group_by(.group | sub("-[0-9a-f]{64}$"; ""))[]
     | max_by(.id).group as $newest
     | group_by(.group)[]
-    | (.[0].group != $newest and all(.[]; unread)) as $expired
+    | (.[0].group | split("-") | last) as $hash
+    | ($cutoff != null and .[0].group != $newest
+        and ($current | index($hash) == null) and all(.[]; unread)) as $expired
     | max_by(.id).id as $latest
     | .[]
     | [ (if (.group | test("-[0-9a-f]{64}$") | not) then "skip"
