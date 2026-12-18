@@ -243,20 +243,24 @@ pub async fn neighbourhood_kept(
                     .resolve(storage, scope, at, &mut focus)
                     .await?;
                 if !walk.admitted.contains_key(&focus) {
-                    representatives.push((focus, walk.nodes[walk.admitted[node]].via.clone()));
+                    representatives.push((focus, node.clone()));
                 }
             }
             let ids: Vec<_> = representatives.iter().map(|(id, _)| id.clone()).collect();
             presence.learn(storage, scope, Some(at), &ids).await?;
-            for (id, via) in representatives {
+            for (id, survivor) in representatives {
                 if walk.admitted.contains_key(&id) {
                     continue;
                 }
                 if walk.nodes.len() == max_nodes {
+                    if let Some(pieces) = presence.calls.members.remove(&id) {
+                        presence.calls.register(&survivor, pieces);
+                    }
                     walk.cut.insert(id);
                     continue;
                 }
                 if let Some(label) = presence.present.get(&id) {
+                    let via = walk.nodes[walk.admitted[&survivor]].via.clone();
                     walk.admit(id.clone(), label, depth, via);
                     frontier.push(id);
                 }
@@ -344,6 +348,7 @@ struct CallGroups {
 impl CallGroups {
     fn register(&mut self, focus: &NodeId, pieces: Vec<NodeId>) {
         for piece in &pieces {
+            self.unsplit.remove(piece);
             self.aliases.insert(piece.clone(), focus.clone());
         }
         self.members.insert(focus.clone(), pieces);
@@ -432,6 +437,49 @@ impl Presence {
             self.calls.register(start, pieces);
         }
         Ok(true)
+    }
+
+    /// Learn each possible middle function once, in the same batches as the
+    /// BFS. Absence at the pin is handled by `learn`, not by aliasing.
+    pub(super) async fn learn_functions(
+        &mut self,
+        storage: &dyn Storage,
+        scope: &Scope,
+        at: SnapshotPredicate,
+        ids: &[NodeId],
+    ) -> Result<(), SearchError> {
+        let candidates: Vec<_> = ids
+            .iter()
+            .filter(|id| {
+                self.present
+                    .get(*id)
+                    .is_some_and(|label| super::function_text::possible_piece(id, &label.kind))
+                    && !self.calls.aliases.contains_key(*id)
+                    && self.calls.unsplit.insert((*id).clone())
+            })
+            .cloned()
+            .collect();
+        for run in super::function_text::frontier_pieces(storage, scope, at, &candidates).await? {
+            if let [only] = run.as_slice() {
+                self.calls.unsplit.insert(only.clone());
+            } else {
+                let first = run[0].clone();
+                self.calls.register(&first, run);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn representative(&self, id: NodeId) -> NodeId {
+        self.calls.aliases.get(&id).cloned().unwrap_or(id)
+    }
+
+    pub(super) fn expand(&self, id: NodeId, next: &mut Vec<NodeId>) {
+        if let Some(pieces) = self.calls.members.get(&id) {
+            next.extend_from_slice(pieces);
+        } else {
+            next.push(id);
+        }
     }
 
     /// Reads the rows of every id in `ids` not judged yet, in one label read,
@@ -959,6 +1007,30 @@ mod tests {
         let call = walk.edges.iter().find(|e| e.label() == "calls").unwrap();
         assert_eq!(call.from, first.core.id);
         assert!(walk.nodes.iter().any(|n| n.id == call.from && n.depth == 1));
+    }
+
+    #[tokio::test]
+    async fn cutting_piece_zero_preserves_a_call_back_to_an_admitted_node() {
+        let root = node(&artifact(), "root");
+        let first = piece("run_0", 0);
+        let last = piece("run_1", 10);
+        let edges = vec![edge(&root, &last, "imports"), edge(&first, &root, "calls")];
+        let db = store(vec![root.clone(), first, last.clone()], edges).await;
+        let walk = neighbourhood(
+            &db,
+            &Scope::Artifact(artifact()),
+            at1(),
+            std::slice::from_ref(&root.core.id),
+            &bounds(Direction::Out, 2, 2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(walk.truncation.nodes_cut, 1);
+        assert!(
+            walk.edges
+                .iter()
+                .any(|e| e.from == last.core.id && e.to == root.core.id && e.label() == "calls")
+        );
     }
 
     #[tokio::test]

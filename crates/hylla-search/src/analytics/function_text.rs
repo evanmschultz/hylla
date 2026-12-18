@@ -156,9 +156,69 @@ fn siblings<'a>(node: &Node, rows: &'a [Node]) -> Vec<&'a Node> {
     run.into_iter().map(|(_, row, _)| row).collect()
 }
 
-fn is_function(node: &Node) -> bool {
-    let kind = node.core.kind.to_ascii_lowercase();
+fn is_function_kind(kind: &str) -> bool {
+    let kind = kind.to_ascii_lowercase();
     kind.starts_with("code.") && (kind.contains("function") || kind.contains("method"))
+}
+
+/// A cheap rejection before fetching any source metadata for a frontier.
+pub(super) fn possible_piece(id: &NodeId, kind: &str) -> bool {
+    piece_id(id.as_str()).is_some() && is_function_kind(kind)
+}
+
+/// Fetch candidate rows together, then check all candidates from the same
+/// pinned file in one pass. Return verified runs and singleton misses for
+/// all numbered declarations so a later hop never reloads the same file.
+pub(super) async fn frontier_pieces(
+    storage: &dyn Storage,
+    scope: &hylla_model::Scope,
+    at: SnapshotPredicate,
+    ids: &[NodeId],
+) -> Result<Vec<Vec<NodeId>>, SearchError> {
+    let SnapshotPredicate::At(pin) = at else {
+        return Ok(Vec::new());
+    };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut files = std::collections::HashSet::new();
+    let mut candidates = storage.nodes_by_ids_at(scope, ids, pin);
+    while let Some(node) = candidates.try_next().await? {
+        if let Some(span) = &node.core.locator {
+            files.insert((span.file_path.clone(), node.core.kind.clone()));
+        }
+    }
+    let mut groups = Vec::new();
+    for (file, kind) in files {
+        let rows: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(at),
+                file_path: Some(file),
+                kinds: vec![kind],
+                ..Default::default()
+            })
+            .try_collect()
+            .await?;
+        let mut stems = std::collections::HashMap::new();
+        for row in rows {
+            if let Some((stem, _)) = piece_id(row.core.id.as_str()) {
+                stems
+                    .entry((stem.to_owned(), row.core.name.clone()))
+                    .or_insert_with(Vec::new)
+                    .push(row);
+            }
+        }
+        for rows in stems.into_values() {
+            let run = siblings(&rows[0], &rows);
+            if run.is_empty() {
+                groups.extend(rows.into_iter().map(|row| vec![row.core.id]));
+            } else {
+                groups.push(run.into_iter().map(|row| row.core.id.clone()).collect());
+            }
+        }
+    }
+    Ok(groups)
 }
 
 /// Resolve a possible piece only at a single snapshot. Never infer a split
@@ -180,7 +240,12 @@ pub(super) async fn call_pieces(
         Err(hylla_storage::StorageError::NodeNotFound { .. }) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let Some(target) = node.core.locator.as_ref().filter(|_| is_function(&node)) else {
+    let Some(target) = node
+        .core
+        .locator
+        .as_ref()
+        .filter(|_| is_function_kind(&node.core.kind))
+    else {
         return Ok(Vec::new());
     };
     let rows: Vec<Node> = storage
@@ -221,7 +286,7 @@ pub async fn fill_function_text(
     visible: impl Fn(&str) -> bool,
     hash: impl Fn(&[u8], usize, usize) -> String,
 ) -> Result<FunctionSource, SearchError> {
-    if !is_function(node) {
+    if !is_function_kind(&node.core.kind) {
         return Ok(FunctionSource::default());
     }
     let Some(target) = &node.core.locator else {

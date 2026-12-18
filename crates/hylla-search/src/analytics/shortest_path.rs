@@ -1,6 +1,7 @@
 //! Fewest directed hops at one pin. A scoped search reads the two endpoints,
-//! then only edges from the current breadth-first frontier and labels of their
-//! destinations. Batches bound lookahead even when one node has many edges.
+//! then edges from the current breadth-first frontier and labels of their
+//! destinations. Numbered functions are grouped by pinned file. Batches bound
+//! edge lookahead even when one node has many edges.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -221,6 +222,7 @@ async fn path_result(
             if let Some(scope) = &scope {
                 let ids: Vec<_> = batch.iter().map(|edge| edge.to.clone()).collect();
                 presence.learn(storage, scope, Some(at), &ids).await?;
+                presence.learn_functions(storage, scope, at, &ids).await?;
             }
             for edge in batch {
                 if remaining == 0 {
@@ -233,27 +235,30 @@ async fn path_result(
                     Some(open) => open.contains(&edge.to),
                     None => presence.present.contains_key(&edge.to),
                 };
-                if !present || origins.contains(&edge.to) || parent_of.contains_key(&edge.to) {
+                if !present || origins.contains(&edge.to) {
                     continue;
                 }
                 let target = if destinations.contains(&edge.to) {
                     to.clone()
                 } else {
-                    edge.to
+                    presence.representative(edge.to)
                 };
+                if parent_of.contains_key(&target) {
+                    continue;
+                }
                 if parent_of.len() >= node_budget as usize {
                     return Err(SearchError::NodeBudgetExceeded { node_budget });
                 }
                 let parent = if origins.contains(&edge.from) {
                     from.clone()
                 } else {
-                    edge.from
+                    presence.representative(edge.from)
                 };
                 parent_of.insert(target.clone(), Some(parent));
                 if target == to {
                     return Ok(PathResult::Found(reconstruct_path(&parent_of, to)));
                 }
-                next.push(target);
+                presence.expand(target, &mut next);
             }
         }
         if next.is_empty() {
@@ -351,31 +356,138 @@ mod tests {
         storage
     }
 
+    fn parts(a: &ArtifactRef, name: &str) -> Vec<Node> {
+        (0..3)
+            .map(|n| {
+                let mut part = hylla_test_support::fixtures::make_located_node(
+                    a,
+                    &format!("{name}_{n}"),
+                    Snapshot::committed(1).unwrap().value(),
+                    "1111111111111111",
+                );
+                part.core.kind = "code.Function".into();
+                part.core.name = name.into();
+                let span = part.core.locator.as_mut().unwrap();
+                span.start_byte = n * 10;
+                span.end_byte = n * 10 + 10;
+                part
+            })
+            .collect::<Vec<_>>()
+    }
+
+    #[tokio::test]
+    async fn shortest_path_counts_a_split_middle_once_and_keeps_the_pin() {
+        let db = store().await;
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let start = node(&a, "entry");
+        let end = node(&a, "exit");
+        let mut middle = parts(&a, "bridge");
+        let first = middle[0].core.id.clone();
+        let two = Snapshot::committed(2).unwrap();
+        middle[1].version = middle[1].version.close(two).unwrap();
+        let edges = vec![
+            edge(scope.clone(), &start, &middle[2]),
+            edge(scope.clone(), &middle[0], &end),
+            edge(scope.clone(), &middle[0], &middle[1]),
+        ];
+        middle.extend([start.clone(), end.clone()]);
+        db.apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: middle,
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+        let route = |at, budget, depth| {
+            shortest_path_bounded(
+                &db,
+                Some(scope.clone()),
+                at,
+                start.core.id.clone(),
+                end.core.id.clone(),
+                NonZeroU32::new(budget).unwrap(),
+                depth,
+            )
+        };
+        assert_eq!(
+            route(at1(), 3, 2).await.unwrap(),
+            Some(vec![start.core.id.clone(), first, end.core.id.clone()])
+        );
+        assert!(matches!(
+            route(at1(), 2, 2).await,
+            Err(SearchError::NodeBudgetExceeded { .. })
+        ));
+        assert!(matches!(
+            route(at1(), 3, 1).await,
+            Err(SearchError::MaxDepthExceeded { .. })
+        ));
+        assert_eq!(route(SnapshotPredicate::At(two), 3, 2).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn shortest_path_reads_numbered_declarations_in_one_file_once() {
+        use crate::analytics::counting_storage::CountingNodeRows;
+        use std::sync::atomic::Ordering;
+        let db = store().await;
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let mut nodes = vec![node(&a, "start")];
+        for n in 0..8 {
+            let mut row = parts(&a, "run")[0].clone();
+            row.core.id = node(&a, &format!("run_{n}")).core.id;
+            row.core.name = format!("run_{n}").into();
+            nodes.push(row);
+        }
+        nodes.push(node(&a, "end"));
+        let start = nodes[0].core.id.clone();
+        let end = nodes[9].core.id.clone();
+        let edges = nodes
+            .windows(2)
+            .map(|w| edge(scope.clone(), &w[0], &w[1]))
+            .collect();
+        // The same path in another branch and unrelated declarations in
+        // this file must not add work to the pinned function read.
+        let other = ArtifactRef::new(a.artifact_id.as_str(), "other").unwrap();
+        db.apply(ChangeSet {
+            scope: Scope::Artifact(other.clone()),
+            nodes: parts(&other, "other"),
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+        let mut unrelated = parts(&a, "unrelated");
+        for row in &mut unrelated {
+            row.core.kind = "code.Class".into();
+        }
+        nodes.extend(unrelated);
+        db.apply(ChangeSet {
+            scope: scope.clone(),
+            nodes,
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+        let counted = CountingNodeRows::new(db);
+        let path = shortest_path(&counted, Some(scope), at1(), start, end)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(path.len(), 10);
+        // Ten labels, one numbered candidate, eight declarations in the file.
+        assert!(counted.node_rows.load(Ordering::SeqCst) <= 19);
+    }
+
     #[tokio::test]
     async fn shortest_path_accepts_any_piece_or_plain_id_at_both_ends() {
         let db = store().await;
         let a = artifact();
         let scope = Scope::Artifact(a.clone());
-        let parts = |name: &str| {
-            (0..3)
-                .map(|n| {
-                    let mut part = hylla_test_support::fixtures::make_located_node(
-                        &a,
-                        &format!("{name}_{n}"),
-                        Snapshot::committed(1).unwrap().value(),
-                        "1111111111111111",
-                    );
-                    part.core.kind = "code.Function".into();
-                    part.core.name = name.into();
-                    let span = part.core.locator.as_mut().unwrap();
-                    span.start_byte = n * 10;
-                    span.end_byte = n * 10 + 10;
-                    part
-                })
-                .collect::<Vec<_>>()
-        };
-        let left = parts("left");
-        let right = parts("right");
+        let left = parts(&a, "left");
+        let right = parts(&a, "right");
         let mid = node(&a, "middle");
         let edges = vec![
             edge(scope.clone(), &left[1], &mid),
