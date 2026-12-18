@@ -56,7 +56,8 @@ pub async fn shortest_path(
 /// reachable from `from` within `node_budget`/`max_depth` without finding
 /// `to` (a genuine, fully-explored "no path exists" answer). `from == to`
 /// trivially returns a one-element path without needing either endpoint to
-/// have an edge.
+/// have an edge. At a scoped pin, a verified split function at either end
+/// represents all of its pieces. Two aliases of one function return just `from`.
 ///
 /// Edges and nodes retire independently. Check both at `at` before admitting
 /// a hop. Absent endpoints spend no node budget. Only the unscoped variant
@@ -122,6 +123,23 @@ pub async fn shortest_path_result(
     .await
 }
 
+/// A missing plain id is an alias only if its first piece belongs to a
+/// verified run. Keep the requested spelling for the returned path.
+async fn endpoint(
+    storage: &dyn Storage,
+    scope: &Scope,
+    at: SnapshotPredicate,
+    id: &NodeId,
+    present: bool,
+) -> Result<Vec<NodeId>, SearchError> {
+    let physical = if present { id.clone() } else { id.piece(0) };
+    let mut ids = super::function_text::call_pieces(storage, scope, at, &physical).await?;
+    if ids.is_empty() && present {
+        ids.push(physical);
+    }
+    Ok(ids)
+}
+
 async fn path_result(
     storage: &dyn Storage,
     scope: Option<Scope>,
@@ -132,33 +150,53 @@ async fn path_result(
     max_depth: usize,
 ) -> Result<PathResult, SearchError> {
     let mut presence = Presence::default();
-    let all = if let Some(scope) = &scope {
+    let (origins, destinations, all) = if let Some(scope) = &scope {
         presence
             .learn(storage, scope, Some(at), &[from.clone(), to.clone()])
             .await?;
-        None
+        if from == to && presence.present.contains_key(&from) {
+            return Ok(PathResult::Found(vec![from]));
+        }
+        let origins = endpoint(
+            storage,
+            scope,
+            at,
+            &from,
+            presence.present.contains_key(&from),
+        )
+        .await?;
+        let destinations = if from == to {
+            origins.clone()
+        } else {
+            endpoint(storage, scope, at, &to, presence.present.contains_key(&to)).await?
+        };
+        (origins, destinations, None)
     } else {
-        Some(open_node_ids(storage, None, Some(at)).await?)
+        let open = open_node_ids(storage, None, Some(at)).await?;
+        (
+            open.get(&from).cloned().into_iter().collect(),
+            open.get(&to).cloned().into_iter().collect(),
+            Some(open),
+        )
     };
-    let present = |id: &NodeId| match &all {
-        Some(open) => open.contains(id),
-        None => presence.present.contains_key(id),
-    };
-    let mut missing: Vec<_> = [&from, &to]
-        .into_iter()
-        .filter(|id| !present(id))
-        .cloned()
-        .collect();
-    missing.dedup();
+    let mut missing = Vec::new();
+    if origins.is_empty() {
+        missing.push(from.clone());
+    }
+    if destinations.is_empty() && from != to {
+        missing.push(to.clone());
+    }
     if !missing.is_empty() {
         return Ok(PathResult::Missing(missing));
     }
-    if from == to {
+    if origins.first() == destinations.first() {
         return Ok(PathResult::Found(vec![from]));
     }
     let node_budget = node_budget.get();
     let mut parent_of = HashMap::from([(from.clone(), None)]);
-    let mut frontier = vec![from];
+    let mut frontier = origins.clone();
+    let origins: std::collections::HashSet<_> = origins.into_iter().collect();
+    let destinations: std::collections::HashSet<_> = destinations.into_iter().collect();
     let mut remaining = LINK_BUDGET;
     for _ in 0..max_depth {
         let mut next = Vec::new();
@@ -189,21 +227,29 @@ async fn path_result(
                     return Err(SearchError::LinkBudgetExceeded { limit: LINK_BUDGET });
                 }
                 remaining -= 1;
-                let target = edge.to;
-                if parent_of.contains_key(&target) {
-                    continue;
-                }
+                // Check the physical row before mapping it to an endpoint.
+                // An orphan edge to the plain name cannot stand for a piece.
                 let present = match &all {
-                    Some(open) => open.contains(&target),
-                    None => presence.present.contains_key(&target),
+                    Some(open) => open.contains(&edge.to),
+                    None => presence.present.contains_key(&edge.to),
                 };
-                if !present {
+                if !present || origins.contains(&edge.to) || parent_of.contains_key(&edge.to) {
                     continue;
                 }
+                let target = if destinations.contains(&edge.to) {
+                    to.clone()
+                } else {
+                    edge.to
+                };
                 if parent_of.len() >= node_budget as usize {
                     return Err(SearchError::NodeBudgetExceeded { node_budget });
                 }
-                parent_of.insert(target.clone(), Some(edge.from));
+                let parent = if origins.contains(&edge.from) {
+                    from.clone()
+                } else {
+                    edge.from
+                };
+                parent_of.insert(target.clone(), Some(parent));
                 if target == to {
                     return Ok(PathResult::Found(reconstruct_path(&parent_of, to)));
                 }
@@ -303,6 +349,74 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn shortest_path_accepts_any_piece_or_plain_id_at_both_ends() {
+        let db = store().await;
+        let a = artifact();
+        let scope = Scope::Artifact(a.clone());
+        let parts = |name: &str| {
+            (0..3)
+                .map(|n| {
+                    let mut part = hylla_test_support::fixtures::make_located_node(
+                        &a,
+                        &format!("{name}_{n}"),
+                        Snapshot::committed(1).unwrap().value(),
+                        "1111111111111111",
+                    );
+                    part.core.kind = "code.Function".into();
+                    part.core.name = name.into();
+                    let span = part.core.locator.as_mut().unwrap();
+                    span.start_byte = n * 10;
+                    span.end_byte = n * 10 + 10;
+                    part
+                })
+                .collect::<Vec<_>>()
+        };
+        let left = parts("left");
+        let right = parts("right");
+        let mid = node(&a, "middle");
+        let edges = vec![
+            edge(scope.clone(), &left[1], &mid),
+            // A stale direct edge to the absent plain id is not a shortcut.
+            edge(scope.clone(), &left[1], &node(&a, "right")),
+            edge(scope.clone(), &mid, &right[2]),
+        ];
+        let mut nodes = left;
+        nodes.extend(right);
+        nodes.push(mid.clone());
+        db.apply(ChangeSet {
+            scope: scope.clone(),
+            nodes,
+            edges,
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+        let left = node(&a, "left").core.id;
+        let right = node(&a, "right").core.id;
+        for start in [left.clone(), left.piece(0), left.piece(2)] {
+            for end in [right.clone(), right.piece(0), right.piece(1)] {
+                let path =
+                    shortest_path(&db, Some(scope.clone()), at1(), start.clone(), end.clone())
+                        .await
+                        .unwrap();
+                assert_eq!(path, Some(vec![start.clone(), mid.core.id.clone(), end]));
+            }
+        }
+        assert_eq!(
+            shortest_path(&db, Some(scope.clone()), at1(), left.clone(), left.piece(1))
+                .await
+                .unwrap(),
+            Some(vec![left.clone()])
+        );
+        assert_eq!(
+            shortest_path(&db, Some(scope), at1(), right, left)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

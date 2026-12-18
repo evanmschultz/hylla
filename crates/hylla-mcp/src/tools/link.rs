@@ -187,9 +187,9 @@ pub struct NavCappedHubDto {
     pub id: String,
     /// The capped side: `out` (edges leaving the node) or `in` (edges arriving).
     pub side: String,
-    /// Edge rows read on that side.
+    /// Followable links kept on that side.
     pub shown: usize,
-    /// At least this many more edge rows lie unread on that side.
+    /// A lower bound on further links, or null if the scan stopped before judging them.
     pub more: Option<usize>,
 }
 
@@ -304,9 +304,9 @@ impl HyllaServer {
                        between them, out to max_hops. direction: out (default), in or both. \
                        edge_kinds filters edges. No version_pin = latest. Every cut is reported \
                        in truncation: the hop limit, max_nodes (default from settings), and nodes \
-                       the scope hides; capped_hubs lists nodes whose edges were not all read, \
-                       because they have more than the edge cap on one side; visible nodes reached through hidden ones appear with a \
-                       tunnel entry."
+                       the scope hides; capped_hubs lists sides stopped by an edge or scan limit. \
+                       A null more means the number of further links is unknown. Visible nodes \
+                       reached through hidden ones appear with a tunnel entry."
     )]
     async fn hylla_graph_nav_tool(
         &self,

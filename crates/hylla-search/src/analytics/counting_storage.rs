@@ -196,6 +196,13 @@ impl Storage for CountingNodeRows {
         Self::count(&self.edge_rows, Storage::edges(&self.inner, q))
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Self::count(
+            &self.edge_rows,
+            Storage::edges_without_calls(&self.inner, q),
+        )
+    }
+
     fn edges_by_ids_at(
         &self,
         scope: &Scope,

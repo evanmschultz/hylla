@@ -86,9 +86,8 @@ pub struct CappedHub {
     /// Followable edges the walk kept on that side: edges to nodes present at
     /// the pin and accepted by the kind filter.
     pub shown: usize,
-    /// A LOWER BOUND on the followable edges left unread on that side. The read
-    /// stops at the first followable edge past the cap, so this is `Some(1)`:
-    /// "more", never an exact count.
+    /// `Some(1)` means another followable edge was found. `None` means the
+    /// scan stopped with unread rows whose eligibility is unknown.
     pub more: Option<usize>,
 }
 
@@ -232,13 +231,39 @@ pub async fn neighbourhood_kept(
     let mut depth = 0u32;
     while !frontier.is_empty() {
         let expanding = depth < bounds.max_hops.get();
+        // Non-call links retain their physical endpoints. If they reached
+        // only a later piece, admit the call representative at the same
+        // depth, before reading either side of any piece in this frontier.
+        if calls && depth != 0 {
+            let mut representatives = Vec::new();
+            for node in &frontier {
+                let mut focus = node.clone();
+                presence
+                    .calls
+                    .resolve(storage, scope, at, &mut focus)
+                    .await?;
+                if !walk.admitted.contains_key(&focus) {
+                    representatives.push((focus, walk.nodes[walk.admitted[node]].via.clone()));
+                }
+            }
+            let ids: Vec<_> = representatives.iter().map(|(id, _)| id.clone()).collect();
+            presence.learn(storage, scope, Some(at), &ids).await?;
+            for (id, via) in representatives {
+                if walk.admitted.contains_key(&id) {
+                    continue;
+                }
+                if walk.nodes.len() == max_nodes {
+                    walk.cut.insert(id);
+                    continue;
+                }
+                if let Some(label) = presence.present.get(&id) {
+                    walk.admit(id.clone(), label, depth, via);
+                    frontier.push(id);
+                }
+            }
+        }
         let mut hops = Vec::with_capacity(frontier.len());
         for node in &frontier {
-            // Containment can bring a physical piece here before a call has
-            // named its group. Resolve it before either side snapshots members.
-            if calls && depth != 0 {
-                presence.seed_function(storage, scope, at, node).await?;
-            }
             hops.push(
                 followable(
                     storage,
@@ -467,7 +492,7 @@ async fn followable(
         if !follows {
             continue;
         }
-        let (edges, shown) = read_followable_side(
+        let (edges, cut) = read_followable_side(
             storage,
             scope,
             at,
@@ -479,12 +504,12 @@ async fn followable(
             presence,
         )
         .await?;
-        if let Some(shown) = shown {
+        if let Some((shown, more)) = cut {
             capped.push(CappedHub {
                 id: node.clone(),
                 side,
                 shown,
-                more: Some(1),
+                more,
             });
         }
         out.extend(edges.into_iter().map(|edge| {
@@ -509,8 +534,8 @@ const JUDGED_ROWS_PER_SLOT: usize = 4;
 
 /// The edges of `node` in one direction whose label is one of `edge_kinds`
 /// (every edge when empty), at `at`, holding at most `cap` followable ones:
-/// edges whose far end is present and kept by `keep`. The count is `Some`
-/// when at least one more followable edge exists past them.
+/// edges whose far end is present and kept by `keep`. A cut reports the
+/// count shown and whether another followable edge was confirmed.
 ///
 /// A side of at most `cap` rows is taken whole, unjudged, with no label read:
 /// the walk judges each far end as it meets it. A side of `cap + 1` rows or
@@ -532,7 +557,7 @@ async fn read_followable_side(
     cap: usize,
     keep: &(dyn Fn(&str) -> bool + Send + Sync),
     presence: &mut Presence,
-) -> Result<(Vec<Edge>, Option<usize>), SearchError> {
+) -> Result<(Vec<Edge>, Option<(usize, Option<usize>)>), SearchError> {
     let far = |edge: &Edge| {
         if outgoing {
             edge.to.clone()
@@ -540,39 +565,48 @@ async fn read_followable_side(
             edge.from.clone()
         }
     };
-    let members = presence
-        .calls
-        .members
-        .get(node)
-        .cloned()
-        .unwrap_or_else(|| vec![node.clone()]);
-    let mut rows = futures::stream::iter(members).flat_map(|piece| {
-        let kinds = if &piece == node {
-            edge_kinds.iter().map(|k| k.as_str().into()).collect()
-        } else {
-            vec!["calls".into()]
-        };
-        storage.edges(EdgeQuery {
-            scope: Some(scope.clone()),
-            kinds,
-            from: outgoing.then(|| piece.clone()),
-            to: (!outgoing).then_some(piece),
-            snapshot: Some(at),
-            ..Default::default()
-        })
-    });
-    // A second physical seed still owns its imports and containment, but
-    // its calls have already been assigned to the representative.
-    let secondary = presence
+    // Keep the named row's own links first. A plain alias has no physical
+    // row; its entire run belongs in the one batched sibling read.
+    let query = EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: edge_kinds.iter().map(|k| k.as_str().into()).collect(),
+        from: outgoing.then(|| node.clone()),
+        to: (!outgoing).then(|| node.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    };
+    let members = presence.calls.members.get(node);
+    let own = if presence
         .calls
         .aliases
         .get(node)
-        .is_some_and(|id| id != node);
+        .is_some_and(|id| id != node)
+    {
+        storage.edges_without_calls(query)
+    } else if members.is_some_and(|pieces| !pieces.contains(node)) {
+        futures::stream::empty().boxed()
+    } else {
+        storage.edges(query)
+    };
+    let siblings = members
+        .into_iter()
+        .flatten()
+        .filter(|id| *id != node)
+        .cloned()
+        .collect::<Vec<_>>();
+    let calls = match at {
+        SnapshotPredicate::At(pin) if !siblings.is_empty() => {
+            storage.edges_by_ids_at(scope, &siblings, !outgoing, &["calls".into()], pin)
+        }
+        _ => futures::stream::empty().boxed(),
+    };
+    let mut rows = own.chain(calls);
     let mut linked = HashSet::new();
     let ceiling = (cap + 1).saturating_mul(JUDGED_ROWS_PER_SLOT);
     let mut taken = Vec::new();
     let mut followed = 0usize;
     let mut judged = 0usize;
+    let mut raw_left = ceiling.saturating_mul(4);
     loop {
         let want = if judged == 0 {
             cap + 1
@@ -580,15 +614,13 @@ async fn read_followable_side(
             (cap + 1 - followed).max(LABEL_BATCH).min(ceiling - judged)
         };
         let mut batch = Vec::with_capacity(want);
-        // The scan ceiling counts distinct candidate links, not the physical
-        // fan-out of one call across pieces or another seed's call rows.
-        while batch.len() < want {
+        // Budget physical rows separately. One lookahead distinguishes exact
+        // exhaustion from an unread tail of unknown logical size.
+        while batch.len() < want && raw_left > 0 {
             let Some(row) = rows.next().await else { break };
+            raw_left -= 1;
             let mut edge = row?;
             if edge.label() == "calls" {
-                if secondary {
-                    continue;
-                }
                 let (near, other) = if outgoing {
                     (&mut edge.from, &mut edge.to)
                 } else {
@@ -603,7 +635,7 @@ async fn read_followable_side(
             batch.push(edge);
         }
         judged += batch.len();
-        let ended = batch.len() < want;
+        let ended = batch.len() < want && raw_left > 0;
         if ended && taken.is_empty() {
             return Ok((batch, None));
         }
@@ -616,7 +648,7 @@ async fn read_followable_side(
                 .is_some_and(|label| keep(&label.kind));
             if follows {
                 if followed == cap {
-                    return Ok((taken, Some(followed)));
+                    return Ok((taken, Some((followed, Some(1)))));
                 }
                 followed += 1;
             }
@@ -625,8 +657,9 @@ async fn read_followable_side(
         if ended {
             return Ok((taken, None));
         }
-        if judged >= ceiling {
-            return Ok((taken, Some(followed)));
+        if raw_left == 0 || judged >= ceiling {
+            let cut = rows.next().await.transpose()?.map(|_| (followed, None));
+            return Ok((taken, cut));
         }
     }
 }
@@ -905,6 +938,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_piece_reached_first_names_calls_by_piece_zero() {
+        let a = artifact();
+        let root = node(&a, "root");
+        let first = piece("run_0", 0);
+        let last = piece("run_1", 10);
+        let target = node(&a, "target");
+        let edges = vec![edge(&root, &last, "imports"), edge(&last, &target, "calls")];
+        let start = root.core.id.clone();
+        let db = store(vec![root, first.clone(), last, target], edges).await;
+        let walk = neighbourhood(
+            &db,
+            &Scope::Artifact(a),
+            at1(),
+            &[start],
+            &bounds(Direction::Out, 2, 4),
+        )
+        .await
+        .unwrap();
+        let call = walk.edges.iter().find(|e| e.label() == "calls").unwrap();
+        assert_eq!(call.from, first.core.id);
+        assert!(walk.nodes.iter().any(|n| n.id == call.from && n.depth == 1));
+    }
+
+    #[tokio::test]
     async fn repeated_calls_and_secondary_rows_do_not_report_a_cut() {
         let a = artifact();
         let target = node(&a, "target");
@@ -916,18 +973,98 @@ mod tests {
         let starts = [parts[1].core.id.clone(), parts[0].core.id.clone()];
         let mut nodes = parts;
         nodes.push(target);
-        let db = store(nodes, edges).await;
+        let db = CountingNodeRows::new(store(nodes, edges).await);
         let mut b = bounds(Direction::Out, 1, 3);
         b.max_edges_per_node = NonZeroU32::new(2).unwrap();
         let walk = neighbourhood(&db, &Scope::Artifact(a), at1(), &starts, &b)
             .await
             .unwrap();
         assert_eq!(walk.edges.len(), 2);
+        assert_eq!(
+            db.edge_rows.load(Ordering::SeqCst),
+            25,
+            "secondary calls read twice"
+        );
         assert!(
             walk.truncation.capped_hubs.is_empty(),
             "{:?}",
             walk.truncation
         );
+    }
+
+    #[tokio::test]
+    async fn sparse_group_keeps_the_named_pieces_own_links_before_sibling_calls() {
+        let a = artifact();
+        let target = node(&a, "target");
+        let mut parts: Vec<_> = (0..80)
+            .map(|n| piece(&format!("run_{n}"), n * 10))
+            .collect();
+        let start = parts[79].core.id.clone();
+        let edges = vec![
+            edge(&parts[0], &target, "calls"),
+            edge(&parts[79], &target, "imports"),
+        ];
+        parts.push(target);
+        let db = store(parts, edges).await;
+        let mut b = bounds(Direction::Out, 1, 2);
+        b.max_edges_per_node = NonZeroU32::new(1).unwrap();
+        let walk = neighbourhood(&db, &Scope::Artifact(a), at1(), &[start], &b)
+            .await
+            .unwrap();
+        assert_eq!(walk.edges[0].label(), "imports");
+        assert_eq!(walk.truncation.capped_hubs[0].more, Some(1));
+    }
+
+    #[tokio::test]
+    async fn later_links_between_present_nodes_are_absent_on_both_sides_of_a_split() {
+        let head = piece("run_0", 0);
+        let tail = piece("run_1", 10);
+        let target = node(&artifact(), "target");
+        let edges = vec![
+            edge_at(&head, &target, "calls", 2),
+            edge_at(&tail, &target, "calls", 2),
+            edge_at(&tail, &target, "imports", 2),
+        ];
+        let starts = [head.core.id.clone(), tail.core.id.clone()];
+        let db = store(vec![head, tail, target], edges).await;
+        let walk = neighbourhood(
+            &db,
+            &Scope::Artifact(artifact()),
+            at1(),
+            &starts,
+            &bounds(Direction::Both, 1, 3),
+        )
+        .await
+        .unwrap();
+        assert!(walk.edges.is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_call_rows_stop_at_the_raw_scan_limit() {
+        for (count, cut) in [(32, false), (64, true)] {
+            let target = node(&artifact(), "target");
+            let mut parts: Vec<_> = (0..count)
+                .map(|n| piece(&format!("run_{n}"), n * 10))
+                .collect();
+            let start = parts[0].core.id.clone();
+            let edges = parts.iter().map(|n| edge(n, &target, "calls")).collect();
+            parts.push(target);
+            let db = CountingNodeRows::new(store(parts, edges).await);
+            let mut b = bounds(Direction::Out, 1, 3);
+            b.max_edges_per_node = NonZeroU32::new(1).unwrap();
+            let walk = neighbourhood(&db, &Scope::Artifact(artifact()), at1(), &[start], &b)
+                .await
+                .unwrap();
+            assert_eq!(walk.edges.len(), 1);
+            assert!(db.edge_rows.load(Ordering::SeqCst) <= 33);
+            let caps: Vec<_> = walk
+                .truncation
+                .capped_hubs
+                .iter()
+                .map(|hub| (hub.shown, hub.more))
+                .collect();
+            assert_eq!(caps, if cut { vec![(1, None)] } else { vec![] });
+        }
     }
 
     #[tokio::test]
@@ -1456,7 +1593,7 @@ mod tests {
             .iter()
             .map(|h| (h.side, h.more))
             .collect();
-        assert_eq!(got, vec![(Direction::Out, Some(1))]);
+        assert_eq!(got, vec![(Direction::Out, None)]);
         assert!(sub.edges.len() <= 3, "edges: {}", sub.edges.len());
     }
 
