@@ -1715,7 +1715,7 @@ impl SqliteStorage {
     /// tried before `policy` is declared: a rival holding a lock refuses the
     /// switch at once instead of stalling it for the whole declared wait. The
     /// steps after it run under `policy`: the read-back of the mode and, on a
-    /// switched file, the page mapping and cache size, so a lock there waits
+    /// switched file, the page read settings, so a lock there waits
     /// as the schema step does. A rival that only has the file open does not
     /// stop the switch: its next transaction follows the file into the new
     /// mode.
@@ -1733,7 +1733,7 @@ impl SqliteStorage {
     /// anything writes it; as [`open_local`](Self::open_local) and
     /// [`configure_write_contention`](Self::configure_write_contention);
     /// contention errors under `policy` while the mode is read back or the
-    /// pages are mapped.
+    /// page read settings are applied.
     pub async fn open_corpus_file(
         path: impl AsRef<Path>,
         policy: WriteContention,
@@ -1744,7 +1744,7 @@ impl SqliteStorage {
         let mode = storage.conn.journal_mode().await?;
         let kept = journal_mode::kept(missed, storage.conn.database(), mode);
         if kept.is_none() {
-            storage.conn.map_pages().await?;
+            storage.conn.configure_page_reads().await?;
         }
         Ok((storage, kept))
     }
@@ -1838,12 +1838,11 @@ impl SqliteStorage {
     /// contention errors under the declared policy.
     pub async fn use_write_ahead_log(&self) -> Result<(), SqliteError> {
         self.switch_to_write_ahead_log().await?;
-        self.conn.map_pages().await
+        self.conn.configure_page_reads().await
     }
 
     /// The stamp check and the switch of
-    /// [`use_write_ahead_log`](Self::use_write_ahead_log), without the page
-    /// mapping.
+    /// [`use_write_ahead_log`](Self::use_write_ahead_log), without configuring page reads.
     async fn switch_to_write_ahead_log(&self) -> Result<(), SqliteError> {
         let role = self.role;
         // On the writer, the connection the switch then runs on. The stamp
