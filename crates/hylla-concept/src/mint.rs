@@ -153,6 +153,7 @@ pub(crate) fn concept_sense_node(
         },
         version: SnapshotWindow::open(snapshot_start),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -240,6 +241,7 @@ pub fn concept_sense_alias_node(
         },
         version: SnapshotWindow::open(REFINE_VERSION),
         enrichment: None,
+        position: None,
     })
 }
 
@@ -337,6 +339,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
         ConceptLabelRef::from(&crate::ConceptSenseRef::from_node(&node).unwrap())
     }

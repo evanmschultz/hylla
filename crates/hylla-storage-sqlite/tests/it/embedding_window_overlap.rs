@@ -95,6 +95,7 @@ fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
         },
         version: SnapshotWindow::open(snapshot),
         enrichment: None,
+        position: None,
     }
 }
 

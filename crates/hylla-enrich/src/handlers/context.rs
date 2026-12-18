@@ -675,6 +675,7 @@ mod tests {
             // skips — bounded-read fixtures must use committed bands.
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
+            position: None,
         }
     }
 

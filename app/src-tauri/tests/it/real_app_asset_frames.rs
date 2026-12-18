@@ -1172,7 +1172,7 @@ async fn an_asset_address_gives_no_page_that_runs() {
     }]);
 
     let card = seed_drop_card(data.path()).await;
-    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("owned app home");
+    let home = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("owned app home");
     std::fs::create_dir_all(home.path().join("workspace/.git")).expect("launch repository");
     let workspace = std::fs::canonicalize(home.path().join("workspace")).expect("workspace");
     // This source is never framed or attached before the native operation.

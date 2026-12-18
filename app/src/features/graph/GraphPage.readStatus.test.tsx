@@ -366,21 +366,23 @@ describe("the graph page when a read fails", () => {
     }
   });
 
-  it("stops reading when the renderer cannot start, and reads again only on Retry", async () => {
+  it("keeps reload and kind selection available while loading and after drawing fails", async () => {
     canvas.real = true;
     render(<GraphPage />);
     await advance(0);
+    expect(screen.getByLabelText("Filter by kind")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reload graph" }));
+    await advance(0);
     await act(async () => desktop.views[0].answer(VIEW));
     await advance(0);
-    expect(screen.getByText("Graph unavailable")).toBeTruthy();
-    expect(
-      screen.getByText("Failed to initialize graph renderer: no WebGL"),
-    ).toBeTruthy();
-
-    await advance(POLL_INTERVAL_MS * 5);
-    expect(desktop.views).toHaveLength(1);
-
+    expect(screen.getByText("Could not draw the graph.")).toBeTruthy();
+    const filter = screen.getByLabelText("Filter by kind");
+    fireEvent.change(filter, { target: { value: "code.function_item" } });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advance(POLL_INTERVAL_MS * 5);
+    expect(screen.getByDisplayValue("code.function_item")).toBeTruthy();
+    expect(desktop.views).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Reload graph" }));
     await advance(0);
     expect(desktop.views).toHaveLength(2);
   });

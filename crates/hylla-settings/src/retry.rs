@@ -546,7 +546,7 @@ pub fn declared_lock_policy(
 /// Two shapes carry contention out of an open: a raw refusal from a statement
 /// outside the per-statement cap (the pragma preamble and version read), and
 /// the per-statement cap itself exhausted inside a migration step.
-fn open_lock_code(error: &SettingsError) -> Option<i32> {
+pub(crate) fn open_lock_code(error: &SettingsError) -> Option<i32> {
     match error {
         SettingsError::Backend(backend) => backend
             .code()
@@ -629,22 +629,49 @@ where
     Open: FnMut(Duration) -> OpenFuture,
     OpenFuture: Future<Output = Result<T, SettingsError>>,
 {
+    open_while_progressing(clock, budget, |pause| {
+        let result = open(pause);
+        async move { result.await.map_err(|err| (err, None)) }
+    })
+    .await
+}
+
+/// Renew the budget only for a strictly newer, committed migration step. A lock that
+/// prevents reading the version is not evidence of progress.
+pub(crate) async fn open_while_progressing<T, F, Fut>(
+    clock: &impl OpenClock,
+    budget: &OpenLockBudget,
+    mut open: F,
+) -> Result<T, SettingsError>
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: Future<Output = Result<T, (SettingsError, Option<i64>)>>,
+{
+    let mut highest = None;
     let mut waited = Duration::ZERO;
     let cap = budget.max_attempts.get();
-    for attempt in 1..=cap {
+    let mut attempt = 1;
+    loop {
         let pause = if attempt == cap {
             Duration::ZERO
         } else {
             budget.backoff_after(attempt)
         };
         let started = clock.now();
-        let error = match open(pause).await {
+        let (error, version) = match open(pause).await {
             Ok(opened) => return Ok(opened),
             Err(error) => error,
         };
         let Some(primary_code) = open_lock_code(&error) else {
             return Err(error);
         };
+        if let Some(v) = version.filter(|v| (0..=crate::migrate::SCHEMA_VERSION).contains(v)) {
+            if highest.is_some_and(|prior| v > prior) {
+                attempt = 1;
+                waited = Duration::ZERO;
+            }
+            highest = Some(highest.map_or(v, |prior: i64| prior.max(v)));
+        }
         if attempt == cap {
             return Err(SettingsError::OpenLockContended {
                 attempts: attempt,
@@ -652,14 +679,15 @@ where
                 primary_code,
             });
         }
+        let pause = budget.backoff_after(attempt);
         clock
             .sleep(pause.saturating_sub(clock.now().saturating_sub(started)))
             .await;
         // A sleep already due may not suspend at all.
         tokio::task::yield_now().await;
         waited = waited.saturating_add(pause);
+        attempt += 1;
     }
-    unreachable!("NonZeroU32 guarantees at least one attempt, and the last one returns")
 }
 
 /// The shared second-connection contention rig.

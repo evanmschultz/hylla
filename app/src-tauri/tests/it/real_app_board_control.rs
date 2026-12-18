@@ -99,7 +99,7 @@ fn column<'a>(columns: &'a Value, name: &str) -> Option<&'a Value> {
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_control_reaches_the_stores_over_ipc() {
     let bin = wdio_bin("real_app_board_control_reaches_the_stores_over_ipc");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     let graph = work(data.path()).await;
     let backlog = DeclaredColumns::new(["backlog"]).expect("columns");
     // The person edits the title and text of their own card only; an
@@ -342,7 +342,7 @@ const run = async (name, args) => { step = name; return call(name, args); };
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_client_commands_reach_the_stores_over_ipc() {
     let bin = wdio_bin("real_app_client_commands_reach_the_stores_over_ipc");
-    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("root");
+    let root = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("root");
     let data = root.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
     let repo = root.path().join("repo");
@@ -671,7 +671,7 @@ async fn author_id(data: &Path, node: &Value) -> Option<String> {
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_board_sessions_survive_abuse_and_a_relaunch() {
     let bin = wdio_bin("real_app_board_sessions_survive_abuse_and_a_relaunch");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     let (fresh, live, stale) = ("realapp-fresh", "realapp-live", "realapp-stale");
     {
         let settings_db =
@@ -870,7 +870,7 @@ async fn offered_until(
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_to_list_offers_a_session_only_while_its_name_is_held() {
     let bin = wdio_bin("real_app_to_list_offers_a_session_only_while_its_name_is_held");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     let name = "realapp-held";
     {
         let settings_db =
@@ -938,7 +938,7 @@ async fn real_app_to_list_offers_a_session_only_while_its_name_is_held() {
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_removes_a_stored_session_only_after_its_name_is_released() {
     let bin = wdio_bin("real_app_removes_a_stored_session_only_after_its_name_is_released");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     let shots = std::env::var_os(real_app::SHOT_DIR_ENV)
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| data.path().to_owned());
@@ -1118,7 +1118,7 @@ const out = {};
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_concept_thresholds_reach_the_settings_row_over_ipc() {
     let bin = wdio_bin("real_app_concept_thresholds_reach_the_settings_row_over_ipc");
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("data dir");
     let app = RealApp::launch(&bin, data.path()).await;
     let answer = app.run_async_with(THRESHOLDS, json!([])).await;
     drop(app.end().await);

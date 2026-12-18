@@ -136,6 +136,7 @@ export interface SearchPaneProps {
    * shown: the kind filter then offers these and the hits' kinds, never the
    * view's. */
   flowKinds?: readonly string[];
+  onKindChange?: (kind: string | null) => void;
 }
 
 /**
@@ -177,6 +178,7 @@ export function SearchPane({
   focusNode,
   inBar = false,
   flowKinds,
+  onKindChange,
 }: SearchPaneProps): React.ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const view = useGraphStore((s) => s.view);
@@ -242,7 +244,17 @@ export function SearchPane({
   useEffect(() => {
     if (pickNote !== null && selection !== pickNote.selected) setPickNote(null);
   }, [selection, pickNote]);
-  const viewIds = useMemo(() => viewNames(view), [view]);
+  const { viewIds, viewKinds } = useMemo(() => {
+    if (view && "compact" in view)
+      return { viewIds: viewNames(view), viewKinds: view.kindNames };
+    const viewIds = new Map<NodeId, string>();
+    const viewKinds = new Set<string>();
+    for (const n of view?.nodes ?? []) {
+      viewIds.set(n.id, n.name);
+      viewKinds.add(n.kind);
+    }
+    return { viewIds, viewKinds };
+  }, [view]);
 
   const {
     status,
@@ -262,17 +274,10 @@ export function SearchPane({
   // hit's kind may be filtered out of the decl-level view). Sorted for stable,
   // scannable ordering.
   const kindOptions = useMemo(() => {
-    const set = new Set<string>(flowKinds);
-    if (flowKinds === undefined && view) {
-      if ("compact" in view) {
-        for (const name of view.kindNames) set.add(name);
-      } else {
-        for (const n of view.nodes) set.add(n.kind);
-      }
-    }
+    const set = new Set<string>(flowKinds ?? viewKinds);
     for (const h of hits) set.add(h.kind);
     return [...set].sort();
-  }, [flowKinds, view, hits]);
+  }, [flowKinds, viewKinds, hits]);
 
   // A chosen kind the options no longer offer (the drawn flow changed and no
   // hit holds it) reads and searches as any kind, never as a hidden filter.
@@ -281,6 +286,10 @@ export function SearchPane({
     kind === ANY || status === "loading" || kindOptions.includes(kind)
       ? kind
       : ANY;
+
+  useEffect(() => {
+    onKindChange?.(chosenKind === ANY ? null : chosenKind);
+  }, [chosenKind, onKindChange]);
 
   // Debounced re-search on ANY input/facet/scope change. `submit` is stable, so
   // this fires purely on the actual inputs (never a re-subscribe loop). `language`
