@@ -194,45 +194,129 @@ fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
         "    assert!(tokio::time::timeout(limit, work).await.is_err());\n}\n",
         "#[tokio::test]\nasync fn backstop() {\n    tokio::time::timeout(limit, work).await.unwrap();\n}\n",
         "#[test]\nfn served() {\n    spawn_scripted_chat_server(replies);\n}\n",
+        "#[test]\nfn via_helper() {\n    arrange();\n}\n",
+        "fn arrange() {\n    start_child();\n}\n",
+        "fn start_child() {\n    Command::new(\"git\").status().unwrap();\n}\n",
     );
-    assert_eq!(direct_edges(source), ["launch", "bounded", "served"]);
+    assert_eq!(
+        direct_edges(source),
+        ["launch", "bounded", "served", "via_helper"]
+    );
 }
 
-/// One test per indented Rust item. Ignore full-line comments and non-test helpers.
-fn direct_edges(source: &str) -> Vec<&str> {
-    let mut found = Vec::new();
+/// Follow unqualified calls to same-file helpers, including helpers defined later.
+/// This is a source lint: it does not resolve trait dispatch or imports.
+fn direct_edges(source: &str) -> Vec<String> {
+    let test_file = !source.contains("#[cfg(test)]");
+    let mut functions = Vec::new();
+    let mut modules = Vec::new();
+    let mut test = false;
     let mut lines = source.lines();
     while let Some(line) = lines.next() {
-        if !matches!(line.trim(), "#[test]" | "#[tokio::test]")
-            && !line.trim_start().starts_with("#[tokio::test(")
-        {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with("//") || text.starts_with('#') {
+            test |=
+                matches!(text, "#[test]" | "#[tokio::test]") || text.starts_with("#[tokio::test(");
             continue;
         }
-        let Some(header) = lines
-            .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with(['#', '/']))
-        else {
-            break;
-        };
-        let Some((indent, rest)) = header.split_once("fn ") else {
+        let is_test = std::mem::take(&mut test);
+        let indent = line.len() - line.trim_start().len();
+        // Unindented lines inside a raw fixture string do not close a module.
+        if text != "}" && !text.contains("fn ") && !text.contains("mod ") {
+            continue;
+        }
+        while modules.last().is_some_and(|(level, _)| *level >= indent) {
+            modules.pop();
+        }
+        if let Some((_, name, true)) = module_item(text) {
+            modules.push((indent, name));
+        }
+        let Some((_, rest)) = text.split_once("fn ") else {
             continue;
         };
         let Some((name, _)) = rest.split_once('(') else {
             continue;
         };
-        let end = format!("{}}}", indent.trim_end_matches("async "));
-        let body = lines
-            .by_ref()
-            .take_while(|line| *line != end)
-            .filter(|line| {
-                !line.trim_start().starts_with("//") && !line.trim_start().starts_with('"')
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if real_edge(&body) {
-            found.push(name);
+        if !plain(name) || text.ends_with(';') || text.starts_with('"') {
+            continue;
+        }
+        let mut body = text
+            .split_once('{')
+            .map_or(String::new(), |(_, tail)| tail.to_owned());
+        if !text.ends_with('}') {
+            for line in lines.by_ref() {
+                if line.trim() == "}" && line.len() == indent + 1 {
+                    break;
+                }
+                if !line.trim_start().starts_with("//") && !line.trim_start().starts_with('"') {
+                    body.push(' ');
+                    body.push_str(line);
+                }
+            }
+        }
+        // Production code can refuse before a launch or use a fake clock. Only
+        // propagate calls through helpers in test modules or test-only files.
+        let free_function = indent == modules.last().map_or(0, |(level, _)| level + 4);
+        if is_test
+            || free_function
+                && (modules
+                    .iter()
+                    .any(|(_, name)| name.starts_with("test") || name.ends_with("_tests"))
+                    || test_file)
+        {
+            // Ignore string literals, including examples of process calls in the lint itself.
+            let code = body.split('"').step_by(2).collect::<Vec<_>>().join(" ");
+            let path = modules
+                .iter()
+                .map(|(_, item)| *item)
+                .chain([name])
+                .collect::<Vec<_>>()
+                .join("::");
+            functions.push((name, path, is_test, code));
         }
     }
-    found
+    let mut helpers = std::collections::BTreeSet::new();
+    loop {
+        let before = helpers.len();
+        let mut found = Vec::new();
+        for (name, path, test, body) in &functions {
+            if real_edge(body)
+                || body
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !"_.:(".contains(c))
+                    .filter_map(|word| word.split_once('(').map(|(call, _)| call))
+                    .any(|call| helpers.contains(call))
+            {
+                if *test {
+                    found.push(path.clone());
+                } else {
+                    helpers.insert(*name);
+                }
+            }
+        }
+        if helpers.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Match the workspace's Rust module paths, including the two #[path] fixtures.
+fn xtask_scope(path: &Path) -> (String, String) {
+    let path = path.with_extension("");
+    let (binary, module) = match path.to_str().unwrap() {
+        "tests/support/constitution_board" => ("constitution", "board_install"),
+        "tests/support/constitution_harness2" => ("constitution", "board_install/harness2"),
+        "src/main" | "src/lib" => ("xtask", ""),
+        name if name.starts_with("src/bin/") => (&name[8..], ""),
+        name if name.starts_with("src/") => ("xtask", &name[4..]),
+        name => name[6..].split_once('/').unwrap_or((&name[6..], "")),
+    };
+    let module = module.strip_suffix("/mod").unwrap_or(module);
+    let prefix = if matches!(module, "" | "main") {
+        String::new()
+    } else {
+        format!("{}::", module.replace('/', "::"))
+    };
+    (binary.to_owned(), prefix)
 }
 
 /// A source lint, not a second nextest interpreter. Require the test, its module or
@@ -247,6 +331,23 @@ fn direct_real_edges_have_a_nightly_mark() {
             .unwrap()
             .map(|entry| entry.unwrap().path()),
     );
+    let mut marks = std::collections::BTreeSet::new();
+    for entry in default_overrides(&config) {
+        let filter = entry["filter"].as_str().unwrap();
+        if entry.get("test-group").is_some() && filter.starts_with("package(=xtask)") {
+            for term in terms(&parse(&tokens(filter)).unwrap(), false) {
+                let exact = |key| {
+                    term.iter()
+                        .find(|lit| !lit.negated && lit.name == key)
+                        .unwrap()
+                        .arg
+                        .trim_start_matches('=')
+                        .to_owned()
+                };
+                marks.insert((exact("binary"), exact("test")));
+            }
+        }
+    }
     let mut missing = Vec::new();
     for dir in crates {
         let package = match dir.file_name().unwrap().to_str().unwrap() {
@@ -278,15 +379,34 @@ fn direct_real_edges_have_a_nightly_mark() {
         }
         for path in files {
             let module = path.file_stem().unwrap().to_str().unwrap();
-            if package == "xtask"
-                && (matches!(
-                    module,
-                    "heavy_queue_fixture" | "heavy_serve_fixture" | "heavy_queue_restart"
-                ) || ["gate_map", "gate_proof"].iter().any(|name| {
-                    let source = dir.join("src").join(name);
-                    path == source.with_extension("rs") || path.starts_with(source)
-                }))
-            {
+            if package == "xtask" {
+                let relative = path.strip_prefix(&dir).unwrap();
+                if matches!(
+                    relative.to_str().unwrap(),
+                    "tests/heavy_queue_fixture.rs"
+                        | "tests/heavy_serve_fixture.rs"
+                        | "tests/heavy_queue_restart.rs"
+                ) {
+                    continue;
+                }
+                let (binary, prefix) = xtask_scope(relative);
+                for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                    let full = format!("{prefix}{name}");
+                    if [
+                        "gate_map::",
+                        "gate_proof::",
+                        "ci_job::tests::",
+                        "gate_stamp::tests::",
+                    ]
+                    .iter()
+                    .any(|term| full.starts_with(term))
+                    {
+                        continue;
+                    }
+                    if !marks.contains(&(binary.clone(), full.clone())) {
+                        missing.push(format!("{}: {full}", path.display()));
+                    }
+                }
                 continue;
             }
             // Unit tests in lib.rs can live directly in `tests`; tests.rs can be
@@ -326,6 +446,7 @@ fn direct_real_edges_have_a_nightly_mark() {
                 continue;
             }
             for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                let name = name.rsplit("::").next().unwrap();
                 if !filters.contains(&format!("::{name})"))
                     && !filters.contains(&format!("test(={name})"))
                 {
