@@ -610,11 +610,8 @@ mod tests {
         assert_eq!(cancels.len(), 1, "one concurrency rule: {cancels:?}");
     }
 
-    /// A pull request that changes the plan's own code or the workflow does not let that code
-    /// judge itself: before the plan's outputs are written, plain git reads the changed paths, and
-    /// any of those paths, or a git error, runs the plan of every job with nothing carried and
-    /// checks that each selection is `true`. xtask files no hosted command runs, and test code, are
-    /// not in the list (`hosted_reach::the_plan_guard_names_every_reached_file`).
+    /// A change to CI itself, or a failed diff, must run every job. Other pull requests
+    /// feed both sides of renames to the path script without narrowing its outputs.
     #[test]
     fn a_pull_request_that_changes_the_plans_own_code_runs_every_job() {
         let root = crate::workspace_root().unwrap();
@@ -647,10 +644,10 @@ mod tests {
             "cargo xtask gate-plan --github-output --event workflow_dispatch > \"$RUNNER_TEMP/plan\"",
         );
         let check = at("for job in lint test frontend_static frontend_unit deps_security; do");
-        let carry = at("--carry \"$HEAD_SHA\"");
+        let scope = at(r#"bash scripts/ci/scope.sh <<< "$changed" > "$RUNNER_TEMP/plan""#);
         let written = at("cat \"$RUNNER_TEMP/plan\" >> \"$GITHUB_OUTPUT\"");
         assert!(at("plan_code='") < read && read < unread && unread < every);
-        assert!(every < check && check < carry && carry < written);
+        assert!(every < check && check < scope && scope < written);
         let guards = &step[step[check..].find("done\n").unwrap() + check + 5
             ..at("if [[ \"$(grep '^frontend_selection='")];
         let dir = tempfile::tempdir().unwrap();
@@ -690,21 +687,15 @@ mod tests {
         let re = |path: &str| grep_finds(&pattern, path);
         for path in [
             ".github/workflows/hosted-gate.yml",
-            ".cargo/config.toml",
-            "xtask/Cargo.toml",
-            "xtask/src/main.rs",
-            "xtask/src/lib.rs",
-            "xtask/src/gate_map.rs",
-            "xtask/src/gate_map/carry.rs",
-            "xtask/src/gate_stamp.rs",
-            "xtask/src/ci_job.rs",
-            "xtask/src/ci_job/reruns.rs",
-            "xtask/src/cargo_delta.rs",
-            "xtask/src/ts_imports.rs",
+            "scripts/ci/scope.sh",
+            "scripts/ci/test_scope.sh",
         ] {
             assert!(re(path), "{path} is the plan's own code");
         }
         for path in [
+            ".cargo/config.toml",
+            "xtask/Cargo.toml",
+            "xtask/src/gate_map.rs",
             "xtask/src/check_mine.rs",
             "xtask/src/heavy_run.rs",
             "xtask/src/heavy_queue/request.rs",

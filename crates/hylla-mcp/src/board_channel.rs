@@ -1115,6 +1115,10 @@ impl Watcher {
     /// with no `settings.db` or no declared queue has no interval, so each does nothing.
     /// Call [`Self::columns_changed`] first: its sample says if the row may have moved.
     async fn look_for_owed(&mut self) {
+        self.look_for_owed_at(tokio::time::Instant::now).await;
+    }
+
+    async fn look_for_owed_at(&mut self, clock: impl FnOnce() -> tokio::time::Instant) {
         let (Some(settings), None) = (&self.settings, &self.channel.card) else {
             return;
         };
@@ -1154,10 +1158,14 @@ impl Watcher {
         let Some(every) = self.owed_every else {
             return;
         };
-        if self.owed_looked.is_some_and(|at| at.elapsed() < every) {
+        let now = clock();
+        if self
+            .owed_looked
+            .is_some_and(|at| now.duration_since(at) < every)
+        {
             return;
         }
-        self.owed_looked = Some(tokio::time::Instant::now());
+        self.owed_looked = Some(now);
         #[cfg(test)]
         {
             self.read_calls.owed_looks += 1;
@@ -1362,6 +1370,39 @@ impl Watcher {
         }
     }
 
+    async fn begin(&mut self) -> Result<(), BoardChannelError> {
+        self.columns_changed().await?;
+        self.look_for_owed().await;
+        Ok(())
+    }
+
+    /// One poll, with the transport and the time of the owed check supplied by the caller.
+    async fn step<F, Fut>(
+        &mut self,
+        pending: &mut Vec<ChannelEvent>,
+        clock: impl FnOnce() -> tokio::time::Instant,
+        changed: impl AsyncFnOnce() -> Result<(), ServiceError>,
+        send: F,
+    ) -> Result<send_slice::Slice, BoardChannelError>
+    where
+        F: FnMut(&ChannelEvent) -> Fut,
+        Fut: std::future::Future<Output = Result<(), ServiceError>>,
+    {
+        self.mark_connected().await?;
+        if self.columns_changed().await? {
+            match changed().await {
+                Ok(()) => {}
+                Err(ServiceError::TransportClosed) => return Ok(send_slice::Slice::Closed),
+                Err(other) => return Err(BoardChannelError::Send(other)),
+            }
+        }
+        self.look_for_owed_at(clock).await;
+        let before = (self.last, self.eligibility_completed);
+        let fresh = self.poll().await?;
+        self.replace_pending(pending, before, fresh);
+        self.send_slice(pending, send).await
+    }
+
     /// Polls until the transport closes, which the pinned rmcp reports only
     /// once the session's service loop has ended; the serve then decides how
     /// the session ended. Every other failure is loud.
@@ -1369,25 +1410,19 @@ impl Watcher {
     /// A change to the person's columns is sent as a changed tool list, never
     /// as a message: the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
-        self.columns_changed().await?;
-        self.look_for_owed().await;
+        self.begin().await?;
         let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
-            self.mark_connected().await?;
-            if self.columns_changed().await? {
-                match peer.notify_tool_list_changed().await {
-                    Ok(()) => {}
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
-                }
-            }
-            self.look_for_owed().await;
-            let before = (self.last, self.eligibility_completed);
-            let fresh = self.poll().await?;
-            self.replace_pending(&mut pending, before, fresh);
-            let send = |event: &ChannelEvent| peer.send_notification(event.notification());
-            if self.send_slice(&mut pending, send).await? == send_slice::Slice::Closed {
+            let result = self
+                .step(
+                    &mut pending,
+                    tokio::time::Instant::now,
+                    async || peer.notify_tool_list_changed().await,
+                    |event| peer.send_notification(event.notification()),
+                )
+                .await?;
+            if result == send_slice::Slice::Closed {
                 return Ok(());
             }
         }
@@ -1408,6 +1443,7 @@ mod tests {
     mod cursor_faults;
     mod cursor_poll;
     mod delete_mid_send;
+    mod queue;
     mod receipts_pinned;
     mod reveal_once;
     mod send_faults;
@@ -1778,24 +1814,30 @@ mod tests {
         let settings = polling_settings(&dir).await;
         declare_looks(&settings, 3600).await;
         let mut watcher = looking(&work, &settings);
-        tick(&mut watcher).await;
+        let start = tokio::time::Instant::now();
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(watcher.owed_every, Some(Duration::from_secs(3600)));
         let reads = watcher.read_calls.owed_queue;
         let row = unoffered(&work, &settings, "work").await;
 
         declare_looks(&settings, 1).await;
-        tick(&mut watcher).await;
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(watcher.owed_every, Some(Duration::from_secs(1)));
         assert_eq!(watcher.read_calls.owed_queue, reads + 1);
-        tick(&mut watcher).await;
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert_eq!(
             watcher.read_calls.owed_queue,
             reads + 1,
             "read once per write"
         );
 
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        tick(&mut watcher).await;
+        assert!(!offered(&work, &row).await, "not before the interval");
+        let start = start + Duration::from_secs(1);
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed_at(|| start).await;
         assert!(offered(&work, &row).await, "the new interval told it");
     }
 

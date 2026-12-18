@@ -42,6 +42,8 @@ tokio = { workspace = true }
 libc = "=0.2.191"
 
 [dev-dependencies]
+# Only tests can wrap the in-process board search model.
+hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 tempfile = { workspace = true }
 # The loopback provider board search embeds through, over its real HTTP client.
 hylla-test-support = { path = "../hylla-test-support" }

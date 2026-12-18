@@ -786,38 +786,13 @@ fn every_xtask_module_has_one_class() {
     );
 }
 
-/// Read the hosted workflow's `plan_code`: a change to any of these paths runs every job and
-/// carries nothing.
-fn plan_guard(workflow: &str) -> Vec<String> {
-    super::merged::plan_code(workflow).unwrap()
-}
-
-/// The hosted gate's Plan step names every file the plan's code is built from: each file a hosted
-/// command reaches, `main.rs`, `lib.rs` and xtask's manifest, beside the workflows and the
-/// `cargo xtask` alias. A change to one runs every job and carries nothing.
+/// Only changes to CI itself bypass path selection and force the full plan.
 #[test]
-fn the_plan_guard_names_every_reached_file() {
-    let root = root();
-    let workflow = std::fs::read_to_string(root.join(super::HOSTED_GATE_WORKFLOW)).unwrap();
-    let named: BTreeSet<String> = plan_guard(&workflow).into_iter().collect();
-    let mut want: BTreeSet<String> = reach(&root).files.into_iter().map(|(f, _)| f).collect();
-    want.extend(
-        [
-            ".github/",
-            ".cargo/config.toml",
-            "xtask/Cargo.toml",
-            "xtask/src/main.rs",
-            "xtask/src/lib.rs",
-        ]
-        .map(str::to_owned),
-    );
+fn the_plan_guard_names_both_ci_directories() {
+    let workflow = std::fs::read_to_string(root().join(super::HOSTED_GATE_WORKFLOW)).unwrap();
     assert_eq!(
-        named,
-        want,
-        "the plan_code of {}: missing {:?}, extra {:?}",
-        super::HOSTED_GATE_WORKFLOW,
-        want.difference(&named).collect::<Vec<_>>(),
-        named.difference(&want).collect::<Vec<_>>()
+        super::merged::plan_code(&workflow).unwrap(),
+        [".github/", "scripts/ci/"]
     );
 }
 
