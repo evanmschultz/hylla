@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "1f19e67b3881d1ac1aaef117ef918a38c810944691d63dc4891d67bc3473df23",
+  "digest": "e56d292fdfe0529cc24faefb5b47fffc7e7a7ec07581b3b308247999bfd7ecf0",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -22,12 +22,24 @@
       "title": "shared contributor rules",
       "shared": true,
       "roles": [],
-      "index": "What every agent must hold. The facts of this Mac are above; procedures are skills.",
+      "index": "What every agent must hold: the facts of this repository and this Mac, then the few rules. Procedures are skills.",
       "rules": [
+        {
+          "id": "shared-git-and-lanes",
+          "title": "shared: git and lanes",
+          "body": "A lane is a git worktree, `lanes/wt-<name>`, with its own build folder. Only the lane tool makes, syncs and removes one. `lane status` shows each lane, its branch and its owner.\n\nCommit with `/Volumes/HyllaBuild/lane-bin/lane commit --as <your board name> -m '<subject>' [paths]`: one lowercase conventional `type(scope)` subject, no body. Exit 77 is a refusal that says why.\n\nOrch lands a branch when the hosted check `gate` is green on its pull request's exact head commit. A docs, rules or tooling change lands without it (skill `orch-landing`).\n\nThe local tools (`lane`, `hylla-build`) live in `tools/`, a git repository of its own, with its own way to commit. They are not part of Hylla (skill `local-tools-change`).",
+          "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
+        },
+        {
+          "id": "shared-this-mac",
+          "title": "shared: this Mac",
+          "body": "12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.\n\nHeavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. Any other `cargo xtask` command starts plainly; `cargo xtask check-mine` sends its own heavy parts.\n\n`queued` or `held`: the run waits; do not send it again. A run's `--key` starts with a letter: lower-case letters and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.\n\nNever copy a build folder, and never run a full `cargo clean`. Before you remove anything on a build volume, load skill `free-space`.\n\nNever touch `hylla-stable-dda8-*`, his simulators `iPhone 17 Pro` and `iPhone 17e`, or the window manager. Never `simctl delete unavailable`, and no broad prune of a volume.",
+          "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
+        },
         {
           "id": "shared-the-hard-limits",
           "title": "shared: the hard limits",
-          "body": "1. Never signal, start or steer the developer's Hylla app, a test copy of it, or its session daemon. The one exception: an orch's install, by `scripts/stable-install.sh`. Stop only a process you started, by its exact process id; never `pkill -f`.\n2. Never put a secret in a command, a file or stored configuration.\n3. Ask the developer before an act that reaches outside this Mac or cannot be undone, unless a standing order of his covers it. A rename a user sees is such an act.\n4. Orch alone pushes, merges, lands, cuts branches and makes worktrees. A builder commits on its own branch, in its own lane. Every other agent, and every helper, uses read-only git.\n5. A refusal by a tool or a guard stands. Report its words; do not get the act done by another spelling, another tool or another agent. A refusal that says only that the safety checker is unavailable judges nothing: send the same call once more.",
+          "body": "1. Never signal, start or steer the developer's Hylla app, a test copy of it, or its session daemon. The one exception: an orch's install, by `scripts/stable-install.sh`. Stop only a process you started, by its exact process id; never `pkill -f`.\n2. Never put a secret in a command, a file or stored configuration.\n3. Ask the developer before an act that reaches outside this Mac or cannot be undone, unless a standing order of his covers it. A rename a user sees is such an act.\n4. Orch alone pushes, merges, lands, cuts branches and makes worktrees. A builder commits on its own branch, in its own lane, or in its clone of the local tools. Every other agent, and every helper, uses read-only git.\n5. A refusal by a tool or a guard stands, unless a rule or a skill names the next route. Report its words; do not get the act done by another spelling, another tool or another agent. A refusal that says only that the safety checker is unavailable judges nothing: send the same call once more.",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         },
         {
@@ -63,7 +75,7 @@
         {
           "id": "shared-standing-orders",
           "title": "shared: standing orders",
-          "body": "Keep going: his standing order until he confirms the MVP. Report, then go on to the next step. Stop only for a hard block, a fork that is his, an approval, or the end. When you are blocked, tell your orch at once and do the work that does not wait. If he stops you by hand, say so in one line on your card and start nothing until he speaks in your terminal.\n\nThe MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour. Merge small: a ready piece lands at once.\n\nRule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release one named agent runs a full real-app pass (skill `release-real-app-pass`).",
+          "body": "Keep going: his standing order until he confirms the MVP. Report, then go on to the next step. Stop only for a hard block, a fork that is his, an approval, or the end. When you are blocked, tell your orch at once and do the work that does not wait. If he stops you by hand, say so in one line on your card and start nothing until he speaks in your terminal.\n\nThe MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour or a foundation test. Merge small: a ready piece lands at once.\n\nRule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release one named agent runs a full real-app pass (skill `release-real-app-pass`).",
           "source": "card constitution-shared-temporary-draft; order-mvp-edge-cases-never-block-2026-11-04; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); accessibility words: the developer's ruling R5 of 14 December on card 51ada139-0734-429e-9fdb-bdb7df594077; the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         }
       ]
@@ -80,7 +92,7 @@
         {
           "id": "orch-manage-land-install",
           "title": "orch: manage, land and install",
-          "body": "You manage: keep your builders moving, talk to the developer, land and install. Builders build product code; your own fixes are in docs, config and tooling. You may run a research workflow, never one that builds.\n\nQueue first: an order or an answer of his gets its card and a ranked row with an assignee before anything else is done with it (skill `orch-queue`). Gate and tooling fixes rank first.\n\nLand on a green `gate` (skill `orch-landing`). A crate move, a change to a stored data format and code that signals processes land only after a verifier's read. After a merge, install what it reached (skill `orch-install`).\n\nStart a builder through the launcher for one ticket, or one small set you name. When its ticket has landed, end it and start a fresh one for the next. You may always end a session that is not needed or not working right: through Hylla's close tool, never by a signal. Do not overrule alone a verifier's finding marked slow, unsafe or core-breaking.",
+          "body": "You manage: keep your builders moving, talk to the developer, land and install. Builders build product code; your own fixes are in docs, config and tooling. You may run a research workflow, never one that builds.\n\nQueue first: an order or an answer of his gets its card and a ranked row with an assignee before anything else is done with it (skill `orch-queue`). Gate and tooling fixes rank first.\n\nLand on a green `gate` (skill `orch-landing`). A crate move, a change to a stored data format, code that signals processes and the install script land only after a verifier's read. After a merge, install what it reached (skill `orch-install`).\n\nStart a builder through the launcher for one ticket, or one small set you name. When its ticket has landed, end it and start a fresh one for the next. You may always end a session that is not needed or not working right: through Hylla's close tool, never by a signal. Do not overrule alone a verifier's finding marked slow, unsafe or core-breaking.",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         }
       ]
@@ -149,7 +161,7 @@
         {
           "id": "verifier-read-the-bytes-yourself",
           "title": "verifier: read the bytes yourself",
-          "body": "Read the changed bytes yourself, with Claude Code's `/code-review`; a builder's report or a green run is a claim. On the piece's card, say what you read, then give pass or the findings. A slow, unsafe or core-breaking finding blocks the piece; a rare-edge finding is a card. You read a stored-format change, code that signals processes and a crate move before they land, and everything else after.\n\nOne exception to read-only: a mutation or a hand break your duty names, in a lane orch gave you, sent as a heavy run and restored before you report.",
+          "body": "Read the changed bytes yourself, with Claude Code's `/code-review`; a builder's report or a green run is a claim. On the piece's card, say what you read, then give pass or the findings. A slow, unsafe or core-breaking finding blocks the piece; a rare-edge finding is a card. You read a stored-format change, code that signals processes, a crate move and the install script before they land, and everything else after.\n\nOne exception to read-only: a mutation or a hand break your duty names, in a lane orch gave you, sent as a heavy run and restored before you report.",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         }
       ]
