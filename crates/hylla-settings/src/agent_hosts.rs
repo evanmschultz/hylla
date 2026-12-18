@@ -908,29 +908,35 @@ struct NameHolder {
     terminal: Option<String>,
     pid: Option<i64>,
     start: Option<i64>,
+    legacy: i64,
 }
 
 impl NameHolder {
     fn gone(&self, probe: &dyn AgentLiveness, same_boot: bool) -> bool {
+        // Neither a child nor a terminal survives a reboot. A reused pid or session
+        // string in this boot says nothing about a holder from the previous one.
+        if !same_boot {
+            return self.state != AgentState::Ended;
+        }
         if self.state != AgentState::Lost {
-            // Preserve the existing earlier-boot path for open records only.
-            return !same_boot && matches!(self.state, AgentState::Starting | AgentState::Living);
+            return false;
         }
         if let Some(session) = &self.terminal
             && (session.trim().is_empty() || !matches!(probe.terminal_running(session), Ok(false)))
         {
             return false;
         }
-        // A terminal-hosted launch can have no identity even after migration 84.
-        // The legacy mark alone neither authorizes nor prevents replacement.
+        // A new launch may have failed to read a still-running child's start stamp.
+        // Only a row that predates identity capture can rely on the other proofs alone.
         match (self.pid, self.start) {
-            (None, None) => true,
-            (Some(pid), Some(start)) if same_boot && pid > 0 && start >= 0 => i32::try_from(pid)
-                .is_ok_and(|pid| match probe.process_start(pid) {
+            (None, None) => self.legacy == 1,
+            (Some(pid), Some(start)) if pid > 0 && start >= 0 => {
+                i32::try_from(pid).is_ok_and(|pid| match probe.process_start(pid) {
                     Ok(None) => true,
                     Ok(Some(now)) => now >= 0 && now != start,
                     Err(_) => false,
-                }),
+                })
+            }
             _ => false,
         }
     }
@@ -939,8 +945,9 @@ impl NameHolder {
 impl SettingsDb {
     /// Saves `agent`, ending a proven-gone holder of the same type in the same transaction.
     /// Within this boot only a lost holder with a free, matching host lock qualifies.
-    /// A lost holder must have no running terminal and any recorded child must be proven
-    /// gone in its own boot. The board admission lock protects all spellings through commit.
+    /// It must have no running terminal and either a proven-gone child or a legacy row
+    /// without an identity. A reboot proves child and terminal gone. The board admission
+    /// lock protects all spellings through commit.
     ///
     /// # Errors
     /// As [`Self::agent_record_save`]. A holder of another agent type is no error:
@@ -1041,7 +1048,8 @@ impl SettingsDb {
                             "UPDATE agent_records SET state = 'ended', ended_at = ?2, holds_name = 0
                              WHERE short_id = ?1 AND holds_name = 1 AND name = ?3 AND type_id = ?4
                              AND state = ?5 AND host = ?6 AND host_lock = ?7 AND host_boot = ?8
-                             AND terminal IS ?9 AND agent_pid IS ?10 AND agent_start_time IS ?11",
+                             AND terminal IS ?9 AND agent_pid IS ?10 AND agent_start_time IS ?11
+                             AND legacy_process_record = ?12",
                             vec![
                                 Value::Text(short_id.as_str().to_owned()),
                                 Value::Text(started_at.clone()),
@@ -1054,6 +1062,7 @@ impl SettingsDb {
                                 holder.terminal.map_or(Value::Null, Value::Text),
                                 holder.pid.map_or(Value::Null, Value::Integer),
                                 holder.start.map_or(Value::Null, Value::Integer),
+                                Value::Integer(holder.legacy),
                             ],
                         ).seal()?;
                         (changed == 1).then_some(short_id)
@@ -1061,7 +1070,10 @@ impl SettingsDb {
                     None => None,
                 };
                 let record = Box::new(save_in(&tx, &agent, started_at)?);
-                if admission.as_ref().is_some_and(|guard| guard.check().is_err()) {
+                if admission
+                    .as_ref()
+                    .is_some_and(|guard| guard.check().is_err())
+                {
                     return Ok(NameSave::BoardUnreadable);
                 }
                 commit_with_lock_retry(tx)?;
@@ -1156,7 +1168,7 @@ impl SettingsDb {
             .conn()
             .query(
                 "SELECT short_id, type_id, host, host_lock, host_boot, state, terminal, \
-                 agent_pid, agent_start_time FROM agent_records \
+                 agent_pid, agent_start_time, legacy_process_record FROM agent_records \
                  WHERE name = ?1 AND holds_name = 1",
                 [Value::Text(name.to_owned())],
             )
@@ -1176,6 +1188,7 @@ impl SettingsDb {
             terminal: row.get(6).seal()?,
             pid: row.get(7).seal()?,
             start: row.get(8).seal()?,
+            legacy: row.get(9).seal()?,
         }))
     }
 }
@@ -2055,8 +2068,112 @@ mod tests {
         }
     }
 
+    async fn upgraded(db: &SettingsDb) {
+        db.conn()
+            .execute("UPDATE agent_records SET legacy_process_record = 1", ())
+            .await
+            .expect("upgraded row");
+    }
+
+    async fn lost_new_record(
+        saved_boot: &Boot,
+        child: Option<(i64, i64)>,
+        terminal: Option<&str>,
+        evidence: Observed,
+        replace: bool,
+    ) {
+        let (db, ty) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("hosts");
+        let host = AgentHost::claim_in_boot(hosts.path(), saved_boot).expect("host");
+        let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), terminal).await;
+        db.agent_record_bind_child(&old, child)
+            .await
+            .expect("living");
+        drop(host);
+        assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+        let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &new,
+                hosts.path(),
+                hosts.path().join("sessions"),
+                evidence,
+                &NOW,
+                || async {},
+            )
+            .await;
+        if replace {
+            assert!(
+                matches!(&saved, Ok(NameSave::Saved { took_over_from: Some(id), .. }) if id == &old),
+                "{saved:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    saved,
+                    Err(SettingsError::AgentRecordTaken { field: "name", .. })
+                ),
+                "{saved:?}"
+            );
+        }
+        let prior = db
+            .agent_record_get(&old)
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(prior.holds_name, !replace);
+    }
+
     #[tokio::test]
-    async fn lost_orch_without_identity_frees_its_name() {
+    async fn lost_orch_same_boot_failed_capture_keeps_the_name() {
+        lost_new_record(&NOW, None, None, Observed::default(), false).await;
+    }
+
+    #[tokio::test]
+    async fn lost_orch_different_boot_proves_the_child_gone() {
+        lost_new_record(
+            &EARLIER,
+            Some((42, 123)),
+            None,
+            Observed {
+                process: Some(123),
+                ..Observed::default()
+            },
+            true,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn lost_orch_different_boot_ignores_a_reused_terminal() {
+        lost_new_record(
+            &EARLIER,
+            None,
+            Some("session-448"),
+            Observed {
+                terminal: Some(true),
+                ..Observed::default()
+            },
+            true,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn lost_orch_different_boot_needs_no_running_daemon() {
+        lost_new_record(
+            &EARLIER,
+            None,
+            Some("session-448"),
+            Observed::default(),
+            true,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn lost_orch_legacy_without_identity_frees_its_name() {
         let (db, builder) = store_with_type().await;
         let mut orch = db
             .agent_type_get(&builder)
@@ -2075,6 +2192,7 @@ mod tests {
         // A shell-typed launch in a terminal stores no session string.
         let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
         db.agent_record_mark_living(&old).await.expect("living");
+        upgraded(&db).await;
         drop(host);
         assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
         let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
@@ -2110,6 +2228,7 @@ mod tests {
         let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
         let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
         db.agent_record_mark_living(&old).await.expect("living");
+        upgraded(&db).await;
         drop(host);
         assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
         let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
@@ -2160,7 +2279,6 @@ mod tests {
             ChildGone,
             PidReused,
             ProcessUnreadable,
-            DifferentBoot,
         }
         use Case::*;
         for (case, allowed) in [
@@ -2183,7 +2301,6 @@ mod tests {
             (ChildGone, true),
             (PidReused, true),
             (ProcessUnreadable, false),
-            (DifferentBoot, false),
         ] {
             let (db, ty) = store_with_type().await;
             let hosts = tempfile::tempdir().expect("hosts");
@@ -2208,12 +2325,7 @@ mod tests {
             let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), terminal).await;
             let child = matches!(
                 case,
-                LegacyChildAlive
-                    | ChildAlive
-                    | ChildGone
-                    | PidReused
-                    | ProcessUnreadable
-                    | DifferentBoot
+                LegacyChildAlive | ChildAlive | ChildGone | PidReused | ProcessUnreadable
             )
             .then_some((42, 123));
             db.agent_record_bind_child(&old, child)
@@ -2234,11 +2346,8 @@ mod tests {
             assert_eq!(lost.state, AgentState::Lost);
             assert_eq!(lost.agent.host.expect("host").boot.as_deref(), NOW.0);
             assert_eq!(lost.agent.terminal.as_deref(), terminal);
-            if matches!(case, Legacy | LegacyBoardHeld | LegacyChildAlive) {
-                db.conn()
-                    .execute("UPDATE agent_records SET legacy_process_record = 1", ())
-                    .await
-                    .expect("upgraded row");
+            if child.is_none() || case == LegacyChildAlive {
+                upgraded(&db).await;
             }
             let _held = (case == HostHeld).then(|| {
                 let file = File::open(&lock).expect("lock");
@@ -2277,7 +2386,6 @@ mod tests {
             };
             let today = match case {
                 BootUnreadable => &Boot(None),
-                DifferentBoot => &EARLIER,
                 _ => &NOW,
             };
             let own = AgentHost::claim_in_boot(hosts.path(), today).expect("own");
@@ -2347,6 +2455,7 @@ mod tests {
         let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
         let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
         db.agent_record_mark_living(&old).await.expect("living");
+        upgraded(&db).await;
         drop(host);
         assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
         let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
@@ -2456,6 +2565,9 @@ mod tests {
                 db.agent_record_mark_living(&id).await.expect("living");
                 Some(id)
             };
+            if holder == Holder::ThisBootLostByLock {
+                upgraded(&db).await;
+            }
             if holder == Holder::MalformedBoot {
                 db.conn()
                     .execute("UPDATE agent_records SET host_boot = 'two words'", ())

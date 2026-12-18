@@ -5342,7 +5342,10 @@ mod tests {
         let old = ShortId::parse("aaaaaa").expect("id");
         db.agent_record_save(&NewAgentRecord {
             type_id: ty.clone(),
-            host: host.mark(),
+            host: host.mark().map(|mut mark| {
+                mark.boot = Some("older-boot".to_owned());
+                mark
+            }),
             ..fill_fake(&old, "orch1")
         })
         .await
