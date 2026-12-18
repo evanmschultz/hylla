@@ -30,12 +30,10 @@
 //! host that saved it says nothing of the agent. Lost changes the state alone; the record
 //! keeps its name.
 //!
-//! [`SettingsDb::agent_record_save_taking_over`] uses the same proof of an earlier boot for
-//! the record that holds a launch's given name, and ends that record in the launch's own save,
-//! which frees the name. An end is final, so there a failed try of the host's lock counts as
-//! held: only the lock file the record stored, taken without waiting, or a missing lock file,
-//! lets it end the record. Across boots, compare the inode at that host's path: remounting the
-//! volume can change its device number. A held lock still wins, even with a different boot id.
+//! [`SettingsDb::agent_record_save_taking_over`] also accepts a lost holder in this boot,
+//! with its original host lock free, no live board claim or terminal and no surviving child
+//! identity. Only across boots may a lock be missing or its device number change after
+//! a remount. A held lock still wins, even with a different boot id.
 //! [`SettingsDb::agent_record_name_held_from_an_earlier_boot`] reads the same proof and writes
 //! nothing, so a saved start can tell such a record from one it may start as it is.
 //!
@@ -66,6 +64,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::agent_records::{
     AgentRecord, AgentState, NewAgentRecord, check_new, parse_short_id, save_in, utc_rfc3339,
 };
+use crate::board_claim::{LockSeen, hold_names_changing};
 use crate::db::{Query as _, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::{SealDriverError, SettingsDb, SettingsError, ShortId};
@@ -868,11 +867,15 @@ pub enum NameSave {
     Saved {
         /// The record as written.
         record: Box<AgentRecord>,
-        /// The short id of the record of an earlier boot that held the name and was ended in
+        /// The short id of the record that held the name and was ended in
         /// the same transaction; `None` when no record was ended.
         took_over_from: Option<ShortId>,
     },
-    /// A record of an earlier boot of another agent type holds the name. A name is taken over
+    /// A connected session or a board alias prevents replacement.
+    BoardHeld,
+    /// A board lock could not be checked.
+    BoardUnreadable,
+    /// A record of another agent type holds the name. A name is taken over
     /// only for the type its record had, so nothing was written.
     HeldByAnotherType {
         /// The short id of the record that holds the name.
@@ -882,6 +885,18 @@ pub enum NameSave {
     },
 }
 
+/// Read-only observations for a lost record. Called off the async workers.
+pub trait AgentLiveness: Send + Sync + 'static {
+    /// The kernel start stamp, or `None` only for a proven missing pid.
+    /// # Errors
+    /// The process table could not answer.
+    fn process_start(&self, pid: i32) -> io::Result<Option<i64>>;
+    /// Whether this exact session is listed and still running.
+    /// # Errors
+    /// The terminal list could not be read.
+    fn terminal_running(&self, session: &str) -> io::Result<bool>;
+}
+
 /// The record that holds a name, as a take-over reads it.
 struct NameHolder {
     short_id: ShortId,
@@ -889,24 +904,43 @@ struct NameHolder {
     host: Option<String>,
     host_lock: Option<String>,
     host_boot: Option<String>,
+    state: AgentState,
+    terminal: Option<String>,
+    pid: Option<i64>,
+    start: Option<i64>,
+}
+
+impl NameHolder {
+    fn gone(&self, probe: &dyn AgentLiveness, same_boot: bool) -> bool {
+        if self.state != AgentState::Lost {
+            // Preserve the existing earlier-boot path for open records only.
+            return !same_boot && matches!(self.state, AgentState::Starting | AgentState::Living);
+        }
+        if let Some(session) = &self.terminal
+            && (session.trim().is_empty() || !matches!(probe.terminal_running(session), Ok(false)))
+        {
+            return false;
+        }
+        // A terminal-hosted launch can have no identity even after migration 84.
+        // The legacy mark alone neither authorizes nor prevents replacement.
+        match (self.pid, self.start) {
+            (None, None) => true,
+            (Some(pid), Some(start)) if same_boot && pid > 0 && start >= 0 => i32::try_from(pid)
+                .is_ok_and(|pid| match probe.process_start(pid) {
+                    Ok(None) => true,
+                    Ok(Some(now)) => now >= 0 && now != start,
+                    Err(_) => false,
+                }),
+            _ => false,
+        }
+    }
 }
 
 impl SettingsDb {
-    /// Saves `agent` as [`Self::agent_record_save`] does. When the exact name is held by a
-    /// record of an earlier boot, as the lost pass proves it, and its host's lock was taken
-    /// without waiting as the very file the record stored, or its lock file is missing, that
-    /// record is ended first, in the same transaction as the save: its state, its end
-    /// time and `holds_name` change as a person's end changes them, and its row and short id
-    /// stay. Its end time is `agent.started_at`: when the earlier boot ended is not known.
-    /// `hosts` is the data root's agent hosts folder.
-    ///
-    /// Any other holder refuses the save as [`Self::agent_record_save`] does: a record of this
-    /// boot, one with no stored boot id, one whose host's lock is held or could not be tried,
-    /// one whose lock file is not the file it stored, the save's own host, or any record when
-    /// today's boot id cannot be read. So does a holder that the write no longer finds as it was
-    /// read: a second launch that read the same holder finds the name held by the
-    /// first launch's record. Nothing on the board is read or written: the name's duties and
-    /// assignments go on under the name.
+    /// Saves `agent`, ending a proven-gone holder of the same type in the same transaction.
+    /// Within this boot only a lost holder with a free, matching host lock qualifies.
+    /// A lost holder must have no running terminal and any recorded child must be proven
+    /// gone in its own boot. The board admission lock protects all spellings through commit.
     ///
     /// # Errors
     /// As [`Self::agent_record_save`]. A holder of another agent type is no error:
@@ -914,10 +948,18 @@ impl SettingsDb {
     pub async fn agent_record_save_taking_over(
         &self,
         agent: &NewAgentRecord,
-        hosts: &Path,
+        dirs: &hylla_config::DataDirs,
+        probe: impl AgentLiveness,
     ) -> Result<NameSave, SettingsError> {
-        self.agent_record_save_taking_over_with(agent, hosts, &SystemBoot, || async {})
-            .await
+        self.agent_record_save_taking_over_with(
+            agent,
+            dirs.agent_hosts().path.as_std_path(),
+            dirs.board_sessions().path.into_std_path_buf(),
+            probe,
+            &SystemBoot,
+            || async {},
+        )
+        .await
     }
 
     /// [`Self::agent_record_save_taking_over`], reading the current boot id from `boot` and
@@ -927,6 +969,8 @@ impl SettingsDb {
         &self,
         agent: &NewAgentRecord,
         hosts: &Path,
+        sessions: PathBuf,
+        probe: impl AgentLiveness,
         boot: &dyn BootIdentity,
         after_probe: F,
     ) -> Result<NameSave, SettingsError>
@@ -938,50 +982,88 @@ impl SettingsDb {
         let started_at = utc_rfc3339(agent.started_at)?;
         let now = boot_now(boot);
         let own = agent.host.as_ref().map(|host| host.id.as_str());
-        let mut ends: Option<(ShortId, String)> = None;
-        if let Some((holder, stored)) = self
-            .holder_to_end(&agent.name, hosts, own, now.as_deref())
-            .await?
+        let ends = self
+            .holder_to_end(
+                &agent.name,
+                hosts,
+                own,
+                now.as_deref(),
+                Some(Box::new(probe)),
+            )
+            .await?;
+        if let Some(holder) = &ends
+            && holder.type_id != agent.type_id
         {
-            if holder.type_id != agent.type_id {
-                return Ok(NameSave::HeldByAnotherType {
-                    holder: holder.short_id,
-                    holder_type_id: holder.type_id,
-                });
-            }
-            ends = Some((holder.short_id, stored));
+            return Ok(NameSave::HeldByAnotherType {
+                holder: holder.short_id.clone(),
+                holder_type_id: holder.type_id.clone(),
+            });
         }
         after_probe().await;
+        // Hold admission through the write, not merely while sampling the locks. A serve
+        // must not bind between a free observation and the irreversible end.
+        let admission = if ends.is_some() {
+            let Some(Ok(guard)) = blocking(move || hold_names_changing(&sessions)).await else {
+                return Ok(NameSave::BoardUnreadable);
+            };
+            let names = crate::BoardNames::new(self.board_aliases().await?, Vec::new())
+                .all_names_of(&agent.name);
+            if names.first() != Some(&agent.name) {
+                return Ok(NameSave::BoardHeld);
+            }
+            let checked = blocking(move || {
+                for name in names {
+                    match guard.seen(&name) {
+                        LockSeen::Free => (),
+                        LockSeen::Held => return Err(NameSave::BoardHeld),
+                        LockSeen::Unknown(_) => return Err(NameSave::BoardUnreadable),
+                    }
+                }
+                Ok(guard)
+            })
+            .await;
+            match checked {
+                Some(Ok(guard)) => Some(guard),
+                Some(Err(reason)) => return Ok(reason),
+                None => return Ok(NameSave::BoardUnreadable),
+            }
+        } else {
+            None
+        };
         let agent = agent.clone();
         self.conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
                 let took_over_from = match ends {
-                    Some((short_id, boot)) => {
-                        // The short id, the stored boot and a held name name the very row the
-                        // read found, as long as it still holds the name.
-                        let changed = tx
-                            .run(
-                                "UPDATE agent_records SET state = ?3, ended_at = ?4, \
-                                 holds_name = 0 \
-                                 WHERE short_id = ?1 AND host_boot = ?2 AND holds_name = 1 \
-                                   AND state IN (?5, ?6, ?7)",
-                                vec![
-                                    Value::Text(short_id.as_str().to_owned()),
-                                    Value::Text(boot),
-                                    Value::Text(AgentState::Ended.as_str().to_owned()),
-                                    Value::Text(started_at.clone()),
-                                    Value::Text(AgentState::Starting.as_str().to_owned()),
-                                    Value::Text(AgentState::Living.as_str().to_owned()),
-                                    Value::Text(AgentState::Lost.as_str().to_owned()),
-                                ],
-                            )
-                            .seal()?;
+                    Some(holder) => {
+                        let short_id = holder.short_id;
+                        let changed = tx.run(
+                            "UPDATE agent_records SET state = 'ended', ended_at = ?2, holds_name = 0
+                             WHERE short_id = ?1 AND holds_name = 1 AND name = ?3 AND type_id = ?4
+                             AND state = ?5 AND host = ?6 AND host_lock = ?7 AND host_boot = ?8
+                             AND terminal IS ?9 AND agent_pid IS ?10 AND agent_start_time IS ?11",
+                            vec![
+                                Value::Text(short_id.as_str().to_owned()),
+                                Value::Text(started_at.clone()),
+                                Value::Text(agent.name.clone()),
+                                Value::Text(holder.type_id),
+                                Value::Text(holder.state.as_str().to_owned()),
+                                holder.host.map_or(Value::Null, Value::Text),
+                                holder.host_lock.map_or(Value::Null, Value::Text),
+                                holder.host_boot.map_or(Value::Null, Value::Text),
+                                holder.terminal.map_or(Value::Null, Value::Text),
+                                holder.pid.map_or(Value::Null, Value::Integer),
+                                holder.start.map_or(Value::Null, Value::Integer),
+                            ],
+                        ).seal()?;
                         (changed == 1).then_some(short_id)
                     }
                     None => None,
                 };
                 let record = Box::new(save_in(&tx, &agent, started_at)?);
+                if admission.as_ref().is_some_and(|guard| guard.check().is_err()) {
+                    return Ok(NameSave::BoardUnreadable);
+                }
                 commit_with_lock_retry(tx)?;
                 Ok(NameSave::Saved {
                     record,
@@ -991,9 +1073,8 @@ impl SettingsDb {
             .await
     }
 
-    /// The short id of the record that holds exactly `name` when a take-over of that name would
-    /// end it, as [`Self::agent_record_save_taking_over`] proves it: of an earlier boot, and its
-    /// host's lock free. `None` when no record holds the name, or the holder is not proven so.
+    /// The short id of an earlier-boot holder with a free host lock. This is a candidate
+    /// for a saved launch, not permission to replace it. `None` without that proof.
     /// It only reads: the lock it tries is let go before it answers, and nothing is written, so
     /// the save that takes the name over proves it again.
     ///
@@ -1018,53 +1099,54 @@ impl SettingsDb {
     ) -> Result<Option<ShortId>, SettingsError> {
         let now = boot_now(boot);
         Ok(self
-            .holder_to_end(name, hosts, None, now.as_deref())
+            .holder_to_end(name, hosts, None, now.as_deref(), None)
             .await?
-            .map(|(holder, _stored)| holder.short_id))
+            .map(|holder| holder.short_id))
     }
 
-    /// The record that holds exactly `name`, with its stored boot id, when a take-over may end
-    /// it: [`earlier_boot`] proves it of an earlier boot than `now`, its host is not `own`, and
-    /// its host's lock was taken without waiting, as the very file the record stored, or its
-    /// lock file is missing. The lock taken is let go before this answers.
+    /// With no probe this is the earlier-boot read for saved starts only.
     async fn holder_to_end(
         &self,
         name: &str,
         hosts: &Path,
         own: Option<&str>,
         now: Option<&str>,
-    ) -> Result<Option<(NameHolder, String)>, SettingsError> {
+        probe: Option<Box<dyn AgentLiveness>>,
+    ) -> Result<Option<NameHolder>, SettingsError> {
         let Some(holder) = self.name_holder(name).await? else {
             return Ok(None);
         };
-        let Some((stored, host)) = earlier_boot(
-            holder.host_boot.as_deref(),
+        let (Some(stored), Some(today), Some(host), Some(recorded)) = (
+            holder.host_boot.as_deref().filter(|id| is_boot_id(id)),
             now,
-            holder.host.as_deref(),
-            holder.host_lock.as_deref(),
+            holder.host.as_deref().filter(|id| is_host_id(id)),
+            holder
+                .host_lock
+                .as_deref()
+                .and_then(HostLockIdentity::parse),
         ) else {
             return Ok(None);
         };
-        if own == Some(host) {
+        let same_boot = stored == today;
+        if own == Some(host) || (same_boot && probe.is_none()) {
             return Ok(None);
         }
-        let stored = stored.to_owned();
-        let recorded = holder
-            .host_lock
-            .as_deref()
-            .and_then(HostLockIdentity::parse);
         let (root, id) = (hosts.to_path_buf(), host.to_owned());
-        // An end is final, so only the stored lock file taken, or a lock file absent, frees the
-        // name: a failed try, a lock file put back in its place, or a host the runtime dropped
-        // unprobed proves nothing.
-        let free = blocking(move || match probe_published(&root, &id) {
-            Probe::Taken { identity, .. } => recorded.is_some_and(|lock| lock.ino == identity.ino),
-            Probe::Absent => true,
-            Probe::Held | Probe::Replaced | Probe::Failed(_) => false,
+        Ok(blocking(move || {
+            let free = match probe_published(&root, &id) {
+                Probe::Taken { identity, .. } if same_boot => recorded == identity,
+                Probe::Taken { identity, .. } => recorded.ino == identity.ino,
+                Probe::Absent => !same_boot,
+                Probe::Held | Probe::Replaced | Probe::Failed(_) => false,
+            };
+            (free
+                && probe
+                    .as_ref()
+                    .is_none_or(|probe| holder.gone(&**probe, same_boot)))
+            .then_some(holder)
         })
         .await
-        .unwrap_or(false);
-        Ok(free.then_some((holder, stored)))
+        .flatten())
     }
 
     /// The record that holds exactly `name`, as a take-over reads it. One plain read: no
@@ -1073,7 +1155,8 @@ impl SettingsDb {
         let mut rows = self
             .conn()
             .query(
-                "SELECT short_id, type_id, host, host_lock, host_boot FROM agent_records \
+                "SELECT short_id, type_id, host, host_lock, host_boot, state, terminal, \
+                 agent_pid, agent_start_time FROM agent_records \
                  WHERE name = ?1 AND holds_name = 1",
                 [Value::Text(name.to_owned())],
             )
@@ -1082,12 +1165,17 @@ impl SettingsDb {
         let Some(row) = rows.next() else {
             return Ok(None);
         };
+        let id = row.get::<String>(0).seal()?;
         Ok(Some(NameHolder {
-            short_id: parse_short_id(&row.get::<String>(0).seal()?, "agent_records")?,
+            short_id: parse_short_id(&id, "agent_records")?,
             type_id: row.get(1).seal()?,
             host: row.get(2).seal()?,
             host_lock: row.get(3).seal()?,
             host_boot: row.get(4).seal()?,
+            state: AgentState::parse(&row.get::<String>(5).seal()?, &id)?,
+            terminal: row.get(6).seal()?,
+            pid: row.get(7).seal()?,
+            start: row.get(8).seal()?,
         }))
     }
 }
@@ -1943,19 +2031,369 @@ mod tests {
         }
     }
 
-    /// A save that gives a held name takes it over only from a record the lost pass's own proof
-    /// calls of an earlier boot, whose host's lock is not held: that record is ended, keeps its
-    /// row and short id, and frees the name for the new record, which gets a new short id, in
-    /// one write. Every other holder refuses the save as a plain save does, and writes nothing.
+    #[derive(Clone, Copy, Default)]
+    struct Observed {
+        process: Option<i64>,
+        unreadable: bool,
+        terminal: Option<bool>,
+    }
+
+    impl AgentLiveness for Observed {
+        fn process_start(&self, pid: i32) -> io::Result<Option<i64>> {
+            assert_eq!(pid, 42);
+            if self.unreadable {
+                Err(io::Error::other("no process data"))
+            } else {
+                Ok(self.process)
+            }
+        }
+
+        fn terminal_running(&self, session: &str) -> io::Result<bool> {
+            assert_eq!(session, "session-448");
+            self.terminal
+                .ok_or_else(|| io::Error::other("no session list"))
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_orch_without_identity_frees_its_name() {
+        let (db, builder) = store_with_type().await;
+        let mut orch = db
+            .agent_type_get(&builder)
+            .await
+            .expect("read type")
+            .expect("builder")
+            .declaration;
+        orch.name = "orch".to_owned();
+        let ty = db
+            .agent_type_upsert(None, &orch.stated())
+            .await
+            .expect("orch")
+            .id;
+        let hosts = tempfile::tempdir().expect("hosts");
+        let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+        // A shell-typed launch in a terminal stores no session string.
+        let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(host);
+        assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+        let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &new,
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
+                &NOW,
+                || async {},
+            )
+            .await
+            .expect("lost orch is replaced");
+        assert!(matches!(saved, NameSave::Saved { took_over_from: Some(id), .. } if id == old));
+        assert_eq!(
+            db.agent_record_holding_name("orch1")
+                .await
+                .expect("read holder")
+                .expect("holder")
+                .agent
+                .short_id,
+            new.short_id
+        );
+    }
+
+    #[tokio::test]
+    async fn lost_orch_board_lock_preserves_the_old_record() {
+        let (db, ty) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("hosts");
+        let sessions = hosts.path().join("sessions");
+        let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+        let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(host);
+        assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+        let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+        let _claim = crate::claim_board_name(&sessions, "orch1").expect("board lock");
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &new,
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
+                &NOW,
+                || async {},
+            )
+            .await;
+        assert_eq!(saved.expect("board check"), NameSave::BoardHeld);
+        assert_eq!(
+            db.agent_record_holding_name("orch1")
+                .await
+                .expect("read")
+                .expect("holder")
+                .agent
+                .short_id,
+            old
+        );
+    }
+
+    #[tokio::test]
+    async fn lost_orch_evidence() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Case {
+            Legacy,
+            LegacyBoardHeld,
+            AliasHeld,
+            LegacyChildAlive,
+            BoardUnreadable,
+            OtherType,
+            HostHeld,
+            HostUnreadable,
+            HostReplaced,
+            HostMissing,
+            BootUnreadable,
+            TerminalRunning,
+            TerminalGone,
+            TerminalEnded,
+            TerminalUnreadable,
+            ChildAlive,
+            ChildGone,
+            PidReused,
+            ProcessUnreadable,
+            DifferentBoot,
+        }
+        use Case::*;
+        for (case, allowed) in [
+            (Legacy, true),
+            (LegacyBoardHeld, false),
+            (AliasHeld, false),
+            (LegacyChildAlive, false),
+            (BoardUnreadable, false),
+            (OtherType, false),
+            (HostHeld, false),
+            (HostUnreadable, false),
+            (HostReplaced, false),
+            (HostMissing, false),
+            (BootUnreadable, false),
+            (TerminalRunning, false),
+            (TerminalGone, true),
+            (TerminalEnded, true),
+            (TerminalUnreadable, false),
+            (ChildAlive, false),
+            (ChildGone, true),
+            (PidReused, true),
+            (ProcessUnreadable, false),
+            (DifferentBoot, false),
+        ] {
+            let (db, ty) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("hosts");
+            let sessions = hosts.path().join("sessions");
+            if case == AliasHeld {
+                db.setting_set(
+                    crate::BOARD_ALIASES_KEY,
+                    &serde_json::json!({"aliases": {"other": "orch1"}}),
+                )
+                .await
+                .expect("alias");
+            }
+            let _alias = (case == AliasHeld)
+                .then(|| crate::claim_board_name(&sessions, "other").expect("alias lock"));
+            let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+            let lock = host_folder(hosts.path(), host.id()).join(LOCK_FILE);
+            let terminal = matches!(
+                case,
+                TerminalRunning | TerminalGone | TerminalEnded | TerminalUnreadable
+            )
+            .then_some("session-448");
+            let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), terminal).await;
+            let child = matches!(
+                case,
+                LegacyChildAlive
+                    | ChildAlive
+                    | ChildGone
+                    | PidReused
+                    | ProcessUnreadable
+                    | DifferentBoot
+            )
+            .then_some((42, 123));
+            db.agent_record_bind_child(&old, child)
+                .await
+                .expect("living");
+            drop(host);
+            // The pass skips named terminals within a boot. Simulate a different boot at
+            // the pass only, so the launch below must still check the session string.
+            assert_eq!(
+                pass_in(&db, hosts.path(), &EARLIER).await.marked_lost.len(),
+                1
+            );
+            let lost = db
+                .agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("holder");
+            assert_eq!(lost.state, AgentState::Lost);
+            assert_eq!(lost.agent.host.expect("host").boot.as_deref(), NOW.0);
+            assert_eq!(lost.agent.terminal.as_deref(), terminal);
+            if matches!(case, Legacy | LegacyBoardHeld | LegacyChildAlive) {
+                db.conn()
+                    .execute("UPDATE agent_records SET legacy_process_record = 1", ())
+                    .await
+                    .expect("upgraded row");
+            }
+            let _held = (case == HostHeld).then(|| {
+                let file = File::open(&lock).expect("lock");
+                file.try_lock().expect("held");
+                file
+            });
+            if case == HostReplaced {
+                let other = lock.with_extension("other");
+                std::fs::write(&other, b"").expect("different file");
+                std::fs::rename(other, &lock).expect("replace");
+            }
+            if case == HostMissing {
+                std::fs::remove_file(&lock).expect("missing fixture lock");
+            }
+            if case == HostUnreadable {
+                std::fs::remove_file(&lock).expect("remove fixture lock");
+                std::os::unix::fs::symlink(&lock, &lock).expect("loop");
+            }
+            let _claim = (case == LegacyBoardHeld)
+                .then(|| crate::claim_board_name(&sessions, "orch1").expect("board lock"));
+            if case == BoardUnreadable {
+                std::fs::create_dir_all(sessions.join("orch1.lock")).expect("not a lock file");
+            }
+            let evidence = Observed {
+                process: match case {
+                    ChildAlive | LegacyChildAlive => Some(123),
+                    PidReused => Some(456),
+                    _ => None,
+                },
+                unreadable: case == ProcessUnreadable,
+                terminal: match case {
+                    TerminalRunning => Some(true),
+                    TerminalGone | TerminalEnded => Some(false),
+                    _ => None,
+                },
+            };
+            let today = match case {
+                BootUnreadable => &Boot(None),
+                DifferentBoot => &EARLIER,
+                _ => &NOW,
+            };
+            let own = AgentHost::claim_in_boot(hosts.path(), today).expect("own");
+            let mut new = launch_record(&ty, "bbbbbb", "orch1", &own);
+            if case == OtherType {
+                let mut other = db
+                    .agent_type_get(&ty)
+                    .await
+                    .expect("read")
+                    .expect("type")
+                    .declaration;
+                other.name = "planner".to_owned();
+                new.type_id = db
+                    .agent_type_upsert(None, &other.stated())
+                    .await
+                    .expect("other type")
+                    .id;
+            }
+            let saved = db
+                .agent_record_save_taking_over_with(
+                    &new,
+                    hosts.path(),
+                    sessions,
+                    evidence,
+                    today,
+                    || async {},
+                )
+                .await;
+            assert_eq!(
+                matches!(&saved, Ok(NameSave::Saved { took_over_from: Some(id), .. }) if id == &old),
+                allowed,
+                "{case:?}: {saved:?}"
+            );
+            if case == AliasHeld {
+                assert!(matches!(&saved, Ok(NameSave::BoardHeld)));
+            }
+            if case == BoardUnreadable {
+                assert!(matches!(&saved, Ok(NameSave::BoardUnreadable)));
+            }
+            if case == OtherType {
+                assert!(
+                    matches!(saved, Ok(NameSave::HeldByAnotherType {holder_type_id, ..}) if holder_type_id == ty)
+                );
+            }
+            let prior = db
+                .agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept");
+            assert_eq!(
+                prior.state,
+                if allowed {
+                    AgentState::Ended
+                } else {
+                    AgentState::Lost
+                },
+                "{case:?}"
+            );
+            assert_eq!(prior.holds_name, !allowed, "{case:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lost_orch_changed_after_probe_is_not_ended() {
+        let (db, ty) = store_with_type().await;
+        let hosts = tempfile::tempdir().expect("hosts");
+        let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("host");
+        let old = save(&db, &ty, "aaaaaa", "orch1", mark(&host), None).await;
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(host);
+        assert_eq!(pass_in(&db, hosts.path(), &NOW).await.marked_lost.len(), 1);
+        let own = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("own");
+        let new = launch_record(&ty, "bbbbbb", "orch1", &own);
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &new,
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
+                &NOW,
+                || async {
+                    db.conn()
+                        .execute(
+                            "UPDATE agent_records SET agent_pid = 42, agent_start_time = 123",
+                            (),
+                        )
+                        .await
+                        .expect("changed identity");
+                },
+            )
+            .await;
+        assert!(matches!(
+            saved,
+            Err(SettingsError::AgentRecordTaken { field: "name", .. })
+        ));
+        assert_eq!(
+            db.agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept")
+                .state,
+            AgentState::Lost
+        );
+    }
+
+    /// A launch can replace a lost holder in this boot or one from an earlier boot.
+    /// The holder keeps its row and short id. The new record gets the name in the same write.
+    /// Every other holder refuses the save as a plain save does, and writes nothing.
     /// No other table changes. The read-only proof a saved start reads first,
-    /// [`SettingsDb::agent_record_name_held_from_an_earlier_boot`], names the holder in exactly
-    /// the cases the save takes over, and writes nothing.
+    /// [`SettingsDb::agent_record_name_held_from_an_earlier_boot`], still only names earlier boots.
     /// Red: ignore `free` and the held-lock case takes over. Accept `Probe::Failed` and an
     /// unreadable lock takes over. Ignore the inode and a replacement file takes over; compare
     /// the old device as well and a remount is refused. Skip the boot proof and a current or
     /// malformed boot can take over.
     #[tokio::test]
-    async fn a_launch_takes_over_a_name_only_from_a_record_of_an_earlier_boot() {
+    async fn a_launch_takes_over_a_name_from_an_earlier_boot_or_a_lost_holder() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Holder {
             EarlierBootLockFree,
@@ -1985,7 +2423,7 @@ mod tests {
             (Holder::EarlierBootLockUnreadable, Want::Refused),
             (Holder::EarlierBootLockFileReplaced, Want::Refused),
             (Holder::ThisBootLiving, Want::Refused),
-            (Holder::ThisBootLostByLock, Want::Refused),
+            (Holder::ThisBootLostByLock, Want::TakenOver),
             (Holder::NoStoredBoot, Want::Refused),
             (Holder::MalformedBoot, Want::Refused),
             (Holder::TodayUnread, Want::Refused),
@@ -2071,7 +2509,9 @@ mod tests {
                 .expect("the proof reads");
             assert_eq!(
                 proven,
-                (want == Want::TakenOver).then(|| old.clone()).flatten(),
+                (want == Want::TakenOver && holder != Holder::ThisBootLostByLock)
+                    .then(|| old.clone())
+                    .flatten(),
                 "{holder:?}"
             );
             assert_eq!(
@@ -2081,7 +2521,14 @@ mod tests {
             );
 
             let saved = db
-                .agent_record_save_taking_over_with(&new, hosts.path(), today, || async {})
+                .agent_record_save_taking_over_with(
+                    &new,
+                    hosts.path(),
+                    hosts.path().join("sessions"),
+                    Observed::default(),
+                    today,
+                    || async {},
+                )
                 .await;
             let why = format!("{holder:?}: {saved:?}");
             assert_eq!(other_tables(&db).await, others_before, "{why}");
@@ -2164,6 +2611,8 @@ mod tests {
             .agent_record_save_taking_over_with(
                 &launch_record(&other, "bbbbbb", "orch1", &own),
                 hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
                 &NOW,
                 || async {},
             )
@@ -2226,8 +2675,22 @@ mod tests {
         };
         let (first, second) = tokio::time::timeout(Duration::from_secs(20), async {
             tokio::join!(
-                one.agent_record_save_taking_over_with(&a, hosts.path(), &NOW, wait),
-                two.agent_record_save_taking_over_with(&b, hosts.path(), &NOW, wait),
+                one.agent_record_save_taking_over_with(
+                    &a,
+                    hosts.path(),
+                    hosts.path().join("sessions"),
+                    Observed::default(),
+                    &NOW,
+                    wait
+                ),
+                two.agent_record_save_taking_over_with(
+                    &b,
+                    hosts.path(),
+                    hosts.path().join("sessions"),
+                    Observed::default(),
+                    &NOW,
+                    wait
+                ),
             )
         })
         .await
@@ -2288,12 +2751,19 @@ mod tests {
 
         let (db_ref, old_ref) = (&db, &old);
         let saved = db
-            .agent_record_save_taking_over_with(&new, hosts.path(), &NOW, || async move {
-                db_ref
-                    .agent_record_mark_ended(old_ref, person_ended_at)
-                    .await
-                    .expect("ended");
-            })
+            .agent_record_save_taking_over_with(
+                &new,
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
+                &NOW,
+                || async move {
+                    db_ref
+                        .agent_record_mark_ended(old_ref, person_ended_at)
+                        .await
+                        .expect("ended");
+                },
+            )
             .await
             .expect("saved");
         let why = format!("{saved:?}");

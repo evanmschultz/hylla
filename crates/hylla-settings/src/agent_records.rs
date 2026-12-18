@@ -34,7 +34,7 @@
 //! - A row names the host process that saved it. A starting or living row whose host is
 //!   proven gone is marked lost by [`crate::SettingsDb::agent_records_lost_pass`]; only its
 //!   state changes.
-//! - A launch that gives a name held by a record of an earlier boot ends that record and saves
+//! - A launch taking a name from a proven-gone holder ends that record and saves
 //!   its own in one transaction: [`crate::SettingsDb::agent_record_save_taking_over`].
 
 use std::collections::BTreeSet;
@@ -65,7 +65,7 @@ pub enum AgentState {
     /// The record keeps its name and terminal, because, in the developer's words, "after a
     /// crash or a system restart, agents are picked up from that and started again by the
     /// launcher". One write moves a lost record on: a launch that takes over its name ends it,
-    /// when the record is of an earlier boot, as
+    /// when the holder is proven gone, as
     /// [`crate::SettingsDb::agent_record_save_taking_over`] says.
     Lost,
 }
@@ -84,7 +84,7 @@ impl AgentState {
 
     /// Parses the stored word, failing with its own error on any other. The
     /// word is left out of the error, and is never read as ended.
-    fn parse(raw: &str, short_id: &str) -> Result<Self, SettingsError> {
+    pub(crate) fn parse(raw: &str, short_id: &str) -> Result<Self, SettingsError> {
         match raw {
             "starting" => Ok(AgentState::Starting),
             "living" => Ok(AgentState::Living),

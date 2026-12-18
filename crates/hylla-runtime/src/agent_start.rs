@@ -31,7 +31,6 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -220,6 +219,12 @@ pub enum AgentStartError {
         /// How many saves were refused.
         tries: u32,
     },
+    /// Board ownership was unreadable before a take-over. No record changed.
+    #[error("who holds the name {name:?} on the board could not be read. Nothing was saved")]
+    BoardUnreadable {
+        /// The requested name.
+        name: String,
+    },
     /// Who holds a spelling of the saved name could not be read, so the name is not proven
     /// free. The record was removed. When a run was prepared, it was dropped, and its tree with
     /// it.
@@ -278,10 +283,10 @@ pub enum AgentStartError {
         /// Who holds it.
         by: TakenBy,
     },
-    /// The given name is held by a record of an earlier boot of this machine, of another agent
+    /// The given name is held by a record of another agent
     /// type. A name is taken over only for the type its record had, so nothing was saved.
     #[error(
-        "the name {name} is held by agent record {holder} of an earlier boot of this Mac, which \
+        "the name {name} is held by agent record {holder}, which \
          is of {}, not {type_name}. A launch takes over a name only for the type its record \
          had. Nothing was saved. Give another name{}.",
         holder_kind(.holder_type.as_deref()),
@@ -298,16 +303,16 @@ pub enum AgentStartError {
         /// has its id now, or the type could not be read, so the words name no type to launch.
         holder_type: Option<String>,
     },
-    /// The start took its given name over from a record of an earlier boot of this machine,
+    /// The start took its given name over from a record,
     /// then stopped for `source`. That record stays ended: an end is final.
     #[error(
         "{source} Before it stopped, this start took the name {name} over from agent record \
-         {took_over_from} of an earlier boot, which stays ended."
+         {took_over_from}, which stays ended."
     )]
     StoppedAfterTakeOver {
         /// The name taken over.
         name: String,
-        /// The short id of the ended record of the earlier boot.
+        /// The short id of the ended record.
         took_over_from: ShortId,
         /// Why the start stopped.
         source: Box<AgentStartError>,
@@ -334,6 +339,8 @@ fn launch_hint(holder_type: Option<&str>) -> String {
 pub enum TakenBy {
     /// Another agent Hylla started holds it: this start's save was refused.
     Agent,
+    /// A connected session blocked a take-over before the old record was ended.
+    BoardBeforeSave,
     /// A connected board session holds it, or the board knows it as an older name of another
     /// session. The saved record was removed.
     Board,
@@ -346,6 +353,10 @@ fn taken_words(name: &str, by: &TakenBy) -> String {
             "the name {name} is held by another agent Hylla started. Nothing was saved, and no \
              other name was drawn. Give another name, or give none to draw one by the type's \
              rule."
+        ),
+        TakenBy::BoardBeforeSave => format!(
+            "{name} is already connected on the board, or is an older name of another session. \
+             Nothing was saved. The old record still holds the name."
         ),
         TakenBy::Board => format!(
             "{name} is already connected on the board, or is an older name of another session. \
@@ -748,10 +759,9 @@ pub struct DrawAgent {
     /// dropped claim proves the host gone, and the lost pass may then mark a record that has no
     /// terminal.
     pub host: Option<Arc<AgentHost>>,
-    /// The data root's agent hosts folder, when a given name may be taken over: a given name
-    /// held by a record of an earlier boot is then taken over, as
+    /// The data root for checking a given name against its holder and board locks, as
     /// [`SettingsDb::agent_record_save_taking_over`] says. `None` takes over no name.
-    pub take_over: Option<PathBuf>,
+    pub take_over: Option<DataDirs>,
 }
 
 /// The name and short id one saved record holds.
@@ -761,7 +771,7 @@ pub struct DrawnAgent {
     pub short_id: ShortId,
     /// The agent's readable name, which its record holds.
     pub name: String,
-    /// The short id of the record of an earlier boot whose name this save took over, and which
+    /// The short id of the record whose name this save took over, and which
     /// it ended; `None` when it took over no name.
     pub took_over_from: Option<ShortId>,
 }
@@ -783,7 +793,7 @@ pub struct DrawnAgent {
 /// the owner task itself ends before it hears that the pair was taken, as at runtime shutdown or
 /// a panic. When that end comes before it answers, the caller gets the panic, or
 /// [`AgentStartError::OwnerLost`]: inside [`AgentStartError::StoppedAfterTakeOver`] when its
-/// save had taken a name over, since that record of an earlier boot stays ended.
+/// save had taken a name over, since that record stays ended.
 ///
 /// Nothing here marks the record living, ends it, or frees its name or terminal. The record
 /// stays starting and holds its name until the caller marks it living or removes it. A caller
@@ -822,7 +832,7 @@ pub async fn draw_agent(input: DrawAgent) -> Result<DrawnAgent, AgentStartError>
     answer_of(owner, answer, taken, &took_over).await
 }
 
-/// The name, and the short id of the record of an earlier boot, that a draw's save took over.
+/// The name, and the short id of the record, that a draw's save took over.
 type TookOverSlot = OnceLock<(String, ShortId)>;
 
 /// The caller's side of a draw: the answer of the owner task `owner` on `answer`, and the word on
@@ -887,9 +897,9 @@ impl<S: RecordStore> RecordStore for NotingTakeOver<'_, S> {
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        hosts: &Path,
+        dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
-        let saved = self.store.save_taking_over(record, hosts).await?;
+        let saved = self.store.save_taking_over(record, dirs).await?;
         if let TakeOver::Saved(Some(from)) = &saved {
             // WHY ignored: a draw's save commits at most once, so the slot is still empty.
             let _ = self.took_over.set((record.name.clone(), from.clone()));
@@ -987,7 +997,7 @@ where
         rule: &declared.naming_rule,
         type_name: &declared.name,
         given: input.name.as_deref(),
-        take_over: input.take_over.as_deref(),
+        take_over: input.take_over.as_ref(),
     };
     let fill = |short_id: &ShortId, name: &str| NewAgentRecord {
         short_id: short_id.clone(),
@@ -1026,13 +1036,13 @@ trait RecordStore {
     /// Saves the record as starting.
     async fn save(&self, record: &NewAgentRecord) -> Result<(), SettingsError>;
 
-    /// Saves the record as starting, taking its name over from a record of an earlier boot
-    /// with the agent hosts folder `hosts`, as [`SettingsDb::agent_record_save_taking_over`]
+    /// Saves the record as starting, taking its name over from a record
+    /// with the data dirs `dirs`, as [`SettingsDb::agent_record_save_taking_over`]
     /// does. A stand-in store saves as [`RecordStore::save`] does and takes over no name.
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        _hosts: &Path,
+        _dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
         self.save(record).await.map(|()| TakeOver::Saved(None))
     }
@@ -1042,6 +1052,30 @@ trait RecordStore {
 
     /// Removes the starting record of a start whose name was not admitted.
     async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError>;
+}
+
+struct LaunchProbe(std::path::PathBuf);
+
+impl hylla_settings::AgentLiveness for LaunchProbe {
+    #[cfg(unix)]
+    fn process_start(&self, pid: i32) -> std::io::Result<Option<i64>> {
+        crate::launch::process_start(pid)
+    }
+
+    #[cfg(unix)]
+    fn terminal_running(&self, session: &str) -> std::io::Result<bool> {
+        crate::launch::terminal_running(&self.0, session)
+    }
+
+    #[cfg(not(unix))]
+    fn process_start(&self, _: i32) -> std::io::Result<Option<i64>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(not(unix))]
+    fn terminal_running(&self, _: &str) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl RecordStore for SettingsDb {
@@ -1058,10 +1092,19 @@ impl RecordStore for SettingsDb {
     async fn save_taking_over(
         &self,
         record: &NewAgentRecord,
-        hosts: &Path,
+        dirs: &DataDirs,
     ) -> Result<TakeOver, SettingsError> {
         Ok(
-            match self.agent_record_save_taking_over(record, hosts).await? {
+            match self
+                .agent_record_save_taking_over(
+                    record,
+                    dirs,
+                    LaunchProbe(dirs.terminal_sessions_socket().path.into_std_path_buf()),
+                )
+                .await?
+            {
+                NameSave::BoardHeld => TakeOver::BoardHeld,
+                NameSave::BoardUnreadable => TakeOver::BoardUnreadable,
                 NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
                 NameSave::HeldByAnotherType {
                     holder,
@@ -1103,17 +1146,19 @@ struct Naming<'a> {
     type_name: &'a str,
     /// The name the caller gave, used in place of the rule's; `None` draws by the rule.
     given: Option<&'a str>,
-    /// The agent hosts folder, when a given name held by a record of an earlier boot is taken
+    /// The data dirs, when a given name held by a record is taken
     /// over; `None` takes over no name.
-    take_over: Option<&'a Path>,
+    take_over: Option<&'a DataDirs>,
 }
 
 /// What a save that may take a name over answered.
 #[derive(Debug)]
 enum TakeOver {
-    /// Saved; the short id of the record of an earlier boot it ended, if any.
+    BoardHeld,
+    BoardUnreadable,
+    /// Saved; the short id of the record it ended, if any.
     Saved(Option<ShortId>),
-    /// A record of an earlier boot of another type holds the name; nothing was saved.
+    /// A record of another type holds the name; nothing was saved.
     HeldByAnotherType {
         /// The short id of that record.
         holder: ShortId,
@@ -1122,7 +1167,7 @@ enum TakeOver {
     },
 }
 
-/// A saved record, and the record of an earlier boot whose name its save took over.
+/// A saved record, and the record whose name its save took over.
 #[derive(Debug)]
 struct Saved {
     record: NewAgentRecord,
@@ -1151,8 +1196,8 @@ struct Saved {
 ///
 /// A given name in `naming` is saved as it is, and the rule is not read. A save refused for
 /// that name, or a serve that holds it, refuses the start with [`AgentStartError::NameTaken`]
-/// at once; a taken short id is drawn again under the same name. When `naming` names an agent
-/// hosts folder, a given name held by a record of an earlier boot is taken over in the save,
+/// at once; a taken short id is drawn again under the same name. When `naming` gives data dirs,
+/// a given name held by a proven-gone record is taken over in the save,
 /// and the answer names that record; one of another type refuses the start with
 /// [`AgentStartError::NameHeldByAnotherType`].
 ///
@@ -1163,7 +1208,7 @@ struct Saved {
 /// taken name or short id; [`AgentStartError::NotAdmitted`] when a lock could not be read;
 /// [`AgentStartError::RemoveRefusedStart`] when a refused record could not be removed;
 /// [`AgentStartError::NameTaken`] when a record or a serve holds the given name;
-/// [`AgentStartError::NameHeldByAnotherType`] when a record of an earlier boot of another type
+/// [`AgentStartError::NameHeldByAnotherType`] when a record of another type
 /// holds it; [`AgentStartError::SavesUsedUp`] once every save was refused or found its name
 /// held; [`AgentStartError::Cancelled`] when `wanted` answered false before a read or a save.
 /// A stop after a save that took a name over is [`AgentStartError::StoppedAfterTakeOver`],
@@ -1200,10 +1245,17 @@ where
             return Err(AgentStartError::Cancelled);
         }
         let saved = match (naming.given, naming.take_over) {
-            (Some(_), Some(hosts)) => store.save_taking_over(&record, hosts).await,
+            (Some(_), Some(dirs)) => store.save_taking_over(&record, dirs).await,
             _ => store.save(&record).await.map(|()| TakeOver::Saved(None)),
         };
         let took_over_from = match saved {
+            Ok(TakeOver::BoardHeld) => {
+                return Err(AgentStartError::NameTaken {
+                    name,
+                    by: TakenBy::BoardBeforeSave,
+                });
+            }
+            Ok(TakeOver::BoardUnreadable) => return Err(AgentStartError::BoardUnreadable { name }),
             Ok(TakeOver::Saved(took_over_from)) => took_over_from,
             Ok(TakeOver::HeldByAnotherType {
                 holder,
@@ -5245,7 +5297,7 @@ mod tests {
         assert!(store.saves().is_empty());
     }
 
-    /// A refusal for a name held by a record of an earlier boot of another type names that type
+    /// A refusal for a name held by a record of another type names that type
     /// and offers a launch of it only when the type can be named; with no type, it offers only
     /// another name.
     ///
@@ -5278,8 +5330,60 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn lost_orch_draw_keeps_the_holder_until_the_board_is_free() {
+        let (db, ty) = typed_store().await;
+        let root = tempfile::tempdir().expect("root");
+        let dirs = resolve_data_dirs(&cascade_at(root.path().to_str().expect("path")), None)
+            .expect("private root");
+        let hosts = dirs.agent_hosts().path.into_std_path_buf();
+        let host = AgentHost::claim(&hosts).expect("host");
+        let old = ShortId::parse("aaaaaa").expect("id");
+        db.agent_record_save(&NewAgentRecord {
+            type_id: ty.clone(),
+            host: host.mark(),
+            ..fill_fake(&old, "orch1")
+        })
+        .await
+        .expect("save");
+        db.agent_record_mark_living(&old).await.expect("living");
+        drop(host);
+        assert_eq!(
+            db.agent_records_lost_pass(&hosts, None)
+                .await
+                .expect("pass")
+                .marked_lost
+                .len(),
+            1
+        );
+        let claim =
+            hylla_settings::claim_board_name(dirs.board_sessions().path.as_std_path(), "orch1")
+                .expect("board lock");
+        let input = || DrawAgent {
+            name: Some("orch1".to_owned()),
+            take_over: Some(dirs.clone()),
+            ..draw_input(&db, &ty, None, board_admission(&dirs).expect("admission"))
+        };
+        let err = draw_agent(input()).await.expect_err("board holds name");
+        assert!(err.to_string().contains("board"), "{err}");
+        assert_eq!(
+            db.agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept")
+                .state,
+            AgentState::Lost
+        );
+        drop(claim);
+        assert_eq!(
+            draw_agent(input()).await.expect("free").took_over_from,
+            Some(old)
+        );
+    }
+
     /// A stand-in store whose save of a given name to take over saves as the inner store does,
-    /// and answers that it ended the record `aaaaaa` of an earlier boot.
+    /// and answers that it ended the record `aaaaaa`.
     struct TookOverStore<A>(FakeStore<A>);
 
     impl<A> RecordStore for TookOverStore<A>
@@ -5297,7 +5401,7 @@ mod tests {
         async fn save_taking_over(
             &self,
             record: &NewAgentRecord,
-            _hosts: &Path,
+            _dirs: &DataDirs,
         ) -> Result<TakeOver, SettingsError> {
             self.0.save(record).await?;
             Ok(TakeOver::Saved(Some(
@@ -5347,7 +5451,7 @@ mod tests {
                 rule: "{type}",
                 type_name: "builder",
                 given: Some("ana"),
-                take_over: Some(Path::new("/hosts")),
+                take_over: Some(&resolve_data_dirs(&cascade_at("/hosts"), None).expect("dirs")),
             };
             let mut n = 0_u32;
             let mut draw = || {
@@ -5394,7 +5498,7 @@ mod tests {
         }
     }
 
-    /// A draw whose owner task ends before it answers says which record of an earlier boot its
+    /// A draw whose owner task ends before it answers says which record its
     /// save ended, when the save took a name over, and only that the owner was lost otherwise.
     ///
     /// Red: in `answer_of`, change `Err(_) | Ok(()) => Err(owner_lost(took_over)),` to
@@ -5455,7 +5559,7 @@ mod tests {
             rule: "{type}",
             type_name: "builder",
             given: Some("ana"),
-            take_over: Some(Path::new("/hosts")),
+            take_over: Some(&resolve_data_dirs(&cascade_at("/hosts"), None).expect("dirs")),
         };
         let mut n = 0_u32;
         let mut draw = || {
