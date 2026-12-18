@@ -592,6 +592,9 @@ impl SqliteStorage {
         self.conn
             .with_read(move |conn| {
                 let count = || {
+                    if read.role == StoreRole::Corpus {
+                        return crate::head_counts::read(conn, read.layout, scope.as_ref(), &steps);
+                    }
                     let (node_count, node_max) =
                         head_count_max(conn, read, "nodes", scope.as_ref(), Some(&steps))?;
                     let (edge_count, edge_max) =
@@ -11849,6 +11852,122 @@ mod tests {
         assert_eq!(head.max_snapshot, 2, "open window's version_start");
     }
 
+    #[tokio::test]
+    async fn graph_head_upgrades_an_existing_corpus_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        large_view_of(&storage, 4, 4, false).await;
+        storage
+            .conn
+            .execute_batch(
+                "UPDATE nodes SET snapshot_end=3 WHERE uuid=(SELECT uuid FROM temp.n WHERE i=0);
+            DROP TABLE IF EXISTS corpus_head_counts;",
+            )
+            .await
+            .unwrap();
+        drop(storage);
+        let early = SqliteStorage::open_read_only(&path).await.unwrap();
+        let err = early
+            .graph_head(None)
+            .await
+            .expect_err("old file needs a writer");
+        assert!(
+            err.to_string().contains("hylla search <word> --limit 1"),
+            "{err}"
+        );
+        drop(early);
+        let writer = SqliteStorage::open_local(&path).await.unwrap();
+        writer.ensure_schema().await.unwrap();
+        writer.ensure_schema().await.unwrap();
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        for scope in [None, Some(Scope::Artifact(artifact()))] {
+            let head = reader.graph_head(scope).await.unwrap();
+            assert_eq!(
+                (head.node_count, head.edge_count, head.max_snapshot),
+                (3, 2, 1)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_uncached_work_is_bounded_with_history() {
+        let storage = store().await;
+        large_view_of(&storage, 2048, 2048, false).await;
+        let mut work = Vec::new();
+        for closed in [0, 1024] {
+            if closed != 0 {
+                storage.conn.execute_batch("UPDATE nodes SET snapshot_end=2 WHERE uuid IN (SELECT uuid FROM temp.n WHERE i<1024)").await.unwrap();
+            }
+            for scope in [None, Some(Scope::Artifact(artifact()))] {
+                let before = storage.reader_vm_step_count();
+                let head = storage.graph_head(scope).await.unwrap();
+                let steps = storage.reader_vm_step_count() - before;
+                work.push(steps);
+                assert_eq!(
+                    (head.node_count, head.edge_count, head.max_snapshot),
+                    if closed == 0 {
+                        (2048, 2048, 1)
+                    } else {
+                        (1024, 1023, 1)
+                    }
+                );
+            }
+        }
+        eprintln!("uncached HEAD global/scoped before and after closes: {work:?}");
+        assert!(work.iter().all(|&v| (1..500).contains(&v)), "{work:?}");
+    }
+
+    #[tokio::test]
+    async fn graph_head_missing_binding_is_not_an_unbound_endpoint() {
+        let storage = store().await;
+        large_view_of(&storage, 2, 2, false).await;
+        storage.conn.execute_batch("UPDATE edges SET to_row=CASE WHEN from_row=(SELECT uuid FROM temp.n WHERE i=0) THEN 'missing' END").await.unwrap();
+        assert_eq!(storage.graph_head(None).await.unwrap().edge_count, 1);
+    }
+
+    #[tokio::test]
+    async fn graph_head_tracks_self_loop_reopen_rollback_and_delete() {
+        let storage = store().await;
+        large_view_of(&storage, 1, 1, false).await;
+        for (change, visible) in [
+            ("BEGIN; DELETE FROM nodes; ROLLBACK;", 1),
+            ("UPDATE nodes SET snapshot_end=2", 0),
+            ("UPDATE nodes SET snapshot_end=NULL", 1),
+            ("DELETE FROM nodes", 0),
+        ] {
+            storage.conn.execute_batch(change).await.unwrap();
+            for scope in [None, Some(Scope::Artifact(artifact()))] {
+                let head = storage.graph_head(scope).await.unwrap();
+                assert_eq!(
+                    (head.node_count, head.edge_count),
+                    (visible, visible),
+                    "{change}"
+                );
+            }
+            storage.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_head_read_only_doctor_reports_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        large_view_of(&storage, 3, 3, false).await;
+        let reader = SqliteStorage::open_read_only(&path).await.unwrap();
+        reader.check_corpus_head_counts().await.unwrap();
+        storage
+            .conn
+            .execute_batch("UPDATE corpus_head_counts SET edge_count=4 WHERE scope_kind='artifact'")
+            .await
+            .unwrap();
+        let err = reader.check_corpus_head_counts().await.unwrap_err();
+        assert!(err.to_string().contains("HEAD count drift"), "{err}");
+    }
+
     /// An empty scope is an all-zero marker (`COALESCE(MAX, 0)`), never a
     /// `NULL`/error.
     #[tokio::test]
@@ -13116,6 +13235,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "local measurement on a temporary million-node corpus"]
     async fn measure_corpus_head_count_max_3a() {
+        large_head_fixture(true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "large generated corpus migration; run explicitly with graph_head_million_closed"]
+    async fn graph_head_million_closed() {
+        large_head_fixture(false).await;
+    }
+
+    async fn large_head_fixture(compare_plans: bool) {
         const NODES: i64 = 1_000_000;
         const EDGES: i64 = 1_270_000;
         let dir = tempfile::tempdir().expect("scratch folder");
@@ -13196,6 +13325,15 @@ mod tests {
                 .execute_batch("ANALYZE")
                 .await
                 .expect("fixture statistics");
+            if !compare_plans && closed == 1_000_000 {
+                storage
+                    .conn
+                    .execute_batch("DROP TABLE corpus_head_counts")
+                    .await
+                    .unwrap();
+                storage.ensure_schema().await.unwrap();
+                storage.check_corpus_head_counts().await.unwrap();
+            }
             let reader = SqliteStorage::open_local_waiting(dir.path().join("bench.db")).await;
             reader
                 .conn
@@ -13218,6 +13356,20 @@ mod tests {
                 .expect("validate fixture");
             let expected = (NODES as u64, EDGES as u64 - hidden, 3);
             let scope = Scope::Artifact(artifact());
+            if !compare_plans {
+                for requested in [None, Some(scope)] {
+                    let before = reader.reader_vm_step_count();
+                    let head = reader.graph_head(requested).await.unwrap();
+                    let steps = reader.reader_vm_step_count() - before;
+                    assert_eq!(
+                        (head.node_count, head.edge_count, head.max_snapshot),
+                        expected
+                    );
+                    eprintln!("HEAD history={closed} uncached steps={steps}");
+                    assert!((1..500).contains(&steps));
+                }
+                continue;
+            }
             for poll in 0..7 {
                 let before = reader.reader_vm_step_count();
                 let start = std::time::Instant::now();

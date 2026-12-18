@@ -968,6 +968,7 @@ impl SqliteStorage {
         if self.role == StoreRole::Corpus {
             ensure_endpoint_rows(conn)?;
             conn.execute_batch(&guard_indexes(layout))?;
+            crate::head_counts::ensure(conn, layout)?;
         }
         Ok(format)
     }
@@ -1116,6 +1117,12 @@ impl SqliteStorage {
                 "corpus guard indexes",
                 look(move |conn| {
                     Ok(role != StoreRole::Corpus || objects_current(conn, &guard_indexes(layout))?)
+                }),
+            ),
+            (
+                "corpus HEAD counts",
+                look(move |conn| {
+                    Ok(role != StoreRole::Corpus || crate::head_counts::current(conn, layout)?)
                 }),
             ),
         ]
@@ -4798,6 +4805,10 @@ END;"
                 "idx_edges_guard_aliases",
                 "idx_edges_guard_children",
                 "idx_edges_guard_members",
+                "idx_edges_head_from",
+                "idx_edges_head_global",
+                "idx_edges_head_scope",
+                "idx_edges_head_to",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",

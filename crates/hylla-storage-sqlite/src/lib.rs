@@ -33,6 +33,7 @@ mod edge_rows;
 mod embedding_rows;
 mod entry_search;
 pub mod external_facts;
+mod head_counts;
 pub mod ingest_checkpoint;
 mod journal_mode;
 #[cfg(test)]
@@ -434,6 +435,12 @@ pub enum SqliteError {
     /// upholding on write, surfaced loudly rather than silently coerced.
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
+
+    /// A read-only open cannot install the derived Corpus HEAD projection.
+    #[error(
+        "This file is from an older Hylla. Any Hylla command that opens it for writing upgrades it, for example `hylla search <word> --limit 1`."
+    )]
+    HeadCountsMissing,
 
     /// Compact Work facts cannot decode this node's content.
     #[error("work node {id} has corrupt content: {reason}")]
