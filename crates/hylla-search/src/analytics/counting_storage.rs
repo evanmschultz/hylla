@@ -160,8 +160,35 @@ impl Storage for CountingNodeRows {
         Storage::get_node(&self.inner, scope, id)
     }
 
+    fn get_node_at<'s, 'c, 'i, 'f>(
+        &'s self,
+        scope: &'c Scope,
+        id: &'i NodeId,
+        at: hylla_model::Snapshot,
+    ) -> Fut<'f, Node>
+    where
+        's: 'f,
+        'c: 'f,
+        'i: 'f,
+        Self: 'f,
+    {
+        Storage::get_node_at(&self.inner, scope, id, at)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         Self::count(&self.node_rows, Storage::nodes(&self.inner, q))
+    }
+
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Self::count(
+            &self.node_rows,
+            Storage::nodes_by_ids_at(&self.inner, scope, ids, at),
+        )
     }
 
     fn nodes_page<'s, 'f>(
@@ -179,6 +206,27 @@ impl Storage for CountingNodeRows {
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         Self::count(&self.edge_rows, Storage::edges(&self.inner, q))
+    }
+
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Self::count(
+            &self.edge_rows,
+            Storage::edges_without_calls(&self.inner, q),
+        )
+    }
+
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: hylla_model::Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Self::count(
+            &self.edge_rows,
+            Storage::edges_by_ids_at(&self.inner, scope, ids, incoming, kinds, at),
+        )
     }
 
     fn edges_page<'s, 'f>(
