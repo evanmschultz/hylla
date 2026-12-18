@@ -11,9 +11,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Effect, MacRule, Packages, Pat, READS, RULES, RootDelta, Target, github_output,
-    hosted_mac_paths, is_local_tool, job_selection, mac_rule, plan, plan_with, rule_for,
-    test_packages,
+    Effect, Packages, Pat, READS, RULES, RootDelta, Target, github_output, is_local_tool,
+    job_selection, plan, plan_with, rule_for, test_packages,
 };
 
 /// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
@@ -787,9 +786,8 @@ fn every_xtask_module_has_one_class() {
     );
 }
 
-/// The pieces of the hosted gate's `plan_code`, the paths whose change runs every job and carries
-/// nothing, read as the merged skip reads them at run time (`super::merged::plan_code`), so the
-/// workflow's pattern is the one list of them.
+/// Read the hosted workflow's `plan_code`: a change to any of these paths runs every job and
+/// carries nothing.
 fn plan_guard(workflow: &str) -> Vec<String> {
     super::merged::plan_code(workflow).unwrap()
 }
@@ -855,11 +853,10 @@ fn the_hosted_plan_leaves_out_local_tools() {
             target,
         )
     };
-    let out = |p: &super::Plan| github_output(&root(), &pkgs, p, &MacRule::Every).unwrap();
+    let out = |p: &super::Plan| github_output(&pkgs, p).unwrap();
     let local_checks = [
         "lint=true",
         "test=true",
-        "tauri_suites=false",
         "frontend_static=false",
         "frontend_unit=true",
         "e2e=false",
@@ -987,43 +984,4 @@ fn the_hosted_plan_leaves_out_local_tools() {
             }
         }
     }
-}
-
-/// On GitHub a local xtask file that holds macOS code still brings the Mac job for xtask, whose
-/// macOS modules only that job compiles; a local tool outside xtask never names the reason.
-#[test]
-fn a_local_tools_macos_code_reaches_the_mac_job_only_through_xtask() {
-    let root = root();
-    let pkgs = Packages::load(&root).expect("cargo metadata over the three graphs");
-    let request = "xtask/src/heavy_queue/request.rs".to_owned();
-    let changed = vec![request.clone()];
-    let p = plan_with(
-        &pkgs,
-        &changed,
-        READS,
-        &RootDelta::unknown("no base"),
-        None,
-        Target::Hosted,
-    );
-    match mac_rule(&root, &pkgs, None, &p, &hosted_mac_paths(&changed)) {
-        MacRule::Changed { reached, why } => {
-            assert_eq!(reached, "xtask");
-            assert_eq!(why.as_deref(), Some(request.as_str()));
-        }
-        MacRule::Every => panic!("a pull request's rule is never Every"),
-    }
-    let mixed: Vec<String> = [
-        ".config/wt.toml",
-        request.as_str(),
-        "crates/hylla-sessions/src/lib.rs",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    assert_eq!(
-        hosted_mac_paths(&mixed),
-        [
-            request.clone(),
-            "crates/hylla-sessions/src/lib.rs".to_owned()
-        ]
-    );
 }

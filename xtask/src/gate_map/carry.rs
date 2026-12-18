@@ -27,14 +27,9 @@
 //! path that widens today's scope differs from main either in that run's tree, where it widened
 //! that run's scope too, or since, where it reaches the group now. A path the map cannot place, a
 //! workflow file or xtask selects every job ([`super::RULES`]), so a change to the gate itself
-//! carries nothing. The packages the test partitions and mac-crates ran in the base run
-//! (`test_packages`, `mac_packages`), and whether mac-crates ran the session hand-over's tests
-//! (`mac_handover`), are not read back: that run's merged tree is kept by no ref,
-//! so its plan cannot be made again. The carry relies on the argument above for them: a package in
-//! today's scope and not in that run's was reached by a path that changed since, and the change
-//! since then selects its group. A hand-over file changed since the base need not hold macOS
-//! code, so mac-crates also reads `mac_handover` from the change since ([`Group::since_keys`]):
-//! true there, the job runs with the main plan's values, its hand-over tests included. `quick`
+//! carries nothing. The base run's test packages are not read back: its merged tree is kept by
+//! no ref, so its plan cannot be made again. A package in today's scope and not in that run's
+//! was reached by a path that changed since, and that change selects its group. `quick`
 //! is never carried: its dependency scans judge advisories that change with the world, not with
 //! the files, and the job takes about a minute. Nor is `docs`: it reads `test_packages`, which a
 //! carry never changes, so it runs whenever the main plan reaches a package and its verdict needs
@@ -53,7 +48,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{
     HOSTED_GATE_WORKFLOW, Packages, READS, Target, changed_paths, delta_for, github_output,
-    hosted_mac_paths, mac_rule, plan_with, short,
+    plan_with, short,
 };
 use crate::{ci_job, gate_stamp};
 
@@ -68,11 +63,6 @@ pub struct Group {
     pub parts: Option<&'static str>,
     /// The `gate-plan` outputs that select the group; any one `true` selects it.
     pub keys: &'static [&'static str],
-    /// More outputs that, `true` in the plan of the change since the base, stop the carry; the
-    /// main plan's selection does not read them.
-    pub since_keys: &'static [&'static str],
-    /// Outputs a carried group takes from the plan of the change since its base.
-    pub from_since: &'static [&'static str],
     /// For one half of a job whose steps the plan selects one by one: the step's name, which
     /// must have concluded `success` in the base run, and the name the `carried` line gives it.
     pub step: Option<(&'static str, &'static str)>,
@@ -88,8 +78,6 @@ pub const GROUPS: &[Group] = &[
         names: &["lint"],
         parts: None,
         keys: &["lint"],
-        since_keys: &[],
-        from_since: &[],
         step: None,
     },
     Group {
@@ -97,8 +85,6 @@ pub const GROUPS: &[Group] = &[
         names: &["rust build", "lsp tools"],
         parts: Some("rust tests"),
         keys: &["test"],
-        since_keys: &[],
-        from_since: &[],
         step: None,
     },
     Group {
@@ -106,8 +92,6 @@ pub const GROUPS: &[Group] = &[
         names: &["frontend"],
         parts: None,
         keys: &["frontend_static"],
-        since_keys: &[],
-        from_since: &[],
         step: Some(("Frontend static", "frontend-static")),
     },
     Group {
@@ -115,29 +99,7 @@ pub const GROUPS: &[Group] = &[
         names: &["frontend"],
         parts: None,
         keys: &["frontend_unit"],
-        since_keys: &[],
-        from_since: &[],
         step: Some(("Frontend unit", "frontend-unit")),
-    },
-    // A carried macOS job leaves to the nightly what the change since its base leaves there.
-    Group {
-        jobs: &["mac-crates"],
-        names: &["mac crates"],
-        parts: None,
-        keys: &["mac_crates"],
-        // A base run may have left the hand-over's tests out.
-        since_keys: &["mac_handover"],
-        from_since: &["mac_in_nightly"],
-        step: None,
-    },
-    Group {
-        jobs: &["mac-tauri"],
-        names: &["mac tauri"],
-        parts: None,
-        keys: &["tauri_suites"],
-        since_keys: &[],
-        from_since: &[],
-        step: None,
     },
 ];
 
@@ -382,12 +344,10 @@ pub(super) fn main_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
         .any(|k| out.get(*k).is_some_and(|v| v == "true"))
 }
 
-/// The change since a base reaches the group: one of its outputs, or of its `since_keys`, is not
-/// `false`, a missing one included.
+/// The change since a base reaches the group when any of its outputs is missing or not `false`.
 pub(super) fn since_selects(g: &Group, out: &BTreeMap<String, String>) -> bool {
     g.keys
         .iter()
-        .chain(g.since_keys)
         .any(|k| out.get(*k).is_none_or(|v| v != "false"))
 }
 
@@ -445,13 +405,9 @@ pub fn carry(edges: &dyn Edges, main: &[String]) -> Outcome {
                 "carry: {jobs}: runs: the change since {}, green in run {run}, reaches it",
                 short(head)
             )),
-            Ok(d) => {
+            Ok(_) => {
                 for k in g.keys {
                     set.insert((*k).to_owned(), "false".to_owned());
-                }
-                for k in g.from_since {
-                    let v = d.get(*k).cloned().unwrap_or_else(|| "false".to_owned());
-                    set.insert((*k).to_owned(), v);
                 }
                 notes.push(format!(
                     "carry: {jobs}: carried: green on {} in run {run}, and the change since does not reach it",
@@ -719,14 +675,7 @@ impl Edges for GitHub<'_> {
         let changed = changed_since(self.root, commit, &self.head)?;
         let delta = delta_for(self.root, commit, self.pkgs, &changed);
         let p = plan_with(self.pkgs, &changed, READS, &delta, None, Target::Hosted);
-        let rule = mac_rule(
-            self.root,
-            self.pkgs,
-            Some(commit),
-            &p,
-            &hosted_mac_paths(&changed),
-        );
-        github_output(self.root, self.pkgs, &p, &rule)
+        github_output(self.pkgs, &p)
     }
 
     fn today(&self) -> Result<i64> {
@@ -777,27 +726,16 @@ mod tests {
     }
 
     /// The boolean outputs a case checks.
-    const KEYS: [&str; 8] = [
+    const KEYS: &[&str] = &[
         "lint",
         "test",
-        "tauri_suites",
         "frontend_static",
         "frontend_unit",
         "deps_security",
-        "mac_crates",
-        "mac_in_nightly",
     ];
 
     /// Every job a main plan of a wide change selects.
-    const ALL: &[&str] = &[
-        "lint",
-        "test",
-        "tauri_suites",
-        "frontend_static",
-        "frontend_unit",
-        "deps_security",
-        "mac_crates",
-    ];
+    const ALL: &[&str] = KEYS;
 
     /// `--github-output` lines, in `github_output`'s order, with the named outputs `true`.
     fn out(on: &[&str]) -> Vec<String> {
@@ -805,7 +743,6 @@ mod tests {
         let mut lines: Vec<String> = [
             "lint",
             "test",
-            "tauri_suites",
             "frontend_static",
             "frontend_unit",
             "e2e",
@@ -820,27 +757,14 @@ mod tests {
         lines.push(format!("archive_packages={}", selection.archive));
         lines.push(format!("test_filter={}", selection.filter));
         lines.push(format!("test_packages={tested}"));
-        lines.push(format!("mac_crates={}", b("mac_crates")));
-        let mac = if b("mac_crates") || b("mac_in_nightly") {
-            "hylla-core"
-        } else {
-            ""
-        };
-        lines.push(format!("mac_packages={mac}"));
-        lines.push(format!("mac_in_nightly={}", b("mac_in_nightly")));
-        lines.push(format!("mac_handover={}", b("mac_handover")));
+        lines.push("mac_packages=hylla-core".to_owned());
         lines
     }
 
-    /// The lines the real map gives for a change to `paths` under the local plan, with the macOS
-    /// rule over those paths, read in the working tree. `GitHub`'s `since` plans the hosted way;
-    /// the two agree for every path that is not a local tool.
+    /// The hosted outputs the map gives for a change that does not touch local tools.
     fn real(pkgs: &Packages, paths: &[&str]) -> Vec<String> {
         let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
-        let root = crate::workspace_root().expect("the test binary runs inside the workspace");
-        let p = plan(pkgs, &paths);
-        let rule = mac_rule(&root, pkgs, None, &p, &paths);
-        github_output(&root, pkgs, &p, &rule).unwrap()
+        github_output(pkgs, &plan(pkgs, &paths)).unwrap()
     }
 
     /// Every job of a run with `conclusion`, but the named ones with theirs. A job split into
@@ -954,13 +878,7 @@ mod tests {
         }
     }
 
-    const NOT_TESTS: &[&str] = &[
-        "lint",
-        "frontend-static",
-        "frontend-unit",
-        "mac-crates",
-        "mac-tauri",
-    ];
+    const NOT_TESTS: &[&str] = &["lint", "frontend-static", "frontend-unit"];
     const TESTS: &[&str] = &["rust-build", "lsp-tools", "rust-tests"];
     const EVERY: &[&str] = &[
         "lint",
@@ -969,8 +887,6 @@ mod tests {
         "rust-tests",
         "frontend-static",
         "frontend-unit",
-        "mac-crates",
-        "mac-tauri",
     ];
 
     struct Case {
@@ -1109,15 +1025,7 @@ mod tests {
                 carried: [
                     at(&["lint"], 2),
                     at(TESTS, 1),
-                    at(
-                        &[
-                            "frontend-static",
-                            "frontend-unit",
-                            "mac-crates",
-                            "mac-tauri",
-                        ],
-                        2,
-                    ),
+                    at(&["frontend-static", "frontend-unit"], 2),
                 ]
                 .concat(),
                 on: vec!["deps_security"],
@@ -1164,27 +1072,10 @@ mod tests {
             },
             Case {
                 name: "main merged in between reaches a carried job",
-                fake: one(1, jobs("success", &[]), out(&["test", "mac_crates"])),
+                fake: one(1, jobs("success", &[]), out(&["test"])),
                 main: out(ALL),
-                carried: at(
-                    &["lint", "frontend-static", "frontend-unit", "mac-tauri"],
-                    1,
-                ),
-                on: vec!["test", "mac_crates", "deps_security"],
-            },
-            Case {
-                name: "a hand-over file with no macOS code changed since a run that left the hand-over's tests out",
-                fake: one(1, jobs("success", &[]), out(&["mac_handover"])),
-                main: out(&[ALL, &["mac_handover"]].concat()),
-                carried: at(&but(EVERY, &["mac-crates"]), 1),
-                on: vec!["mac_crates", "deps_security"],
-            },
-            Case {
-                name: "neither macOS code nor a hand-over file changed since: mac-crates is carried",
-                fake: one(1, jobs("success", &[]), out(&[])),
-                main: out(&[ALL, &["mac_handover"]].concat()),
-                carried: at(EVERY, 1),
-                on: vec!["deps_security"],
+                carried: at(NOT_TESTS, 1),
+                on: vec!["test", "deps_security"],
             },
             Case {
                 name: "a force push: the earlier head is no ancestor",
@@ -1283,13 +1174,6 @@ mod tests {
                 main: out(ALL),
                 carried: at(&but(EVERY, &["lint"]), 11),
                 on: vec!["lint", "deps_security"],
-            },
-            Case {
-                name: "a carried macOS job leaves to the nightly what the change since leaves there",
-                fake: one(1, jobs("success", &[]), out(&["mac_in_nightly"])),
-                main: out(ALL),
-                carried: at(EVERY, 1),
-                on: vec!["deps_security", "mac_in_nightly"],
             },
             Case {
                 name: "a dated job green today is carried",
@@ -1438,7 +1322,7 @@ mod tests {
             want.sort();
             assert_eq!(got, want, "{}: carried; notes {:?}", case.name, o.notes);
             let lines = parse(&o.lines);
-            for k in KEYS {
+            for &k in KEYS {
                 assert_eq!(
                     lines[k] == "true",
                     case.on.contains(&k),
@@ -1478,14 +1362,14 @@ mod tests {
                 run: 7,
             },
             Carried {
-                job: "mac-tauri",
+                job: "frontend-unit",
                 head: sha(2),
                 run: 9,
             },
         ];
         assert_eq!(
             carried_line(&c),
-            format!("carried=lint:{}:7 mac-tauri:{}:9", sha(1), sha(2))
+            format!("carried=lint:{}:7 frontend-unit:{}:9", sha(1), sha(2))
         );
         assert_eq!(carried_line(&[]), "carried=");
     }
@@ -1631,18 +1515,11 @@ mod tests {
                 }
                 assert!(gate_needs.contains(*job), "gate does not need {job}");
             }
-            for key in g.keys.iter().chain(g.since_keys).chain(g.from_since) {
+            for key in g.keys {
                 let line = format!("{key}: ${{{{ steps.plan.outputs.{key} }}}}");
                 assert!(
                     blocks["changes"].contains(&line),
                     "changes does not output {key}"
-                );
-            }
-            for key in g.since_keys {
-                let line = format!("HANDOVER: ${{{{ needs.changes.outputs.{key} }}}}");
-                assert!(
-                    g.jobs.iter().any(|j| blocks[*j].contains(&line)),
-                    "no job of the group reads {key}, which its carry judges"
                 );
             }
             for name in g.names {
@@ -1694,10 +1571,6 @@ mod tests {
         }
         // The package scope the carry leaves to the change since (the module's doc).
         let scope = [
-            "PACKAGES: ${{ needs.changes.outputs.mac_packages }}",
-            // Only the expression of the hand-over's left-out tests: `HANDOVER`, judged below,
-            // decides whether the step applies it.
-            "HANDOVER_FILTER: ${{ needs.changes.outputs.mac_handover_filter }}",
             // How many parts split the selected tests; every part's verdict counts.
             "partition: ${{ fromJSON(needs.changes.outputs.test_parts) }}",
         ];
@@ -1706,12 +1579,6 @@ mod tests {
                 .iter()
                 .filter_map(|g| g.step)
                 .map(|(s, _)| s)
-                .collect();
-            // A value of the plan a group's `since_keys` judges, read by its job's Tests step.
-            let since_judged: Vec<String> = groups
-                .iter()
-                .flat_map(|g| g.since_keys)
-                .map(|k| format!("HANDOVER: ${{{{ needs.changes.outputs.{k} }}}}"))
                 .collect();
             let mut step = "";
             for line in blocks[*job].lines() {
@@ -1724,7 +1591,6 @@ mod tests {
                 }
                 let job_if = line.starts_with("        if:") && !line.starts_with("         ");
                 let step_if = trimmed.starts_with("if:") && judged.contains(&step);
-                let since = step == "Tests" && since_judged.iter().any(|l| l == trimmed);
                 let unit = *job == "frontend"
                     && step == "Run selected frontend tests"
                     && matches!(
@@ -1746,7 +1612,7 @@ mod tests {
                     _ => false,
                 };
                 assert!(
-                    job_if || step_if || since || unit || linux_scope || scope.contains(&trimmed),
+                    job_if || step_if || unit || linux_scope || scope.contains(&trimmed),
                     "{job}: step {step:?} reads the plan where the carry does not judge it: {trimmed}"
                 );
             }
