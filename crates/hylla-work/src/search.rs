@@ -406,6 +406,7 @@ impl SearchDeadline {
         WorkError::SearchDeadlineExceeded {
             budget_ms: self.budget_ms,
             elapsed_ms: Box::new(self.start.elapsed().as_millis()),
+            timings: String::new(),
         }
     }
 
@@ -1345,7 +1346,7 @@ impl WorkGraph {
         let query = steps
             .time(SearchStep::EmbedCall, vectors.embed_query(text))
             .await?;
-        let scan_started = std::time::Instant::now();
+        let scan_started = steps.start(SearchStep::VectorScan);
         let (scan_matches, hits) = if let Some(file) = &vectors.graph().file {
             let hits = file
                 .board_vector_snapshot(

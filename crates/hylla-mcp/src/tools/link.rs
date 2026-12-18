@@ -444,6 +444,7 @@ impl HyllaServer {
             .collect();
 
         Ok(SearchOutput {
+            read_at: read_at(bounded.at),
             items,
             truncated: page.truncated,
             next_cursor: page.next_cursor.map(|c| c.to_string()),

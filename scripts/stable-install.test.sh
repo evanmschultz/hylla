@@ -895,6 +895,20 @@ t_g_install_never_touches_an_unmarked_folder() (
   want_here "$BK/stable-$S2/work.db"
 )
 
+t_g_install_no_candidate_uses_only_markers() (
+  setup
+  complete_backup "$S2" "$ID2"
+  unmarked "$S0"
+  incomplete_pair "$S3" "$ID3"
+  run_install_cleanup "$S2" "$ID2"
+  want_rc "$RC" 0
+  want_out "Nothing to remove."
+  want_out "[not sized]  unmarked; origin unproven; left alone"
+  want_no_out "This install's backup, checked:"
+  want_here "$BK/stable-$S2/work.db"
+  want_here "$BK/prev-$S3"
+)
+
 # The new backup fails a check when it is read again from disk: nothing is removed.
 t_g_install_backup_failing_its_check_removes_nothing() (
   setup
@@ -915,7 +929,7 @@ t_g_install_candidate_changed_after_the_list_removes_nothing() (
   pair "$S1" "$ID1"
   complete_backup "$S2" "$ID2"
   eval "$(declare -f build_list | sed '1s/build_list/real_build_list/')"
-  build_list() { real_build_list "$@"; touch "$BK/stable-$S1/added"; }
+  build_list() { real_build_list "$@" || return $?; touch "$BK/stable-$S1/added"; }
   no_answers
   run_install_cleanup "$S2" "$ID2"
   want_rc "$RC" 9
@@ -1504,8 +1518,138 @@ SQL
 # fault a copy that renumbers rows would make. The update trigger does not fire for rowid.
 renumber() { sqlite3 "$1" 'UPDATE nodes SET rowid = rowid + 1000;' </dev/null; }
 
-# copy_as_install <from> <to>: the copy an install makes.
-copy_as_install() { sqlite3 -readonly "$1" "VACUUM INTO '$2'" </dev/null; }
+# Leave a committed change only in the WAL. The restored file alone must keep it,
+# including its index entry, even after a new write and checkpoint on the source.
+t_j_wal_snapshot_survives_later_writes() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db" before
+  mkboard "$src" || fail board
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("PRAGMA journal_mode=WAL")
+con.execute("UPDATE nodes SET content=? WHERE node_id=?", ("snapshot", "n2"))
+os._exit(0)
+' "$src" || fail writer
+  test -s "$src-wal" || fail 'missing WAL'
+  before=$(shasum -a 256 "$src" "$src-wal")
+  backup_database "$src" "$dst" || fail snapshot
+  test "$(shasum -a 256 "$src" "$src-wal")" = "$before" || fail 'live bytes changed'
+  sqlite3 "$src" "UPDATE nodes SET content='later'; PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || fail write
+  want_gone "$dst-wal"; want_gone "$dst-shm"
+  text_index_check "$dst" || fail "index: $WHY"
+  test "$TI" = checked || fail "not checked"
+  test "$(sqlite3 -readonly "$dst" "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH 'snapshot';")" = n2 || fail 'lost the committed row'
+)
+
+# A clean close leaves WAL format in the header, but no frames to recover.
+# A VACUUM would discard the free pages, so check both the path and the result.
+t_j_clean_wal_snapshot_keeps_pages() (
+  setup
+  local src="$CASE/live.db" dst kind pages
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); CREATE TABLE extra(b); INSERT INTO extra VALUES(zeroblob(65536)); DROP TABLE extra; PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"; want_gone "$src-wal"
+  LOG="$CASE/copy.log"
+  for kind in absent empty; do
+    dst="$CASE/$kind.db"
+    if test "$kind" = empty; then : > "$src-wal"; fi
+    backup_database "$src" "$dst" || fail "$kind copy"
+    pages=$(sqlite3 -readonly "$dst" 'PRAGMA freelist_count;')
+    test "$pages" -gt 0 || fail "$kind WAL: the database was rebuilt"
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  done
+)
+
+# The first WAL writer starts while the main file is being cloned. Its new
+# shared memory invalidates the unlocked WAL view, even if cp succeeded.
+t_j_first_writer_during_snapshot() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  sqlite3 "$src" 'CREATE TABLE t(x); INSERT INTO t VALUES(1); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  want_gone "$src-shm"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" || exit 1
+sqlite3 "$2" 'INSERT INTO t VALUES(2);' >/dev/null || exit 1
+# Without the main lock the last writer can checkpoint and remove the WAL.
+test -s "$2-wal" && test -f "$2-shm"
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed the first writer'
+  test "$(sqlite3 -readonly "$dst" 'SELECT sum(x) FROM t;')" = 3 || fail 'lost first commit'
+)
+
+t_j_snapshot_main_mtime_changes_without_sidecars() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  LOG="$CASE/copy.log"
+  BACKUP_CP="$CASE/racing-cp"
+  cat > "$BACKUP_CP" <<'COPY'
+#!/bin/bash
+/bin/cp "$@" && touch -mt 200001010000 "$2"
+COPY
+  chmod 755 "$BACKUP_CP" || fail chmod
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'missed changed mtime'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+)
+
+t_j_snapshot_rollback_journal_uses_sqlite() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdb "$src"
+  : > "$src-journal"
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || fail copy
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'ignored journal'
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+)
+
+t_j_snapshot_wal_without_shm_never_copies_main_alone() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db" rc=0
+  sqlite3 "$src" 'CREATE TABLE t(x); PRAGMA journal_mode=WAL;' >/dev/null || fail fixture
+  python3 -I -c '
+import os, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], isolation_level=None)
+con.execute("INSERT INTO t VALUES(1)")
+os._exit(0)
+' "$src" || fail writer
+  test -s "$src-wal" || fail 'missing WAL'
+  mv "$src-shm" "$CASE/unused-index" || fail 'missing index'
+  LOG="$CASE/copy.log"
+  backup_database "$src" "$dst" || rc=$?
+  grep -qF 'live.db: using read-only VACUUM INTO' "$LOG" || fail 'cloned an orphan WAL'
+  # Some read-only SQLite builds cannot reconstruct a missing index. A refusal
+  # is safe; a successful snapshot must include the committed rows.
+  if test "$rc" = 0; then
+    test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'lost row'
+  else
+    want_gone "$dst"
+  fi
+)
+
+# A plain copy on a volume without clones must not rebuild the database or
+# discard its free pages. Simulate a failed clone that left a partial file.
+t_j_plain_snapshot_preserves_pages() (
+  setup
+  local src="$CASE/live.db" dst="$CASE/copy.db"
+  mkdir "$CASE/bin" || fail mkdir
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/bin/bash' 'if test "$1" = -c; then printf partial > "$3"; exit 1; fi' \
+    'exec /bin/cp "$@"' > "$CASE/bin/cp"
+  chmod 755 "$CASE/bin/cp" || fail chmod
+  mkdb "$src"
+  sqlite3 "$src" 'CREATE TABLE extra(b); INSERT INTO extra VALUES (zeroblob(65536)); DROP TABLE extra;' || fail fixture
+  BACKUP_CP="$CASE/bin/cp" backup_database "$src" "$dst" || fail copy
+  cmp "$src" "$dst" || fail 'plain copy did not preserve database pages'
+  sqlite3 "$src" 'UPDATE t SET x=2;' || fail write
+  test "$(sqlite3 -readonly "$dst" 'SELECT x FROM t;')" = 1 || fail 'source write reached backup'
+)
 
 # seen <folder>: the copy's and its folder's inode, size and times, and the copy's bytes.
 seen() {
@@ -1517,7 +1661,7 @@ t_j_sound_board_copy_passes_and_is_left_as_it_was() (
   setup
   local before after
   mkdir "$CASE/b" || fail "the fixture failed"
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/b/copy.db"; }; then
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/b/copy.db"; }; then
     fail "the fixture failed"
   fi
   before="$(seen "$CASE/b")"
@@ -1535,7 +1679,7 @@ t_j_start_up_file_of_the_person_is_not_read() (
   setup
   local before after
   mkdir "$CASE/b" "$CASE/home" || fail "the fixture failed"
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/b/copy.db"; }; then
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/b/copy.db"; }; then
     fail "the fixture failed"
   fi
   printf '.headers on\nPRAGMA journal_mode=wal;\n' > "$CASE/home/.sqliterc"
@@ -1577,7 +1721,7 @@ t_j_renumbered_rows_fail_the_check_and_only_that_check() (
   setup
   local rc
   # The copy is renumbered after it is made, and the plain integrity check does not see it.
-  if ! { mkboard "$CASE/live.db" && copy_as_install "$CASE/live.db" "$CASE/copy.db" &&
+  if ! { mkboard "$CASE/live.db" && backup_database "$CASE/live.db" "$CASE/copy.db" &&
     renumber "$CASE/copy.db"; }; then
     fail "the fixture failed"
   fi
@@ -1684,7 +1828,7 @@ t_j_kept_backup_with_a_broken_check_refuses_all() (
 # board_as_work_db <stamp>: the kept backup's work.db becomes a made-up board.
 board_as_work_db() {
   rm "$BK/stable-$1/work.db" && mkboard "$CASE/board.db" &&
-    copy_as_install "$CASE/board.db" "$BK/stable-$1/work.db"
+    backup_database "$CASE/board.db" "$BK/stable-$1/work.db"
 }
 
 # The control: a kept backup whose board copy passes the check is still the same after the
@@ -1748,7 +1892,7 @@ t_j_install_checks_each_copy_before_the_backup_is_complete() (
   # shellcheck disable=SC2016
   call="$(grep -nF 'text_index_check "$B/$n"' "$SCRIPT" | cut -d: -f1)"
   # shellcheck disable=SC2016
-  loop="$(grep -nF "VACUUM INTO '\$B/\$n'" "$SCRIPT" | cut -d: -f1)"
+  loop="$(grep -nF 'backup_database "$f" "$B/$n"' "$SCRIPT" | cut -d: -f1)"
   # shellcheck disable=SC2016
   published="$(grep -nF 'publish_complete "$B" "$INSTALL_ID"' "$SCRIPT" | cut -d: -f1)"
   test "$loop" -lt "$call" && test "$call" -lt "$published" ||
@@ -1904,6 +2048,24 @@ run_install() {
   RC=0
   (ask_app() { rm -- "$CASE/running"; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
 }
+
+t_k_stage_seconds_end_the_log() (
+  setup
+  install_fixture
+  signed_release 12
+  stamp_is "$S1"
+  guard
+  # A last write on quit changes only work.db and its WAL.
+  (ask_app() { live_sqlite "$DATA/work.db" 'INSERT INTO t VALUES (2);' && rm -- "$CASE/running"; }
+   main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || fail install
+  local last
+  last=$(tail -n 1 "$CASE/install.log")
+  grep -Eq 'STAGE SECONDS: plan=[0-9]+ quit=[0-9]+ backup=[0-9]+ swap=[0-9]+ live=[0-9]+ cleanup=[0-9]+ remove=[0-9]+ summary=[0-9]+ closed=[0-9]+ total=[0-9]+ ' <<< "$last" || fail "missing stage seconds: $last"
+  grep -qF 'metadata-unchanged=3 hylla.db=same settings.db=same audit.db=same work.db=changed' <<< "$last" || fail "wrong quit snapshot: $last"
+  grep -qF 'Nothing to remove. Skipped rechecking this install' "$CASE/install.log" || fail 'no skipped check line'
+  grep -qF "Removed this install's backup: $BK/stable-$S1" "$CASE/install.log" || fail 'no own removal line'
+  want_names ''
+)
 
 # After a passed install whose live databases pass their checks, the backups folder holds no
 # folder of ours, and the old app and program are held nowhere. The older marked pair goes first,
@@ -2762,11 +2924,14 @@ con.close()
   for ((i = 0; i < 500; i++)); do test -f "$d/held" && break; command sleep 0.01; done
   test -f "$d/held" || fail 'the holder did not start'
   test -s "$d/work.db-wal" || fail 'the committed rows are not in the write-ahead log'
-  for db in $DBS; do sqlite3 -readonly "$d/$db" "VACUUM INTO '$c/$db'" </dev/null || fail copy; done
-  test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
   sums() { local f; for f in "$d"/*.db "$d"/*.db-wal; do printf '%s %s\n' "${f##*/}" "$(shasum -a 256 < "$f")"; done; }
   before=$(sums)
   files_before=$(files_beside "$d")
+  LOG="$CASE/copy.log"
+  for db in $DBS; do backup_database "$d/$db" "$c/$db" </dev/null || fail copy; done
+  grep -qF 'work.db: using read-only VACUUM INTO' "$LOG" || fail 'active writer did not force SQLite snapshot'
+  LOG=''
+  test "$(sqlite3 -readonly "$c/work.db" 'SELECT count(*) FROM t;' </dev/null)" = 4 || fail 'the copy lacks the committed rows'
   chmod 444 "$d"/*.db "$d"/*.db-wal || fail chmod
   live_unit
   for db in $DBS; do
@@ -2800,8 +2965,8 @@ con.execute("INSERT INTO t VALUES (1), (2)")
 os._exit(0)
 ' "$d/work.db" || fail 'the writer failed'
   test -s "$d/work.db-wal" || fail 'the rows are not in the write-ahead log'
-  sqlite3 -readonly "$d/work.db" "VACUUM INTO '$c/work.db'" </dev/null || fail copy
   before=$(shasum -a 256 "$d/work.db" "$d/work.db-wal")
+  backup_database "$d/work.db" "$c/work.db" </dev/null || fail copy
   live_unit
   live_check_db work.db "$d/work.db" "$c/work.db" || fail "$LF_CHECK: $LF_WHY"
   test "$(shasum -a 256 "$d/work.db" "$d/work.db-wal" 2>/dev/null)" = "$before" || fail 'the check changed the database or its log'
