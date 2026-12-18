@@ -4,6 +4,44 @@ use std::fs::FileTimes;
 const HOUR: Duration = Duration::from_secs(3600);
 
 #[test]
+fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    for dir in [".fingerprint", "build", "deps"] {
+        fs::create_dir_all(debug.join(dir)).unwrap();
+    }
+    let mut names = String::new();
+    // ceil(80% of 861). No previous marker on a cold or pre-trim cache.
+    for n in 1..=689 {
+        let package = if n == 1 { "xtask" } else { "dep" };
+        let unit = format!("{package}-{}", h(n));
+        let fp = debug.join(".fingerprint").join(&unit);
+        fs::create_dir(&fp).unwrap();
+        if n == 1 {
+            fs::write(fp.join("bin-xtask.json"), "{}").unwrap();
+        }
+        names.push_str(&unit);
+        names.push('\n');
+    }
+    let list = t.path().join("units");
+    fs::write(&list, format!("{names}count=689\n")).unwrap();
+    run_with(
+        &[
+            t.path().display().to_string(),
+            "--archive-units".into(),
+            list.display().to_string(),
+            "--delete".into(),
+        ],
+        &output_only(3),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(t.path().join(".archive-count-v1")).unwrap(),
+        "861"
+    );
+}
+
+#[test]
 fn archive_trim_preserves_the_running_binary_and_only_the_observed_units() {
     let folder = build_folder();
     let target = folder.path();
