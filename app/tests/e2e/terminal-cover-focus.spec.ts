@@ -1,4 +1,5 @@
 import { answerCommands } from "./a11y-ipc";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -144,7 +145,7 @@ for (const { kind, lost, action } of COVERS)
     let reached = false;
     const stops: string[] = [];
     for (let i = 0; i < 80 && !reached; i += 1) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       reached = await tryAgain.evaluate((b) => document.activeElement === b);
       stops.push(
         await page.evaluate(() => {

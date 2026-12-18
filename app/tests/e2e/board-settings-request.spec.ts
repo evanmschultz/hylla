@@ -15,6 +15,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressTab } from "./focus-tab";
 import { expect, type Locator, type Page, test } from "./protocol-capture";
 import {
   type ConnectedSession,
@@ -344,7 +345,7 @@ test.describe("a settings request on the board (live devserver)", () => {
     // The reason, then the two answers, in reading order, each drawn focused.
     const order: string[] = [];
     for (let i = 0; i < 2; i += 1) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       const name = await page.evaluate(
         () => document.activeElement?.textContent?.trim() ?? "",
       );
