@@ -50,7 +50,6 @@ fn ingest_logs_local_file_facts_at_entry_and_each_phase() {
         .args(["ingest", "repo"])
         .arg(&env.repo)
         .args([
-            "--allow-dirty",
             "--mode",
             "structural",
             "--type",
@@ -97,7 +96,6 @@ async fn missing_terminal_key_refuses_cli_ingest_before_corpus_nodes() {
             .args(["ingest", "repo"])
             .arg(&env.repo)
             .args([
-                "--allow-dirty",
                 "--mode",
                 mode,
                 "--type",
