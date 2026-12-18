@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
+import type { WarmTiming } from "../warm-timing";
 import { installPageRecovery, RECOVERY_HANDLER } from "./recovery-store";
 
 /** One entry of `pty_list_shells`, as the desktop serialises it. */
@@ -223,6 +224,7 @@ export async function installTauriShellBridge(
   backend: string,
   routes: Record<string, string>,
   store: SeededStore | null = null,
+  timing?: WarmTiming,
 ): Promise<void> {
   await page.addInitScript(
     ([base, table, layoutKey, seeded, shells, notices, recoveryHandler]: [
@@ -597,7 +599,7 @@ export async function installTauriShellBridge(
     ],
   );
   await installPageRecovery(page);
-  await carryOriginlessFromAnotherPage(page, backend);
+  await carryOriginlessFromAnotherPage(page, backend, timing);
 }
 
 /**
@@ -611,33 +613,35 @@ export async function installTauriShellBridge(
 async function carryOriginlessFromAnotherPage(
   page: Page,
   backend: string,
+  timing?: WarmTiming,
 ): Promise<void> {
   const declared = process.env.HYLLA_E2E_VITE_ORIGIN;
   // Callers pass the address bare (`127.0.0.1:4952`) or as a URL.
   const base = new URL(backend.includes("://") ? backend : `http://${backend}`)
     .origin;
+  const carry = async (route: Route) => {
+    const request = route.request();
+    const origin = request.headers().origin;
+    const safe = ["GET", "HEAD", "OPTIONS"].includes(request.method());
+    const declaredOrigin =
+      origin === declared ||
+      origin === declared?.replace("localhost", "127.0.0.1");
+    if (safe || origin === undefined || declaredOrigin) {
+      await route.fallback();
+      return;
+    }
+    const { origin: _dropped, ...headers } = request.headers();
+    const response = await route.fetch({ headers });
+    await route.fulfill({
+      response,
+      headers: {
+        ...response.headers(),
+        "access-control-allow-origin": origin,
+      },
+    });
+  };
   await page.route(
     (url) => url.origin === base,
-    async (route) => {
-      const request = route.request();
-      const origin = request.headers().origin;
-      const safe = ["GET", "HEAD", "OPTIONS"].includes(request.method());
-      const declaredOrigin =
-        origin === declared ||
-        origin === declared?.replace("localhost", "127.0.0.1");
-      if (safe || origin === undefined || declaredOrigin) {
-        await route.fallback();
-        return;
-      }
-      const { origin: _dropped, ...headers } = request.headers();
-      const response = await route.fetch({ headers });
-      await route.fulfill({
-        response,
-        headers: {
-          ...response.headers(),
-          "access-control-allow-origin": origin,
-        },
-      });
-    },
+    timing ? (route) => timing.route(() => carry(route)) : carry,
   );
 }

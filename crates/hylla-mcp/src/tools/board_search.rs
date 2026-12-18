@@ -770,6 +770,18 @@ impl HyllaServer {
             let reads_before = work.reader_timing();
             let retries_before = work.lock_retry_snapshot();
             let steps = hylla_work::SearchSteps::default();
+            let reader_delta = || match (reads_before, work.reader_timing()) {
+                (Some((g0, q0, o0)), Some((g1, q1, o1))) => {
+                    let ns = |a: u64, b: u64| std::time::Duration::from_nanos(b.saturating_sub(a));
+                    format!(
+                        "gate {:?}, queue {:?}, operation {:?}",
+                        ns(g0, g1),
+                        ns(q0, q1),
+                        ns(o0, o1)
+                    )
+                }
+                _ => "gate unobserved, queue unobserved, operation unobserved".to_owned(),
+            };
             let page = hylla_work::search_board_timed(
                 work,
                 self.settings_db().ok(),
@@ -780,20 +792,14 @@ impl HyllaServer {
                 &steps,
             )
             .await
-            .inspect_err(|refusal| {
-                // A search cut off by its deadline says which steps ended and how long each took.
-                if let BoardSearchRefusal::Work(error) = refusal
-                    && matches!(
-                        **error,
-                        hylla_work::WorkError::SearchDeadlineExceeded { .. }
-                    )
+            .map_err(|mut refusal| {
+                if let BoardSearchRefusal::Work(error) = &mut refusal
+                    && let WorkError::SearchDeadlineExceeded { timings, .. } = &mut **error
                 {
-                    tracing::warn!(
-                        took = ?started.elapsed(),
-                        steps = %steps,
-                        "a board search ran out of its deadline"
-                    );
+                    *timings = format!("; {}; reader: {}", steps.deadline_timings(), reader_delta());
+                    tracing::warn!(took = ?started.elapsed(), %timings, "a board search ran out of its deadline");
                 }
+                refusal
             })
             .map_err(|e| self.naming_unreadable(e))
             .map_err(|e| self.naming_index_failure(e))
@@ -803,19 +809,7 @@ impl HyllaServer {
                 // The work.db reader's gate, blocking-pool queue and operation
                 // time over the search say whether it waited on work.db or on
                 // something else.
-                let delta = match (reads_before, work.reader_timing()) {
-                    (Some((g0, q0, o0)), Some((g1, q1, o1))) => {
-                        let ns =
-                            |a: u64, b: u64| std::time::Duration::from_nanos(b.saturating_sub(a));
-                        format!(
-                            "gate {:?}, queue {:?}, operation {:?}",
-                            ns(g0, g1),
-                            ns(q0, q1),
-                            ns(o0, o1)
-                        )
-                    }
-                    other => format!("unobserved: {other:?}"),
-                };
+                let delta = reader_delta();
                 tracing::warn!(
                     took = ?search_took,
                     work_reader = %delta,
@@ -1454,6 +1448,7 @@ mod tests {
                             WorkError::SearchDeadlineExceeded {
                                 budget_ms,
                                 elapsed_ms,
+                                ..
                             } => {
                                 assert_eq!(budget_ms, BUDGET_MS, "{name}");
                                 assert!(
@@ -1843,6 +1838,79 @@ mod tests {
             server.run_board_search(BoardSearchParams::default()).await,
             Err(BoardSearchToolError::OrchOnly { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_search_deadline_names_the_held_embedding_step_in_the_refusal() {
+        use hylla_test_support::fixture_server::{
+            EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+        };
+        const QUERY: &str = "private timing fixture needle";
+        let hold = EmbedHold::on(QUERY);
+        let fixture =
+            spawn_bag_of_words_embeddings_server_holding(8, "never refused", hold.clone());
+        let base = &fixture.base_url;
+        let mut declared = cascade();
+        declared.push(Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML).expect("batch"));
+        declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+        declared.push(Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"loopback/fixture-embed\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\n\n[providers.loopback]\nbase_url = \"{base}/v1\"\nauth_mode = \"none\"\ntimeout_ms = 5000\nconnect_timeout_ms = 2000\n"
+        )).expect("model"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        let server = server(&dir, Some(db.clone()))
+            .await
+            .with_board_cascade(declared.clone());
+        server
+            .run_board_search_settings_set(BoardSearchSettingsSetParams {
+                embeddings: true,
+                embedding_model: Some("embed_board".to_owned()),
+                similarity_threshold: Some(0.3),
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
+                search_deadline_ms: Some(1000),
+                embed_comments: Some(false),
+            })
+            .await
+            .expect("settings");
+        hylla_work::ready_declared_board_search(
+            server.work_graph().expect("work"),
+            &db,
+            Some(&declared),
+        )
+        .await
+        .expect("index");
+        let result = server
+            .run_board_search(BoardSearchParams {
+                query: Some(QUERY.to_owned()),
+                mode: Some(BoardSearchMode::Vector),
+                ..BoardSearchParams::default()
+            })
+            .await;
+        let held = hold.wait_held(std::time::Duration::ZERO);
+        hold.release();
+        assert!(
+            held,
+            "the timeout must occur after the provider received the query"
+        );
+        let wire = rmcp::ErrorData::from(result.expect_err("search deadline"));
+        let text = wire.message.as_ref();
+        assert!(
+            text.contains("budget 1000ms") && text.contains("elapsed"),
+            "{text}"
+        );
+        assert!(text.contains("embed_call=running"), "{text}");
+        assert!(
+            text.contains("setup=ended") && text.contains("page_read=not started"),
+            "{text}"
+        );
+        for field in ["gate", "queue", "operation"] {
+            assert!(text.contains(field), "{text}");
+        }
+        assert!(
+            !text.contains(QUERY) && !text.contains("keyword_hits="),
+            "{text}"
+        );
     }
 
     /// The whole on path, through the real declaration resolver and a real

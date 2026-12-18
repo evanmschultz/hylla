@@ -79,6 +79,14 @@ pub enum SearchError {
     #[error(transparent)]
     Storage(#[from] StorageError),
 
+    /// A continuation cannot be used for the requested node or snapshot.
+    #[error("invalid cursor for this node or snapshot; restart without the cursor")]
+    InvalidSourceCursor,
+
+    /// The stored pieces cannot supply the requested source safely.
+    #[error("cannot reconstruct function text: {0}")]
+    IncompleteSource(String),
+
     /// [`vector::vector_search`] was called against an adapter with no
     /// vector index (not every adapter backs one). Fail-loud rather than
     /// silently returning an empty result set, per the workspace's fail-loud
