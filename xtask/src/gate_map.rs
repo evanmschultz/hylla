@@ -14,9 +14,9 @@
 //! The local gate recipe (`docs/constitution/gate.md`) evaluates `--shell` and runs only what
 //! the plan selects, minus the heavy tiers a `ci-job changed` job carries ([`HEAVY`]).
 //! `ci-job changed` runs each job of [`TIER_JOBS`] when one of its tiers is selected, and each
-//! job of [`PATH_JOBS`] when its paths change. The hosted gate
-//! (`.github/workflows/hosted-gate.yml`) selects its jobs with this map too (`--github-output`),
-//! and its `gate` check is the merge gate. `.github/workflows/ci.yml` ([`GITHUB_JOBS`]) runs no
+//! job of [`PATH_JOBS`] when its paths change. The hosted gate uses this map on pushes to
+//! main and full runs. Pull requests use `scripts/ci/scope.sh` unless CI itself changes.
+//! Its `gate` check is the merge gate. `.github/workflows/ci.yml` ([`GITHUB_JOBS`]) runs no
 //! tier, only the format check and the dependency scans, and holds no merge; nor does the nightly
 //! workflow (`.github/workflows/nightly.yml`), which runs the nightly jobs on a schedule.
 
@@ -8202,6 +8202,74 @@ GATE_FLAKES=/owned/flakes
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Keep explicit job obligations, not the old blanket lint and mobile checks or
+    /// xtask's former all-jobs fallback. Check each path alone so one cannot mask another.
+    #[test]
+    fn pull_request_scope_covers_non_rust_inputs() {
+        let paths: Vec<_> = tracked()
+            .into_iter()
+            .filter(|p| !p.ends_with(".rs"))
+            .collect();
+        assert!(!paths.is_empty());
+        for batch in paths.chunks(256) {
+            // One shell per batch. Source the script with fresh stdin for each invocation.
+            let output = Command::new("bash")
+                .current_dir(root())
+                .args([
+                    "-ec",
+                    r#"for file do source scripts/ci/scope.sh <<< "$file"; printf '\0'; done"#,
+                    "scope",
+                ])
+                .args(batch)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let plans = String::from_utf8(output.stdout).unwrap();
+            let plans: Vec<_> = plans.split_terminator('\0').collect();
+            assert_eq!(plans.len(), batch.len());
+            for (path, plan) in batch.iter().zip(plans) {
+                let require = |key: &str| {
+                    assert!(plan.lines().any(|l| l == key), "{path} needs {key}: {plan}");
+                };
+                if let Some(rule) = rule_for(path) {
+                    if !is_prose(rule) && !is_front_end(rule) {
+                        require("lint=true");
+                        require("test=true");
+                    }
+                    if is_front_end(rule)
+                        || rule.effects.iter().any(|e| {
+                            matches!(
+                                e,
+                                T(Tier::FrontendStatic)
+                                    | VitestFull(_)
+                                    | VitestRelated(_)
+                                    | VitestTests(_)
+                                    | VitestRealPrograms
+                            )
+                        })
+                        || matches!(rule.effects, [Everything]) && !path.starts_with("xtask/")
+                    {
+                        require("frontend_static=true");
+                        require("frontend_unit=true");
+                    }
+                }
+                if READS.iter().any(|(_, file)| path == file) {
+                    require("test=true");
+                }
+                if VITEST_READS.iter().any(|(_, file)| path == file) {
+                    require("frontend_unit=true");
+                }
+                if PATH_JOBS.iter().any(|job| job.selects(path)) {
+                    require("deps_security=true");
+                }
+            }
+        }
     }
 
     /// Whether `pat` can match a file under `dir` whose name ends in one of `exts`.

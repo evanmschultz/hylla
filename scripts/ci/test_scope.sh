@@ -26,13 +26,22 @@ push_base="
 }
 
 expect false false '' false
-expect false false '' false docs/example.txt README.md app/notes.md .hylla/constitutions.json .claude/skills/testing/data .hylla/board/cards.json
-expect false true '' false 'app/src/a page.tsx' docs/file.md
-expect false true '' false app/package.json app/pnpm-lock.yaml
-for path in crates/core/src/lib.rs app/src-tauri/src/main.rs Cargo.toml Cargo.lock app/src-tauri/Cargo.toml mobile/src-tauri/Cargo.lock .cargo/config.toml .config/nextest.toml xtask/fixture.json; do
+expect false false '' false docs/example.txt docs/guide.md notes.md .hylla/board/cards.json
+expect false true '' false 'app/src/a page.tsx' docs/file.md app/notes.md
+for path in AGENTS.md .hylla/constitutions.json .claude/skills/testing/SKILL.md .claude/rules/example.md \
+    docs/constitution/{gate,architecture,preamble,crates}.md docs/MVP_EXECUTION_PLAN.md README.md \
+    crates/example/notes.md xtask/notes.md tests/data.md fixtures/doc.md a/tests/b.md a/fixtures/b.md \
+    crates/core/src/lib.rs app/src-tauri/src/main.rs Cargo.toml Cargo.lock .cargo/config.toml \
+    .config/nextest.toml xtask/fixture.json; do
     expect true false --workspace true "$path"
 done
 expect true true --workspace true app/src/page.tsx crates/core/lib.rs
-for path in .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scope.sh scripts/ci/example.rs unknown app/src-tauri/tauri.conf.json; do
+for path in .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scope.sh scripts/ci/example.rs \
+    crates/hylla-settings/seed/notices.json crates/hylla-settings/seed/notice_read_sync.json \
+    unknown app/src-tauri/tauri.conf.json app/src-tauri/Cargo.toml mobile/src-tauri/Cargo.lock \
+    app/src-tauri/notes.md app/tests/example.md app/src/lib/remote/rpc-vectors.json \
+    app/src/modules/notices/private-words.json app/src/settings/settingLabels.json \
+    app/src/lib/{board-sync,recovery-purge}-vectors.json app/package.json app/pnpm-lock.yaml \
+    app/pnpm-workspace.yaml mobile/pnpm-lock.yaml mobile/package.json; do
     expect true true --workspace true "$path"
 done
