@@ -51,6 +51,7 @@ async fn a_hangup_heard_before_the_launch_listened_stops_it_with_nothing_saved()
     );
 
     let ask = LaunchAsk {
+        artifact_id: None,
         settings: settings.clone(),
         dirs,
         who: LaunchWho::Type {

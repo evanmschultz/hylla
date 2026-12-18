@@ -277,6 +277,7 @@ impl AgentStarts for SettingsStarts {
         let call = call.clone();
         let fits = self.ask(async move {
             let ask = LaunchAsk {
+                artifact_id: None,
                 settings,
                 dirs,
                 who: LaunchWho::Type {

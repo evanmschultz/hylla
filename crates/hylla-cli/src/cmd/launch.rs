@@ -515,6 +515,7 @@ pub(crate) mod unix {
             (Some(_), Some(_)) => unreachable!("the parser refuses both prompt flags"),
         };
         Ok(LaunchAsk {
+            artifact_id: None,
             settings,
             dirs: common::root_dirs(env)?,
             who,
