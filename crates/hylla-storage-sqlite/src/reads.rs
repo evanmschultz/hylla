@@ -2130,11 +2130,30 @@ impl SqliteStorage {
         q: EdgeQuery,
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        self.edge_rows(q, chunk_rows, false)
+    }
+
+    pub(crate) fn non_call_edges(
+        &self,
+        q: EdgeQuery,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        self.edge_rows(q, STREAM_CHUNK_ROWS, true)
+    }
+
+    fn edge_rows(
+        &self,
+        q: EdgeQuery,
+        chunk_rows: NonZeroU32,
+        without_calls: bool,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
         let layout = self.layout();
         if let Err(refused) = refuse_axis_filters(q.version.as_ref(), q.git.as_ref()) {
             return refused_stream(refused);
         }
-        let read = edge_keyset_read(layout, &q);
+        let mut read = edge_keyset_read(layout, &q);
+        if without_calls {
+            read.clauses.push("relation_kind IS NOT 'calls'".into());
+        }
         Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
     }
 
