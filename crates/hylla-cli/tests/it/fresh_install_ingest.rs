@@ -50,7 +50,6 @@ fn ingest_logs_local_file_facts_at_entry_and_each_phase() {
         .args(["ingest", "repo"])
         .arg(&env.repo)
         .args([
-            "--allow-dirty",
             "--mode",
             "structural",
             "--type",
