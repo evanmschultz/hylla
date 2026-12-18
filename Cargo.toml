@@ -139,10 +139,8 @@ debug = true
 [profile.test]
 opt-level = 1
 
-# WHY no `lto` and no `codegen-units`: with thin LTO on one code unit this program compiled for
-# 11 minutes on every update. Before the MVP a fast update is worth more than the last few per cent
-# of speed and size; the release judges it again with numbers
-# (card 35fc6b5b-115b-49dd-9801-292a522c7c9e).
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
 panic = "abort"
