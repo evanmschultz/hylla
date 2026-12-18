@@ -15,7 +15,13 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
-    if (/fingerprint at: /) { ++$units }
+    if (/fingerprint at: /) {
+        ++$units;
+        if ($ENV{ARCHIVE_UNITS} && m{/\.fingerprint/([^/]+-[0-9a-f]{16})/}) {
+            open(my $out, ">>", $ENV{ARCHIVE_UNITS}) or die $!;
+            print $out "$1\n";
+        }
+    }
     elsif (/fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
         if ($1 eq "dirty") { ++$dirty; $first_dirty //= $2 }
         else { ++$new; $first_new //= $2 }
