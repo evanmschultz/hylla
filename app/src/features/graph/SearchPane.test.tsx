@@ -464,7 +464,7 @@ describe("the kind filter", () => {
     ].map((o) => o.value);
 
   afterEach(() => {
-    useGraphStore.setState({ view: null });
+    act(() => useGraphStore.setState({ view: null }));
   });
 
   it("offers in Flow only the kinds of the drawn flow and of the hits, never the map's", async () => {
