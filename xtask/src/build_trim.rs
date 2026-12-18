@@ -883,7 +883,7 @@ fn run_with(args: &[String], limits: &Limits) -> Result<()> {
             [arg] if arg == "--delete" => true,
             _ => bail!("{USAGE}"),
         };
-        return archive::trim(Path::new(folder), Path::new(list), delete);
+        return archive::trim(Path::new(folder), Path::new(list), delete, limits);
     }
     let (target, delete) = parse_args(args)?;
     if let Some(why) = not_a_build_folder(&target) {

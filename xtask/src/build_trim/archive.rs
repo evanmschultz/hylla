@@ -13,18 +13,29 @@ use std::time::{Duration, SystemTime};
 const SEED: usize = 861;
 const MARKER: &str = ".archive-count-v1";
 
-pub(super) fn trim(target: &Path, file: &Path, delete: bool) -> Result<()> {
+pub(super) fn trim(target: &Path, file: &Path, delete: bool, limits: &super::Limits) -> Result<()> {
     if let Some(why) = not_a_build_folder(target) {
         bail!("{why}; nothing trimmed");
     }
     let debug = target.join("debug");
     ensure!(is_real_dir(&debug), "expected a real debug folder");
-    let _locks = hold_cargo_locks(&debug, delete)?;
+    let locks = hold_cargo_locks(&debug, delete)?;
     let marker = target.join(MARKER);
-    let (units, high) = match plan(&debug, &marker, file) {
+    // Another profile may depend on host units absent from the archive. In that
+    // case let the ordinary trim consider the complete graph across profiles.
+    let planned = if super::profile_dirs(target) == [debug.as_path()] {
+        plan(&debug, &marker, file)
+    } else {
+        Err(anyhow::anyhow!("expected only the debug profile"))
+    };
+    let (units, high) = match planned {
         Ok(plan) => plan,
         Err(error) => {
-            println!("::warning::Archive cache unchanged: {error:#}");
+            drop(locks);
+            println!("::error::Archive trim refused: {error:#}; applying ordinary limits");
+            for line in super::trim_folder(target, limits, SystemTime::now(), delete, None) {
+                println!("{line}");
+            }
             return Ok(());
         }
     };
@@ -85,10 +96,22 @@ fn plan(debug: &Path, marker: &Path, file: &Path) -> Result<(Vec<object_prune::U
     }
     ensure!(trimmer, "archive did not prepare the xtask binary");
     let scan = object_prune::plan(debug, Duration::MAX, SystemTime::now());
+    ensure!(scan.errors.is_empty(), "{}", scan.errors.join("; "));
     ensure!(
-        scan.errors.is_empty() && scan.skipped.is_empty() && scan.missing.is_empty(),
-        "incomplete debug scan"
+        scan.missing.is_empty(),
+        "missing folders: {:?}",
+        scan.missing
     );
+    // A link *inside* an output tree is not traversed by the scanner or by
+    // remove_dir_all. A linked scan root or unit, on the other hand, hides output.
+    for link in &scan.skipped {
+        let relative = link.strip_prefix(debug)?;
+        ensure!(
+            relative.components().count() > 2,
+            "linked archive entry: {}",
+            link.display()
+        );
+    }
     let mut remove: Vec<_> = scan
         .units
         .into_iter()

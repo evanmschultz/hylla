@@ -92,6 +92,84 @@ fn archive_trim_preserves_the_running_binary_and_only_the_observed_units() {
     assert_eq!(fs::read_to_string(marker).unwrap().trim(), "5");
 }
 
+#[test]
+fn archive_trim_refusal_still_bounds_every_profile() {
+    let t = build_folder();
+    let now = SystemTime::now();
+    // First a missing list in debug alone; then an unexpected second profile.
+    for profile in ["debug", "release"] {
+        let dir = t.path().join(profile);
+        let new = Spec::lib("a", 1).write(&dir, now, HOUR);
+        let old = Spec::lib("a", 2).write(&dir, now, 2 * HOUR);
+        run_with(
+            &[
+                t.path().display().to_string(),
+                "--archive-units".into(),
+                t.path().join("missing").display().to_string(),
+                "--delete".into(),
+            ],
+            &output_only(1),
+        )
+        .unwrap();
+        assert!(all_exist(&new));
+        assert!(none_exist(&old));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_trim_keeps_both_script_units_and_the_dashed_proc_macro() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let mut binary = Spec::new("xtask", "bin-xtask".into(), 1);
+    binary.outputs.push(format!("xtask-{}", h(1)));
+    let mut proc_macro = Spec::lib("my-derive", 4);
+    proc_macro.outputs = vec![
+        format!("libmy_derive-{}.so", h(4)),
+        format!("my_derive-{}.d", h(4)),
+    ];
+    let keep = [
+        binary,
+        Spec::build_script("my-sys", 2),
+        Spec::script_run("my-sys", 3).deps(&[2]),
+        proc_macro,
+    ];
+    let mut list = String::new();
+    for spec in &keep {
+        spec.write(&debug, now, HOUR);
+        list.push_str(&format!("{}-{}\n", spec.pkg, spec.hash));
+    }
+    let stale = Spec::script_run("my-sys", 5).write(&debug, now, HOUR);
+    let sentinel = t.path().join("outside");
+    fs::write(&sentinel, "safe").unwrap();
+    for n in [3, 5] {
+        std::os::unix::fs::symlink(
+            &sentinel,
+            debug.join(format!("build/my-sys-{}/out/link", h(n))),
+        )
+        .unwrap();
+    }
+    let file = t.path().join("units");
+    fs::write(&file, format!("{list}count=4\n")).unwrap();
+    fs::write(t.path().join(".archive-count-v1"), "4").unwrap();
+    run_with(
+        &[
+            t.path().display().to_string(),
+            "--archive-units".into(),
+            file.display().to_string(),
+            "--delete".into(),
+        ],
+        &output_only(3),
+    )
+    .unwrap();
+    for spec in keep {
+        assert!(all_exist(&spec.paths(&debug)));
+    }
+    assert!(none_exist(&stale));
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "safe");
+}
+
 /// The hash of unit `n`: 16 lowercase hex digits.
 fn h(n: u32) -> String {
     format!("{n:016x}")
