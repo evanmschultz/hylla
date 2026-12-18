@@ -13752,6 +13752,128 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn tools_gdd_readd_committed_link_to_moved_in_file() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted())
+            .await
+            .with_commit_identity(commit_identity());
+        record_root(&server, &artifact, dir.path()).await;
+        let peer = NodeIdBuilder::new(&artifact).segment("peer").build();
+        let dst = NodeIdBuilder::new(&artifact).segment("dst.go").build();
+        seed_committed_node(&server, &scope, &peer, "code.Function").await;
+        create(&server, &artifact, "dst.go", SRC).await;
+        let add = || GraphEditAddEdgeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            from: peer.to_string(),
+            to: dst.to_string(),
+            edge_family: "depends_on".into(),
+            relation_kind: Some("calls".into()),
+            confidence: 0.5,
+            confidence_tier: None,
+        };
+        server.run_add_edge(add()).await.unwrap();
+        let published = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("publish the original file and incoming link");
+        let pin = Snapshot::committed(published.ordinal).unwrap();
+        let links = |snapshot| {
+            server
+                .storage()
+                .edges(EdgeQuery {
+                    scope: Some(scope.clone()),
+                    from: Some(peer.clone()),
+                    to: Some(dst.clone()),
+                    snapshot,
+                    ..Default::default()
+                })
+                .map(|row| row.expect("read incoming link"))
+                .collect::<Vec<_>>()
+        };
+        let original = links(Some(SnapshotPredicate::at(pin))).await;
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].version.snapshot_start, pin);
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: "dst.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .unwrap();
+        create(&server, &artifact, "src.go", SRC).await;
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: "src.go".into(),
+                    to: "dst.go".into(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let moved = server.storage().get_node(&scope, &dst).await.unwrap();
+        assert!(moved.version.snapshot_start > pin);
+        assert!(links(None).await.is_empty(), "no inherited incoming link");
+
+        let added = server.run_add_edge(add()).await.expect("link the new file");
+        let current = links(None).await;
+        assert_eq!(current.len(), 1);
+        assert!(current[0].version.snapshot_start.is_working());
+        assert_eq!(current[0].version.snapshot_start.value(), added.snapshot);
+        assert_eq!(current[0].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(current[0].relation_kind.as_deref(), Some("calls"));
+        let request = add();
+        server
+            .run_remove_edge(GraphEditRemoveEdgeParams {
+                repo_path: request.repo_path,
+                corpus: request.corpus,
+                artifact_id: request.artifact_id,
+                branch: request.branch,
+                from: request.from,
+                to: request.to,
+                edge_family: request.edge_family,
+                relation_kind: request.relation_kind,
+            })
+            .await
+            .expect("remove the new working link");
+        assert!(links(None).await.is_empty());
+        let pinned = links(Some(SnapshotPredicate::at(pin))).await;
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].version.snapshot_start, pin);
+        assert_eq!(pinned[0].edge_family, original[0].edge_family);
+        assert_eq!(pinned[0].relation_kind, original[0].relation_kind);
+
+        server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .expect("discard the move and the explicit link edits");
+        let restored = links(None).await;
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].version, original[0].version);
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&scope, &dst)
+                .await
+                .unwrap()
+                .version
+                .snapshot_start,
+            pin
+        );
+    }
+
     // ---- T2 trust gate ----
 
     /// The load-bearing refusal: with a trust gate that trusts NOTHING (empty
