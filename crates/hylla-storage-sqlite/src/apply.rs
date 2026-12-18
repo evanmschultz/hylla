@@ -5019,6 +5019,16 @@ fn first_live_expresses_member_sql(layout: Layout, role: StoreRole) -> &'static 
     }
 }
 
+#[cfg(test)]
+pub(crate) fn corpus_guard_benchmark_sql(layout: Layout) -> [&'static str; 4] {
+    [
+        first_live_expresses_member_sql(layout, StoreRole::Corpus),
+        live_alias_inventory_sql(layout, StoreRole::Corpus),
+        STORED_OPEN_ALIAS_PROJECTIONS_SQL.get(layout),
+        live_containment_children_sql(layout, StoreRole::Corpus),
+    ]
+}
+
 /// One globally live `expresses` source targeting `concept_id`, if any.
 ///
 /// Deliberately omits scope predicates: retirement is corpus-global while

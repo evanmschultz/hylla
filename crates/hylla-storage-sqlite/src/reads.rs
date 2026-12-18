@@ -822,6 +822,8 @@ fn head_count_max(
         "SELECT COUNT(*){discount}, COALESCE(MAX(snapshot_start), 0) FROM {table} WHERE {open}{}",
         scoped("")
     );
+    #[cfg(test)]
+    tests::capture_head_plan_sql(&sql);
     let params = params
         .into_iter()
         .flat_map(|(kind, id, branch)| [kind, id, branch]);
@@ -13163,6 +13165,13 @@ mod tests {
             .await
             .expect("supersede incident nodes without rebinding edges");
 
+        storage.conn.with_conn(|conn| {
+            assert_eq!(conn.execute(
+                "UPDATE edges SET snapshot_start=2 WHERE from_row=(SELECT uuid FROM temp.n WHERE i=0)
+                 AND to_row=(SELECT uuid FROM temp.n WHERE i=1)", [],
+            )?, 1);
+            Ok(())
+        }).await.expect("mark hidden edge for raw maximum");
         let mut history = 0;
         for closed in [31_000, 1_000_000] {
             // The remaining closed versions have no incident edges. Limit each
@@ -13225,67 +13234,223 @@ mod tests {
                     elapsed.as_secs_f64() * 1000.0
                 );
             }
-            for order in [
-                ["plain", "forward", "reverse"],
-                ["reverse", "plain", "forward"],
-                ["forward", "reverse", "plain"],
-            ] {
-                for variant in order {
-                    let start = std::time::Instant::now();
-                    let result = uncached_head_poll(&reader, &scope, variant).await;
-                    let elapsed = start.elapsed();
-                    let visible = if variant == "plain" {
-                        EDGES as u64
-                    } else {
-                        expected.1
-                    };
-                    assert_eq!(result, (expected.0, visible, expected.2));
-                    println!(
-                        "HEAD_COUNT_MAX_BENCH closed={closed} hidden={hidden} variant={variant} ms={:.3}",
-                        elapsed.as_secs_f64() * 1000.0
-                    );
-                }
-            }
+            measure_head_aggregates(&reader, scope, closed, NODES as u64, EDGES as u64, hidden)
+                .await;
+            measure_guard_reads(&storage, closed).await;
         }
     }
 
-    /// Match dispatch, snapshot, version check, cache miss and VM accounting. Only
-    /// the edge aggregate differs. The plain control counts stored-open edges.
-    async fn uncached_head_poll(
+    thread_local! {
+        static HEAD_PLAN_SQL: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn capture_head_plan_sql(sql: &str) {
+        HEAD_PLAN_SQL.with(|slot| {
+            if let Some(save) = slot.borrow_mut().as_mut() {
+                save.push(sql.to_owned());
+            }
+        });
+    }
+
+    fn benchmark_plan(
+        conn: &Connection,
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Vec<(i64, i64, String)>, SqliteError> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let plan = stmt
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(plan)
+    }
+
+    async fn measure_head_aggregates(
         reader: &SqliteStorage,
-        scope: &Scope,
-        variant: &'static str,
-    ) -> (u64, u64, i64) {
+        scope: Scope,
+        closed: i64,
+        nodes: u64,
+        edges: u64,
+        hidden: u64,
+    ) {
         let read = EdgeRead::from(reader);
-        let steps = reader.conn.read_steps();
-        let scope = scope.clone();
-        let head = reader.conn.with_read(move |conn| {
-            let version = conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))?;
-            ScopedHeads::default().get_or_read(version, &scope, read, || {
-                let (node_count, node_max) = head_count_max(conn, read, "nodes", Some(&scope), Some(&steps))?;
-                let (edge_count, edge_max) = match variant {
-                    "reverse" => head_count_max(conn, read, "edges", Some(&scope), Some(&steps))?,
-                    "plain" => head_count_max(conn, EdgeRead::work(read.layout), "edges", Some(&scope), Some(&steps))?,
-                    "forward" => {
-                        let mut clauses = Vec::new();
-                        let mut params = Vec::new();
-                        push_edge_visibility(read.layout, read.role, &mut clauses, &mut params, None);
-                        let (kind, id, branch) = scope_columns(&scope);
-                        params.extend([kind, id, branch].map(|s| Value::Text(s.to_owned())));
-                        let mut stmt = conn.prepare(&format!(
-                            "SELECT COUNT(*), COALESCE(MAX(snapshot_start), 0) FROM edges WHERE {} AND scope_kind=? AND artifact_id=? AND branch=?",
-                            clauses.join(" AND ")
-                        ))?;
-                        let (count, max) = stmt.query_row(rusqlite::params_from_iter(params), |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
-                        steps.add(&stmt);
-                        (row_count(count)?, max)
-                    }
-                    _ => unreachable!("unknown benchmark variant"),
+        assert!(read.role == StoreRole::Corpus);
+        for (label, scope) in [
+            ("scoped", Some(scope)),
+            ("unscoped", None),
+            ("empty", Some(Scope::Corpus)),
+        ] {
+            reader.conn.with_read(move |conn| {
+                let params: Vec<Value> = scope.as_ref().map(scope_columns).into_iter()
+                    .flat_map(|(kind, id, branch)| [kind, id, branch])
+                    .map(|s| Value::Text(s.to_owned())).collect();
+                let scope_filter = |prefix: &str| if scope.is_some() {
+                    format!(" AND {prefix}scope_kind=?1 AND {prefix}artifact_id=?2 AND {prefix}branch=?3")
+                } else { String::new() };
+                let open = crate::window::open(read.layout, "edges.");
+                let node_open = crate::window::open(read.layout, "n.");
+                let mut checks = vec![];
+                let mut endpoint_params = vec![];
+                crate::window::push_edge_endpoint_visibility(read.layout, &mut checks, &mut endpoint_params, None);
+                assert!(endpoint_params.is_empty());
+                let endpoints = checks.join(" AND ");
+                let edge_scope = scope_filter("edges.");
+                // FILTER restricts the count, never the maximum. A NULL binding is not a missing UUID.
+                let aggregate = |check: &str, source: &str| format!(
+                    "SELECT COUNT(*) FILTER (WHERE {check}), COALESCE(MAX(edges.snapshot_start),0) \
+                     FROM {source} WHERE {open}{edge_scope}"
+                );
+                let forward = aggregate(&endpoints, "edges");
+                let open_edges = "edges INDEXED BY idx_edges_open_by_to";
+                let indexed = aggregate(&endpoints, open_edges);
+                let node_scope = scope_filter("n.");
+                let set = format!(
+                    "WITH live(uuid) AS MATERIALIZED (SELECT n.uuid FROM nodes n INDEXED BY idx_nodes_open \
+                     WHERE {node_open}{node_scope}) {}",
+                    aggregate("(edges.from_row IS NULL OR edges.from_row IN live) AND \
+                               (edges.to_row IS NULL OR edges.to_row IN live)", open_edges)
+                );
+                let empty = label == "empty";
+                let want_nodes = if empty { (0, 0) } else { (nodes, 3) };
+                let want_raw = if empty { (0, 0) } else { (edges, 2) };
+                let want_visible = if empty { (0, 0) } else { (edges-hidden, 2) };
+                HEAD_PLAN_SQL.with(|slot| *slot.borrow_mut() = Some(vec![]));
+                let capture = (|| -> Result<_, SqliteError> {
+                    let n = head_count_max(conn, read, "nodes", scope.as_ref(), None)?;
+                    let raw = head_count_max(conn, EdgeRead::work(read.layout), "edges", scope.as_ref(), None)?;
+                    let visible = head_count_max(conn, read, "edges", scope.as_ref(), None)?;
+                    Ok((n,raw,visible))
+                })();
+                let sql = HEAD_PLAN_SQL.with(|slot| slot.borrow_mut().take().unwrap());
+                assert_eq!(capture?, (want_nodes, want_raw, want_visible));
+                let [node_sql, plain, reverse]: [String; 3] = sql.try_into().expect("three production aggregates");
+                let variants = [("plain", &plain), ("reverse", &reverse), ("forward", &forward),
+                                ("forward-open-index", &indexed), ("open-uuid-set", &set)];
+                for (variant, sql) in std::iter::once(("nodes", &node_sql)).chain(variants) {
+                    let plan = benchmark_plan(conn, sql, &params)?;
+                    println!("HEAD_PLAN closed={closed} scope={label} variant={variant} sql={sql:?} plan={plan:?}");
+                }
+                let measure = |sql: &str| -> Result<_, SqliteError> {
+                    let mut stmt = conn.prepare(sql)?;
+                    let (count,max): (i64,i64) = stmt.query_row(rusqlite::params_from_iter(params.iter()),
+                        |row| Ok((row.get(0)?,row.get(1)?)))?;
+                    Ok(((row_count(count)?,max), i64::from(stmt.get_status(rusqlite::StatementStatus::VmStep))))
                 };
-                Ok(GraphHead { node_count, edge_count, max_snapshot: node_max.max(edge_max) })
-            })
-        }).await.expect("uncached scoped poll");
-        (head.node_count, head.edge_count, head.max_snapshot)
+                for round in 0..if empty { 1 } else { 3 } {
+                    for i in 0..variants.len() {
+                        let (variant, sql) = variants[(i + round * 2) % variants.len()];
+                        let start = std::time::Instant::now();
+                        let (n, ns) = measure(&node_sql)?;
+                        let (e, es) = measure(sql)?;
+                        let ms = start.elapsed().as_secs_f64()*1000.0;
+                        assert_eq!(n,want_nodes);
+                        assert_eq!(e,if variant == "plain" {want_raw} else {want_visible});
+                        assert!(ns > 0 && es > 0);
+                        let total = ns + es;
+                        println!("HEAD_VM closed={closed} scope={label} variant={variant} round={round} node_steps={ns} edge_steps={es} aggregate_steps={total} nodes={n:?} edges={e:?}");
+                        println!("HEAD_TIME closed={closed} scope={label} variant={variant} round={round} aggregate_ms={ms:.3}");
+                    }
+                }
+                Ok(())
+            }).await.expect("measure uncached HEAD aggregates");
+        }
+    }
+
+    /// The transaction keeps guard-specific edges out of the aggregate fixture.
+    async fn measure_guard_reads(storage: &SqliteStorage, closed: i64) {
+        let sql = crate::apply::corpus_guard_benchmark_sql(storage.layout());
+        storage.conn.with_conn(move |conn| {
+            let tx = conn.transaction()?;
+            let scope = Scope::Artifact(artifact());
+            let (kind, artifact, branch) = scope_columns(&scope);
+            let namespace = hylla_model::corpus_concept_namespace();
+            let concept = |name| NodeIdBuilder::new(&namespace).segment(name).build().to_string();
+            let target = concept("guard-target");
+            let alias = concept("guard-alias");
+            for (id, kind, content) in [(&target, "concept.Concept", None), (&alias, "concept.ConceptAlias", Some(&target))] {
+                tx.execute("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,name,kind,content,snapshot_start)
+                            VALUES ('corpus','','',?1,?1,?2,?3,1)", rusqlite::params![id, kind, content])?;
+            }
+            let node = |i| -> Result<(String,String),rusqlite::Error> {
+                tx.query_row("SELECT node_id, nodes.uuid FROM temp.n JOIN nodes ON nodes.uuid=n.uuid WHERE n.i=?", [i], |r| Ok((r.get(0)?,r.get(1)?)))
+            };
+            let (parent, parent_row) = node(20)?;
+            let (child, child_row) = node(21)?;
+            let (hidden, hidden_row) = node(0)?;
+            let (miss, miss_row) = node(22)?;
+            let alias_row: String = tx.query_row("SELECT uuid FROM nodes WHERE scope_kind='corpus' AND artifact_id='' AND branch='' AND node_id=?", [&alias], |r| r.get(0))?;
+            let target_row: String = tx.query_row("SELECT uuid FROM nodes WHERE scope_kind='corpus' AND artifact_id='' AND branch='' AND node_id=?", [&target], |r| r.get(0))?;
+            let insert = "INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,
+                          snapshot_start,snapshot_end,from_row,to_row,algo_provenance,confidence,confidence_tier)
+                          SELECT ?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,algo_provenance,confidence,confidence_tier FROM temp.seed_edge";
+            let alias_miss = concept("guard-closed-alias");
+            let target_miss = concept("guard-closed-target");
+            for (s,a,b,from,to,family,relation,end,fr,tr) in [
+                (kind,artifact,branch,&parent,&target,"depends_on","expresses",None,Some(&parent_row),None),
+                (kind,artifact,branch,&hidden,&target_miss,"depends_on","expresses",None,Some(&hidden_row),None),
+                ("corpus","","",&alias,&target,"depends_on","alias-of",None,Some(&alias_row),Some(&target_row)),
+                ("corpus","","",&alias_miss,&target_miss,"depends_on","alias-of",Some(2),None,None),
+                (kind,artifact,branch,&parent,&child,"contains","",None,Some(&parent_row),Some(&child_row)),
+                (kind,artifact,branch,&miss,&hidden,"contains","",None,Some(&miss_row),Some(&hidden_row)),
+            ] {
+                assert_eq!(tx.execute(insert, rusqlite::params![s,a,b,from,to,family,relation,end,fr,tr])?,1);
+            }
+            // Neither arm alone covers both retirement blockers: abandon can restore
+            // a provisionally closed edge, and a working-only open edge blocks now.
+            let provisional = concept("guard-provisional-close");
+            let working_only = concept("guard-working-only");
+            let working = Snapshot::working(1, 1).unwrap().value();
+            for (id, end) in [(&provisional, Some(working)), (&working_only, None)] {
+                assert_eq!(tx.execute(insert, rusqlite::params![kind,artifact,branch,parent,id,"depends_on","expresses",end,parent_row,None::<String>])?,1);
+            }
+            assert_eq!(tx.execute("UPDATE edges SET snapshot_start=? WHERE scope_kind=? AND artifact_id=? AND branch=? AND from_id=? AND to_id=?", rusqlite::params![working,kind,artifact,branch,parent,working_only])?,1);
+            // These finally closed import versions are unrelated to all guard inputs.
+            let closed_imports = if closed == 31_000 { 4_096 } else { 32_768 };
+            assert_eq!(tx.execute("INSERT INTO edges(scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,
+                      snapshot_start,snapshot_end,from_row,to_row,algo_provenance,confidence,confidence_tier)
+                      SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,0,1,from_row,to_row,
+                      algo_provenance,confidence,confidence_tier FROM edges WHERE relation_kind='imports' LIMIT ?", [closed_imports as i64])?,closed_imports);
+            println!("GUARD_FIXTURE closed_nodes={closed} unrelated_closed_imports={closed_imports} unrelated_open_imports=1270000");
+            tx.execute_batch("ANALYZE edges")?;
+            for ((guard, hit, absent, expected, version), sql) in [
+                ("retirement", &target, &target_miss, &parent, None),
+                ("alias-inventory", &target, &target_miss, &alias, None),
+                ("stored-alias-projections", &alias, &alias_miss, &target, Some(1_i64)),
+                ("containment", &parent, &miss, &child, Some(1)),
+            ].into_iter().zip(sql) {
+                let mut cases = vec![("hit",hit),("miss",absent)];
+                if guard == "retirement" {
+                    cases.extend([("published-only", &provisional), ("working-only", &working_only)]);
+                }
+                for (case, key) in cases {
+                    let mut params = Vec::new();
+                    if guard == "containment" {
+                        params.extend([kind, artifact, branch].map(|s| Value::Text(s.to_owned())));
+                    }
+                    params.push(Value::Text(key.clone()));
+                    let plan = benchmark_plan(&tx, sql, &params)?;
+                    println!("GUARD_PLAN closed_nodes={closed} guard={guard} case={case} sql={sql:?} params={params:?} plan={plan:?}");
+                    let mut stmt = tx.prepare(sql)?;
+                    let start = std::time::Instant::now();
+                    let mut rows = stmt.query(rusqlite::params_from_iter(&params))?;
+                    let mut actual = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        actual.push((row.get::<_,String>(0)?, if version.is_some() {Some(row.get::<_,i64>(1)?)} else {None}));
+                        if guard == "retirement" { break; } // Its production lookup consumes at most one row.
+                    }
+                    drop(rows);
+                    let ms = start.elapsed().as_secs_f64()*1000.0;
+                    let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    assert_eq!(actual, if case == "miss" {vec![]} else {vec![(expected.clone(),version)]});
+                    assert!(steps > 0);
+                    println!("GUARD_VM closed_nodes={closed} guard={guard} case={case} vm_steps={steps} rows={actual:?}");
+                    println!("GUARD_TIME closed_nodes={closed} guard={guard} case={case} query_ms={ms:.3}");
+                }
+            }
+            tx.rollback()?;
+            Ok(())
+        }).await.expect("measure corpus guard queries");
     }
 
     /// One scope with edges to successive neighbours. Only the graph payload benchmark
