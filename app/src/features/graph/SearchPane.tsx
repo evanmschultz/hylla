@@ -38,7 +38,7 @@ import { Fold } from "@/components/ui/fold-bar";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useGraphBar, useGraphHosts, useGraphLayout } from "./graphLayout";
 import {
@@ -287,7 +287,8 @@ export function SearchPane({
       ? kind
       : ANY;
 
-  useEffect(() => {
+  // Commit the map mask with the menu, before the next dense frame.
+  useLayoutEffect(() => {
     onKindChange?.(chosenKind === ANY ? null : chosenKind);
   }, [chosenKind, onKindChange]);
 

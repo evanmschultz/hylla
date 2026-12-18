@@ -2322,7 +2322,7 @@ fn timing_steps(root: &Path) -> Vec<Step> {
     let group = format!("group(={})", gate_map::OFF_GATE_GROUP);
     vec![
         cmd(root, "cargo", &TEST_BUILD),
-        reported(
+        independent(reported(
             cmd(
                 root,
                 "cargo",
@@ -2332,6 +2332,7 @@ fn timing_steps(root: &Path) -> Vec<Step> {
                         "--locked",
                         "--all-features",
                         "--workspace",
+                        "--ignore-default-filter",
                         "-E",
                         &group,
                         "--no-fail-fast",
@@ -2339,7 +2340,8 @@ fn timing_steps(root: &Path) -> Vec<Step> {
                 ),
             ),
             reruns::Reported::Nextest,
-        ),
+        )),
+        task("foundation known-red ratchet", foundation_in_workspace),
         task("tree leaks", tree_leaks::check),
     ]
 }
