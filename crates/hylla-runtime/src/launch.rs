@@ -528,7 +528,7 @@ impl std::fmt::Display for Launched {
 }
 
 /// How long `hylla launch` waits to reach the core's socket when its agent's program has ended.
-const CORE_CONNECT: Duration = Duration::from_secs(2);
+pub(crate) const CORE_CONNECT: Duration = Duration::from_secs(2);
 
 /// Where a launch tells the core that its agent's program ended and its record is ended, so the
 /// core runs the agent's board step: the core's socket in the program, a fake in a test.
@@ -3354,17 +3354,10 @@ fn child_start_time(pid: u32) -> Option<i64> {
     process_start(i32::try_from(pid).ok()?).ok().flatten()
 }
 
-pub(crate) fn terminal_running(socket: &Path, session: &str) -> std::io::Result<bool> {
-    let listed = hylla_sessions::list(socket, CORE_CONNECT).map_err(std::io::Error::other)?;
-    Ok(session_running(
-        listed
-            .iter()
-            .map(|row| (row.session.as_str(), row.exited.is_none())),
-        session,
-    ))
-}
-
-fn session_running<'a>(listed: impl IntoIterator<Item = (&'a str, bool)>, session: &str) -> bool {
+pub(crate) fn session_running<'a>(
+    listed: impl IntoIterator<Item = (&'a str, bool)>,
+    session: &str,
+) -> bool {
     listed
         .into_iter()
         .any(|(id, running)| id == session && running)
@@ -8224,7 +8217,17 @@ mod tests {
                 .contains("the name ana is held by another agent Hylla started"),
             "{err}"
         );
-        assert!(err.name_taken().is_some(), "{err:?}");
+        let words = err.name_taken().expect("name refusal");
+        for part in [
+            "abcdef",
+            "coder",
+            "starting",
+            "terminal: none",
+            "no stored identity",
+        ] {
+            assert!(words.contains(part), "missing {part}: {words}");
+        }
+        assert!(!words.contains(f.temp.path().to_str().expect("root")));
         let left = std::fs::read(&path).expect("the prompt file is left");
         assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
         assert!(!started, "nothing started");
@@ -9002,7 +9005,7 @@ mod tests {
                     Board::Holds => matches!(
                         draw,
                         Some(AgentStartError::NameTaken {
-                            by: TakenBy::BoardBeforeSave,
+                            by: TakenBy::BoardBeforeSave(_),
                             ..
                         })
                     ),

@@ -33,7 +33,7 @@ pub mod agent_end;
 mod agent_start;
 pub use agent_start::{
     AdmissionAnswer, AdmissionRead, AgentStartError, DrawAgent, DrawnAgent, TakenBy,
-    board_admission, draw_agent,
+    board_admission, check_agent_hosts, draw_agent,
 };
 
 /// Audit retention: the core's pass that prunes `audit.db` by the declared window, at start and

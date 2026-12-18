@@ -103,7 +103,7 @@ pub trait AgentStarts {
     fn save_starting(&self, name: Option<&str>, session: &str) -> Result<Saved, SaveRefused>;
 
     /// Removes the record of a start that never began, found by its short id.
-    fn remove_unstarted(&self, short_id: &str) -> Result<(), RemovalFailed>;
+    fn remove_unstarted(&self, short_id: &str) -> Result<Removal, RemovalFailed>;
 }
 
 /// Why a change the launch's call makes to its start line was refused. It shows no value and
@@ -182,10 +182,10 @@ pub enum StartRefused {
 }
 
 /// Why the save of a record refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveRefused {
     /// Another agent holds the name. Nothing was saved.
-    NameTaken,
+    NameTaken(String),
     /// The declared name is not a board name, or is the name Hylla's own notes are signed with.
     /// Nothing was saved.
     GivenNameInvalid,
@@ -193,6 +193,15 @@ pub enum SaveRefused {
     GivenNameHyphen,
     /// The save refused for another reason. Nothing was saved.
     Other,
+}
+
+/// How a failed tab start gave up its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// Undo removed the record.
+    Removed,
+    /// A terminal exit or another undo had already removed the record.
+    AlreadyGone,
 }
 
 /// The removal of a record failed. The record may still be there.
@@ -456,7 +465,7 @@ pub struct Undone {
     /// The record that was saved, and the terminal the launch asked for.
     pub receipt: Receipt,
     /// Whether the record was removed. When not, a person finds it by the receipt's short id.
-    pub record_removed: bool,
+    pub removal: Result<Removal, RemovalFailed>,
     /// Whether nothing is at the prompt file's name now: this call's file is gone, and nothing
     /// else was put at its name. Something else at the name is left as it is, and this is false.
     pub prompt_file_removed: bool,
@@ -465,14 +474,14 @@ pub struct Undone {
 impl fmt::Display for Undone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}; ", self.why)?;
-        if self.record_removed {
-            f.write_str("the saved record was removed")?;
-        } else {
-            write!(
+        match self.removal {
+            Ok(Removal::Removed) => f.write_str("the saved record was removed")?,
+            Ok(Removal::AlreadyGone) => f.write_str("the start was already taken back")?,
+            Err(RemovalFailed) => write!(
                 f,
                 "the saved record {} could not be removed and must be removed by hand",
                 self.receipt.short_id
-            )?;
+            )?,
         }
         if !self.prompt_file_removed {
             f.write_str("; something may still be at the prompt file's name")?;
@@ -493,7 +502,7 @@ pub enum Launch {
     Refused(Refusal),
     /// Another agent holds the declared name. Nothing was saved or opened, and the prompt file
     /// was removed.
-    NameTaken,
+    NameTaken(String),
     /// A record was saved, but the line was never typed, so the record was taken back.
     Undone(Undone),
 }
@@ -513,9 +522,7 @@ impl fmt::Display for Launch {
                 receipt.name, receipt.short_id, receipt.session
             ),
             Self::Refused(why) => write!(f, "nothing was saved: {why}"),
-            Self::NameTaken => f.write_str(
-                "another agent holds the name; nothing was saved and nothing was opened",
-            ),
+            Self::NameTaken(words) => f.write_str(words),
             Self::Undone(undone) => write!(f, "nothing was launched: {undone}"),
         }
     }
@@ -627,7 +634,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         Err(refused) => {
             file.remove();
             return match refused {
-                SaveRefused::NameTaken => Launch::NameTaken,
+                SaveRefused::NameTaken(words) => Launch::NameTaken(words),
                 SaveRefused::GivenNameInvalid => Launch::Refused(Refusal::GivenNameInvalid),
                 SaveRefused::GivenNameHyphen => Launch::Refused(Refusal::GivenNameHyphen),
                 SaveRefused::Other => Launch::Refused(Refusal::SaveRefused),
@@ -683,12 +690,12 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
 
 /// Removes the saved record and the prompt file of a launch whose line was never typed.
 fn undo(starts: &impl AgentStarts, why: Unstarted, receipt: Receipt, file: PromptFile) -> Launch {
-    let record_removed = starts.remove_unstarted(&receipt.short_id).is_ok();
+    let removal = starts.remove_unstarted(&receipt.short_id);
     let prompt_file_removed = file.remove();
     Launch::Undone(Undone {
         why,
         receipt,
-        record_removed,
+        removal,
         prompt_file_removed,
     })
 }
