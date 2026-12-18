@@ -1,8 +1,14 @@
 import type { Browser, Locator, Page } from "@playwright/test";
 
-export function focusKey(tabReachesButton: boolean, back = false): string {
+export async function focusKey(
+  platform: string,
+  engine: string | undefined,
+  reachesButton: () => Promise<boolean>,
+  back = false,
+): Promise<string> {
   const key = back ? "Shift+Tab" : "Tab";
-  return tabReachesButton ? key : `Alt+${key}`;
+  if (platform !== "darwin" || engine !== "webkit") return key;
+  return (await reachesButton()) ? key : `Alt+${key}`;
 }
 
 // On macOS WebKit, ordinary Tab can skip native buttons and links depending
@@ -23,7 +29,7 @@ async function probe(browser: Browser): Promise<boolean> {
     }
     const full = reached === "BUTTON";
     console.log(
-      `[focus] WebKit Tab reached ${reached}; using ${focusKey(full)}`,
+      `[focus] WebKit Tab reached ${reached}; using ${full ? "Tab" : "Alt+Tab"}`,
     );
     return full;
   } finally {
@@ -37,15 +43,16 @@ export async function pressTab(
 ): Promise<void> {
   const page = "keyboard" in target ? target : target.page();
   const browser = page.context().browser();
-  let full = true;
-  if (
-    process.platform === "darwin" &&
-    browser?.browserType().name() === "webkit"
-  ) {
-    tabReachesButton ??= probe(browser);
-    full = await tabReachesButton;
-  }
-  const key = focusKey(full, back);
+  const key = await focusKey(
+    process.platform,
+    browser?.browserType().name(),
+    () => {
+      if (!browser) throw new Error("WebKit Tab probe needs a browser");
+      tabReachesButton ??= probe(browser);
+      return tabReachesButton;
+    },
+    back,
+  );
   if ("keyboard" in target) await target.keyboard.press(key);
   else await target.press(key);
 }

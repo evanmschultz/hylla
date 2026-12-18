@@ -1,12 +1,13 @@
 import { expect, it } from "vitest";
 import { focusKey } from "./e2e/focus-tab";
 
-it("keeps ordinary Tab in both directions when it reaches buttons", () => {
-  expect(focusKey(true)).toBe("Tab");
-  expect(focusKey(true, true)).toBe("Shift+Tab");
-});
-
-it("uses Option in both directions when WebKit skips buttons", () => {
-  expect(focusKey(false)).toBe("Alt+Tab");
-  expect(focusKey(false, true)).toBe("Alt+Shift+Tab");
+it.each([
+  ["darwin", "chromium", false, "Tab", "Shift+Tab"],
+  ["linux", "webkit", false, "Tab", "Shift+Tab"],
+  ["darwin", "webkit", true, "Tab", "Shift+Tab"],
+  ["darwin", "webkit", false, "Alt+Tab", "Alt+Shift+Tab"],
+] as const)("%s %s with ordinary Tab reaching buttons: %s", async (platform, engine, reachesButton, forward, backward) => {
+  const probe = async () => reachesButton;
+  expect(await focusKey(platform, engine, probe)).toBe(forward);
+  expect(await focusKey(platform, engine, probe, true)).toBe(backward);
 });
