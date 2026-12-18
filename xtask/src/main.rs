@@ -53,7 +53,8 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
-//!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
+//!   ci-job     <job|all|changed|nightly|release-check|list>: check groups (ci_job.rs);
+//!              groups that can launch the app run only in the nightly on GitHub.
 //!              `changed` runs the groups the gate map selects for the change set, less
 //!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing` and `docs` on
 //!              HEAD whatever changed;
@@ -81,15 +82,13 @@
 //!              by kind, edges by relation, embeddings, integrity checks; refuses the app's
 //!              data and backups folders (board_db_report.rs)
 //!   gate-plan  [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] | --github-output
-//!              [--event <e>] [--carry <pull request head> | --since-green [--merged]]]: the one change
+//!              [--event <e>] [--carry <pull request head> | --since-green]]: the one change
 //!              map — which gate tiers and ci-job jobs the change set since the merge-base can
 //!              affect, every skip named; `--path` asks about named paths instead; `--shell`
 //!              prints the assignments the gate recipe evaluates; `--github-output` prints the
 //!              job selection as key=value; `--carry` leaves out what an earlier run of the same
 //!              pull request passed (gate_map/carry.rs); `--since-green` plans a push to main
-//!              from its newest green run (gate_map/push_base.rs), and `--merged` skips the
-//!              macOS jobs the merged pull request's run passed on the same files
-//!              (gate_map/merged.rs);
+//!              from its newest green run (gate_map/push_base.rs);
 //!              `--backend --path <p>...` prints `shared` or `lane`, the prebuilt-binaries answer
 //!              (gate_map.rs); `--shell` skips a tier a passing
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
@@ -199,6 +198,18 @@ const COVERAGE_FLOOR: u32 = 70;
 
 fn main() -> Result<()> {
     let task = std::env::args().nth(1);
+    // Refuse before checkout locks, build trims or any child process.
+    if let Some(command @ ("ci-job" | "gate-flakes")) = task.as_deref()
+        && let Err((code, message)) = ci_job::admit(
+            command,
+            &std::env::args().nth(2).unwrap_or_default(),
+            std::env::var("CI").as_deref() == Ok("true"),
+            std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        )
+    {
+        eprintln!("{message}");
+        std::process::exit(code);
+    }
     match task.as_deref() {
         Some("fmt") => fmt(),
         Some("fmt-manifest") => {

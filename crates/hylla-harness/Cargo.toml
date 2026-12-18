@@ -53,6 +53,7 @@ uuid = { workspace = true, features = ["v7"] }
 xxhash-rust = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # Adapter tests read the SHIPPED floor asset rather than restating it, so a
 # widened vouch list cannot leave every negative arm green. Workspace pin,
 # already loaded by hylla-runtime for the same assets.

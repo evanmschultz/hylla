@@ -752,7 +752,7 @@ fn definitions(
     // use its server leaves in the file is reported unresolved below.
     match ready.wait(scope, client, root, None) {
         Ok(()) => deadlines.begin_imports(),
-        // A silent repeat probe spends the reserve. A withdrawn ready signal
+        // After calls went silent, a silent repeat probe leaves imports unsent. A withdrawn ready signal
         // or a broken connection still stops publication.
         Err(failure)
             if deadlines.exhausted()
@@ -859,14 +859,14 @@ const UNSENT: &str = "This lookup was not sent after two deadlines.";
 type Reply<T> = Result<Vec<T>, LspError>;
 type CallReplies<T> = Result<Vec<Result<Vec<T>, &'static str>>, crate::lsp::calls::Failed>;
 
-/// Calls and imports share two expiries. If calls spend both, imports get
-/// one expiry of their own: definition lookups can still answer promptly.
+/// Calls stop after two consecutive silent batches. Passing the import
+/// readiness gate starts a separate budget of two total import expiries.
 #[derive(Default)]
 pub(crate) struct Deadlines(u8);
 
 impl Deadlines {
     pub(super) fn begin_imports(&mut self) {
-        self.0 = self.0.min(1);
+        self.0 = 0;
     }
 
     fn exhausted(&self) -> bool {
@@ -937,7 +937,11 @@ impl Deadlines {
                 }
             }
         }
-        if expired || !stopped.is_empty() {
+        // Count actual sends, including retries. A successful empty answer
+        // is progress; the empty ask above never reached the server.
+        if refusal == OnRefusal::Fail && replies.iter().any(Result::is_ok) {
+            self.0 = 0;
+        } else if expired || !stopped.is_empty() {
             self.0 += 1;
         }
         if !self.exhausted() && !stopped.is_empty() {
@@ -1238,6 +1242,58 @@ mod tests {
             &mut Deadlines::default(),
             send,
         )
+    }
+
+    #[test]
+    fn imports_get_two_expiries_even_after_calls_went_silent() {
+        let queries = queries();
+        let timeout = || LspError::QueryDeadline {
+            method: "textDocument/definition".into(),
+            path: "/root/src/lib.rs".into(),
+            after: std::time::Duration::from_secs(1),
+            last: "no response".into(),
+        };
+        let mut budget = Deadlines::default();
+        let call = symbols::Query {
+            node: queries[0].from.clone(),
+            path: queries[0].path.clone(),
+            document: queries[0].document.clone(),
+            line: 0,
+            character: 0,
+            start: 0,
+            end: 1,
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                budget
+                    .batch::<u32>(&[&call], |_| vec![Err(timeout())])
+                    .unwrap(),
+                [Err(SILENT)]
+            );
+        }
+        budget.begin_imports();
+        let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
+        let answers = reached(
+            Utf8Path::new("/root"),
+            &queries,
+            FOUR,
+            &mut progress,
+            &mut budget,
+            |chunk| {
+                chunk
+                    .iter()
+                    .map(|ask| match ask.line {
+                        0 | 4 => Err(timeout()),
+                        line => in_another_file(line),
+                    })
+                    .collect()
+            },
+        )
+        .unwrap();
+        assert_eq!(answers[0], [Gap(SILENT)]);
+        assert_eq!(answers[4], [Gap(SILENT)]);
+        assert_eq!(answers[5], [Location(at("/root/src/a.rs", 5))]);
+        assert_eq!(answers[8], [Gap(UNSENT)]);
     }
 
     /// Use 1's first answer is inside its own file, so the server is asked

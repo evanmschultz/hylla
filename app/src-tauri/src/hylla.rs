@@ -6,7 +6,8 @@
 //! at startup over a real, on-disk `SqliteStorage`; neither opens
 //! a second path to `hylla_storage`.
 //!
-//! Each command is a one-liner over a plain `*_impl` fn taking `&HyllaState`
+//! Binary graph commands wrap the bytes from `FeApi` directly. Other commands
+//! use a plain `*_impl` fn taking `&HyllaState`
 //! (not `tauri::State`) — `tauri::State`'s inner field has no public ctor
 //! outside a live `tauri::App`, so plain-fn bodies stay unit-testable against a
 //! real `FeApi` without booting Tauri. Registered from `run()` via an additive
@@ -261,6 +262,42 @@ pub async fn hylla_graph_view(
     query: GraphViewQuery,
 ) -> Result<GraphView, String> {
     graph_view_impl(&state, query).await
+}
+
+/// Poll only the counts and snapshot visible to the compact drawing.
+#[tauri::command]
+pub async fn hylla_graph_published(
+    state: State<'_, HyllaState>,
+    artifact: ArtifactRef,
+) -> Result<GraphHead, String> {
+    state.api.graph_published(artifact).await
+}
+
+/// Return the compact graph header as bytes, not a JSON array.
+#[tauri::command]
+pub async fn hylla_graph_open(
+    state: State<'_, HyllaState>,
+    query: GraphViewQuery,
+) -> Result<tauri::ipc::Response, String> {
+    state
+        .api
+        .graph_open(query)
+        .await
+        .map(tauri::ipc::Response::new)
+}
+
+/// Return one binary part of the graph opened by `hylla_graph_open`.
+#[tauri::command]
+pub async fn hylla_graph_part(
+    state: State<'_, HyllaState>,
+    token: String,
+    offset: usize,
+) -> Result<tauri::ipc::Response, String> {
+    state
+        .api
+        .graph_part(token, offset)
+        .await
+        .map(tauri::ipc::Response::new)
 }
 
 async fn flow_view_impl(state: &HyllaState, query: FlowViewQuery) -> Result<FlowView, String> {
@@ -755,6 +792,7 @@ async fn build_state_from(
         dirs.lsp_workspaces().path,
         embedding_dim.as_ref(),
     )?);
+    api.warm_graph();
     let audit_path = dirs.audit_db().path;
     let audit = AuditDb::open(&audit_path, hylla_settings::declared_lock_policy(cascade)?)
         .await
