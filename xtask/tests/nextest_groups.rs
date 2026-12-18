@@ -78,10 +78,23 @@ fn default_excludes_exactly_the_nightly_groups() {
     }
 }
 
+const LANDING_MODULES: &[&str] = &[
+    "gate_map",
+    "gate_proof",
+    "gate_stamp::tests",
+    "ci_job::tests",
+    "gate_checkout::tests",
+    "gate_flakes::tests",
+    "gate_run::tests",
+    "gate_scope",
+    "fmt_gate::tests",
+];
+
 /// The PR filter inherits the grouped exclusions checked above. Only the service
-/// binary has a separate xtask deadline; the landing guards live in bin/xtask.
+/// binary has a separate xtask deadline; the landing guards live in bin/xtask and it.
 #[test]
 fn landing_guards_stay_in_the_pull_request_round() {
+    let exception = format!("/^({})::/", LANDING_MODULES.join("|"));
     let config = config(".config/nextest.toml");
     for entry in default_overrides(&config) {
         let Some(group) = entry.get("test-group") else {
@@ -105,9 +118,7 @@ fn landing_guards_stay_in_the_pull_request_round() {
                     lit.arg == "hylla-foundation" || lit.arg.starts_with('=') && lit.arg != "=xtask"
                 }
                 ("binary", false) => lit.arg == "=heavy_queue_service",
-                ("test", true) => {
-                    lit.arg == "/^(gate_map|gate_proof|gate_stamp::tests|ci_job::tests)::/"
-                }
+                ("test", true) => lit.arg == exception,
                 _ => false,
             });
             assert!(safe, "{group} could take landing guards off PRs: {term:?}");
@@ -399,15 +410,10 @@ fn direct_real_edges_have_a_nightly_mark() {
                 let (binary, prefix) = xtask_scope(relative);
                 for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
                     let full = format!("{prefix}{name}");
-                    if [
-                        "gate_map::",
-                        "gate_proof::",
-                        "ci_job::tests::",
-                        "gate_stamp::tests::",
-                    ]
-                    .iter()
-                    .any(|term| full.starts_with(term))
-                    {
+                    if LANDING_MODULES.iter().any(|module| {
+                        full.strip_prefix(module)
+                            .is_some_and(|rest| rest.starts_with("::"))
+                    }) {
                         continue;
                     }
                     if !marks.contains(&(binary.clone(), full.clone())) {
