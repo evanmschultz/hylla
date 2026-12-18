@@ -528,7 +528,11 @@ describe("PairingPanel: a phone that scanned", () => {
       before,
       after: screen.queryByTestId("pairing-just-paired"),
       qr: screen.queryByTestId("pairing-qr") !== null,
-    }).toEqual({ before: "✓ Evan's iPhone is paired.", after: null, qr: true });
+    }).toEqual({
+      before: "Evan's iPhone: Allowed, waiting for the phone.",
+      after: null,
+      qr: true,
+    });
   });
 
   it("Allow sends the answer, then names the phone and puts the code away", async () => {
@@ -548,10 +552,28 @@ describe("PairingPanel: a phone that scanned", () => {
         .textContent,
     }).toEqual({
       sent: [{ id: ASKING.id, allow: true }],
-      said: "✓ Evan's iPhone is paired.",
+      said: "Evan's iPhone: Allowed, waiting for the phone.",
       qr: null,
       another: "Pair another device",
     });
+  });
+
+  it("announces a link only after a confirmed connection, and keeps it after disconnect", async () => {
+    const d = desktop(on([IPHONE]));
+    await mount();
+    const waiting = screen.getByText("Allowed, not connected yet.");
+    expect(waiting.getAttribute("role")).toBe("status");
+    expect(screen.getByRole("button", { name: "Revoke iphone" })).toBeTruthy();
+    expect(screen.queryByText("Linked")).toBeNull();
+    d.answer("remote_pairing_show", () =>
+      on([{ ...IPHONE, hasResumed: true }]),
+    );
+    await d.broadcast(REMOTE_CONNECTIONS_EVENT, [
+      { connection: 4, deviceId: IPHONE.id, label: "iphone" },
+    ]);
+    expect(screen.getByText("Linked").getAttribute("role")).toBe("status");
+    await d.broadcast(REMOTE_CONNECTIONS_EVENT, []);
+    expect(screen.getByText("Linked")).toBeTruthy();
   });
 
   it("Deny sends the answer and the code comes back, nothing paired", async () => {

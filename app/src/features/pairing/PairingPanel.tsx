@@ -80,6 +80,7 @@ const HELD_OFF_NOW: Reason = {
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
+  hasResumed?: boolean;
   id: string;
   label: string;
   enrolledAt: number;
@@ -418,6 +419,8 @@ export function PairingPanel({
   /** Every device id seen, so a new one is told apart from a reconnect. */
   const known = useRef<Set<string> | null>(null);
 
+  const confirmed = useRef(new Set<string>());
+
   const adopt = (view: PairingView) => {
     if (view.state === "on") {
       const seen = known.current;
@@ -431,6 +434,9 @@ export function PairingPanel({
       // A revoke, a rotation or an expiry takes the phone away, and its line with it.
       const ids = new Set(view.devices.map((d) => d.id));
       setJustPaired((was) => (was !== null && !ids.has(was.id) ? null : was));
+      confirmed.current = new Set(
+        view.devices.filter((d) => d.hasResumed).map((d) => d.id),
+      );
       known.current = ids;
       // The next scan is a new question; the last Deny is not news any more.
       if (view.requests.length > 0) setDenied(false);
@@ -541,7 +547,7 @@ export function PairingPanel({
   useEffect(() => {
     const seen = known.current;
     if (seen === null || onLink === "") return;
-    if (!onLink.split(",").some((id) => !seen.has(id))) return;
+    if (!onLink.split(",").some((id) => !confirmed.current.has(id))) return;
     let live = true;
     client.show().then(
       (view) => live && adoptRef.current(view),
@@ -747,16 +753,17 @@ export function PairingPanel({
             </Fold>
           </div>
         ))}
-        {on !== null && justPaired !== null && (
-          <p
-            role="status"
-            data-testid="pairing-just-paired"
-            className="text-body"
-          >
-            <span aria-hidden="true">✓ </span>
-            {justPaired.label} is paired.
-          </p>
-        )}
+        {on !== null &&
+          justPaired !== null &&
+          !on.devices.some((d) => d.id === justPaired.id && d.hasResumed) && (
+            <p
+              role="status"
+              data-testid="pairing-just-paired"
+              className="text-body"
+            >
+              {justPaired.label}: Allowed, waiting for the phone.
+            </p>
+          )}
         {scopeFor !== null && (
           <div className="rounded-lg border border-primary/40 p-4">
             <PhoneScopeAsk
@@ -841,7 +848,7 @@ export function PairingPanel({
         )}
         {on !== null && on.devices.length > 0 && (
           <div className="flex flex-col gap-2">
-            <h2 className="text-section">Paired devices</h2>
+            <h2 className="text-section">Allowed devices</h2>
             <ul className="flex flex-col gap-2">
               {on.devices.map((device) => (
                 <li
@@ -877,6 +884,17 @@ export function PairingPanel({
                         </span>
                       ) : null}
                     </span>
+                    <span role="status">
+                      {device.hasResumed
+                        ? "Linked"
+                        : "Allowed, not connected yet."}
+                    </span>
+                    {!device.hasResumed && (
+                      <span>
+                        If the phone did not connect, revoke access and scan
+                        again.
+                      </span>
+                    )}
                     {device.lastFault ? (
                       <DeviceFault fault={device.lastFault} paused={paused} />
                     ) : null}
@@ -914,7 +932,7 @@ export function PairingPanel({
                         {device.fingerprint}
                       </code>
                       <span className="block">
-                        Paired {when(device.enrolledAt)}; expires{" "}
+                        Allowed {when(device.enrolledAt)}; expires{" "}
                         {when(device.expiresAt)}
                       </span>
                     </Fold>

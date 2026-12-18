@@ -1805,6 +1805,10 @@ async fn handshake(
         return None;
     }
     if let Some(epoch) = resumed {
+        // Only a proved RESUME, never Allow or a hello, confirms the grant.
+        if let Err(e) = shared.store().note_resume(device.as_deref()?) {
+            log::warn!("remote: could not save the first connection: {e}");
+        }
         shared.authenticated(&claimed);
         if parked {
             // Proven, so its failure count clears; but it is held, and the row says why.

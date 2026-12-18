@@ -144,6 +144,7 @@ impl fmt::Debug for Offer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
+    pub has_resumed: bool,
     pub id: String,
     pub public: [u8; KEY_LEN],
     pub label: String,
@@ -183,6 +184,8 @@ struct StoredOffer {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredDevice {
+    #[serde(default)]
+    has_resumed: bool,
     id: String,
     public: String,
     label: String,
@@ -276,6 +279,7 @@ impl LinkStore {
             .into_iter()
             .map(|d| {
                 Ok(Device {
+                    has_resumed: d.has_resumed,
                     public: decode::<KEY_LEN>(&d.public).ok_or_else(|| {
                         corrupt(format!("device {} public key is not 64 hex", d.id))
                     })?,
@@ -357,6 +361,7 @@ impl LinkStore {
         let mut id = [0u8; DEVICE_ID_LEN];
         getrandom::fill(&mut id).map_err(LinkStoreError::Random)?;
         let device = Device {
+            has_resumed: false,
             id: hex(&id),
             public: *public,
             label: label.to_owned(),
@@ -376,6 +381,22 @@ impl LinkStore {
         self.offer = None;
         self.devices = devices;
         Ok(self.devices.last().expect("just pushed"))
+    }
+
+    /// A late CONFIRM must not mark a replacement grant for the same key as linked.
+    pub fn note_resume(&mut self, id: &str) -> Result<(), LinkStoreError> {
+        let Some(index) = self
+            .devices
+            .iter()
+            .position(|d| d.id == id && !d.has_resumed)
+        else {
+            return Ok(());
+        };
+        let mut devices = self.devices.clone();
+        devices[index].has_resumed = true;
+        self.persist(self.keypair.private(), self.offer.as_ref(), &devices)?;
+        self.devices = devices;
+        Ok(())
     }
 
     pub fn revoke(&mut self, device_id: &str) -> Result<(), LinkStoreError> {
@@ -448,6 +469,7 @@ impl LinkStore {
             devices: devices
                 .iter()
                 .map(|d| StoredDevice {
+                    has_resumed: d.has_resumed,
                     id: d.id.clone(),
                     public: hex(&d.public),
                     label: d.label.clone(),
@@ -730,6 +752,21 @@ mod tests {
             Some(Duration::from_secs(1))
         );
         assert_eq!(store.offer_remaining(current.as_bytes(), at(601)), None);
+    }
+
+    #[test]
+    fn only_resume_of_this_grant_marks_the_device_linked_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(dir.path());
+        let first = enroll(&mut store, "phone", 1, at(0));
+        assert!(!open(dir.path()).devices()[0].has_resumed);
+        store.note_resume(&first).unwrap();
+        assert!(open(dir.path()).devices()[0].has_resumed);
+        let next = enroll(&mut store, "phone", 1, at(10));
+        store.note_resume(&first).unwrap();
+        assert!(!open(dir.path()).devices()[0].has_resumed);
+        store.note_resume(&next).unwrap();
+        assert!(open(dir.path()).devices()[0].has_resumed);
     }
 
     #[test]

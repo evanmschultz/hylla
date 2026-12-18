@@ -125,6 +125,7 @@ pub struct DeviceFault {
 /// the phone shows for itself, so the operator can tell which to revoke.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedDevice {
+    pub has_resumed: bool,
     pub id: String,
     pub label: String,
     pub enrolled_at: SystemTime,
@@ -143,6 +144,7 @@ impl PairedDevice {
         Ok(Self {
             id: device.id.clone(),
             label: device.label.clone(),
+            has_resumed: device.has_resumed,
             enrolled_at: device.enrolled_at,
             expires_at: device.expires_at,
             fingerprint: fingerprint(&device.public).map_err(PairingError::Fingerprint)?,
