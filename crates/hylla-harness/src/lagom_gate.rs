@@ -22,9 +22,11 @@
 //! start is not seen.
 
 use std::ffi::OsString;
+use std::num::NonZeroU64;
+use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
-pub use lagom_proxy::ProbeDeadline;
+use lagom_proxy::ProbeDeadline;
 use thiserror::Error;
 
 use crate::gate::{GateError, RecordDigest, UpstreamCommand, load_mint_checked, refire};
@@ -292,7 +294,7 @@ fn parse_gate(args: &[OsString]) -> Result<GateInvocation, LagomGateError> {
 /// [`LagomGateError::Record`] (with [`GateError::RecordMismatch`] when the record does not match
 /// the entry), [`LagomGateError::UpstreamMismatch`], [`LagomGateError::Proxy`].
 pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError> {
-    serve_gate_with_board_deadline(invocation, ProbeDeadline::default()).await
+    serve_with_deadline(invocation, ProbeDeadline::default()).await
 }
 
 /// Applies the host's budget only to a verified board-channel upstream.
@@ -300,6 +302,15 @@ pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError
 /// # Errors
 /// As [`serve_gate`].
 pub async fn serve_gate_with_board_deadline(
+    invocation: GateInvocation,
+    budget_ms: NonZeroU64,
+) -> Result<(), LagomGateError> {
+    let deadline = ProbeDeadline::new(Duration::from_millis(budget_ms.get()))
+        .expect("nonzero milliseconds give a positive deadline");
+    serve_with_deadline(invocation, deadline).await
+}
+
+async fn serve_with_deadline(
     invocation: GateInvocation,
     deadline: ProbeDeadline,
 ) -> Result<(), LagomGateError> {
@@ -326,8 +337,6 @@ pub async fn serve_gate_with_board_deadline(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::gate::{AuthorityAdmission, MintRecord, PersistedMint, mint_gate, persist_mint};
 
@@ -400,12 +409,9 @@ mod tests {
             record_digest: mint.digest,
             upstream: Vec::new(),
         };
-        let err = serve_gate_with_board_deadline(
-            invocation,
-            ProbeDeadline::new(Duration::from_secs(17)).unwrap(),
-        )
-        .await
-        .unwrap_err();
+        let err = serve_gate_with_board_deadline(invocation, NonZeroU64::new(17_000).unwrap())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("17s"), "{err}");
     }
 
@@ -448,7 +454,7 @@ printf '%s\n' '{{"jsonrpc":"2.0","id":"lagom-drift-probe","result":{{"tools":[]}
         };
         let gate = tokio::spawn(serve_gate_with_board_deadline(
             invocation,
-            ProbeDeadline::new(Duration::from_secs(17)).unwrap(),
+            NonZeroU64::new(17_000).unwrap(),
         ));
         // Keep the runtime runnable while the OS schedules the child: only our explicit
         // advance below may consume the probe's virtual budget.

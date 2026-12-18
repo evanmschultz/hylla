@@ -1,12 +1,10 @@
-use std::time::Duration;
+use std::num::NonZeroU64;
 
-use hylla_harness::lagom_gate::{
-    GateInvocation, LagomGateError, ProbeDeadline, serve_gate_with_board_deadline,
-};
+use hylla_harness::lagom_gate::{GateInvocation, LagomGateError, serve_gate_with_board_deadline};
 
 /// A loaded board server can take more than Lagom's 10 s to initialize.
 /// This stays below the client's reported (unverified) 30 s connection limit.
-const BOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
+const BOARD_PROBE_TIMEOUT_MS: NonZeroU64 = NonZeroU64::new(25_000).unwrap();
 
 /// Serves the verified launch with the board budget only for board-channel probes.
 ///
@@ -18,10 +16,9 @@ pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError
 
 fn with_board_probe_budget<T>(
     invocation: GateInvocation,
-    start: impl FnOnce(GateInvocation, ProbeDeadline) -> T,
+    start: impl FnOnce(GateInvocation, NonZeroU64) -> T,
 ) -> T {
-    let deadline = ProbeDeadline::new(BOARD_PROBE_TIMEOUT).expect("positive board probe budget");
-    start(invocation, deadline)
+    start(invocation, BOARD_PROBE_TIMEOUT_MS)
 }
 
 #[cfg(test)]
@@ -36,7 +33,6 @@ mod tests {
             upstream: Vec::new(),
         };
         let received = with_board_probe_budget(invocation, |_, deadline| deadline);
-        let expected = ProbeDeadline::new(Duration::from_secs(25)).unwrap();
-        assert_eq!(received, expected);
+        assert_eq!(received.get(), 25_000);
     }
 }
