@@ -161,6 +161,7 @@ fn sense_node(id: &ConceptSenseId, slug: &str, summary: &str) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn alias_node(id: &ConceptSenseId, slug: &str, content: Option<&str>) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -249,6 +251,7 @@ async fn seed_sources(store: &dyn Storage, artifact: &ArtifactRef, ids: &[NodeId
                     },
                     version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
                     enrichment: None,
+                    position: None,
                 })
                 .collect(),
             edges: Vec::new(),
@@ -1035,6 +1038,7 @@ fn corpus_concept_payload(id: &NodeId, slug: &str, summary: &str, version: Snaps
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -1690,6 +1694,7 @@ async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
         },
         version: SnapshotWindow::open(c1),
         enrichment: None,
+        position: None,
     };
     submit_storage
         .apply(ChangeSet {
@@ -2112,6 +2117,7 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
                 enrichment: Some(enrichment.clone()),
+                position: None,
             }],
             edges: Vec::new(),
         })
@@ -2478,6 +2484,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
                 },
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
+                position: None,
             }],
             edges: Vec::new(),
         })
@@ -2631,6 +2638,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
                 },
                 version: SnapshotWindow::open(vstart),
                 enrichment: None,
+                position: None,
             }],
             edges: Vec::new(),
         })

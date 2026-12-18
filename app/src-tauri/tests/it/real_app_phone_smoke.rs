@@ -229,7 +229,7 @@ async fn real_app_phone_comment_reaches_the_owned_desktop() {
     let acknowledgement = Acknowledgement(acknowledgement);
     owned_simulator(&udid, &simulator_name).await;
 
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("fresh owned data");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("fresh owned data");
     let mut cascade = Cascade::new();
     hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     let work_path = Utf8PathBuf::from_path_buf(data.path().join("work.db")).expect("work path");

@@ -22,6 +22,15 @@ export function sizeDependentForces({
   };
 }
 
+/** Only sustained gestures on dense maps need a cheaper frame. The delay
+ * distinguishes a nudge from a gesture; neither transition animates. */
+export function linksDuringGesture(
+  linkCount: number,
+  elapsedMs: number | null,
+): boolean {
+  return elapsedMs === null || elapsedMs < 80 || linkCount < 100_000;
+}
+
 /** How far a link fades with its length on screen, at rest. */
 const LINK_FADE_RANGE: [number, number] = [80, 900];
 const LINK_FADE_MIN_TRANSPARENCY = 0.35;
@@ -49,9 +58,9 @@ export function linkFade(
  */
 export function graphRendererConfig({ total }: { total: number }): GraphConfig {
   return {
-    // The force layout IS the picture: a seed scatter shows insertion
-    // order, not topology. It runs at mount and stops itself.
-    enableSimulation: true,
+    // Let the seed picture reach the screen before runLayout allocates the
+    // force tables. The canvas announces readiness only after layout settles.
+    enableSimulation: false,
     enableSimulationDuringZoom: false,
     spaceSize: SPACE_SIZE,
     randomSeed: LAYOUT_SEED,

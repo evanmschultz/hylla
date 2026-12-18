@@ -4731,6 +4731,7 @@ mod tests {
                 },
                 version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
                 enrichment: None,
+                position: None,
             },
             expected_snapshot: Snapshot::committed(2).unwrap(),
             expected_region_hash: region.clone(),
@@ -5059,6 +5060,7 @@ mod tests {
             },
             version,
             enrichment: None,
+            position: None,
         }
     }
 

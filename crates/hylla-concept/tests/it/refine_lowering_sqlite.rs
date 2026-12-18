@@ -58,6 +58,7 @@ fn concept_node(sense_id: &ConceptSenseId, name: &str) -> Node {
         },
         version: SnapshotWindow::open(LIVE),
         enrichment: None,
+        position: None,
     }
 }
 
@@ -78,6 +79,7 @@ fn member_node(artifact: &ArtifactRef, segment: &str) -> Node {
         },
         version: SnapshotWindow::open(LIVE),
         enrichment: None,
+        position: None,
     }
 }
 

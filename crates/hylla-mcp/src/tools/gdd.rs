@@ -2949,6 +2949,7 @@ impl HyllaServer {
                 },
                 version: SnapshotWindow::open(start),
                 enrichment: None,
+                position: None,
             };
 
             // Graph leg: OPEN a fresh working-band row via `advance_working_set`,
@@ -3248,6 +3249,7 @@ impl HyllaServer {
                 },
                 version: SnapshotWindow::open(next),
                 enrichment: None,
+                position: None,
             };
 
             // ONE atomic working-band fold: CLOSE each source open
@@ -3372,6 +3374,7 @@ impl HyllaServer {
             },
             version: SnapshotWindow::open(start),
             enrichment: None,
+            position: None,
         };
         // S1: route the atomic mint through `settle_reservations` — Ok RETAINS the
         // pin as the durable TOFU claim (sol r3 finding 2: the success path MUST
@@ -6469,6 +6472,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         }
     }
 
@@ -13099,6 +13103,7 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+            position: None,
         };
 
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -13319,6 +13324,7 @@ mod tests {
                 // `apply` accepts it, and the first edit close+mints working(1,1).
                 version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
                 enrichment: None,
+                position: None,
             })
             .collect();
         storage
@@ -13426,6 +13432,7 @@ mod tests {
             // the deleted child at that same working snapshot.
             version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
             enrichment: None,
+            position: None,
         };
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
@@ -15258,6 +15265,7 @@ mod tests {
                     },
                     version: SnapshotWindow::open(Snapshot::new(1)),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             })
@@ -16089,6 +16097,7 @@ mod tests {
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,
+                        position: None,
                     },
                     ModelNode {
                         core: NodeCore {
@@ -16106,6 +16115,7 @@ mod tests {
                         },
                         version: SnapshotWindow::open(Snapshot::new(1)),
                         enrichment: None,
+                        position: None,
                     },
                 ],
                 edges: vec![Edge {

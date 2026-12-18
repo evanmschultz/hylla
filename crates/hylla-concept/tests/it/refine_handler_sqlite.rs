@@ -53,6 +53,7 @@ async fn seed_member(store: &SqliteStorage, artifact: &ArtifactRef, segment: &st
                 },
                 version: SnapshotWindow::open(band(1)),
                 enrichment: None,
+                position: None,
             }],
             edges: Vec::new(),
         })

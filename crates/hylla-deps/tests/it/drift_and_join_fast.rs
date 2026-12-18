@@ -35,6 +35,7 @@ fn seed_node(name: &str, kind: &str) -> Node {
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     }
 }
 

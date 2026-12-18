@@ -91,6 +91,7 @@ async fn fixture_on_declaration(
         },
         version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: None,
+        position: None,
     };
     hylla_storage::Storage::apply(
         &store,
