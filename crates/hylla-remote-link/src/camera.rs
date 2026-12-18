@@ -21,12 +21,25 @@ pub fn scan(raw: &str, scheme: &str) -> Option<PairingLink> {
     if raw.starts_with("http://") {
         http(raw)
     } else {
-        opened(raw, scheme)
+        wrapped(raw, scheme)
     }
 }
 
 /// The only pairing form accepted from an OS URL. Never pass a push here.
 pub fn opened(raw: &str, scheme: &str) -> Option<PairingLink> {
+    let link = wrapped(raw, scheme)?;
+    let local = link
+        .addrs()
+        .all(|address| match address.ip().to_canonical() {
+            std::net::IpAddr::V4(ip) => {
+                ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _])
+            }
+            std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        });
+    local.then_some(link)
+}
+
+fn wrapped(raw: &str, scheme: &str) -> Option<PairingLink> {
     if raw.len() > MAX_QR_BYTES {
         return None;
     }
@@ -80,8 +93,8 @@ pub fn encode(link: &PairingLink, scheme: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const HTTP: &str = "http://[fe80::1%3]:4953/#v=2&k=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&p=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&h=5000&a=[::1]:4953,10.0.0.1:4953";
-    const QR: &str = "hylla://pair#aHR0cDovL1tmZTgwOjoxJTNdOjQ5NTMvI3Y9MiZrPWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEmcD1iYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiJmg9NTAwMCZhPVs6OjFdOjQ5NTMsMTAuMC4wLjE6NDk1Mw";
+    const HTTP: &str = "http://[fe80::1%3]:4953/#v=2&k=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&p=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&h=5000&a=[fd00::1]:4953,10.0.0.1:4953";
+    const QR: &str = "hylla://pair#aHR0cDovL1tmZTgwOjoxJTNdOjQ5NTMvI3Y9MiZrPWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEmcD1iYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiJmg9NTAwMCZhPVtmZDAwOjoxXTo0OTUzLDEwLjAuMC4xOjQ5NTM";
 
     #[test]
     fn camera_wraps_the_whole_offer_and_only_scans_accept_plain_http() {
@@ -127,8 +140,8 @@ mod tests {
     fn qr_limits_apply_to_real_offers_not_only_malformed_bytes() {
         let link = scan(HTTP, "hylla").unwrap();
         assert!(encode(&link, "").is_none());
-        // The first vector takes 262 encoded bytes plus eight for ://pair#.
-        let exact = "a".repeat(2331 - 262 - 8);
+        // The first vector takes 267 encoded bytes plus eight for ://pair#.
+        let exact = "a".repeat(2331 - 267 - 8);
         let qr = encode(&link, &exact).unwrap();
         assert_eq!(qr.len(), 2331);
         assert!(opened(&qr, &exact).is_some());
@@ -139,5 +152,38 @@ mod tests {
             |len| HTTP.replace("h=5000", &format!("h={}5000", "0".repeat(len - HTTP.len())));
         assert!(scan(&padded(2331), "hylla").is_some());
         assert!(scan(&padded(2332), "hylla").is_none());
+    }
+    #[test]
+    fn every_opened_destination_must_be_private_but_scans_keep_their_grammar() {
+        for (host, allowed) in [
+            ("10.0.0.8", true),
+            ("172.16.0.1", true),
+            ("172.31.255.254", true),
+            ("192.168.0.2", true),
+            ("100.64.0.1", true),
+            ("100.127.255.254", true),
+            ("[fc00::1]", true),
+            ("[febf::1]", true),
+            ("[::ffff:10.0.0.1]", true),
+            ("100.63.255.255", false),
+            ("100.128.0.1", false),
+            ("172.15.0.1", false),
+            ("172.32.0.1", false),
+            ("127.0.0.1", false),
+            ("224.0.0.1", false),
+            ("169.254.1.1", false),
+            ("8.8.8.8", false),
+            ("[::1]", false),
+            ("[::ffff:127.0.0.1]", false),
+            ("[ff02::1]", false),
+            ("[2001:db8::1]", false),
+        ] {
+            for original in ["[fe80::1%3]", "[fd00::1]"] {
+                let raw = HTTP.replace(original, host);
+                let wrapper = encode(&scan(&raw, "hylla").unwrap(), "hylla").unwrap();
+                assert!(scan(&wrapper, "hylla").is_some());
+                assert_eq!(opened(&wrapper, "hylla").is_some(), allowed, "{host}");
+            }
+        }
     }
 }
