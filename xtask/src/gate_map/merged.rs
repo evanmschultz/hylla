@@ -62,8 +62,9 @@ fn the_plans_own_code_is_read_from_the_workflow() {
     let pieces = plan_code(&yml).unwrap();
     for (path, own) in [
         (".github/workflows/nightly.yml", true),
-        (".cargo/config.toml", true),
-        ("xtask/src/gate_map.rs", true),
+        ("scripts/ci/scope.sh", true),
+        (".cargo/config.toml", false),
+        ("xtask/src/gate_map.rs", false),
         ("xtask/src/gate_map/hosted_reach.rs", false),
         ("xtask/src/gate_map.rs.orig", false),
         ("a/.github/x", false),

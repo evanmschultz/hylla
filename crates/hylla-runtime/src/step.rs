@@ -322,6 +322,9 @@ async fn declared_upstream(
     Ok(UpstreamCommand { command, args, env })
 }
 
+pub(crate) type Probe =
+    fn(&UpstreamCommand, &std::path::Path, Duration) -> Result<Vec<ToolDef>, RuntimeError>;
+
 /// Probes the live upstream of every route the definition's steps name, yielding each route's
 /// per-route spawn inputs.
 ///
@@ -352,6 +355,25 @@ pub async fn probe_route_inputs(
     serve: &RunServe,
     run_root: &str,
 ) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
+    probe_routes(
+        db,
+        definition,
+        ceiling,
+        serve,
+        run_root,
+        probe_upstream_tools,
+    )
+    .await
+}
+
+pub(crate) async fn probe_routes(
+    db: &SettingsDb,
+    definition: &WorkflowDefinition,
+    ceiling: Duration,
+    serve: &RunServe,
+    run_root: &str,
+    probe: Probe,
+) -> Result<HashMap<String, RouteInputs>, RuntimeError> {
     let mut upstreams = Vec::new();
     for (kind, row) in declared_routes(db, definition).await? {
         upstreams.push((kind, declared_upstream(&row, serve).await?));
@@ -368,7 +390,7 @@ pub async fn probe_route_inputs(
         // A blocking stdio exchange: on the async worker it would stall every task sharing it
         // for as long as the server takes to answer.
         let (upstream, probed) = tokio::task::spawn_blocking(move || {
-            let probed = probe_upstream_tools(&upstream, &cwd, ceiling);
+            let probed = probe(&upstream, &cwd, ceiling);
             (upstream, probed)
         })
         .await
@@ -432,6 +454,8 @@ fn agent_protocol_seed(kind: HarnessKind, pin_tools: &[ToolDef]) -> ExtraSeedFil
 #[derive(Clone)]
 pub struct StepSpawner {
     inner: WorkflowAgentSpawner,
+    #[cfg(test)]
+    pub(crate) child: Option<crate::run::Answer>,
     routes: BTreeMap<String, (DeclaredRoute, RouteInputs)>,
     texts: RenderedPrompts,
     claim_units: u32,
@@ -451,6 +475,8 @@ impl StepSpawner {
     ) -> Self {
         Self {
             inner,
+            #[cfg(test)]
+            child: None,
             routes,
             texts,
             claim_units,
@@ -560,6 +586,11 @@ impl AgentSpawner for StepSpawner {
         let inner = self.inner.clone();
         async move {
             let route = route.map_err(AgentSpawnError::Spawn)?;
+            #[cfg(test)]
+            if let Some(child) = &self.child {
+                assert!(drive.is_none(), "fixture does not handle fan-out");
+                return child.spawn(req, cancel).await;
+            }
             match drive {
                 None => inner.spawn_route(route, req, cancel).await,
                 Some(drive) => {

@@ -21,15 +21,14 @@ use hylla_model::{
 };
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use hylla_test_support::board_format::{BoardFormat, prepare_board_file};
-use hylla_test_support::fixture_server::{
-    BagOfWordsServer, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
-};
 use hylla_test_support::rows::open_sql;
 use hylla_work::{
-    Author, BoardEmbedder, BoardQuery, BoardSearch, BoardSearchPage, BoardVectors, DeclaredColumns,
-    MatchCount, MixedWeights, NewCard, NewWorkNode, SearchSteps, WorkEdgeKind, WorkError,
-    WorkGraph, WorkNodeKind,
+    Author, BoardQuery, BoardSearch, BoardSearchPage, BoardVectors, DeclaredColumns, MatchCount,
+    MixedWeights, NewCard, NewWorkNode, SearchSteps, WorkEdgeKind, WorkError, WorkGraph,
+    WorkNodeKind,
 };
+
+use super::board_search_model::{embedder, vector};
 
 /// The query the fault was measured with.
 const QUERY: &str =
@@ -608,31 +607,10 @@ async fn a_sentence_on_the_measured_board_reads_by_its_page() {
 
 // ------------------------------------------------------------------ mixed
 
-const DIM: u32 = 16;
-const FIXTURE_MODEL: &str = "fixture-bag-of-words";
-const PROVIDER_REFUSES: &str = "providerrefusesthis";
-
 /// The lowest threshold a cosine allows: every card with a vector ranks by
 /// meaning, so the meaning part names many cards the keyword part has not
 /// read yet.
 const KEEP_ALL: f64 = -1.0;
-
-/// The board model as an operator declares it, routed to `fixture`.
-fn embedder(fixture: &BagOfWordsServer) -> BoardEmbedder {
-    let mut declared = cascade();
-    declared.push(
-        Layer::defaults(&format!(
-            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
-             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\n\
-             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
-             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
-            fixture.base_url
-        ))
-        .expect("board model declaration"),
-    );
-    BoardEmbedder::resolve(&declared, "embed_board")
-        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()))
-}
 
 /// Mixed weights on the range the shipped corpus weights declare.
 fn weights(keyword: f64, vector: f64) -> MixedWeights {
@@ -675,7 +653,7 @@ async fn store_card_vectors(board: &Generated, vectors: &BoardVectors) -> usize 
                 facet: EmbeddingFacet::Content,
                 expected_snapshot_start: row.version.snapshot_start,
                 expected_content_fingerprint: row.core.content_fingerprint(),
-                outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(&text, DIM as usize)),
+                outcome: EmbeddingOutcome::Embedded(vector(&text)),
             }
         })
         .collect();
@@ -731,7 +709,7 @@ async fn add_meaning_only(board: &Generated, vectors: &BoardVectors, text: &str)
             facet: EmbeddingFacet::Content,
             expected_snapshot_start: row.version.snapshot_start,
             expected_content_fingerprint: row.core.content_fingerprint(),
-            outcome: EmbeddingOutcome::Embedded(bag_of_words_vector(text, DIM as usize)),
+            outcome: EmbeddingOutcome::Embedded(vector(text)),
         }],
     )
     .await
@@ -761,14 +739,15 @@ fn mixed(text: &str, every_word: bool, limit: Option<usize>, by: (f64, f64)) -> 
 /// by words and meaning together, first page and second, against the whole
 /// list; and a sentence's page reads the rows of fewer than half its hits.
 async fn mixed_pages_match_the_whole_list(format: BoardFormat) {
-    let board = generated(format, PAGE_CARDS, 1, PAGE_COMMENTS).await;
+    // Fifty pages of eight still leave many unseen hits when the page is settled.
+    const MIXED_CARDS: usize = 400;
+    let board = generated(format, MIXED_CARDS, 1, PAGE_COMMENTS).await;
     add_few(&board.work).await;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(), KEEP_ALL)
         .await
         .expect("vectors");
     assert!(
-        store_card_vectors(&board, &vectors).await > PAGE_CARDS / 4,
+        store_card_vectors(&board, &vectors).await > MIXED_CARDS / 4,
         "control: many cards rank by meaning"
     );
     let limit = 8;
@@ -868,8 +847,7 @@ async fn a_paged_mixed_search_reads_by_its_page_and_gives_the_whole_lists_page_c
 /// its wall time, hits read and steps, three times each.
 async fn print_mixed_costs(format: BoardFormat) {
     let board = generated(format, CARDS, 1, COMMENTS_PER_CARD).await;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(), KEEP_ALL)
         .await
         .expect("vectors");
     store_card_vectors(&board, &vectors).await;
@@ -929,8 +907,7 @@ async fn a_mixed_page_lists_every_page_of_hits_a_store_returns() {
     ))
     .await
     .expect("capped graph");
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(), KEEP_ALL)
         .await
         .expect("vectors");
     store_card_vectors(&board, &vectors).await;
@@ -956,8 +933,7 @@ async fn a_mixed_page_lists_every_page_of_hits_a_store_returns() {
 /// first page holds a card only its meaning finds, beside the whole list.
 async fn print_meaning_only_costs(format: BoardFormat) {
     let board = generated(format, PAGE_CARDS, 1, PAGE_COMMENTS).await;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(), KEEP_ALL)
         .await
         .expect("vectors");
     store_card_vectors(&board, &vectors).await;
@@ -1035,8 +1011,7 @@ enum Ends {
 async fn a_keyword_cursor_that_repeats_ends_the_paging_and_never_a_short_list() {
     use super::board_search_compact::{CloseBeforeSearch, CursorFault};
     let board = generated(BoardFormat::Compact, 200, 1, 1).await;
-    let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
-    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(&fixture), KEEP_ALL)
+    let vectors = BoardVectors::open(&board.work, &cascade(), embedder(), KEEP_ALL)
         .await
         .expect("vectors");
     store_card_vectors(&board, &vectors).await;

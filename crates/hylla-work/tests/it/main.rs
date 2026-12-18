@@ -8,6 +8,8 @@
 mod big_board;
 #[path = "../support/board_embed_rig.rs"]
 mod board_embed_rig;
+#[path = "../support/board_search_model.rs"]
+mod board_search_model;
 #[path = "../support/scoped_reads.rs"]
 mod scoped_reads;
 #[path = "../support/seeded_board.rs"]
