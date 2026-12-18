@@ -96,9 +96,9 @@ url = { version = "=2.5.9", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 # ONE tag for both: lagom-proxy reaches lagom-core through lagom's own workspace, so two tags
 # would build two `lagom_core` crates whose `Policy` types do not unify.
-lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
+lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.2" }
 # The gate: Hylla runs lagom's stdio proxy inside its own binary, so lagom is never a separate install.
-lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.1" }
+lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.2" }
 # sandboxed workflow-hook JS runtime (vendors quickjs-ng; QJS1 must fail-loud reject the proven
 # memory_bytes host-crash band until an audited upstream fix removes it)
 rquickjs = "=0.12.2"
