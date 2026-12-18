@@ -4,8 +4,8 @@
 //! Whether it runs, and for whom, is the serve's `--board-channel <author>`
 //! flag, never a stored row: `settings.db` is shared by every serve on a data
 //! root, so a stored author would wake one session from every serve and refuse
-//! every card-pinned spawn. The row holds only how often to read `work.db`,
-//! and ships no default: that cadence is the operator's call.
+//! every card-pinned spawn. The row holds the polling cadence (no default) and
+//! the board gate's budget for each startup probe.
 
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -50,14 +50,28 @@ pub fn refuse_retired_board_channel_keys(cascade: &Cascade) -> Result<(), Config
 /// [`ConfigError::MissingKey`] when undeclared; [`ConfigError::InvalidCap`]
 /// for a value outside `1..`; [`ConfigError::Deserialize`] for a wrong type.
 pub fn resolve_board_channel_interval(cascade: &Cascade) -> Result<Duration, ConfigError> {
-    let raw = cascade
-        .resolve::<i64>(BOARD_CHANNEL_POLL_INTERVAL_MS_KEY)?
-        .value;
+    positive_millis(cascade, BOARD_CHANNEL_POLL_INTERVAL_MS_KEY)
+}
+
+/// Budget for each board gate response, not for the whole connection.
+///
+/// # Errors
+/// Returns an error naming the key for a nonpositive or malformed declaration.
+pub fn resolve_board_channel_probe_timeout(cascade: &Cascade) -> Result<Duration, ConfigError> {
+    match positive_millis(cascade, "board.channel.probe_timeout_ms") {
+        // Allow a busy upstream to start, below the reported (unverified) 30 s client limit.
+        Err(ConfigError::MissingKey(_)) => Ok(Duration::from_secs(25)),
+        other => other,
+    }
+}
+
+fn positive_millis(cascade: &Cascade, key: &str) -> Result<Duration, ConfigError> {
+    let raw = cascade.resolve::<i64>(key)?.value;
     let millis = u64::try_from(raw)
         .ok()
         .and_then(NonZeroU64::new)
         .ok_or_else(|| ConfigError::InvalidCap {
-            key: BOARD_CHANNEL_POLL_INTERVAL_MS_KEY.to_owned(),
+            key: key.to_owned(),
             value: raw,
         })?;
     Ok(Duration::from_millis(millis.get()))
@@ -181,6 +195,23 @@ mod tests {
         let mut c = Cascade::new();
         c.push(Layer::defaults(toml).expect("valid toml"));
         c
+    }
+
+    #[test]
+    fn board_probe_timeout_defaults_only_when_absent() {
+        let resolve = |text: &str| resolve_board_channel_probe_timeout(&cascade(text));
+        assert_eq!(resolve("").unwrap(), Duration::from_millis(25_000));
+        assert_eq!(
+            resolve("[board.channel]\nprobe_timeout_ms = 713").unwrap(),
+            Duration::from_millis(713)
+        );
+        for bad in ["0", "-5", "'garbled'"] {
+            let err = resolve(&format!("[board.channel]\nprobe_timeout_ms = {bad}")).unwrap_err();
+            assert!(
+                err.to_string().contains("board.channel.probe_timeout_ms"),
+                "{bad}: {err}"
+            );
+        }
     }
 
     #[test]

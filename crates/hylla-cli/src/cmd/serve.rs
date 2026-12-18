@@ -499,13 +499,27 @@ async fn build_parts(
     args: &ServeArgs,
 ) -> anyhow::Result<(HyllaServer, Option<BoardEmbedStart>)> {
     let started = std::time::Instant::now();
-    let phase = |phase: &'static str| {
-        tracing::debug!(
-            phase,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "serve startup"
-        );
+    let mut previous = None;
+    let mut slowest = ("", std::time::Duration::ZERO);
+    let mut mark = |phase: &'static str, ready: bool| {
+        let now = std::time::Instant::now();
+        if let Some((name, since)) = previous.replace((phase, now)) {
+            let duration = now.duration_since(since);
+            if duration > slowest.1 {
+                slowest = (name, duration);
+            }
+        }
+        let elapsed_ms = now.duration_since(started).as_millis();
+        tracing::debug!(phase, elapsed_ms = elapsed_ms as u64, "serve startup");
+        if ready {
+            eprintln!(
+                "serve startup: {phase}; total_ms={elapsed_ms} slowest_phase=\"{}\" slowest_ms={}",
+                slowest.0,
+                slowest.1.as_millis()
+            );
+        }
     };
+    let mut phase = |name| mark(name, false);
     phase("validate scope and channel");
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
@@ -611,7 +625,7 @@ async fn build_parts(
                 .with_vector_search(vector_search.mode)
                 .with_unreadable_declarations(unreadable)
                 .with_settings(settings);
-        phase("published graph ready");
+        mark("published graph ready", true);
         return Ok((server, None));
     }
     // A fresh install gets our default process as editable rows. The seed never reverts a user's
@@ -964,7 +978,7 @@ async fn build_parts(
     for kept in &recovery.kept {
         eprintln!("hylla serve: {kept}");
     }
-    phase("server parts ready");
+    mark("server parts ready", true);
     Ok((server, board_embed))
 }
 
