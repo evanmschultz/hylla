@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use hylla_remote_link::client::{ClientError, PinnedDesktop, SealedClient};
 use hylla_remote_link::handshake::{fingerprint, match_code, LinkError, StaticKeypair, KEY_LEN};
-use hylla_remote_link::link::{is_unspecified_host, LinkFormatError, PairingLink};
+use hylla_remote_link::link::{is_unspecified_host, PairingLink};
 use hylla_remote_link::pacing::{Pace, PacingError};
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
 use tauri::http::HeaderValue;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::link_identity::{self, AccessPolicy, IdentityError, SecretStore, Secrets};
 use crate::link_pace::{pace_of, BadPace};
@@ -59,7 +59,7 @@ pub const LINK_ID_HEADER: &str = "x-hylla-link-id";
 #[derive(Debug)]
 pub enum LinkCommandError {
     Identity(IdentityError),
-    BadLink(LinkFormatError),
+    BadLink,
     Client(ClientError),
     Crypto(LinkError),
     NotPaired,
@@ -90,7 +90,7 @@ impl std::fmt::Display for LinkCommandError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Identity(e) => write!(f, "{e}"),
-            Self::BadLink(e) => write!(f, "{e}"),
+            Self::BadLink => f.write_str("That is not a valid Hylla pairing code."),
             Self::Client(e) => f.write_str(&chain(e)),
             Self::Crypto(e) => f.write_str(&chain(e)),
             Self::NotPaired => f.write_str("no desktop is paired"),
@@ -186,7 +186,7 @@ impl LinkCommandError {
                 status: ERR_SEC_INTERACTION_NOT_ALLOWED,
             }) => "identity-not-ready",
             Self::Identity(_) => "identity",
-            Self::BadLink(_) => "bad-link",
+            Self::BadLink => "bad-link",
             Self::Crypto(_) => "crypto",
             Self::NotPaired => "not-paired",
             Self::CorruptPin { .. } => "corrupt-pin",
@@ -556,21 +556,50 @@ impl LinkSession {
     }
 }
 
+/// Handles travel separately from scan text. A pasted string can never name
+/// an offer held by the OS URL handler, even if it looks like its generation.
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum PairInput {
+    Scan(String),
+    Opened { handle: String },
+}
+
+impl PairInput {
+    fn resolve<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        consume: bool,
+    ) -> Result<PairingLink, LinkCommandError> {
+        match self {
+            Self::Opened { handle } => app
+                .try_state::<crate::question_link::Pending>()
+                .and_then(|pending| pending.offer(handle, consume)),
+            Self::Scan(raw) => {
+                let scheme = crate::question_link::scheme_of(app.config()).unwrap_or_default();
+                hylla_remote_link::camera::scan(raw, &scheme)
+            }
+        }
+        .ok_or(LinkCommandError::BadLink)
+    }
+}
+
 /// Pairs with the desktop named by a v2 link and pins it. `path` is the endpoint the desktop
 /// serves the link on; the handshake binds it, so it must match byte for byte. `on_code` gets
 /// the match code once the phone is waiting: the desktop lists this phone under the same code,
 /// which is how its owner tells this phone from one racing it.
 #[tauri::command]
-pub async fn link_pair(
-    secrets: State<'_, Secrets>,
+pub async fn link_pair<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     lock: State<'_, PhoneLock>,
     session: State<'_, LinkSession>,
-    link: String,
+    link: PairInput,
     label: String,
     path: String,
     on_code: Channel<String>,
 ) -> Result<Paired, LinkCommandError> {
-    let link = PairingLink::parse(&link).map_err(LinkCommandError::BadLink)?;
+    let link = link.resolve(&app, true)?;
+    let secrets = app.state::<Secrets>();
     let store = secrets.0.as_ref();
     let device = device_key(store, &lock)?;
     let mut client = SealedClient::pair(&link, &device, &label, &path)
@@ -618,10 +647,11 @@ pub async fn link_pair(
 
 /// Checks an offer before a replacement can discard the saved computer. No key or socket is opened.
 #[tauri::command]
-pub fn link_pair_validate(link: String) -> Result<(), LinkCommandError> {
-    PairingLink::parse(&link)
-        .map(drop)
-        .map_err(LinkCommandError::BadLink)
+pub fn link_pair_validate<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    link: PairInput,
+) -> Result<(), LinkCommandError> {
+    link.resolve(&app, false).map(drop)
 }
 
 /// Ends a `link_pair` still waiting for the owner. Nothing waiting is not an error: the wait may
@@ -3013,10 +3043,7 @@ mod tests {
             refused,
             json!({
                 "kind": "bad-link",
-                "message": LinkFormatError::Missing(
-                    hylla_remote_link::link::LinkField::HandshakeTimeout
-                )
-                .to_string(),
+                "message": "That is not a valid Hylla pairing code.",
             })
         );
         assert_eq!(store.get(PIN_ACCOUNT), None);

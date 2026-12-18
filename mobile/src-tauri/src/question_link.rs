@@ -13,6 +13,7 @@
 
 use std::sync::Mutex;
 
+use hylla_remote_link::{camera, handshake::fingerprint, link::PairingLink};
 use serde::Serialize;
 use tauri::{Emitter, Manager, Runtime, State, Url};
 
@@ -34,8 +35,12 @@ const PID: &str = "pid";
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OpenedLink {
-    /// Offer the validated QR link; the phone still asks before replacing a pairing.
-    Pair { link: String },
+    /// Only the one-use reference and public details cross into the webview.
+    Pair {
+        handle: String,
+        hosts: Vec<String>,
+        fingerprint: String,
+    },
     /// Open this work-graph question.
     Question { id: String },
     /// Open the desktop's terminal session `id`, running shell `pid`.
@@ -67,18 +72,6 @@ fn number(text: &str) -> Option<u32> {
 /// exactly one non-blank `id`; under the `terminal` host, exactly one `id` and
 /// one `pid`, each a plain number; nothing else.
 pub fn parse(url: &Url, scheme: &str) -> OpenedLink {
-    // External pairing waits for the scheme decision on card 5fbc6208-10d7-43e3-beb2-da0128ad0348.
-    const EXTERNAL_PAIRING_ENABLED: bool = false;
-    if EXTERNAL_PAIRING_ENABLED && url.scheme() == scheme {
-        if let Some(link) = url.as_str().strip_prefix(&format!("{scheme}://pair#")) {
-            return match hylla_remote_link::link::PairingLink::parse(link) {
-                Ok(pair) => OpenedLink::Pair {
-                    link: pair.to_link_string(),
-                },
-                Err(_) => OpenedLink::Unknown,
-            };
-        }
-    }
     if url.scheme() != scheme || !matches!(url.path(), "" | "/") || url.fragment().is_some() {
         return OpenedLink::Unknown;
     }
@@ -119,51 +112,146 @@ pub fn scheme_of(config: &tauri::Config) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The link waiting for the webview to take it.
+// Enabled separately after native delivery and phone consent have been verified.
+const EXTERNAL_PAIRING_ENABLED: bool = false;
+
+#[derive(PartialEq, Eq)]
+enum Source {
+    Opened,
+    Push,
+    Event,
+}
+
 #[derive(Default)]
-pub struct Pending(Mutex<Option<OpenedLink>>);
+struct Inbox {
+    message: Option<OpenedLink>,
+    handle: String,
+    offer: Option<PairingLink>,
+    reserved: Option<(String, PairingLink)>,
+}
 
-/// Reads every opened URL against this build's scheme, holds the latest, and
-/// announces it. A build with no declared scheme reads every link as unknown.
+/// The secret stays native. Each new URL invalidates the previous consent.
+#[derive(Default)]
+pub struct Pending(Mutex<Inbox>);
+
+impl Pending {
+    fn receive(&self, raw: &str, scheme: &str, source: Source, enabled: bool) {
+        let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if source == Source::Opened {
+            inbox.offer = None;
+            inbox.handle.clear();
+        }
+        let mut message = OpenedLink::Unknown;
+        if raw.len() <= camera::MAX_QR_BYTES {
+            if let Some(pair) = (source == Source::Opened && enabled)
+                .then(|| camera::opened(raw, scheme))
+                .flatten()
+            {
+                if let (Ok(print), Ok(nonce)) = (
+                    fingerprint(pair.desktop_key()),
+                    hylla_remote_link::handshake::StaticKeypair::generate(),
+                ) {
+                    // A fresh public nonce, unrelated to either device identity.
+                    inbox.handle = crate::link_identity::to_hex(nonce.public());
+                    message = OpenedLink::Pair {
+                        handle: inbox.handle.clone(),
+                        hosts: pair.addrs().map(|a| a.to_string()).collect(),
+                        fingerprint: print,
+                    };
+                    inbox.offer = Some(pair);
+                }
+            } else if let Ok(url) = Url::parse(raw) {
+                message = parse(&url, scheme);
+            }
+        }
+        inbox.message = Some(message);
+    }
+
+    pub(crate) fn offer(&self, handle: &str, consume: bool) -> Option<PairingLink> {
+        let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if consume && inbox.reserved.as_ref().is_some_and(|(id, _)| id == handle) {
+            return inbox.reserved.take().map(|(_, pair)| pair);
+        }
+        if handle != inbox.handle {
+            return None;
+        }
+        let offer = inbox.offer.take()?;
+        // A replacement validates *after* confirmation and before forgetting.
+        // New arrivals can supersede the preview but never that commitment.
+        if !consume {
+            inbox.reserved = Some((handle.to_owned(), offer.clone()));
+        }
+        Some(offer)
+    }
+
+    fn take(&self) -> Option<OpenedLink> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .message
+            .take()
+    }
+}
+
+pub(crate) fn page_allowed(url: &Url, scheme: Option<&str>) -> bool {
+    !scheme.is_some_and(|name| url.scheme().eq_ignore_ascii_case(name))
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn install_scene_urls(app: &tauri::AppHandle<tauri::Wry>) {
+    use std::ffi::{c_char, CString};
+    static APP: std::sync::OnceLock<tauri::AppHandle<tauri::Wry>> = std::sync::OnceLock::new();
+    extern "C" {
+        fn hylla_install_scene_urls(
+            name: *const c_char,
+            deliver: extern "C" fn(*const c_char, usize),
+        );
+    }
+    extern "C" fn deliver(ptr: *const c_char, len: usize) {
+        if ptr.is_null() || len > camera::MAX_QR_BYTES {
+            return;
+        }
+        // SAFETY: main.mm passes the NSString's UTF-8 bytes synchronously.
+        // No borrow survives this callback.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+        if let (Some(app), Ok(raw)) = (APP.get(), std::str::from_utf8(bytes)) {
+            receive(app, raw, Source::Opened);
+        }
+    }
+    let Some(scheme) = scheme_of(app.config()).and_then(|s| CString::new(s).ok()) else {
+        eprintln!("Camera pairing disabled: missing scheme");
+        return;
+    };
+    if APP.set(app.clone()).is_ok() {
+        // SAFETY: the hook copies the scheme and retains a static function.
+        unsafe { hylla_install_scene_urls(scheme.as_ptr(), deliver) };
+    }
+}
+
 pub fn on_opened<R: Runtime>(app: &tauri::AppHandle<R>, urls: &[Url]) {
-    let Some(url) = urls.last() else { return };
-    hold(app, read(app, url));
+    // Only the scene callback may offer pairing on iOS. If the delegate
+    // changes, this fallback still delivers questions and terminals.
+    if let Some(url) = urls.last() {
+        receive(app, url.as_str(), Source::Event);
+    }
 }
 
-/// A tapped Apple push: the link it carried is read exactly as a link iOS
-/// opened the app with, so both open the same question or terminal.
 pub fn on_tapped<R: Runtime>(app: &tauri::AppHandle<R>, link: &str) {
-    let opened = Url::parse(link).map_or(OpenedLink::Unknown, |url| read(app, &url));
-    hold(app, opened);
+    receive(app, link, Source::Push);
 }
 
-fn read<R: Runtime>(app: &tauri::AppHandle<R>, url: &Url) -> OpenedLink {
-    match scheme_of(app.config()) {
-        Some(scheme) => parse(url, &scheme),
-        None => OpenedLink::Unknown,
+fn receive<R: Runtime>(app: &tauri::AppHandle<R>, raw: &str, source: Source) {
+    let scheme = scheme_of(app.config()).unwrap_or_default();
+    app.state::<Pending>()
+        .receive(raw, &scheme, source, EXTERNAL_PAIRING_ENABLED);
+    if app.emit(EVENT, ()).is_err() {
+        eprintln!("question link: announcing an opened link failed");
     }
 }
 
-fn hold<R: Runtime>(app: &tauri::AppHandle<R>, link: OpenedLink) {
-    *app.state::<Pending>()
-        .0
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(link);
-    // Only the consuming phone view takes the offer. Never broadcast the QR secret.
-    if let Err(e) = app.emit(EVENT, ()) {
-        // The link stays pending, so the webview's next take still gets it.
-        eprintln!("question link: announcing an opened link failed: {e}");
-    }
-}
-
-/// The link opened since the last take, cleared by taking it.
 #[tauri::command]
 pub fn question_link_take(pending: State<'_, Pending>) -> Option<OpenedLink> {
-    pending
-        .0
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    pending.take()
 }
 
 #[cfg(test)]
@@ -191,6 +279,81 @@ mod tests {
             parse(&url("hylla://pair#invalid"), "hylla"),
             OpenedLink::Unknown
         );
+    }
+
+    #[test]
+    fn only_an_opened_url_can_issue_one_use_consent_for_the_shown_offer() {
+        let http = format!(
+            "http://10.0.0.1:4953/#v=2&k={}&p={}&h=5000&a=[::1]:4953",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        let link = PairingLink::parse(&http).unwrap();
+        let raw = camera::encode(&link, "hylla").unwrap();
+        let pending = Pending::default();
+        pending.receive(&raw, "hylla", Source::Opened, false);
+        assert_eq!(pending.take(), Some(OpenedLink::Unknown));
+        pending.receive(&raw, "hylla", Source::Event, true);
+        assert_eq!(pending.take(), Some(OpenedLink::Unknown));
+        pending.receive(&raw, "hylla", Source::Push, true);
+        assert_eq!(pending.take(), Some(OpenedLink::Unknown));
+        pending.receive(&raw, "hylla", Source::Opened, true);
+        let first = pending.take().unwrap();
+        assert_eq!(pending.take(), None);
+        let OpenedLink::Pair { handle, .. } = &first else {
+            panic!("missing offer")
+        };
+        let wire = serde_json::to_value(&first).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"kind":"pair", "handle":handle, "hosts":["10.0.0.1:4953", "[::1]:4953"], "fingerprint": fingerprint(link.desktop_key()).unwrap()})
+        );
+        assert_eq!(format!("{first:?}"), "Pair(<redacted>)");
+        pending.receive(&raw, "hylla", Source::Opened, true);
+        assert!(pending.offer(handle, true).is_none());
+        let Some(OpenedLink::Pair { handle, .. }) = pending.take() else {
+            panic!("missing replacement")
+        };
+        assert!(pending.offer(&handle, false).is_some());
+        assert_eq!(pending.offer(&handle, true).unwrap().to_link_string(), http);
+        assert!(pending.offer(&handle, true).is_none());
+    }
+
+    #[test]
+    fn a_new_url_cannot_replace_an_offer_reserved_before_forget() {
+        let make = |host: &str| {
+            let raw = format!(
+                "http://{host}:4953/#v=2&k={}&p={}&h=5000",
+                "a".repeat(64),
+                "b".repeat(64)
+            );
+            camera::encode(&PairingLink::parse(&raw).unwrap(), "hylla").unwrap()
+        };
+        let pending = Pending::default();
+        pending.receive(&make("10.0.0.1"), "hylla", Source::Opened, true);
+        let Some(OpenedLink::Pair { handle, .. }) = pending.take() else {
+            panic!("missing grant")
+        };
+        assert!(pending.offer(&handle, false).is_some());
+        pending.receive(&make("10.0.0.2"), "hylla", Source::Opened, true);
+        assert_eq!(
+            pending.offer(&handle, true).unwrap().addr().to_string(),
+            "10.0.0.1:4953"
+        );
+        assert!(pending.offer(&handle, true).is_none());
+    }
+
+    #[test]
+    fn a_page_cannot_navigate_to_the_builds_own_scheme() {
+        assert!(!page_allowed(&url("HYLLA://pair#bad"), Some("hylla")));
+        assert!(!page_allowed(
+            &url("private://question?id=x"),
+            Some("private")
+        ));
+        assert!(page_allowed(
+            &url("tauri://localhost/mobile.html"),
+            Some("hylla")
+        ));
     }
 
     /// Exactly the form `question_url` in `crates/hylla-mcp/src/notify.rs` sends.

@@ -122,4 +122,22 @@ mod tests {
         assert!(scan(&format!("{long},10.0.0.63:4953"), "hylla").is_none());
         assert!(scan(&format!("{HTTP}{}", "0".repeat(3000)), "hylla").is_none());
     }
+
+    #[test]
+    fn qr_limits_apply_to_real_offers_not_only_malformed_bytes() {
+        let link = scan(HTTP, "hylla").unwrap();
+        assert!(encode(&link, "").is_none());
+        // The first vector takes 262 encoded bytes plus eight for ://pair#.
+        let exact = "a".repeat(2331 - 262 - 8);
+        let qr = encode(&link, &exact).unwrap();
+        assert_eq!(qr.len(), 2331);
+        assert!(opened(&qr, &exact).is_some());
+        let longer = format!("a{exact}");
+        assert!(opened(&format!("a{qr}"), &longer).is_none());
+        assert!(encode(&link, &longer).is_none());
+        let padded =
+            |len| HTTP.replace("h=5000", &format!("h={}5000", "0".repeat(len - HTTP.len())));
+        assert!(scan(&padded(2331), "hylla").is_some());
+        assert!(scan(&padded(2332), "hylla").is_none());
+    }
 }
