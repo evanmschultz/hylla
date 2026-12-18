@@ -369,7 +369,6 @@ export function IngestLauncher({
           choices.wait_timeout_ms,
         );
         setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
-        setName("");
         setStored(summary.artifact);
         setNotRead(summary.not_read);
         setPlainText(summary.plain_text ?? null);

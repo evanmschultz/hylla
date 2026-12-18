@@ -74,13 +74,15 @@ pub enum CheckoutArtifactError {
     /// take its id from. A place on this disk is never an id, so the caller
     /// gives the name.
     #[error(
-        "ingest refused: {root} {cause}, and a place on this disk is never an id; give the ingest a name in its artifact id and ingest again"
+        "ingest refused: {root} {cause}, and a place on this disk is never an id; give the ingest a name in its artifact id and ingest again{hint}", hint = earlier_id.as_ref().map(|id| format!(". To use data stored under the earlier path-derived id, give the name `{id}`")).unwrap_or_default()
     )]
     NoName {
         /// The folder.
         root: Utf8PathBuf,
         /// Why it has no origin.
         cause: NoOriginCause,
+        /// The id an older ingest would have used, when it can be determined.
+        earlier_id: Option<String>,
     },
     /// The artifact id or branch, named or read, is not a valid one.
     #[error(transparent)]
@@ -142,6 +144,11 @@ pub trait CheckoutReader {
     /// whatever reading `HEAD` fails with.
     fn checked_out(&self, root: &Utf8Path) -> Result<CheckedOut, GitError>;
 
+    /// Diagnostic only: never select this id in place of the caller's name.
+    fn earlier_path_id(&self, _root: &Utf8Path, _cause: NoOriginCause) -> Option<String> {
+        None
+    }
+
     /// Whether `root` holds a `.git`, a file or a folder.
     fn holds_dot_git(&self, root: &Utf8Path) -> bool;
 }
@@ -157,6 +164,30 @@ impl CheckoutReader for GitCheckout {
 
     fn checked_out(&self, root: &Utf8Path) -> Result<CheckedOut, GitError> {
         crate::git::checked_out_branch(root)
+    }
+
+    fn earlier_path_id(&self, root: &Utf8Path, cause: NoOriginCause) -> Option<String> {
+        let real = match cause {
+            NoOriginCause::NotAGitRepo => root.canonicalize_utf8().ok()?,
+            NoOriginCause::NoOrigin => {
+                let folder = GitFolder::find(root).ok()?;
+                let common = folder.common();
+                if common.file_name() != Some(".git") {
+                    return None;
+                }
+                common.parent()?.canonicalize_utf8().ok()?
+            }
+        };
+        let home = hylla_config::account_database_home()
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .and_then(|p| Utf8PathBuf::from_path_buf(p).ok());
+        Some(
+            match home.as_ref().and_then(|h| real.strip_prefix(h).ok()) {
+                Some(rest) if rest.as_str().is_empty() => "~".to_owned(),
+                Some(rest) => format!("~/{rest}"),
+                None => real.into_string(),
+            },
+        )
     }
 
     fn holds_dot_git(&self, root: &Utf8Path) -> bool {
@@ -188,10 +219,10 @@ pub fn checkout_artifact(
         None => match reader.repository_id(root) {
             Ok(id) => id.as_str().to_owned(),
             Err(RepositoryIdError::NotAGitRepo { .. }) => {
-                return Err(no_name(root, NoOriginCause::NotAGitRepo));
+                return Err(no_name(reader, root, NoOriginCause::NotAGitRepo));
             }
             Err(RepositoryIdError::NoOrigin) => {
-                return Err(no_name(root, NoOriginCause::NoOrigin));
+                return Err(no_name(reader, root, NoOriginCause::NoOrigin));
             }
             Err(source) => {
                 return Err(CheckoutArtifactError::Repository {
@@ -234,10 +265,15 @@ pub fn checkout_artifact(
     Ok(ArtifactRef::new(artifact_id, branch)?)
 }
 
-fn no_name(root: &Utf8Path, cause: NoOriginCause) -> CheckoutArtifactError {
+fn no_name(
+    reader: &impl CheckoutReader,
+    root: &Utf8Path,
+    cause: NoOriginCause,
+) -> CheckoutArtifactError {
     CheckoutArtifactError::NoName {
         root: root.to_owned(),
         cause,
+        earlier_id: reader.earlier_path_id(root, cause),
     }
 }
 
@@ -702,6 +738,7 @@ mod tests {
                 Err(CheckoutArtifactError::NoName {
                     root: refused,
                     cause: NoOriginCause::NoOrigin,
+                    ..
                 }) => assert_eq!(refused, root, "{name}"),
                 other => panic!("{name}: expected NoName, got {other:?}"),
             }
@@ -709,6 +746,26 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(got, ArtifactRef::new("mine", branch).unwrap(), "{name}");
         }
+    }
+
+    #[test]
+    fn linked_worktrees_no_name_refusal_identifies_the_earlier_main_checkout_id() {
+        let (_dir, temp) = temp();
+        let main = temp.join("prior-id");
+        let repo = crate::testing::git_repo::GitRepo::init(main.as_std_path());
+        repo.commit("main", None, FILES);
+        repo.checkout("main", FILES);
+        repo.commit("feature", Some("main"), FILES);
+        let linked = temp.join("different-worktree");
+        repo.add_worktree(linked.as_std_path(), "feature", FILES);
+        let earlier = main.canonicalize_utf8().expect("canonical main checkout");
+        let refusal = checkout_artifact(&GitCheckout, &linked, None).expect_err("no name");
+        assert!(matches!(refusal, CheckoutArtifactError::NoName { .. }));
+        let shown = refusal.to_string();
+        assert!(
+            shown.contains(earlier.as_str()),
+            "missing earlier ID {earlier} in {shown}"
+        );
     }
 
     #[test]
@@ -773,6 +830,7 @@ mod tests {
                 Err(CheckoutArtifactError::NoName {
                     root,
                     cause: NoOriginCause::NotAGitRepo,
+                    ..
                 }) => assert_eq!(root, given, "{name}"),
                 other => panic!("{name}: expected NoName, got {other:?}"),
             }
@@ -805,6 +863,7 @@ mod tests {
             let shown = CheckoutArtifactError::NoName {
                 root: Utf8PathBuf::from("/work/plain-folder"),
                 cause,
+                earlier_id: None,
             }
             .to_string();
             for want in [

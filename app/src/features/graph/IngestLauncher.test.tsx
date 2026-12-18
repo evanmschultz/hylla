@@ -199,7 +199,7 @@ describe("IngestLauncher", () => {
     expect(d.sent()[0]).not.toHaveProperty("artifact");
   });
 
-  it("clears the name after an ingest lands", async () => {
+  it("reuses the successful name for the same path but not another folder", async () => {
     const d = desktopWith(() => ({ nodes_written: 1 }));
     await renderLauncher(d.client);
     await choose("ingest-type", "code");
@@ -213,7 +213,12 @@ describe("IngestLauncher", () => {
     expect(d.sent()[0]).toHaveProperty("artifact", { artifact_id: "my-notes" });
     expect(
       (screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value,
-    ).toBe("");
+    ).toBe("my-notes");
+    await ingest("/work/notes");
+    expect(d.sent()[1]).toHaveProperty("artifact", { artifact_id: "my-notes" });
+    await ingest("/work/other");
+    expect(d.sent()).toHaveLength(3);
+    expect(d.sent()[2]).not.toHaveProperty("artifact");
   });
 
   it("shows the artifact and branch the core stored the ingest under", async () => {
