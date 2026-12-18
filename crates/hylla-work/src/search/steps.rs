@@ -90,7 +90,7 @@ pub struct SearchRows {
 /// reference, so the caller still holds it when the deadline drops the search.
 #[derive(Debug, Default)]
 pub struct SearchSteps {
-    took: Mutex<[Option<Duration>; SearchStep::ALL.len()]>,
+    took: Mutex<[StepTime; SearchStep::ALL.len()]>,
     narrow: AtomicUsize,
     keyword: AtomicUsize,
     meaning: AtomicUsize,
@@ -99,11 +99,40 @@ pub struct SearchSteps {
     rows_withheld: AtomicBool,
 }
 
+#[derive(Debug, Default, Copy, Clone)]
+struct StepTime {
+    running: Option<Instant>,
+    ended: Option<Duration>,
+}
+
 impl SearchSteps {
+    pub(crate) fn start(&self, step: SearchStep) -> Instant {
+        let now = Instant::now();
+        self.slots_mut()[step.slot()].running = Some(now);
+        now
+    }
+
+    /// Caller-visible step timings. Unlike the log, this never includes row counts.
+    #[must_use]
+    pub fn deadline_timings(&self) -> String {
+        let slots = self.slots();
+        let now = Instant::now();
+        SearchStep::ALL
+            .map(|step| {
+                let slot = slots[step.slot()];
+                let state = match (slot.running, slot.ended) {
+                    (Some(start), _) => format!("running for {}ms", (now - start).as_millis()),
+                    (None, Some(took)) => format!("ended in {}ms", took.as_millis()),
+                    (None, None) => "not started".to_owned(),
+                };
+                format!("{}={state}", step.name())
+            })
+            .join(", ")
+    }
     /// How long `step` took; `None` when it never ended.
     #[must_use]
     pub fn took(&self, step: SearchStep) -> Option<Duration> {
-        self.slots()[step.slot()]
+        self.slots()[step.slot()].ended
     }
 
     /// The rows each part read.
@@ -119,7 +148,10 @@ impl SearchSteps {
     }
 
     pub(crate) fn ended(&self, step: SearchStep, started: Instant) {
-        self.slots_mut()[step.slot()] = Some(started.elapsed());
+        self.slots_mut()[step.slot()] = StepTime {
+            running: None,
+            ended: Some(started.elapsed()),
+        };
     }
 
     /// Adds the time since `started` to `step`, for a step that works again
@@ -128,12 +160,13 @@ impl SearchSteps {
         let took = started.elapsed();
         let mut slots = self.slots_mut();
         let slot = &mut slots[step.slot()];
-        *slot = Some(slot.unwrap_or_default() + took);
+        slot.ended = Some(slot.ended.unwrap_or_default() + took);
+        slot.running = None;
     }
 
     /// Runs `future` as `step`, recording its time when it ends.
     pub(crate) async fn time<T>(&self, step: SearchStep, future: impl Future<Output = T>) -> T {
-        let started = Instant::now();
+        let started = self.start(step);
         let out = future.await;
         self.ended(step, started);
         out
@@ -170,7 +203,7 @@ impl SearchSteps {
             let mut took = self.slots_mut();
             for step in SearchStep::ALL {
                 if !matches!(step, SearchStep::Setup | SearchStep::VectorsOpen) {
-                    took[step.slot()] = None;
+                    took[step.slot()] = StepTime::default();
                 }
             }
         }
@@ -185,14 +218,14 @@ impl SearchSteps {
         }
     }
 
-    fn slots(&self) -> [Option<Duration>; SearchStep::ALL.len()] {
+    fn slots(&self) -> [StepTime; SearchStep::ALL.len()] {
         *self
             .took
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn slots_mut(&self) -> std::sync::MutexGuard<'_, [Option<Duration>; SearchStep::ALL.len()]> {
+    fn slots_mut(&self) -> std::sync::MutexGuard<'_, [StepTime; SearchStep::ALL.len()]> {
         self.took
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -216,7 +249,7 @@ impl fmt::Display for SearchSteps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let took = self.slots();
         for step in SearchStep::ALL {
-            match took[step.slot()] {
+            match took[step.slot()].ended {
                 Some(d) => write!(f, "{}={}ms ", step.name(), d.as_millis())?,
                 None => write!(f, "{}=- ", step.name())?,
             }

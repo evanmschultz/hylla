@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
-use std::time::Instant;
 
 use futures::TryStreamExt;
 use hylla_model::{Edge, NodeId, Snapshot};
@@ -86,7 +85,7 @@ impl WorkGraph {
         text: &str,
         steps: &SearchSteps,
     ) -> Result<MeaningRead, WorkError> {
-        let started = Instant::now();
+        let started = steps.start(SearchStep::MeaningPart);
         let mut report = BoardSearchReport::default();
         let mut rows = 0;
         let ranked = self
@@ -270,7 +269,7 @@ impl WorkGraph {
         rows_read: &mut usize,
         steps: &SearchSteps,
     ) -> Result<Pieces, WorkError> {
-        let started = Instant::now();
+        let started = steps.start(SearchStep::ThreadWalk);
         let at = sight.at;
         let on = self.edges_into_at(&sight.ids, WorkEdgeKind::On, at).await?;
         *rows_read += on.len();
