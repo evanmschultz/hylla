@@ -28,6 +28,7 @@ push_base="
 expect false false '' false
 expect false false '' false docs/example.txt docs/guide.md notes.md .hylla/board/cards.json
 expect false true '' false 'app/src/a page.tsx' docs/file.md app/notes.md
+expect false true '' false app/src/modules/terminal/Panel.tsx app/tests/example.ts app/src/words.json
 for path in AGENTS.md .hylla/constitutions.json .claude/skills/testing/SKILL.md .claude/rules/example.md \
     docs/constitution/{gate,architecture,preamble,crates}.md docs/MVP_EXECUTION_PLAN.md README.md \
     crates/example/notes.md xtask/notes.md tests/data.md fixtures/doc.md a/tests/b.md a/fixtures/b.md \

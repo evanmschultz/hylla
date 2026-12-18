@@ -8,14 +8,24 @@ while IFS= read -r path || [[ -n $path ]]; do
     case "$path" in
         .github/* | scripts/ci/*) rust=true; frontend=true ;;
         *.rs) rust=true ;;
-        # Rust reads these app contracts, manifests and fixtures too.
-        crates/hylla-settings/seed/* | app/src-tauri/* | mobile/src-tauri/* | app/*.json | app/*.yaml | app/*config.ts | \
-        app/tests/* | app/src/lib/appStore.ts | app/src/lib/hylla/types.ts | \
-        app/src/settings/sections/AlgoModelsPanel.tsx | \
-        app/src/modules/terminal/* | app/src/modules/settings/* | \
-        app/src/modules/sidebar/* | app/src/modules/theme/* | app/*/fixtures/* | app/*/tests/*)
+        # Shared app inputs: pull_request_scope_covers_non_rust_inputs guards the map's list.
+        app/package.json | app/vite.config.ts | app/playwright.config.ts | \
+        app/tests/e2e-bins.ts | app/tests/fixture-bound-protocol.json | \
+        app/tests/e2e/fixtures/embedding-declaration.json | app/tests/e2e/settings-algo-models.spec.ts | \
+        app/src/lib/remote/rpc-vectors.json | app/src/lib/board-sync-vectors.json | \
+        app/src/lib/recovery-purge-vectors.json | app/src/lib/appStore.ts | app/src/lib/hylla/types.ts | \
+        app/src/settings/settingLabels.json | app/src/settings/sections/AlgoModelsPanel.tsx | \
+        app/src/settings/licences.json | app/src/settings/licence-texts.json | \
+        app/src/modules/notices/private-words.json | app/src/modules/markdown/plain-words-vectors.json | \
+        app/src/modules/terminal/lib/reattach.ts | app/src/modules/terminal/lib/openedElsewhere.ts | \
+        app/src/modules/terminal/lib/terminalNames.ts | app/src/modules/terminal/lib/terminalOwner.ts | \
+        app/src/modules/terminal/lib/useTerminalSession.ts | app/src/modules/settings/replayRing.ts | \
+        app/src/modules/sidebar/lib/desktopSession.ts | app/src/modules/theme/validateTheme.ts)
             rust=true; frontend=true ;;
-        app/*/Cargo.toml | app/*/Cargo.lock | app/Cargo.toml | app/Cargo.lock) rust=true; frontend=true ;;
+        crates/hylla-settings/seed/* | app/src-tauri/* | mobile/src-tauri/* | \
+        app/tests/*.md | app/*/fixtures/*.md | app/*/tests/*.md | app/fixtures/*.md | \
+        app/*Cargo.toml | app/*Cargo.lock | app/*package.json | app/*pnpm-lock.yaml | app/*pnpm-workspace.yaml)
+            rust=true; frontend=true ;;
         app/*) frontend=true ;;
         AGENTS.md | README.md | .claude/* | .hylla/constitutions.json | .hylla/launcher/* | \
         .hylla/explain-kit/* | docs/constitution/* | docs/MVP_EXECUTION_PLAN.md | \
