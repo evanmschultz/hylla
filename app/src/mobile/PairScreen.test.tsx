@@ -241,12 +241,12 @@ describe("the pair screen a reader meets first", () => {
     });
   });
 
-  it("uses the same pairing offer when scanning the Camera QR inside Hylla", async () => {
-    const link = "http://192.168.1.20:4953/#v=2&k=key&p=secret&h=5000";
+  it("passes an intact Camera wrapper to the native decoder", async () => {
+    const link = "hylla://pair#aHR0cDovLw";
     const onPair = vi.fn(async () => {});
     show({
       onPair,
-      scanner: camera({ scan: async () => `hylla://pair#${link}` }),
+      scanner: camera({ scan: async () => link }),
     });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Scan QR code" }));
