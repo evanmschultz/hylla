@@ -308,7 +308,7 @@ fn vitest_folders(project: &str, files: &BTreeSet<String>) -> (Vec<String>, Vec<
     (kept, outside)
 }
 
-/// The checks `p` (the plan of `changed`) asks for, in `root`. `mac` is what the hosted
+/// The checks `p` (the plan of `changed`) asks for, in `root`. `mac` is what the nightly's
 /// `mac-crates` job would test, by package name. `read` gives a changed file's text, when it has one.
 pub fn derive(
     root: &Path,
@@ -721,7 +721,7 @@ pub fn derive(
             &mut left,
             "tauri-suites",
             format!(
-                "{}: GitHub's macOS runner runs them (mac-tauri); their rustdoc: only the \
+                "{}: only the nightly's macOS job runs them (mac-tauri); their rustdoc: only the \
                  nightly's docs job builds it",
                 not_here.join(", ")
             ),
