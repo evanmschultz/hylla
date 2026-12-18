@@ -9,6 +9,8 @@ export interface GraphViewEdgeType {
 
 export interface CompactView extends Omit<GraphView, "nodes" | "edges"> {
   readonly compact: true;
+  /** Original core build, not time spent waiting on this open. */
+  readonly preparationMs: number;
   readonly positions: Float32Array;
   readonly links: Uint32Array;
   readonly pointKinds: Uint32Array;
@@ -28,6 +30,7 @@ interface Header extends Omit<GraphView, "nodes" | "edges" | "truncated"> {
   version: number;
   token: string;
   snapshot: number;
+  preparation_ms: number;
   link_count: number;
   kind_names: string[];
   edge_types: [EdgeFamily, string | null][];
@@ -50,6 +53,8 @@ function headerOf(raw: ArrayBuffer): Header {
       typeof h.token === "string" &&
       h.token.length &&
       Number.isSafeInteger(h.snapshot) &&
+      Number.isFinite(h.preparation_ms) &&
+      h.preparation_ms >= 0 &&
       count(h.node_total) &&
       count(h.edge_total) &&
       count(h.link_count) &&
@@ -207,6 +212,7 @@ function columns(h: Header, buffer: ArrayBuffer): CompactView {
   }
   return {
     compact: true,
+    preparationMs: h.preparation_ms,
     truncated: false,
     node_total: n,
     edge_total: h.edge_total,

@@ -90,6 +90,11 @@ async fn compact_graph_tracks_publication_not_candidate_application() {
     let before: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     assert_eq!(before["snapshot"], 1_000_000);
     assert_eq!(before["node_total"], 1);
+    assert!(
+        before["preparation_ms"]
+            .as_f64()
+            .is_some_and(|ms| ms >= 0.0)
+    );
     let token = before["token"].as_str().unwrap();
     let part = graph.part(token, 0).await.unwrap();
     assert!(part.ends_with(b"/publishedpublished"));

@@ -15,6 +15,7 @@ function sample() {
   const reads: string[] = [];
   const view: CompactView = {
     compact: true,
+    preparationMs: 1,
     node_total: 3,
     edge_total: 7,
     truncated: false,

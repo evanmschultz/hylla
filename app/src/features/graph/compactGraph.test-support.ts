@@ -70,6 +70,7 @@ export function graphReplies() {
           version: 1,
           token,
           snapshot,
+          preparation_ms: 1,
           node_total: n,
           edge_total: 0,
           link_count: 0,

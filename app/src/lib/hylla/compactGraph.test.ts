@@ -53,6 +53,7 @@ function sample() {
     version: 1,
     token: "sample-1",
     snapshot: 12,
+    preparation_ms: 123.5,
     node_total: 2,
     edge_total: 3,
     link_count: 1,
@@ -96,6 +97,7 @@ it("reads columns across part boundaries and reuses only the same client's token
   const view = await read.answer;
   if (!("compact" in view)) throw new Error("expected compact graph");
   expect(await read.settled).toEqual({ ok: true, view });
+  expect(view.preparationMs).toBe(123.5);
   expect(view.edge_total).toBe(3);
   expect(view.positions).toEqual(Float32Array.of(1, -2, 3, 4));
   expect(view.links).toEqual(Uint32Array.of(0, 1));

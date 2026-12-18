@@ -169,6 +169,7 @@ impl Drawing {
             version: 1,
             token,
             snapshot: self.request.at.value(),
+            preparation_ms: 0.0,
             node_total: n as u64,
             edge_total: l as u64
                 + rows.excluded.edges_dangling_filtered

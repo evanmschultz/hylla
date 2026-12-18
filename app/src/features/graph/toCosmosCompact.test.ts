@@ -57,6 +57,7 @@ function sample() {
   const columns: CompactView = {
     ...meta,
     compact: true,
+    preparationMs: 1,
     positions: Float32Array.of(10, 20, 30, 40, 50, 60, 70, 80),
     links: Uint32Array.of(2, 1, 0, 1, 3, 3),
     pointKinds: Uint32Array.of(1, 0, 0, 0),

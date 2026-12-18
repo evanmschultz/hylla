@@ -49,6 +49,7 @@ struct Header {
     version: u32,
     token: String,
     snapshot: i64,
+    preparation_ms: f64,
     node_total: u64,
     edge_total: u64,
     link_count: usize,
@@ -268,6 +269,7 @@ impl CompactGraph {
             }
             return Ok(answer.header.clone());
         }
+        let started = std::time::Instant::now();
         let visitor = Arc::new(columns::Drawing::new(&request));
         db.visit_graph(&request.artifact, request.at, visitor.clone())
             .await
@@ -280,6 +282,7 @@ impl CompactGraph {
         if request.groups {
             header.concept_groups = groups(db, &request).await.map_err(|e| e.to_string())?;
         }
+        header.preparation_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.0
             .markers
             .lock()
