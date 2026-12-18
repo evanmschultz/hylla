@@ -6,6 +6,7 @@ import { BACKEND_URL } from "./backend";
 import { boardTile } from "./board-tile";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import {
   expect,
   type Locator,
@@ -512,14 +513,14 @@ test.describe("who the person's writes go to (live devserver)", () => {
     // addressed to the builder alone.
     const built = entryById(detail, builtId);
     await built.focus();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     // Folded or not as the card opened on its last comment.
     await expect(
       built.getByRole("button", {
         name: new RegExp(`^(Show|Hide) comment by ${builder}$`),
       }),
     ).toBeFocused();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     const respond = built.getByRole("button", {
       name: `Respond to ${builder}`,
     });
@@ -529,7 +530,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
     expect(await chips(form)).toEqual([builder]);
     // Each chip's × is reachable and named, before the box. Where the chip
     // and Add would take two lines, the row is one button naming everyone.
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, true);
     if ((await form.getByTestId("composer-to-folded").count()) > 0) {
       await expect(
         form.getByRole("button", {
@@ -540,7 +541,7 @@ test.describe("who the person's writes go to (live devserver)", () => {
       await expect(
         form.getByRole("button", { name: "Add recipient" }),
       ).toBeFocused();
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page, true);
       await expect(
         form.getByRole("button", { name: `Remove ${builder}` }),
       ).toBeFocused();

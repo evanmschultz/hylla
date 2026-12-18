@@ -3,6 +3,7 @@ import { AxeBuilder } from "./a11y-scan";
 import { boardTile } from "./board-tile";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
 
@@ -658,8 +659,8 @@ test.describe("card text as Markdown (live devserver)", () => {
     const ring = async (target: typeof wide): Promise<number> => {
       // Arrive by the keyboard, as a person does, so the ring is drawn.
       await target.focus();
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page);
+      await pressTab(page, true);
       await expect(target).toBeFocused();
       expect(await target.evaluate((el) => el.matches(":focus-visible"))).toBe(
         true,
@@ -1010,10 +1011,10 @@ test.describe("card text as Markdown (live devserver)", () => {
     const rendered = theSwitch.getByRole("button", { name: "Rendered" });
     for (let i = 0; i < 20; i += 1) {
       if (await raw.evaluate((el) => el === document.activeElement)) break;
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page, true);
     }
     await expect(raw).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, true);
     await expect(rendered).toBeFocused();
     await transitionsDone(page);
 
@@ -1069,7 +1070,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       axeRendered.violations,
       JSON.stringify(axeRendered.violations, null, 2),
     ).toEqual([]);
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(raw).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(raw).toHaveAttribute("aria-pressed", "true");
@@ -1191,7 +1192,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       await expect(guide).toBeVisible();
       for (let i = 0; i < 80; i += 1) {
         if (await guide.evaluate((el) => el === document.activeElement)) break;
-        await page.keyboard.press("Tab");
+        await pressTab(page);
       }
       await expect(guide).toBeFocused();
       await transitionsDone(page);
@@ -1216,7 +1217,7 @@ test.describe("card text as Markdown (live devserver)", () => {
       });
 
       const long = detail.getByRole("button", { name: "the long report" });
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       await expect(long).toBeFocused();
       await page.keyboard.press("Enter");
       const dialog = page.getByRole("dialog", { name: "Open external link?" });

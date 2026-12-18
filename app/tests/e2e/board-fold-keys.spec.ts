@@ -1,6 +1,7 @@
 import { transitionsDone } from "./a11y-ipc";
 import { boardTile } from "./board-tile";
 import { entryHeadClashes } from "./entry-head";
+import { pressTab } from "./focus-tab";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
@@ -63,7 +64,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     await detail.getByTestId("kanban-card-head-toggle").focus();
     let reached = false;
     for (let i = 0; i < 12 && !reached; i++) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       reached = await press.evaluate((el) => el === document.activeElement);
     }
     expect(reached, "Tab reaches the Details bar").toBe(true);
@@ -115,7 +116,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     await detail.getByTestId("kanban-card-back").focus();
     let reached = false;
     for (let i = 0; i < 6 && !reached; i++) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       reached = await title.evaluate((el) => el === document.activeElement);
     }
     expect(reached, "Tab reaches the card's title").toBe(true);
@@ -181,7 +182,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     await page.mouse.move(0, 0);
     await detail.getByTestId("kanban-card-head-toggle").focus();
     for (let i = 0; i < 12; i++) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       if (await press.evaluate((el) => el === document.activeElement)) break;
     }
     await expect(press).toBeFocused();
@@ -288,7 +289,7 @@ test.describe("a fold bar on the desktop (live devserver)", () => {
     // And by the keyboard: the title comes just after Back; Space folds it
     // and opens it.
     await bar.getByRole("button", { name: "Back" }).focus();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(press).toBeFocused();
     await page.keyboard.press(" ");
     await expect(detail).toHaveAttribute("data-card-head", "hidden");
