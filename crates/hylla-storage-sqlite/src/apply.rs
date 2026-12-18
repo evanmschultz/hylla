@@ -3738,37 +3738,26 @@ pub(crate) const LIVE_CONTAINMENT_CHILDREN_SQL: PerLayout = per_layout!(|w| conc
     w::open!()
 ));
 
-/// Replaces the Work edge window with the published Corpus link guard.
+/// A persistent write must preserve both current links and links that abandon can restore.
 fn corpus_head_edge_sql(layout: Layout, sql: PerLayout, tail: &str) -> String {
-    let (prefix, published) = corpus_gate_parts(layout, sql, tail);
-    format!("{prefix}{published}{tail}")
-}
-
-fn corpus_gate_parts(layout: Layout, sql: PerLayout, tail: &str) -> (&'static str, String) {
     let open = in_layout!(layout, |w| w::open!());
     let prefix = sql
         .get(layout)
         .strip_suffix(tail)
         .and_then(|sql| sql.strip_suffix(open))
         .expect("edge gate ends with its window and SQL tail");
-    (prefix, published_edge_sql(layout))
-}
-
-fn corpus_containment_gate_sql(layout: Layout) -> String {
-    let (prefix, published) = corpus_gate_parts(layout, LIVE_CONTAINMENT_CHILDREN_SQL, "");
-    // Enrichment must also refuse a mid-edit frontier. Keep its HEAD witnesses
-    // for the working-edge and working-child refusals, not as published links.
-    let mut head = vec![in_layout!(layout, |w| w::open!()).to_owned()];
+    let published = published_edge_sql(layout);
+    let mut head = vec![open.to_owned()];
     let mut params = Vec::new();
     push_edge_endpoint_visibility(layout, &mut head, &mut params, None);
     assert!(params.is_empty(), "HEAD endpoint checks have no bounds");
-    format!("{prefix}(({published}) OR ({}))", head.join(" AND "))
+    format!("{prefix}(({published}) OR ({})){tail}", head.join(" AND "))
 }
 
 fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static str {
     static CORPUS_SQL: [LazyLock<String>; 2] = [
-        LazyLock::new(|| corpus_containment_gate_sql(Layout::NullOpen)),
-        LazyLock::new(|| corpus_containment_gate_sql(Layout::MaxOpen)),
+        LazyLock::new(|| corpus_head_edge_sql(Layout::NullOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
+        LazyLock::new(|| corpus_head_edge_sql(Layout::MaxOpen, LIVE_CONTAINMENT_CHILDREN_SQL, "")),
     ];
     match role {
         StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
@@ -9890,6 +9879,86 @@ mod tests {
         assert!(
             matches!(err, SqliteError::CasDrift { detail, .. } if detail.contains(member.as_str()))
         );
+    }
+
+    #[tokio::test]
+    async fn working_only_expresses_member_blocks_concept_retirement_until_abandon() {
+        use futures::TryStreamExt;
+        use hylla_storage::{WorkingEdgeOpen, WorkingSetOp};
+        let storage = store().await;
+        let start = Snapshot::committed(2).unwrap();
+        let working = Snapshot::working(2, 1).unwrap();
+        let concept_start = Snapshot::committed(20).unwrap();
+        let source = located_lib_node("working-only-member", start.value());
+        let member = source.core.id.clone();
+        let scope = source.core.scope.clone();
+        storage.apply(changeset_with(vec![source])).await.unwrap();
+        let mut concept = race_concept(concept_start);
+        let id = concept.core.id.clone();
+        let corpus = |node| ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![node],
+            edges: vec![],
+            evict_file_paths: vec![],
+        };
+        storage.apply(corpus(concept.clone())).await.unwrap();
+        let members = hylla_model::EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(member.clone()),
+            to: Some(id.clone()),
+            kinds: vec!["expresses".into()],
+            ..Default::default()
+        };
+        let at_head = || storage.edges(members.clone()).try_collect::<Vec<_>>();
+        storage
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: Edge {
+                    from: member.clone(),
+                    to: id.clone(),
+                    scope,
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("expresses".into()),
+                    algo_provenance: "human-curated".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    span: None,
+                    version: SnapshotWindow::open(working),
+                },
+            })])
+            .await
+            .unwrap();
+        let visible = at_head().await.unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].version, SnapshotWindow::open(working));
+        concept.version = concept
+            .version
+            .close(Snapshot::committed(21).unwrap())
+            .unwrap();
+        let retire = || {
+            storage.apply_cas(
+                corpus(concept.clone()),
+                concept_race_expectation(&id, concept_start, true),
+            )
+        };
+        let err = retire()
+            .await
+            .expect_err("the working member is visible at HEAD");
+        assert!(
+            matches!(err, SqliteError::CasDrift { id: ref concept_id, cause: CasDriftCause::AnchorDrift, ref detail } if concept_id == &id && detail.ends_with(member.as_str())),
+            "wrong refusal: {err:?}"
+        );
+        assert_eq!(
+            storage.get_node(&Scope::Corpus, &id).await.unwrap().version,
+            SnapshotWindow::open(concept_start)
+        );
+        storage.abandon_working_band(&artifact()).await.unwrap();
+        assert!(at_head().await.unwrap().is_empty());
+        retire().await.expect("abandon removed the only membership");
+        assert!(matches!(
+            storage.get_node(&Scope::Corpus, &id).await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
     }
 
     #[tokio::test]
