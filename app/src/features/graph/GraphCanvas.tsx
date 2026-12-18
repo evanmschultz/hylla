@@ -13,6 +13,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { hoverTakesEsc } from "@/features/flow/flowHover";
 import { HoverBox } from "@/features/flow/HoverBox";
 import type { GraphExclusions } from "@/lib/hylla";
+import { type GraphReadTiming, graphMark } from "@/lib/hylla/compactGraph";
 import { Graph, type GraphConfig } from "@cosmos.gl/graph";
 import { luma } from "@luma.gl/core";
 import { webgl2Adapter } from "@luma.gl/webgl";
@@ -334,6 +335,8 @@ const browserGpu = {
 
 export interface GraphCanvasProps {
   gpu?: typeof browserGpu;
+  timing?: GraphReadTiming;
+  preparationMs?: number;
   graph: HyllaGraph;
   /** GraphPage-owned view state shared with the responsive inspector action. */
   fold: FoldControls;
@@ -1035,6 +1038,8 @@ export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
 
 function Drawing({
   gpu = browserGpu,
+  timing,
+  preparationMs,
   onFailure,
   kind = null,
   searchFocus,
@@ -1190,6 +1195,17 @@ function Drawing({
     [projection, kind],
   );
   inputRef.current = input;
+
+  // Drawing is keyed by revision and GPU attempt. A retired canvas can never
+  // publish its times into a later open, even for the same cached columns.
+  const [stages, setStages] = useState<{
+    projected?: number;
+    first?: number;
+    settled?: number;
+  }>({});
+  useLayoutEffect(() => {
+    if (timing) setStages({ projected: graphMark("projected") });
+  }, [timing]);
 
   // The hover box: a mouse or a pen that rests on a point shows its whole
   // name and kind beside it, and lights its chain's links while nothing is
@@ -1719,6 +1735,11 @@ function Drawing({
         showProjectionLinks.current?.(currentInput.hasVisibleLinks);
         loadProjection(cosmos, currentInput);
         if (!active) return;
+        // Submission, not GPU completion: never read pixels to time a draw.
+        if (timing) {
+          const first = graphMark("first draw");
+          setStages((previous) => ({ ...previous, first }));
+        }
         // The first frame shows the seed cloud framed; the layout's own
         // settle frames the laid-out graph after.
         fitNow(
@@ -1739,7 +1760,13 @@ function Drawing({
             if (!active) return;
             projectionReadyRef.current = true;
             setReadyGeneration((generation) => generation + 1);
-            pendingReadyRef.current = onReady;
+            pendingReadyRef.current = () => {
+              if (timing) {
+                const settled = graphMark("settled");
+                setStages((previous) => ({ ...previous, settled }));
+              }
+              onReady();
+            };
             // The resting state is a laid-out graph, never the seed scatter.
             runLayoutRef.current?.();
           });
@@ -1813,7 +1840,15 @@ function Drawing({
         }
       }
     };
-  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover, gpu]);
+  }, [
+    cancelCameraProbeFrames,
+    onReady,
+    onFailure,
+    fitNow,
+    mapHover,
+    gpu,
+    timing,
+  ]);
 
   // Apply the mask before Cosmos draws another dense frame under the new count.
   useLayoutEffect(() => {
@@ -2850,6 +2885,32 @@ function Drawing({
         )}
         {layingOut && <p data-testid="graph-layout-state">laying out…</p>}
       </div>
+      {timing && timing.header !== undefined && timing.body !== undefined && (
+        <Fold title="Load times" className="pointer-events-auto mt-1">
+          <p>Time since request</p>
+          <p>Header: {Math.round(timing.header - timing.asked)} ms</p>
+          <p>
+            Body:{" "}
+            {timing.cached
+              ? "reused"
+              : `${Math.round(timing.body - timing.asked)} ms`}
+          </p>
+          {stages.projected !== undefined && (
+            <p>Projected: {Math.round(stages.projected - timing.asked)} ms</p>
+          )}
+          {stages.first !== undefined && (
+            <p>First draw: {Math.round(stages.first - timing.asked)} ms</p>
+          )}
+          {stages.settled !== undefined && (
+            <p>Settled: {Math.round(stages.settled - timing.asked)} ms</p>
+          )}
+          {preparationMs !== undefined && (
+            <p className="mt-1">
+              Original preparation: {Math.round(preparationMs)} ms
+            </p>
+          )}
+        </Fold>
+      )}
       {notDrawnByKind.length > 0 && (
         <Fold
           title="Why not drawn?"

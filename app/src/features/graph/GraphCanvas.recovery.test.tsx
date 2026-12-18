@@ -170,7 +170,28 @@ it("does not stop a renderer again inside its own end notification", async () =>
   expect(map.ready()).toBe(true);
 });
 
-function drawing(failure?: "construction" | "initialization" | "upload") {
+it("reports the seed draw before settling and starts fresh after loss", async () => {
+  const map = drawing(undefined, true);
+  fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
+  expect(screen.getByText("Body: reused")).toBeTruthy();
+  await waitFor(() => expect(map.devices[0].moving).toBe(true));
+  expect(screen.getByText(/^Projected: \d+ ms$/)).toBeTruthy();
+  expect(screen.getByText(/^First draw: \d+ ms$/)).toBeTruthy();
+  expect(screen.queryByText(/^Settled:/)).toBeNull();
+  act(() => map.devices[0].settle());
+  expect(screen.getByText(/^Settled: \d+ ms$/)).toBeTruthy();
+  fireEvent(map.devices[0].canvas, new Event("webglcontextlost"));
+  fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
+  expect(screen.queryByText(/^Settled:/)).toBeNull();
+});
+
+function drawing(
+  failure?: "construction" | "initialization" | "upload",
+  timed = false,
+) {
+  const timing = timed
+    ? { asked: 0, header: 1, body: 1, cached: true }
+    : undefined;
   const devices: Gpu[] = [];
   let ready = false;
   const gpu = {
@@ -285,6 +306,7 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
     return (
       <GraphCanvas
         gpu={gpu}
+        timing={timing}
         kind={kind}
         graph={graph}
         fold={useFold(graph)}

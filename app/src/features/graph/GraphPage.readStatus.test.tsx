@@ -54,7 +54,11 @@ await vi.hoisted(async () => {
 // around it. A test that sets `canvas.real` mounts the real canvas over a
 // renderer that cannot start, or with `canvas.unstoppable` over one that
 // starts and then cannot stop.
-const canvas = vi.hoisted(() => ({ real: false, unstoppable: false }));
+const canvas = vi.hoisted(() => ({
+  real: false,
+  unstoppable: false,
+  pending: false,
+}));
 vi.mock("./GraphCanvas", async (importOriginal) => {
   const real = await importOriginal<typeof import("./GraphCanvas")>();
   return {
@@ -73,14 +77,14 @@ vi.mock("@cosmos.gl/graph", () => ({
     readonly isReady = true;
     readonly ready = new Promise<void>(() => {});
     constructor() {
-      if (!canvas.unstoppable) throw new Error("no WebGL");
+      if (!canvas.unstoppable && !canvas.pending) throw new Error("no WebGL");
     }
     setConfigPartial() {}
     getZoomLevel() {
       return 1;
     }
     stop() {
-      throw new Error("no WebGL context");
+      if (canvas.unstoppable) throw new Error("no WebGL context");
     }
     destroy() {}
   },
@@ -148,6 +152,7 @@ beforeEach(() => {
   desktop.views.length = 0;
   canvas.real = false;
   canvas.unstoppable = false;
+  canvas.pending = false;
 });
 
 afterEach(async () => {
@@ -453,4 +458,28 @@ describe("the graph page with unfinished parts", () => {
       view: { node_total: 1, concept_groups: unfinished.concept_groups },
     });
   });
+});
+
+it("shows the current open’s timings, not the previous read after reload", async () => {
+  canvas.real = true;
+  canvas.pending = true;
+  render(<GraphPage />);
+  await advance(0);
+  for (const [index, delay] of [31, 12].entries()) {
+    if (index) {
+      fireEvent.click(screen.getByRole("button", { name: "Reload graph" }));
+      await advance(0);
+    }
+    await advance(delay);
+    await act(async () => desktop.views[index].answer(VIEW));
+    await advance(0);
+    const status = screen.queryByTestId("graph-bar-status");
+    if (status?.getAttribute("aria-expanded") === "false")
+      fireEvent.click(status);
+    expect(screen.getByTestId("graph-hud").textContent).toContain("Load times");
+    fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
+    expect(screen.getByText(`Header: ${delay} ms`)).toBeTruthy();
+    expect(screen.getByText("Original preparation: 1 ms")).toBeTruthy();
+    if (index) expect(screen.queryByText("Header: 31 ms")).toBeNull();
+  }
 });

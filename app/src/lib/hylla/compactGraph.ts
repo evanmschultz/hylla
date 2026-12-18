@@ -2,6 +2,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { HyllaClientError } from "./transport";
 import type { EdgeFamily, GraphView, GraphViewQuery } from "./types";
 
+/** One read, never part of the cached columns. Times use the page clock. */
+export interface GraphReadTiming {
+  asked: number;
+  header?: number;
+  body?: number;
+  cached: boolean;
+}
+
+export function graphMark(
+  stage: "asked" | "header" | "body" | "projected" | "first draw" | "settled",
+): number {
+  const name = `graph:${stage}`;
+  // Keep the browser timeline bounded even when the head changes often.
+  performance.clearMarks?.(name);
+  performance.mark?.(name);
+  return performance.now();
+}
+
 export interface GraphViewEdgeType {
   edgeFamily: EdgeFamily;
   relationKind: string | null;
@@ -278,6 +296,7 @@ export class CompactGraphReader {
     query: GraphViewQuery,
     signal: AbortSignal,
     timeoutMs: number,
+    timing: GraphReadTiming,
   ): Promise<CompactView> {
     // Synchronous decoding can keep the give-up timer from running.
     const deadline = performance.now() + timeoutMs;
@@ -296,6 +315,7 @@ export class CompactGraphReader {
     checkDeadline();
     if (Object.prototype.toString.call(raw) !== "[object ArrayBuffer]")
       invalid("header");
+    timing.header = graphMark("header");
     const header = new Uint8Array(raw);
     const previous = this.last;
     if (
@@ -304,6 +324,8 @@ export class CompactGraphReader {
       compare(previous.header, 0, header.length, header, 0, header.length) === 0
     ) {
       checkDeadline();
+      timing.cached = true;
+      timing.body = graphMark("body");
       return previous.view;
     }
     const h = headerOf(raw);
@@ -329,6 +351,7 @@ export class CompactGraphReader {
       parts.push(part);
       offset += part.byteLength;
     }
+    timing.body = graphMark("body");
     const view = columns(h, joinParts(parts, h.byte_length));
     checkDeadline();
     this.last = { token, header, view };
