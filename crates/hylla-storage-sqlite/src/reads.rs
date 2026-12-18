@@ -11696,6 +11696,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn head_changes_uses_the_scope_update_not_the_nested_zero_row_delete() {
+        let storage = store().await;
+        let art = artifact();
+        let scope = Scope::Artifact(art.clone());
+        // First UPDATE misses, so changes() must allow the scope INSERT.
+        // Second UPDATE hits. Its total trigger ends with a DELETE matching
+        // zero rows: using that zero would try to insert the same key again.
+        for (name, expected) in [("first", 1), ("second", 2)] {
+            apply(
+                &storage,
+                make_changeset(scope.clone(), vec![make_node(&art, name, 1)]),
+            )
+            .await;
+            for key in [None, Some(scope.clone())] {
+                assert_eq!(storage.graph_head(key).await.unwrap().node_count, expected);
+            }
+            storage.check_corpus_head_counts().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn graph_head_counts_live_edges_but_takes_max_from_all_open_rows() {
         use hylla_storage::Storage;
 
