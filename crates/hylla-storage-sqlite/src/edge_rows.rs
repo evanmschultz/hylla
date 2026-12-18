@@ -10,7 +10,7 @@
 //! apart on purpose: where a caller runs them through the statement cache, each
 //! text is its own entry.
 
-use crate::window::{PerLayout, per_layout};
+use crate::window::{Layout, PerLayout, in_layout, per_layout};
 
 /// Inserts a working edge row with an open window. `advance`'s
 /// `execute_edge_plan` runs it uncached for an edge open and maps a unique
@@ -64,15 +64,21 @@ fn endpoint_row(column: &str) -> String {
 }
 
 /// Check the very row the edge insert would bind, not just the current row for its id.
-pub(crate) fn live_membership_source_sql() -> &'static str {
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+pub(crate) fn live_membership_source_sql(layout: Layout) -> &'static str {
+    use std::sync::LazyLock;
+    fn sql(layout: Layout) -> String {
         format!(
             "WITH e(scope_kind, artifact_id, branch, from_id, snapshot_start) AS (VALUES (?1,?2,?3,?4,?5))
-             SELECT EXISTS (SELECT 1 FROM e JOIN nodes live ON live.uuid = {} WHERE live.snapshot_end IS NULL)",
-            endpoint_row("from_id")
+             SELECT EXISTS (SELECT 1 FROM e JOIN nodes live ON live.uuid = {} WHERE {})",
+            endpoint_row("from_id"),
+            in_layout!(layout, |w| w::open!("live.")),
         )
-    });
-    &SQL
+    }
+    static SQL: [LazyLock<String>; 2] = [
+        LazyLock::new(|| sql(Layout::NullOpen)),
+        LazyLock::new(|| sql(Layout::MaxOpen)),
+    ];
+    SQL[layout.index()].as_str()
 }
 
 fn corpus_edge_insert(values: &str) -> String {

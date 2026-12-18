@@ -542,6 +542,10 @@ impl SqliteStorage {
             write.corpus.as_ref().map_or(empty_edges, |cs| &cs.edges),
         )?;
 
+        for batch in &write.memberships {
+            gate_membership_sources(&tx, layout, role, batch)?;
+        }
+
         let mut report = ApplyReport::default();
         let mut versions = versioned.iter();
         let mut corpus_closes: Vec<NodeId> = Vec::new();
@@ -1030,34 +1034,8 @@ impl SqliteStorage {
             &cs_attempt.edges,
         )?;
 
-        if role == StoreRole::Corpus
-            && artifact.is_some()
-            && matches!(&expect.intent, CasIntent::ConceptMutation { .. })
-        {
-            let mut source = tx.prepare_cached(edge_rows::live_membership_source_sql())?;
-            for edge in cs_attempt
-                .edges
-                .iter()
-                .filter(|edge| edge.version.is_open())
-            {
-                let live: bool = source.query_row(
-                    (
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        edge.from.as_str(),
-                        edge.version.snapshot_start.value(),
-                    ),
-                    |row| row.get(0),
-                )?;
-                if !live {
-                    return Err(SqliteError::CasDrift {
-                        id: edge.from.clone(),
-                        cause: CasDriftCause::StaleSnapshot,
-                        detail: "membership snapshot does not bind the live artifact source".into(),
-                    });
-                }
-            }
+        if matches!(&expect.intent, CasIntent::ConceptMutation { .. }) {
+            gate_membership_sources(&tx, layout, role, &cs_attempt)?;
         }
 
         // After the anchors, so a lost race on the rows themselves reports as
@@ -3791,6 +3769,41 @@ fn live_containment_children_sql(layout: Layout, role: StoreRole) -> &'static st
         StoreRole::Work => LIVE_CONTAINMENT_CHILDREN_SQL.get(layout),
         StoreRole::Corpus => CORPUS_SQL[layout.index()].as_str(),
     }
+}
+
+/// An opening membership must bind the live source on its own artifact clock.
+/// A close may name a historical source.
+fn gate_membership_sources(
+    tx: &rusqlite::Transaction<'_>,
+    layout: Layout,
+    role: StoreRole,
+    batch: &ChangeSet,
+) -> Result<(), SqliteError> {
+    if role != StoreRole::Corpus || !matches!(batch.scope, Scope::Artifact(_)) {
+        return Ok(());
+    }
+    let (scope_kind, artifact_id, branch) = scope_columns(&batch.scope);
+    let mut source = tx.prepare_cached(edge_rows::live_membership_source_sql(layout))?;
+    for edge in batch.edges.iter().filter(|edge| edge.version.is_open()) {
+        let live: bool = source.query_row(
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                edge.from.as_str(),
+                edge.version.snapshot_start.value(),
+            ),
+            |row| row.get(0),
+        )?;
+        if !live {
+            return Err(SqliteError::CasDrift {
+                id: edge.from.clone(),
+                cause: CasDriftCause::StaleSnapshot,
+                detail: "membership snapshot does not bind the live artifact source".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The compare-and-set predicate, run inside the same

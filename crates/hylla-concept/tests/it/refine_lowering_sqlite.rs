@@ -102,6 +102,13 @@ fn expresses(member: &NodeId, sense_id: &ConceptSenseId, artifact: &ArtifactRef)
 async fn seed(
     store: &SqliteStorage,
 ) -> (ConceptSenseId, ConceptSenseId, Vec<(ArtifactRef, NodeId)>) {
+    seed_with_member_start(store, LIVE).await
+}
+
+async fn seed_with_member_start(
+    store: &SqliteStorage,
+    member_start: Snapshot,
+) -> (ConceptSenseId, ConceptSenseId, Vec<(ArtifactRef, NodeId)>) {
     let from = sense(1);
     let to = sense(2);
     Storage::apply(
@@ -119,7 +126,8 @@ async fn seed(
     let mut members = Vec::new();
     for id in ["github.com/me/one", "github.com/me/two"] {
         let artifact = ArtifactRef::new(id, "main").unwrap();
-        let member = member_node(&artifact, "m");
+        let mut member = member_node(&artifact, "m");
+        member.version = SnapshotWindow::open(member_start);
         Storage::apply(
             store,
             ChangeSet {
@@ -413,11 +421,133 @@ async fn a_prune_of_an_empty_sense_lands_corpus_only() {
     );
 }
 
+#[tokio::test]
+async fn refine_refuses_a_replaced_source_of_an_opening_membership() {
+    use hylla_model::SnapshotPredicate;
+    use hylla_storage::{CasDriftCause, traits::ConceptMutationAnchor};
+
+    for replace_source in [false, true] {
+        let store = store().await;
+        let target = sense(3);
+        let mut concept = concept_node(&target, "gamma");
+        let corpus_at = Snapshot::committed(20).unwrap();
+        concept.version = SnapshotWindow::open(corpus_at);
+        Storage::apply(
+            &store,
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: vec![],
+                nodes: vec![concept],
+                edges: vec![],
+            },
+        )
+        .await
+        .expect("publish the target on the independent corpus clock");
+
+        let mut memberships = Vec::new();
+        let mut sources = Vec::new();
+        for id in ["github.com/me/first", "github.com/me/second"] {
+            let artifact = ArtifactRef::new(id, "main").unwrap();
+            let member = member_node(&artifact, "member");
+            let scope = member.core.scope.clone();
+            Storage::apply(
+                &store,
+                ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: vec![],
+                    nodes: vec![member.clone()],
+                    edges: vec![],
+                },
+            )
+            .await
+            .expect("publish member");
+            let mut edge = expresses(&member.core.id, &target, &artifact);
+            edge.version = SnapshotWindow::open(AT);
+            memberships.push(ChangeSet {
+                scope,
+                evict_file_paths: vec![],
+                nodes: vec![],
+                edges: vec![edge],
+            });
+            sources.push(member);
+        }
+        // Isolate the public write's opens: no close of an old membership can
+        // fail on a newer generation before storage examines the opening edge.
+        let write = ConceptRefineWrite {
+            corpus: None,
+            memberships,
+            anchors: [(
+                target.as_node_id().clone(),
+                ConceptMutationAnchor {
+                    expected_snapshot_start: corpus_at,
+                    expected_aliases: BTreeSet::new(),
+                },
+            )]
+            .into(),
+            retirements: BTreeSet::new(),
+            gated: target.as_node_id().clone(),
+        };
+        if replace_source {
+            let mut replacement = sources[1].clone();
+            replacement.version = SnapshotWindow::open(Snapshot::committed(3).unwrap());
+            replacement.core.content = Some("new function body".into());
+            Storage::apply(
+                &store,
+                ChangeSet {
+                    scope: replacement.core.scope.clone(),
+                    evict_file_paths: vec![],
+                    nodes: vec![replacement],
+                    edges: vec![],
+                },
+            )
+            .await
+            .expect("publish a distinct source row after planning");
+        }
+
+        let result = Storage::apply_concept_refine(&store, write).await;
+        for source in &sources {
+            let rows: Vec<Edge> = Storage::edges(
+                &store,
+                EdgeQuery {
+                    scope: Some(source.core.scope.clone()),
+                    snapshot: Some(SnapshotPredicate::AtOrAfter(LIVE)),
+                    ..Default::default()
+                },
+            )
+            .try_collect()
+            .await
+            .expect("membership history, including hidden rows");
+            if replace_source {
+                assert!(
+                    rows.is_empty(),
+                    "partial membership history in {:?}: {rows:?}; result: {result:?}",
+                    source.core.scope
+                );
+            } else {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(
+                    (&rows[0].from, &rows[0].to),
+                    (&source.core.id, target.as_node_id())
+                );
+                assert_eq!(rows[0].version, SnapshotWindow::open(AT));
+            }
+        }
+        if replace_source {
+            assert!(
+                matches!(&result, Err(StorageError::CasDrift { cause: CasDriftCause::StaleSnapshot, id, .. }) if id == &sources[1].core.id),
+                "expected stale second source, got {result:?}"
+            );
+        } else {
+            result.expect("unchanged source rows admit both openings");
+        }
+    }
+}
+
 /// Boundary 1: the corpus batch has landed, the first artifact batch fails.
 #[tokio::test]
 async fn a_failure_in_the_first_artifact_batch_rolls_the_corpus_back() {
     let store = store().await;
-    let (from, to, members) = seed(&store).await;
+    let (from, to, members) = seed_with_member_start(&store, Snapshot(1)).await;
     let mut write = merge_write(&store, &from, &to, &members).await;
     // A backward window is refused INSIDE the write, after the corpus batch has
     // already written its rows in this transaction.
@@ -436,7 +566,7 @@ async fn a_failure_in_the_first_artifact_batch_rolls_the_corpus_back() {
 #[tokio::test]
 async fn a_failure_in_the_second_artifact_batch_rolls_the_first_one_back() {
     let store = store().await;
-    let (from, to, members) = seed(&store).await;
+    let (from, to, members) = seed_with_member_start(&store, Snapshot(1)).await;
     let mut write = merge_write(&store, &from, &to, &members).await;
     break_batch(&mut write.memberships[1]);
 
