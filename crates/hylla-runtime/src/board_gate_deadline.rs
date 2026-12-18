@@ -13,17 +13,15 @@ const BOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 /// # Errors
 /// Returns the gate's record, validation or transport error.
 pub async fn serve_gate(invocation: GateInvocation) -> Result<(), LagomGateError> {
-    with_board_probe_budget(|budget| {
-        serve_gate_with_board_deadline(
-            invocation,
-            ProbeDeadline::new(budget).expect("positive board probe budget"),
-        )
-    })
-    .await
+    with_board_probe_budget(invocation, serve_gate_with_board_deadline).await
 }
 
-fn with_board_probe_budget<T>(start: impl FnOnce(Duration) -> T) -> T {
-    start(BOARD_PROBE_TIMEOUT)
+fn with_board_probe_budget<T>(
+    invocation: GateInvocation,
+    start: impl FnOnce(GateInvocation, ProbeDeadline) -> T,
+) -> T {
+    let deadline = ProbeDeadline::new(BOARD_PROBE_TIMEOUT).expect("positive board probe budget");
+    start(invocation, deadline)
 }
 
 #[cfg(test)]
@@ -32,7 +30,13 @@ mod tests {
 
     #[test]
     fn host_forwards_twenty_five_seconds_to_board_gate() {
-        let received = with_board_probe_budget(|budget| budget.as_millis());
-        assert_eq!(received, 25_000);
+        let invocation = GateInvocation {
+            record: "mint.json".into(),
+            record_digest: hylla_harness::RecordDigest::of(b"record"),
+            upstream: Vec::new(),
+        };
+        let received = with_board_probe_budget(invocation, |_, deadline| deadline);
+        let expected = ProbeDeadline::new(Duration::from_secs(25)).unwrap();
+        assert_eq!(received, expected);
     }
 }
