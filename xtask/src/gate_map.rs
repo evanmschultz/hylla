@@ -3217,13 +3217,14 @@ pub fn package_filterset<S: AsRef<str>>(names: &[S]) -> Option<String> {
 /// The nextest test group a gate round leaves out: the root workspace's `timing` group, the board
 /// cost and speed tests, the `hylla` program's three measures and the other scale measures
 /// (`.config/nextest.toml` names each with its reason). `cargo xtask ci-job timing` and
-/// `cargo xtask ci-job nightly` run it by name. The `deadline` group, the tests of behaviour with
-/// a time limit, stays in every round.
+/// `cargo xtask ci-job nightly` run it by name. This filter leaves out no other group. The
+/// profile's `default-filter` leaves out three more, which the nightly runs: `deadline`,
+/// `real-server` and `real-program`.
 pub const OFF_GATE_GROUP: &str = "timing";
 
 /// The filterset a gate round's nextest runs take: the packages `names` holds, or every package
 /// when it is empty, less [`OFF_GATE_GROUP`]. nextest intersects it with the profile's
-/// `default-filter`, so the foundation stays out as well.
+/// `default-filter`, so the foundation and the nightly's groups stay out as well.
 pub fn gate_filterset<S: AsRef<str>>(names: &[S]) -> String {
     let off = format!("not group(={OFF_GATE_GROUP})");
     match package_filterset(names) {
@@ -5123,11 +5124,12 @@ mod tests {
             .collect()
     }
 
-    /// A round leaves out the off-gate group and no other: every test the root config puts in
-    /// `timing` is out of the round, and every test it puts in `deadline` is in it. Each group the
-    /// config declares is checked against the filterset a whole round and a narrowed round take.
+    /// A round's own filterset names the off-gate group and no other: each group the config
+    /// declares is checked against the filterset a whole round and a narrowed round take. What the
+    /// profile's `default-filter` leaves out besides is not read here:
+    /// `xtask/tests/nextest_groups.rs` holds that.
     #[test]
-    fn a_round_leaves_out_the_timing_group_and_keeps_the_deadline_group() {
+    fn a_rounds_own_filterset_names_only_the_timing_group() {
         let text = std::fs::read_to_string(root().join(".config/nextest.toml")).unwrap();
         let config: toml::Table = text.parse().expect("the nextest config parses");
         let groups: Vec<&str> = config["test-groups"]
