@@ -256,7 +256,6 @@ jobs:
                   plan_code+='|xtask/src/fmt_gate\.rs$|xtask/src/foundation\.rs$'
                   plan_code+='|xtask/src/gate_checkout\.rs$|xtask/src/gate_flakes\.rs$'
                   plan_code+='|xtask/src/gate_map\.rs$|xtask/src/gate_map/carry\.rs$'
-                  plan_code+='|xtask/src/gate_map/mac_scope\.rs$'
                   plan_code+='|xtask/src/gate_map/push_base\.rs$|xtask/src/gate_run\.rs$'
                   plan_code+='|xtask/src/gate_stamp\.rs$|xtask/src/incremental_cap\.rs$'
                   plan_code+='|xtask/src/job_log\.rs$|xtask/src/job_times\.rs$'
