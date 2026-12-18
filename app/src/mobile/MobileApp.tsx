@@ -145,7 +145,11 @@ async function appName(): Promise<string> {
  * `{kind, code, hint}` rejection `link_pair` sends. `app` is this app's name
  * as Settings shows it.
  */
-export function pairFailure(e: unknown, app = "Hylla"): string | null {
+export function pairFailure(
+  e: unknown,
+  app = "Hylla",
+  camera = false,
+): string | null {
   const { kind, code, hint } = (
     typeof e === "object" && e !== null ? e : {}
   ) as {
@@ -154,6 +158,10 @@ export function pairFailure(e: unknown, app = "Hylla"): string | null {
     hint?: unknown;
   };
   if (kind === "cancelled") return null;
+  if (kind === "approval-timeout")
+    return camera
+      ? "The computer did not answer. Open the code again."
+      : "The computer did not answer. Scan again.";
   if (kind === "refused" && code === PAIRING_DECLINED) {
     return "Declined on the computer.";
   }
@@ -571,7 +579,7 @@ export function MobileApp({
       }
     }
     // Scans keep their preflight. An external offer has not yet had native
-    // consent and must not touch the removal mark until the new pin exists.
+    // consent. Native code saves the cleared mark before it writes the pin.
     try {
       if (typeof link === "string") await clearRemoved();
     } catch (e) {
@@ -599,12 +607,6 @@ export function MobileApp({
           `link_pair answered without a pinned desktop: ${JSON.stringify(desktop)}`,
         );
       }
-      if (typeof link !== "string") {
-        // The new pin is durable. A stale marker must not send us back to Pair.
-        await clearRemoved().catch(() =>
-          console.warn("Could not clear the previous removal mark."),
-        );
-      }
       // The computer's owner allowed this phone: that is the check, so the
       // app opens straight away. What the old link lost was lost on another
       // pairing, and would read as this one's.
@@ -615,7 +617,10 @@ export function MobileApp({
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
-      setState({ kind: "unpaired", error: pairFailure(e, await appName()) });
+      setState({
+        kind: "unpaired",
+        error: pairFailure(e, await appName(), typeof link !== "string"),
+      });
     } finally {
       setMatchCode(null);
     }

@@ -39,11 +39,10 @@ function focusHeading(node: HTMLHeadingElement | null) {
 
 function OfferDetails({ offer }: { offer: CameraOffer }) {
   return (
-    <h2
-      tabIndex={-1}
-      ref={focusHeading}
-      className="flex flex-col gap-2 break-all"
-    >
+    <div className="flex flex-col gap-2 break-all">
+      <h2 tabIndex={-1} ref={focusHeading}>
+        Review pairing link
+      </h2>
       <span>
         Check these addresses and the key fingerprint against your computer.
       </span>
@@ -51,7 +50,7 @@ function OfferDetails({ offer }: { offer: CameraOffer }) {
         <code key={host}>{host}</code>
       ))}
       <code>{offer.fingerprint}</code>
-    </h2>
+    </div>
   );
 }
 
