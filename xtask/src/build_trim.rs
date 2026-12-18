@@ -103,6 +103,23 @@ fn shape(unit: &Unit) -> (Option<PathBuf>, Option<String>) {
             .and_then(OsStr::to_str)
             .unwrap_or_default();
         let is_dir = is_real_dir(entry);
+        let nested = entry
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            == Some(OsStr::new("build"))
+            && object_prune::unit_hash(file);
+        if nested {
+            let fp = entry.join("fingerprint");
+            if is_dir && is_real_dir(&fp) && fingerprint.is_none() {
+                fingerprint = Some(fp);
+            } else {
+                unknown.get_or_insert_with(|| {
+                    format!("{} has an ambiguous fingerprint", entry.display())
+                });
+            }
+            continue;
+        }
         match folder {
             ".fingerprint" if is_dir && fingerprint.is_none() => fingerprint = Some(entry.clone()),
             "build" if is_dir => {}
@@ -192,7 +209,21 @@ pub fn identity(fingerprint: &Path) -> Result<Identity, String> {
         .file_name()
         .and_then(OsStr::to_str)
         .unwrap_or_default();
-    let Some((package, _)) = unit_of(name) else {
+    let package = if name == "fingerprint" {
+        fingerprint
+            .parent()
+            .filter(|p| {
+                p.file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(object_prune::unit_hash)
+            })
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+    } else {
+        unit_of(name).map(|(package, _)| package)
+    };
+    let Some(package) = package else {
         return Err(format!("{shown} has no unit hash"));
     };
     let list = fs::read_dir(fingerprint).map_err(|e| format!("could not read {shown}: {e}"))?;
@@ -549,6 +580,9 @@ pub fn output_lines(
         ));
     }
     let s = &plan.scan;
+    if let Some(warning) = s.unrecognized_output_warning() {
+        out.push(format!("{warning} ({label})"));
+    }
     for m in &s.missing {
         out.push(format!("build output: {label}: no {m} folder"));
     }
@@ -574,10 +608,19 @@ pub fn output_lines(
     out
 }
 
+/// Cargo may hold its lock before it creates the output directories. Include even a dangling
+/// link here so lock acquisition can refuse it rather than skipping the profile.
+pub(super) fn has_cargo_lock_path(dir: &Path) -> bool {
+    object_prune::LOCK_FILES
+        .iter()
+        .any(|lock| dir.join(lock).symlink_metadata().is_ok())
+}
+
 /// Each profile folder in `target`: a real folder, never a symlink, one level down that holds a
 /// real `incremental`, `deps` or `.fingerprint` folder (`debug`, `release`, a custom
 /// profile's), or two levels down under a folder that is none, holding both `deps` and
-/// `.fingerprint` (`aarch64-apple-ios/debug`, a cross build's). A folder that holds its own
+/// `.fingerprint` (`aarch64-apple-ios/debug`, a cross build's). At either depth, a Cargo lock path alone
+/// also identifies a profile. A folder that holds its own
 /// [`BUILD_FOLDER_MARK`] is another build folder, and nothing in it is a profile folder of this
 /// one. Sorted.
 pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
@@ -596,6 +639,7 @@ pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
         if ["incremental", "deps", ".fingerprint"]
             .iter()
             .any(|s| has(&top, s))
+            || has_cargo_lock_path(&top)
         {
             out.push(top);
             continue;
@@ -603,7 +647,7 @@ pub fn profile_dirs(target: &Path) -> Vec<PathBuf> {
         out.extend(
             real_dirs(&top)
                 .into_iter()
-                .filter(|p| has(p, "deps") && has(p, ".fingerprint")),
+                .filter(|p| (has(p, "deps") && has(p, ".fingerprint")) || has_cargo_lock_path(p)),
         );
     }
     out.sort();
