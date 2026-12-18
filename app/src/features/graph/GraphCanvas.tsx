@@ -321,7 +321,19 @@ interface HyllaCosmosSeam {
 
 type CosmosWindow = Window & { __hyllaCosmos?: HyllaCosmosSeam };
 
+const browserGpu = {
+  createDevice: (
+    options: NonNullable<Parameters<typeof luma.createDevice>[0]>,
+  ) => luma.createDevice(options),
+  createGraph: (
+    host: HTMLDivElement,
+    config: GraphConfig,
+    device: ReturnType<typeof luma.createDevice>,
+  ) => new Graph(host, config, device),
+};
+
 export interface GraphCanvasProps {
+  gpu?: typeof browserGpu;
   graph: HyllaGraph;
   /** GraphPage-owned view state shared with the responsive inspector action. */
   fold: FoldControls;
@@ -1021,6 +1033,7 @@ export function GraphCanvas(props: GraphCanvasProps): React.ReactElement {
 }
 
 function Drawing({
+  gpu = browserGpu,
   onFailure,
   kind = null,
   searchFocus,
@@ -1515,7 +1528,7 @@ function Drawing({
     const canvas = document.createElement("canvas");
     const lost = () => fail(true);
     canvas.addEventListener("webglcontextlost", lost);
-    const device = luma.createDevice({
+    const device = gpu.createDevice({
       type: "webgl",
       adapters: [webgl2Adapter],
       createCanvasContext: {
@@ -1630,7 +1643,7 @@ function Drawing({
           probe.userDriven = true;
         },
       };
-      cosmos = new Graph(host, config, device);
+      cosmos = gpu.createGraph(host, config, device);
     } catch {
       dispose();
       fail();
@@ -1790,7 +1803,7 @@ function Drawing({
         }
       }
     };
-  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover]);
+  }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover, gpu]);
 
   // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {

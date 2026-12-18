@@ -1,0 +1,327 @@
+// @vitest-environment jsdom
+import type { Graph, GraphConfig } from "@cosmos.gl/graph";
+import type { Device, luma } from "@luma.gl/core";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import { GraphCanvas } from "./GraphCanvas";
+import { toGraphology } from "./toGraphology";
+import { useFold } from "./useFold";
+
+afterEach(cleanup);
+
+const graph = toGraphology({
+  nodes: [
+    {
+      id: "root",
+      name: "root",
+      kind: "file",
+      has_children: false,
+      enriched: false,
+    },
+  ],
+  edges: [],
+  node_total: 1,
+  edge_total: 0,
+  truncated: false,
+  concept_groups: [],
+  excluded: {
+    nodes: 0,
+    nodes_by_kind: {},
+    edges_dangling_filtered: 0,
+    edges_dangling_unresolved: 0,
+    edges_left_out: 0,
+  },
+});
+
+class Gpu {
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    readonly autoResize: boolean | undefined,
+    readonly debugShaders: string | undefined,
+  ) {}
+  lost = false;
+  contextAvailable = true;
+  reentrantStop = false;
+  stopping = false;
+  invalidProjection = false;
+  readAfterLoss = false;
+  released = false;
+  rendererReleased = false;
+  error!: () => unknown;
+  settle!: () => void;
+  moving = false;
+  destroy() {
+    this.released = true;
+  }
+}
+
+it("requests resizing and disables the shader debugger on both devices", () => {
+  const map = drawing();
+  const first = map.devices[0];
+  fireEvent(first.canvas, new Event("webglcontextlost"));
+  for (const device of [first, map.devices[1]]) {
+    expect(device.autoResize).toBe(true);
+    expect(device.debugShaders).toBe("never");
+  }
+});
+
+it("distinguishes an early loss from a link failure before the browser event", async () => {
+  const map = drawing();
+  const first = map.devices[0];
+  first.lost = true;
+  act(() => {
+    expect(first.error()).toBe(true);
+    first.canvas.dispatchEvent(new Event("webglcontextlost"));
+  });
+  const next = map.devices[1];
+  expect(next.canvas.isConnected).toBe(true);
+  fireEvent(next.canvas, new Event("webglcontextlost"));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  const retry = map.devices[2];
+  act(() => {
+    expect(retry.error()).toBe(true);
+  });
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Could not draw the graph",
+  );
+  await waitFor(() => expect(retry.released).toBe(true));
+  expect(map.ready()).toBe(false);
+});
+
+it.each([
+  "construction",
+  "initialization",
+] as const)("releases the device when %s fails", async (failure) => {
+  const map = drawing(failure);
+  await screen.findByRole("alert");
+  expect(map.ready()).toBe(false);
+  const device = map.devices[0];
+  await waitFor(() => expect(device.released).toBe(true));
+  expect(device.canvas.parentNode).toBeNull();
+  if (failure === "initialization") expect(device.rendererReleased).toBe(true);
+});
+
+it("offers manual Retry when WebGL cannot supply a context", () => {
+  const map = drawing();
+  const first = map.devices[0];
+  first.contextAvailable = false;
+  act(() => {
+    expect(first.error()).toBe(true);
+  });
+  expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+});
+
+it("does not fit an invalid projection when the device fails during upload", async () => {
+  const map = drawing("upload");
+  await screen.findByRole("alert");
+  expect(map.devices[0].readAfterLoss).toBe(false);
+});
+
+it("ignores a simulation ending synchronously on a failed device", async () => {
+  const map = drawing();
+  const device = map.devices[0];
+  await waitFor(() => expect(device.moving).toBe(true));
+  act(() => {
+    device.error();
+    device.settle();
+  });
+  expect(device.readAfterLoss).toBe(false);
+  expect(map.ready()).toBe(false);
+});
+
+it("does not stop a renderer again inside its own end notification", async () => {
+  const map = drawing();
+  const device = map.devices[0];
+  await waitFor(() => expect(device.moving).toBe(true));
+  act(() => device.settle());
+  expect(device.reentrantStop).toBe(false);
+  expect(map.ready()).toBe(true);
+});
+
+function drawing(failure?: "construction" | "initialization" | "upload") {
+  const devices: Gpu[] = [];
+  let ready = false;
+  const gpu = {
+    createDevice(
+      options: NonNullable<Parameters<typeof luma.createDevice>[0]>,
+    ) {
+      if (options.type !== "webgl" || !options.adapters?.length)
+        throw new Error("no WebGL adapter available");
+      const context = options.createCanvasContext;
+      if (
+        !context ||
+        context === true ||
+        !(context.canvas instanceof HTMLCanvasElement)
+      )
+        throw Error("missing canvas");
+      const device = new Gpu(
+        context.canvas,
+        context.autoResize,
+        options.debugShaders,
+      );
+      devices.push(device);
+      Object.defineProperty(device.canvas, "getContext", {
+        value: (name: string) =>
+          name === "webgl2" && device.contextAvailable
+            ? { isContextLost: () => device.lost }
+            : null,
+      });
+      device.error = () => {
+        device.invalidProjection = true;
+        return options.onError?.(new Error("link failed"));
+      };
+      return Promise.resolve(device as unknown as Device);
+    },
+    createGraph(
+      host: HTMLDivElement,
+      config: GraphConfig,
+      pending: Promise<Device>,
+    ) {
+      const device = devices[devices.length - 1];
+      device.settle = () => config.onSimulationEnd?.();
+      host.append(device.canvas);
+      if (failure === "construction") throw new Error("no renderer");
+      return {
+        ready:
+          failure === "initialization"
+            ? Promise.reject(new Error("initialization failed"))
+            : pending,
+        isReady: true,
+        setConfigPartial() {},
+        setPointPositions() {},
+        setPointColors() {},
+        setPointSizes() {},
+        setLinks() {},
+        setLinkColors() {},
+        setLinkWidths() {},
+        render() {
+          if (failure === "upload") device.error();
+        },
+        fitViewByPointPositions() {},
+        getZoomLevel: () => 1,
+        getPointPositions() {
+          if (device.invalidProjection) device.readAfterLoss = true;
+          return [0, 0];
+        },
+        spaceToScreenPosition(p: number[]) {
+          if (device.invalidProjection) device.readAfterLoss = true;
+          return p;
+        },
+        spaceToScreenRadius: (r: number) => r,
+        getPointRadiusByIndex: () => 1,
+        unpause() {},
+        start() {
+          device.moving = true;
+        },
+        stop() {
+          if (device.stopping) device.reentrantStop = true;
+          if (device.moving) {
+            device.moving = false;
+            device.stopping = true;
+            device.settle();
+            device.stopping = false;
+          }
+        },
+        destroy() {
+          device.rendererReleased = true;
+        },
+      } as unknown as Graph;
+    },
+  };
+  const unavailable = () => {
+    ready = false;
+  };
+  const onReady = () => {
+    ready = true;
+  };
+  function MapView({ notify }: { notify?: () => void }) {
+    return (
+      <GraphCanvas
+        gpu={gpu}
+        graph={graph}
+        fold={useFold(graph)}
+        selectedFold={{ canFold: false, isFolded: false, toggle() {} }}
+        onReady={onReady}
+        onUnavailable={notify}
+      />
+    );
+  }
+  const view = render(<MapView notify={unavailable} />);
+  return {
+    ...view,
+    devices,
+    ready: () => ready,
+    subscribe: (notify?: () => void) =>
+      view.rerender(<MapView notify={notify} />),
+  };
+}
+
+it("notifies only the current consumer and supports a standalone drawing", () => {
+  const map = drawing();
+  let unavailable = false;
+  map.subscribe(() => {
+    unavailable = true;
+  });
+  const canvas = () => {
+    const current = map.container.querySelector("canvas");
+    if (!current) throw new Error("no drawing after subscription change");
+    return current;
+  };
+  fireEvent(canvas(), new Event("webglcontextlost"));
+  expect(unavailable).toBe(true);
+  map.subscribe();
+  fireEvent(canvas(), new Event("webglcontextlost"));
+  expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+});
+
+it("replaces a lost canvas once, ignores stale errors and releases each drawing", async () => {
+  const map = drawing();
+  const first = map.devices[0];
+  await waitFor(() => expect(first.moving).toBe(true));
+  act(() => first.settle());
+  expect(map.ready()).toBe(true);
+  fireEvent(first.canvas, new Event("webglcontextlost"));
+  expect(map.ready()).toBe(false);
+  const second = map.devices[1];
+  expect(second.canvas).not.toBe(first.canvas);
+  expect(second.canvas.isConnected).toBe(true);
+  expect(first.canvas.parentNode).toBeNull();
+  await waitFor(() =>
+    expect(first.released && first.rendererReleased).toBe(true),
+  );
+  act(() => {
+    first.error();
+    first.settle();
+  });
+  expect(second.canvas.isConnected).toBe(true);
+  await waitFor(() => expect(second.moving).toBe(true));
+  act(() => second.settle());
+  expect(map.ready()).toBe(true);
+  second.lost = true;
+  act(() => {
+    expect(second.error()).toBe(true);
+  });
+  expect(map.ready()).toBe(false);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Could not draw the graph",
+  );
+  expect(map.container.querySelector("canvas")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  const third = map.devices[2];
+  await waitFor(() => expect(third.moving).toBe(true));
+  act(() => third.settle());
+  expect(map.ready()).toBe(true);
+  map.unmount();
+  await waitFor(() =>
+    expect(map.devices.every((d) => d.released && d.rendererReleased)).toBe(
+      true,
+    ),
+  );
+});
