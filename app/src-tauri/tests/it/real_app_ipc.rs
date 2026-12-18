@@ -80,6 +80,20 @@ async fn real_app_ipc_reports_the_real_corpus() {
     println!("real IPC node_count = {node_count}");
 }
 
+/// The desktop opens the map on the supplied test copy, never the installed store.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a test window: requires a million-node corpus copy and a wdio build"]
+async fn real_app_reopens_the_large_graph() {
+    let data = std::env::var(DATA_ENV).expect("set HYLLA_REALAPP_DATA_DIR to a test copy");
+    real_app::run_specs_on(
+        "real_app_reopens_the_large_graph",
+        &["tests/real-app/graph-reopen.test.ts"],
+        std::path::Path::new(&data),
+        &[],
+    )
+    .await;
+}
+
 /// Calls each named command through the real bridge and reports how each
 /// settled, so one round trip covers the control and every refusal.
 const INVOKE_EACH: &str = r"

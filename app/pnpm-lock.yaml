@@ -247,6 +247,12 @@ importers:
       '@lezer/highlight':
         specifier: 1.2.3
         version: 1.2.3
+      '@luma.gl/core':
+        specifier: 9.3.6
+        version: 9.3.6
+      '@luma.gl/webgl':
+        specifier: 9.3.6
+        version: 9.3.6(@luma.gl/core@9.3.6)
       '@replit/codemirror-vim':
         specifier: 6.3.0
         version: 6.3.0(@codemirror/commands@6.11.0)(@codemirror/language@6.12.4)(@codemirror/search@6.7.2)(@codemirror/state@6.7.4)(@codemirror/view@6.43.11)

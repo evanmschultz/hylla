@@ -90,6 +90,7 @@ fn node(artifact: &ArtifactRef, seg: &str, kind: &str, loc: Option<Locator>) -> 
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
+        position: None,
     }
 }
 

@@ -149,7 +149,7 @@ async fn real_app_settings_route_enables_board_meaning_without_restart() {
         "screenshot directory must exist: {}",
         shots.display()
     );
-    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("disposable data");
+    let data = tempfile::tempdir_in(crate::real_app::fixture_root()).expect("disposable data");
     let provider = spawn_bag_of_words_embeddings_server(16, None, "unused-refusal-marker");
     // No route is seeded: startup must precede both Settings writes.
     let app = RealApp::launch(&bin, data.path()).await;

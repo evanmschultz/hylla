@@ -621,6 +621,7 @@ fn node(
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
+        position: None,
     }
 }
 
