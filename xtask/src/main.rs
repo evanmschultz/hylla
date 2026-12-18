@@ -63,13 +63,14 @@
 //!   object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]
 //!              report the units in deps/, .fingerprint/ and build/ no build used for 24 hours
 //!              (XTASK_OBJECT_MAX_AGE_HOURS); only `--delete` removes them (object_prune.rs)
-//!   build-trim <build folder> [--delete]
+//!   build-trim <build folder> [--archive-units FILE] [--delete]
 //!              the two limits on one cargo build folder, under cargo's locks: saved compile
 //!              state (XTASK_INCREMENTAL_CAP_GIB, 15; 40 in the gate's checkout) and, per group
 //!              of one target's builds, the newest XTASK_OBJECT_KEEP_PER_CRATE (3) units of build
 //!              output by write time, with the units those were built on; a dry run unless
 //!              `--delete`; every `ci-job` run applies both for real at its end, and all but
 //!              the saved-state size limit at its start (build_trim.rs)
+//!              --archive-units instead keeps the hosted archive's observed debug units
 //!   build-empty <folder>... [--delete] [--skip-busy] [--main-build]
 //!              free whole build folders on the two build volumes, or one top-level folder of
 //!              one: a lane's is emptied and keeps its owner marker, a stray one is removed;
@@ -360,7 +361,7 @@ fn main() -> Result<()> {
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |ci-job <job|all|changed|release-check|list>\
                  |doctor|object-prune <target-dir> [--profile debug] [--max-age-hours N] [--delete]\
-                 |build-trim <build folder> [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
+                 |build-trim <build folder> [--archive-units FILE] [--delete]|build-empty <folder>... [--delete] [--skip-busy] [--main-build]\
                  |board-db-report <path>|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>] [--carry <pull request head> | --since-green]] | --backend [--path <p>...]\
                  |gate-flakes <e2e|note> --run <dir> [--keep-in <dir>] [--shard <i>/<n>] \

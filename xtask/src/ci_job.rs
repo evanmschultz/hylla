@@ -6585,6 +6585,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn archive_trim_list_counts_even_unparsed_observations_and_requires_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let list = temp.path().join("archive-units");
+        for code in [0, 37] {
+            let output = Command::new("bash")
+                .current_dir(root())
+                .args([".github/cargo-fingerprints.sh", "archive", "sh", "-c"])
+                .arg(format!("printf '%s\\n' 'cargo::core::compiler::fingerprint: fingerprint at: /target/debug/.fingerprint/xtask-0123456789abcdef/bin-xtask' 'cargo::compiler::fingerprint: fingerprint at: unknown'; exit {code}"))
+                .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
+                .env("ARCHIVE_UNITS", &list)
+                .output().unwrap();
+            assert_eq!(output.status.code(), Some(code));
+            if code == 0 {
+                assert_eq!(
+                    std::fs::read_to_string(&list).unwrap(),
+                    "xtask-0123456789abcdef\ncount=2\n"
+                );
+            } else {
+                assert!(!list.exists());
+            }
+        }
+    }
+
+    #[test]
     fn fingerprints_print_the_summary_after_build_output_and_keep_the_build_status() {
         let temp = tempfile::tempdir().unwrap();
         let summary = temp.path().join("summary");

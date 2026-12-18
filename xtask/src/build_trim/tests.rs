@@ -3,6 +3,95 @@ use std::fs::FileTimes;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
+#[test]
+fn archive_trim_preserves_the_running_binary_and_only_the_observed_units() {
+    let folder = build_folder();
+    let target = folder.path();
+    let debug = target.join("debug");
+    let marker = target.join(".archive-count-v1");
+    // No count file on the first save: exercise the measured 861-unit seed.
+    let list = target.join("units");
+    let args = [
+        target.display().to_string(),
+        "--archive-units".into(),
+        list.display().to_string(),
+        "--delete".into(),
+    ];
+    for name in [".fingerprint", "build", "deps", "examples"] {
+        fs::create_dir_all(debug.join(name)).unwrap();
+    }
+    let mut names = Vec::new();
+    for i in 1..=5 {
+        let name = format!("xtask-{}", h(i));
+        let fp = debug.join(".fingerprint").join(&name);
+        fs::create_dir(&fp).unwrap();
+        fs::write(
+            fp.join(if i == 1 {
+                "bin-xtask.json"
+            } else {
+                "lib-other.json"
+            }),
+            "{}",
+        )
+        .unwrap();
+        fs::write(debug.join("deps").join(&name), "binary").unwrap();
+        fs::write(debug.join(format!("deps/{name}.d")), "info").unwrap();
+        fs::create_dir_all(debug.join(format!("build/{name}/out"))).unwrap();
+        fs::write(debug.join(format!("examples/{name}")), "example").unwrap();
+        names.push(name);
+    }
+    fs::hard_link(debug.join("deps").join(&names[0]), debug.join("xtask")).unwrap();
+    let four = names[..4].join("\n");
+    fs::write(&list, format!("{four}\ncount=4\n")).unwrap();
+    run(target, &args).unwrap();
+    assert!(!marker.exists());
+    assert!(debug.join("deps").join(&names[4]).exists());
+    fs::write(&marker, "4").unwrap();
+    fs::write(&list, format!("{}\ncount=5\n", names.join("\n"))).unwrap();
+    run(target, &args).unwrap();
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "5");
+    fs::remove_file(&list).unwrap();
+    // Even a plausible partial list must leave every unit and the reference intact.
+    for bad in [
+        None,
+        Some(String::new()),
+        Some(format!("{}\ncount=3\n", names[..3].join("\n"))),
+        Some(format!("{four}\ncount=5\n")),
+        Some(format!("{four}\n{}\ncount=5\n", names[0])),
+        Some(format!("{four}\nunknown-{}\ncount=5\n", h(9))),
+        Some(format!("{}\ncount=4\n", names[1..].join("\n"))),
+        Some(format!("{four}\nnot-a-hash\ncount=5\n")),
+        Some(format!("{four}\n")),
+    ] {
+        if let Some(text) = bad {
+            fs::write(&list, text).unwrap();
+        }
+        run(target, &args).unwrap();
+        assert_eq!(fs::read_dir(debug.join(".fingerprint")).unwrap().count(), 5);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "5");
+    }
+    fs::write(list, format!("{four}\ncount=4\n")).unwrap();
+    let mut invalid = args.clone();
+    invalid[3] = "--unexpected".into();
+    assert!(run(target, &invalid).is_err());
+    run(target, &args[..3]).unwrap();
+    assert!(debug.join("deps").join(&names[4]).exists());
+    run(target, &args).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        for path in [
+            format!(".fingerprint/{name}"),
+            format!("build/{name}/out"),
+            format!("deps/{name}"),
+            format!("deps/{name}.d"),
+            format!("examples/{name}"),
+        ] {
+            assert_eq!(debug.join(&path).exists(), i < 4, "{path}");
+        }
+    }
+    assert_eq!(fs::read_to_string(debug.join("xtask")).unwrap(), "binary");
+    assert_eq!(fs::read_to_string(marker).unwrap().trim(), "5");
+}
+
 /// The hash of unit `n`: 16 lowercase hex digits.
 fn h(n: u32) -> String {
     format!("{n:016x}")
