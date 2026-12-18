@@ -109,6 +109,114 @@ async fn value_and_macro_uses_reach_their_definitions() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn constructor_and_match_reach_the_declared_types() {
+    require_server("rust");
+    let mut tree = files();
+    tree.insert(
+        "src/lib.rs".to_owned(),
+        b"pub struct Ring { size: usize }
+impl Ring {
+    pub fn new() -> Self { Self::restore() }
+    fn restore() -> Self { Self { size: 1 } }
+}
+pub enum Room { Halves(usize), Shared { kept: usize } }
+pub fn walk(room: &Room) -> usize {
+    match room { Room::Halves(_) => 0, Room::Shared { kept, .. } => *kept }
+}
+"
+        .to_vec(),
+    );
+    let world = Foundation::with_files(tree);
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let links = same_file(&world.edges().await);
+    let missing: Vec<_> = [
+        ("new", "struct_item", "Ring"),
+        ("walk", "enum_item", "Room"),
+    ]
+    .into_iter()
+    .filter(|(from, kind, to)| {
+        !links.contains(&(
+            declared(&nodes, "function_item", from),
+            declared(&nodes, kind, to),
+            "references".to_owned(),
+        ))
+    })
+    .collect();
+    assert!(missing.is_empty(), "missing {missing:?}; stored {links:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typescript_module_constant_is_a_reference_target_but_a_local_is_not() {
+    require_server("typescript");
+    let world = Foundation::with_files(Files::from([
+        ("tsconfig.json".to_owned(), r#"{"compilerOptions":{"target":"ES2022","strict":true,"noEmit":true},"include":["*.ts"]}"#.into()),
+        ("limits.ts".to_owned(), "export const LIMIT = 1;\nexport function read() { return LIMIT; }\nexport function shadow(LIMIT: number) { return LIMIT; }\nexport function local() { const INNER = 2; return INNER; }\n".into()),
+    ]));
+    world.ingest_ok().await;
+    let nodes = world.nodes().await;
+    let read = unit(&nodes, "limits.ts", "read");
+    let limit = unit(&nodes, "limits.ts", "LIMIT");
+    assert_eq!(limit.core.kind.as_str(), "code.lexical_declaration");
+    assert_eq!(
+        same_file(&world.edges().await),
+        BTreeSet::from([(
+            read.core.id.clone(),
+            limit.core.id.clone(),
+            "references".to_owned(),
+        )])
+    );
+    check_constant_readers(&world, &read.core.id, &limit.core.id).await;
+}
+
+async fn check_constant_readers(world: &Foundation, read: &NodeId, limit: &NodeId) {
+    use hylla_search::analytics::{FlowMode, FlowRequest, flow_view_at_head, graph_view};
+    let storage = world.storage().await;
+    let graph = graph_view(&storage, &scope(), &[], false, false)
+        .await
+        .unwrap();
+    assert!(graph.nodes.iter().any(|n| &n.id == limit && !n.enriched));
+    assert!(graph.edges.iter().any(|e| &e.from == read
+        && &e.to == limit
+        && e.relation_kind.as_deref() == Some("references")));
+
+    let request = FlowRequest {
+        focus: read.clone(),
+        mode: FlowMode::Deps,
+        hops_up: Some(0),
+        hops_down: Some(1),
+        max_nodes: None,
+        max_edges_per_node: None,
+    };
+    let flow = flow_view_at_head(&storage, &scope(), &request)
+        .await
+        .unwrap();
+    assert!(flow.nodes.iter().any(|n| &n.id == limit && n.column == 1));
+    assert!(
+        flow.edges
+            .iter()
+            .any(|e| &e.from == read && &e.to == limit && e.verb.as_deref() == Some("references"))
+    );
+
+    let mut client = world.serve().await;
+    let nav = client
+        .call(
+            "hylla_graph_nav",
+            serde_json::json!({
+                "artifact_id": ARTIFACT_ID, "branch": BRANCH, "start": limit,
+                "direction": "in", "max_hops": 1, "edge_kinds": ["references", "calls", "imports"]
+            }),
+        )
+        .await
+        .unwrap();
+    let edges = nav["edges"].as_array().expect("navigation edges");
+    assert_eq!(edges.len(), 1, "{nav}");
+    assert_eq!(edges[0]["from"], read.to_string());
+    assert_eq!(edges[0]["to"], limit.to_string());
+    assert_eq!(edges[0]["kind"], "references");
+}
+
 fn expected_links(nodes: &[Node], builds_target: NodeId) -> BTreeSet<(NodeId, NodeId, String)> {
     [
         ("builds", builds_target),
