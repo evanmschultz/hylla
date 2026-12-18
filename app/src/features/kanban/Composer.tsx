@@ -130,6 +130,18 @@ export const COMPOSER_MAX_LINES = 6;
  */
 const LINK_LIST_LEAST = 96;
 
+export function pickerListRoom(
+  available: number,
+  picker: number,
+  list: number,
+  filters: number,
+): number {
+  // LinkPicker reserves the filters from this budget. A scroll or resize
+  // with the row open must not charge it a second time.
+  const around = picker - list - filters;
+  return Math.max(LINK_LIST_LEAST, Math.floor(available - around));
+}
+
 /**
  * What is held at the top of a pinned box's area covers the box scrolled
  * under it, its focus ring too: the ring is drawn outside the box, and a
@@ -2774,9 +2786,14 @@ export function Composer({
         coveredFoot(area);
       const at = shown.getBoundingClientRect();
       // The search row, the lines said under the list and the edges.
-      const around = at.height - list.getBoundingClientRect().height;
       setLinkListMax(
-        Math.max(LINK_LIST_LEAST, Math.floor(floor - ceiling - around)),
+        pickerListRoom(
+          floor - ceiling,
+          at.height,
+          list.getBoundingClientRect().height,
+          shown.querySelector("[data-link-filters]")?.getBoundingClientRect()
+            .height ?? 0,
+        ),
       );
       // Under the box, the picker can run on past the area's foot: the area
       // moves it up as far as its head may go, the box's text out of sight
@@ -2788,6 +2805,11 @@ export function Composer({
     const observer = new ResizeObserver(fitList);
     observer.observe(shown);
     observer.observe(area);
+    // Results can replace the searching line with a paging footer while
+    // the outer picker stays capped. Observe the persistent status line,
+    // not the list whose height we set.
+    const status = shown.querySelector(':scope > [role="status"]');
+    if (status) observer.observe(status);
     // A scroll can move the picker under the keyboard without resizing it.
     area.addEventListener("scroll", fitList);
     return () => {
