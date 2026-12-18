@@ -983,6 +983,15 @@ impl Storage for StorageAdapter {
         self.0.graph_head(scope).await
     }
 
+    async fn visit_graph(
+        &self,
+        artifact: &ArtifactRef,
+        at: Snapshot,
+        visitor: std::sync::Arc<dyn hylla_storage::GraphVisitor>,
+    ) -> Result<(), StorageError> {
+        self.0.visit_graph(artifact, at, visitor).await
+    }
+
     async fn node_counts(
         &self,
         q: NodeQuery,
