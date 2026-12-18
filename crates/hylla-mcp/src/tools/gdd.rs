@@ -16884,6 +16884,7 @@ mod tests {
         // witnesses above but caught here. committed(2) still resolves AFTER
         // committed(3) closed its window; each pin returns ITS OWN band.
         let bound_read_params = |node: &str, snap: Snapshot| crate::tools::read::NodeFullParams {
+            cursor: None,
             id: node.to_string(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),

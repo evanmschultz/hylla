@@ -1895,12 +1895,36 @@ mod tests {
                     facet: hylla_storage::EmbeddingFacet::Content,
                     expected_snapshot_start: victim.version.snapshot_start,
                     expected_content_fingerprint: victim.core.content_fingerprint(),
-                    outcome: hylla_storage::EmbeddingOutcome::Embedded(vector),
+                    outcome: hylla_storage::EmbeddingOutcome::Embedded(vector.clone()),
                 }],
             )
             .await
             .expect("seed its vector");
         drop(width_a);
+
+        // The read-only graph may search the existing index only at its stored width.
+        {
+            let graph = open_corpus_for_serve(&config_a, true).await.unwrap();
+            assert_eq!(graph.width.unwrap().value.get(), 8);
+            let hits = Storage::vector(&graph.storage)
+                .expect("matching graph width enables vector search")
+                .top_k(&vector, NonZeroU32::new(1).unwrap(), None)
+                .await
+                .expect("the read-only graph can search its stored vector");
+            assert_eq!(hits.len(), 1);
+        }
+        {
+            let graph = open_corpus_for_serve(&config_b, true).await.unwrap();
+            assert!(Storage::vector(&graph.storage).is_none());
+            assert!(matches!(
+                graph.width,
+                Err(hylla_ingest::ContentRuntimeError::CorpusWidthDisagrees {
+                    existing: 8,
+                    declared,
+                    ..
+                }) if declared.get() == 16
+            ));
+        }
 
         let served = match open_corpus_for_serve(&config_b, false).await {
             Ok(served) => served,
