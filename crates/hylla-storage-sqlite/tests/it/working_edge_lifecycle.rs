@@ -803,6 +803,9 @@ async fn first_edit_preserves_incident_links_at_head_and_the_published_pin() {
         [1, 1, 1],
         "HEAD after edit: incoming, outgoing, membership"
     );
+    let state = store.working_band_state(&a).await.unwrap().unwrap();
+    // The node and each of the three links contribute a close and an open.
+    assert_eq!((state.row_count, state.edge_row_count), (8, 6));
     store.check_corpus_head_counts().await.unwrap();
 }
 

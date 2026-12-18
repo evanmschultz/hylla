@@ -1859,8 +1859,9 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
         serde_json::to_value(hylla_ingest::EditSessionOpen {
             artifact: ArtifactRef::new(artifact, "main").expect("ref"),
             band: 1,
-            // The open edit plus the committed original it closed.
-            row_count: 2,
+            // The located Markdown node and two incident links each close and reopen.
+            row_count: 6,
+            edge_row_count: 4,
         })
         .expect("the refusal serializes")
     };
@@ -1873,6 +1874,8 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
         object
     };
 
+    let explanation =
+        "6 stored rows, including 4 link rows. Editing a node also carries its links.";
     let cli_artifact = "github.com/hylla-io/session-cli";
     let (ok, _, stderr) = cli(&w, &Call::code(cli_artifact));
     assert!(ok, "first cli ingest: {stderr}");
@@ -1882,6 +1885,7 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
     assert!(stderr.contains("has unsaved edits"), "cli: {stderr}");
     let json: Value = serde_json::from_str(&stdout).expect("--json failure object");
     assert_eq!(json["error"]["type"], "edit_session_open", "{json}");
+    assert!(stderr.contains(explanation), "{stderr}");
     assert_eq!(without_type(json["error"].clone()), oracle(cli_artifact));
     assert_edit_survives(&w, "cli", &edited);
 
@@ -1898,6 +1902,7 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
     );
     let data = response["error"]["data"].clone();
     assert_eq!(data["type"], "edit_session_open", "{response}");
+    assert!(mcp_refusal(&response).contains(explanation), "{response}");
     assert_eq!(without_type(data), oracle(mcp_artifact));
     assert_edit_survives(&w, "mcp", &edited);
 
@@ -1924,6 +1929,10 @@ async fn an_open_edit_session_refuses_with_one_typed_object_on_every_host() {
             .as_str()
             .is_some_and(|m| m.contains("has unsaved edits")),
         "fe: {body}"
+    );
+    assert!(
+        body["error"].as_str().unwrap().contains(explanation),
+        "{body}"
     );
     assert_eq!(body["edit_session_open"], oracle(fe_artifact), "fe: {body}");
     assert_edit_survives(&w, "fe", &edited);

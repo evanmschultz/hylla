@@ -613,6 +613,8 @@ pub enum SqliteError {
         artifact: ArtifactRef,
         /// Exact working-row count observed in the transaction.
         rows: u64,
+        /// How many of those working rows are links.
+        edge_rows: u64,
         /// Committed band the working rows scale within.
         band: i64,
     },
@@ -1504,10 +1506,12 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::IngestWorkingStateDrift {
                 artifact,
                 rows,
+                edge_rows,
                 band,
             } => hylla_storage::StorageError::IngestWorkingStateDrift {
                 artifact,
                 rows,
+                edge_rows,
                 band,
             },
             SqliteError::IngestNothingToAbandon {

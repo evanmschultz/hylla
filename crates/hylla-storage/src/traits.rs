@@ -1505,6 +1505,8 @@ pub struct WorkingBandState {
     /// Working rows (nodes + edges, open edits + closed mid-session residue) the
     /// band holds — the stranded-state volume, reported verbatim.
     pub row_count: u64,
+    /// Subset of `row_count` stored in edges, including links carried by node edits.
+    pub edge_row_count: u64,
 }
 
 /// Live-head marker for one scope — the poll target of the FE

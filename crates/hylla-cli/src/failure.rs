@@ -265,6 +265,7 @@ mod tests {
                     artifact: hylla_model::ArtifactRef::new("trace-primary", "main").unwrap(),
                     band: 1,
                     row_count: 1,
+                    edge_row_count: 0,
                 },
             )
         };

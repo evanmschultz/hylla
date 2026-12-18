@@ -3562,6 +3562,7 @@ mod tests {
                 artifact: ArtifactRef::new("trace-primary", "main").unwrap(),
                 band: 1,
                 row_count: 1,
+                edge_row_count: 0,
             })
         };
         let direct: rmcp::ErrorData = IngestToolError::from(primary()).into();
@@ -4763,10 +4764,12 @@ mod tests {
         );
         assert_eq!(data["artifact"]["branch"], "main", "{data}");
         assert_eq!(data["band"], 1, "{data}");
-        assert_eq!(
-            data["row_count"], 2,
-            "the open edit plus its closed original"
-        );
+        // The located Rust node and its three incident links each close and reopen.
+        assert_eq!(data["row_count"], 8);
+        assert_eq!(data["edge_row_count"], 6);
+        assert!(wire.message.contains(
+            "8 stored rows, including 6 link rows. Editing a node also carries its links."
+        ));
         assert!(wire.message.contains("gdd commit"), "{}", wire.message);
         let head = server
             .storage()

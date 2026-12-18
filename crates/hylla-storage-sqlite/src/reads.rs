@@ -279,7 +279,8 @@ pub(crate) const WORKING_BAND_STATE_SQL: PerLayout = per_layout!(|w| {
     w::not_open_end!(),
     "
                                    AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0)))
-                   + (SELECT COUNT(*) FROM edges
+                     AS node_rows,
+                     (SELECT COUNT(*) FROM edges
                        WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                          AND ((snapshot_start >= ?1 AND snapshot_start % ?1 != 0)
                               OR (",
@@ -287,7 +288,7 @@ pub(crate) const WORKING_BAND_STATE_SQL: PerLayout = per_layout!(|w| {
     " AND ",
     w::not_open_end!(),
     "
-                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS row_count,
+                                   AND snapshot_end >= ?1 AND snapshot_end % ?1 != 0))) AS edge_rows,
                      (SELECT MAX(v) FROM (
                           SELECT snapshot_start AS v FROM nodes
                            WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
@@ -550,8 +551,10 @@ impl SqliteStorage {
         let row = rows.next()?.ok_or_else(|| {
             SqliteError::CorruptRow("working_band_state aggregate returned no row".into())
         })?;
-        let row_count: i64 = row.get(0)?;
-        let max_working: Option<i64> = row.get(1)?;
+        let node_rows = row_count(row.get(0)?)?;
+        let edge_row_count = row_count(row.get(1)?)?;
+        let row_count = node_rows + edge_row_count;
+        let max_working: Option<i64> = row.get(2)?;
         match (row_count, max_working) {
             // Empty band: no stranded working rows → a genuinely fresh band.
             (0, _) => Ok(None),
@@ -562,15 +565,13 @@ impl SqliteStorage {
             (_, None) => Err(SqliteError::CorruptRow(
                 "working_band_state: stranded row_count > 0 but no working stamp".into(),
             )),
-            (n, Some(v)) => {
+            (row_count, Some(v)) => {
                 let s = Snapshot::new(v);
-                // COUNT(*) is always >= 0; cast to the u64 the report field carries.
-                #[allow(clippy::cast_sign_loss)]
-                let row_count = n as u64;
                 Ok(Some(WorkingBandState {
                     band: s.band(),
                     max_seq: s.seq(),
                     row_count,
+                    edge_row_count,
                 }))
             }
         }
