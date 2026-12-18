@@ -576,7 +576,6 @@ function GraphFrame(): React.ReactElement {
           <Button
             variant="outline"
             aria-label="Reload graph"
-            title="Reload graph"
             onClick={() => useGraphStore.getState().retry()}
           >
             ↻
