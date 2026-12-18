@@ -839,18 +839,36 @@ mod tests {
     /// before any command runs — wherever the flag sits on the line.
     #[tokio::test]
     async fn a_config_file_is_refused_naming_settings_db() {
+        let dir = tempfile::tempdir().expect("data root");
+        let env = super::common::HostEnv::from_pairs([(
+            "HYLLA_DATA_DIR",
+            dir.path().to_str().expect("path"),
+        )]);
+        let file = dir.path().join("old-board.toml");
+        std::fs::write(
+            &file,
+            "[board.channel]\npoll_interval_ms = 2000\nenabled = true\n",
+        )
+        .expect("retired config");
         for argv in [
             &["hylla", "--config", "/c.toml", "config", "show"][..],
             &["hylla", "config", "show", "--config=/c.toml"][..],
-            &["hylla", "serve", "--config", "/c.toml"][..],
+            &["hylla", "serve", "--config", file.to_str().expect("path")][..],
         ] {
             let cli =
                 Cli::try_parse_from(argv).expect("the flag still parses, so it can be refused");
-            let err = run(cli).await.expect_err("a settings file is refused");
+            let err = super::run_in(cli, &env)
+                .await
+                .expect_err("a settings file is refused");
+            assert!(
+                !format!("{err:#}").contains("--board-channel <author>"),
+                "{err:#}"
+            );
             let refused = err
                 .downcast_ref::<SettingsFileRefused>()
                 .unwrap_or_else(|| panic!("{argv:?}: not the typed refusal: {err:#}"));
             assert!(refused.to_string().contains("settings.db"), "{refused}");
+            assert!(refused.to_string().contains("HYLLA_DATA_DIR"), "{refused}");
         }
     }
 
