@@ -271,8 +271,7 @@ impl LspSessionPool {
         failures
     }
 
-    /// All sessions started before their handshake, including in-memory peers
-    /// which do not have OS process ids.
+    /// Server start attempts, including failed starts and in-memory peers.
     #[cfg(test)]
     pub(crate) fn starts(&self) -> usize {
         self.starts.load(std::sync::atomic::Ordering::SeqCst)
@@ -392,6 +391,13 @@ impl LspSessionPool {
             warn_close_failures(entry.close().await);
         }
         let marking = self.watch.as_deref().map(|watch| move || watch.mark());
+        // The mark hook runs once per planned server, just before spawn.
+        #[cfg(test)]
+        let marking = Some(|| {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            marking.as_ref().and_then(|next| next())
+        });
         let mut sessions = LspSessions::start_traced(
             source,
             workspace_root,
@@ -406,11 +412,6 @@ impl LspSessionPool {
         if let Some(watch) = &self.watch {
             watch.started(&sessions.marked_servers());
         }
-        #[cfg(test)]
-        self.starts.fetch_add(
-            sessions.scopes().count(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
         #[cfg(test)]
         self.spawned
             .lock()
