@@ -758,10 +758,13 @@ async fn build_state_from(
         seed_and_capture_donor(&settings).await?;
     // An agent record whose host process is gone is marked lost before anything here starts
     // an agent. A failure is logged and never stops the app.
-    match settings
+    #[cfg(unix)]
+    let checked = hylla_core::check_agent_hosts(&settings, &dirs).await;
+    #[cfg(not(unix))]
+    let checked = settings
         .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
-        .await
-    {
+        .await;
+    match checked {
         Ok(pass) if pass.needs_a_look() => log::warn!("hylla: {pass}"),
         Ok(pass) => log::info!("hylla: {pass}"),
         Err(e) => log::warn!("hylla: agent records whose host is gone were not checked: {e}"),

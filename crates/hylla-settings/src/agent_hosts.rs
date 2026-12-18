@@ -26,7 +26,7 @@
 //! a record lost only when it took the lock of the record's host without waiting, the file it
 //! locked has the device and inode the record stored, and the published path still names that
 //! file. Anything less proves nothing, and the record is left alone. Within one boot a record
-//! with a terminal is never marked: a terminal outlives the app on purpose, so the end of the
+//! with a terminal also needs proof the terminal stopped: a terminal can outlive the app, so the end of the
 //! host that saved it says nothing of the agent. Lost changes the state alone; the record
 //! keeps its name.
 //!
@@ -430,7 +430,7 @@ pub struct AgentLostPass {
     pub lost_by_boot: Vec<ShortId>,
     /// Records the pass read as starting or living and could not prove either way, by short
     /// id: one of an earlier boot whose host's lock is held; and, of this boot or of no
-    /// stored boot, one with a terminal, with no stored host or lock identity, whose host's
+    /// stored boot, one without proof its terminal stopped, with no stored host or lock identity, whose host's
     /// folder or lock file is missing, whose lock file is not the one the record stored, or
     /// whose probe failed. Each keeps its state.
     pub unproven: Vec<ShortId>,
@@ -491,7 +491,7 @@ struct OpenRow {
     host: Option<String>,
     host_lock: Option<String>,
     host_boot: Option<String>,
-    has_terminal: bool,
+    terminal: Option<String>,
 }
 
 /// A record saved in an earlier boot: its stored boot id, which the write guards on, and the
@@ -505,6 +505,7 @@ struct EarlierBoot {
 /// A record whose host may be proven gone: its stored lock identity as text, which the write
 /// guards on, and as read.
 struct Candidate {
+    terminal: Option<String>,
     short_id: ShortId,
     stored: String,
     identity: HostLockIdentity,
@@ -654,8 +655,28 @@ impl SettingsDb {
         hosts: &Path,
         own: Option<&AgentHost>,
     ) -> Result<AgentLostPass, SettingsError> {
-        self.agent_records_lost_pass_with(hosts, own, &SystemBoot, || async {})
+        self.agent_records_lost_pass_with(hosts, own, &SystemBoot, None, || async {})
             .await
+    }
+
+    /// As [`Self::agent_records_lost_pass`], also checking terminals after a restart.
+    /// A missing or unreadable listing never counts as proof.
+    ///
+    /// # Errors
+    /// As for [`Self::agent_records_lost_pass`].
+    pub async fn agent_records_lost_pass_with_terminals(
+        &self,
+        hosts: &Path,
+        probe: impl AgentLiveness,
+    ) -> Result<AgentLostPass, SettingsError> {
+        self.agent_records_lost_pass_with(
+            hosts,
+            None,
+            &SystemBoot,
+            Some(Box::new(probe)),
+            || async {},
+        )
+        .await
     }
 
     /// [`Self::agent_records_lost_pass`], reading the current boot id from `boot` and
@@ -666,6 +687,7 @@ impl SettingsDb {
         hosts: &Path,
         own: Option<&AgentHost>,
         boot: &dyn BootIdentity,
+        terminals: Option<Box<dyn AgentLiveness>>,
         after_probe: F,
     ) -> Result<AgentLostPass, SettingsError>
     where
@@ -685,7 +707,7 @@ impl SettingsDb {
                 host,
                 host_lock,
                 host_boot,
-                has_terminal,
+                terminal,
             } = row;
             let identity = host_lock.as_deref().and_then(HostLockIdentity::parse);
             if let Some((stored, host)) = earlier_boot(
@@ -715,7 +737,10 @@ impl SettingsDb {
                 pass.unproven.push(short_id);
                 continue;
             };
-            if has_terminal || !is_host_id(&host) {
+            if !is_host_id(&host)
+                || (terminal.is_some()
+                    && (terminals.is_none() || now.is_none() || host_boot != now))
+            {
                 pass.unproven.push(short_id);
                 continue;
             }
@@ -724,6 +749,7 @@ impl SettingsDb {
                 continue;
             }
             waiting.entry(host).or_default().push(Candidate {
+                terminal,
                 short_id,
                 stored,
                 identity,
@@ -739,23 +765,39 @@ impl SettingsDb {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let sessions: BTreeSet<_> = waiting
+            .values()
+            .flatten()
+            .filter_map(|row| row.terminal.clone())
+            .collect();
         let probed = blocking(move || {
-            tried
+            let probes = tried
                 .into_iter()
                 .map(|id| {
                     let found = probe_published(&root, &id);
                     (id, found)
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let stopped: BTreeSet<_> = sessions
+                .into_iter()
+                .filter(|session| {
+                    !session.trim().is_empty()
+                        && terminals.as_ref().is_some_and(|probe| {
+                            matches!(probe.terminal_running(session), Ok(false))
+                        })
+                })
+                .collect();
+            (probes, stopped)
         })
         .await;
         after_probe().await;
 
         let mut gone = Vec::new();
-        for (id, found) in probed.unwrap_or_else(|| {
+        let (probes, stopped) = probed.unwrap_or_else(|| {
             pass.host_errors.push(io::ErrorKind::Other);
-            Vec::new()
-        }) {
+            Default::default()
+        });
+        for (id, found) in probes {
             let rows = waiting.remove(&id).unwrap_or_default();
             let boot_rows = by_boot_waiting.remove(&id).unwrap_or_default();
             if matches!(found, Probe::Held) {
@@ -777,8 +819,13 @@ impl SettingsDb {
                 Probe::Taken { lock, identity } => {
                     // Only the file the record stored proves its host gone: a lock file put
                     // back in its place is free whether its owner lives or not.
-                    let (proven, other): (Vec<_>, Vec<_>) =
-                        rows.into_iter().partition(|row| row.identity == identity);
+                    let (proven, other): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+                        row.identity == identity
+                            && row
+                                .terminal
+                                .as_ref()
+                                .is_none_or(|session| stopped.contains(session))
+                    });
                     pass.unproven
                         .extend(other.into_iter().map(|row| row.short_id));
                     if !proven.is_empty() {
@@ -838,7 +885,7 @@ impl SettingsDb {
         let rows = self
             .conn()
             .query(
-                "SELECT short_id, host, host_lock, host_boot, terminal IS NOT NULL \
+                "SELECT short_id, host, host_lock, host_boot, terminal \
                  FROM agent_records WHERE state IN (?1, ?2) ORDER BY short_id",
                 [
                     Value::Text(AgentState::Starting.as_str().to_owned()),
@@ -853,7 +900,7 @@ impl SettingsDb {
                 host: row.get(1).seal()?,
                 host_lock: row.get(2).seal()?,
                 host_boot: row.get(3).seal()?,
-                has_terminal: row.get::<i64>(4).seal()? != 0,
+                terminal: row.get(4).seal()?,
             })
         })
         .collect()
@@ -1244,7 +1291,7 @@ fn mark_lost(
                 .run(
                     "UPDATE agent_records SET state = ?4 \
                      WHERE short_id = ?1 AND host = ?2 AND host_lock = ?3 \
-                       AND state IN (?5, ?6) AND terminal IS NULL",
+                       AND state IN (?5, ?6) AND terminal IS ?7",
                     vec![
                         Value::Text(row.short_id.as_str().to_owned()),
                         Value::Text(host.id.clone()),
@@ -1252,6 +1299,7 @@ fn mark_lost(
                         Value::Text(AgentState::Lost.as_str().to_owned()),
                         Value::Text(AgentState::Starting.as_str().to_owned()),
                         Value::Text(AgentState::Living.as_str().to_owned()),
+                        row.terminal.clone().map_or(Value::Null, Value::Text),
                     ],
                 )
                 .seal()?;
@@ -1383,7 +1431,7 @@ mod tests {
 
     /// A pass reading the boot id from `boot`.
     async fn pass_in(db: &SettingsDb, hosts: &Path, boot: &Boot) -> AgentLostPass {
-        db.agent_records_lost_pass_with(hosts, None, boot, || async {})
+        db.agent_records_lost_pass_with(hosts, None, boot, None, || async {})
             .await
             .expect("pass")
     }
@@ -1770,7 +1818,7 @@ mod tests {
 
         let (db_ref, ends_ref) = (&db, &ends);
         let pass = db
-            .agent_records_lost_pass_with(hosts.path(), None, &NOW, || async move {
+            .agent_records_lost_pass_with(hosts.path(), None, &NOW, None, || async move {
                 db_ref
                     .agent_record_mark_ended(ends_ref, OffsetDateTime::now_utc())
                     .await
@@ -1823,10 +1871,16 @@ mod tests {
         drop(host);
         let replaced = leaf.clone();
         let pass = db
-            .agent_records_lost_pass_with(hosts.path(), None, &SystemBoot, move || async move {
-                std::fs::remove_file(&replaced).expect("remove the probed leaf");
-                File::create(&replaced).expect("put another in its place");
-            })
+            .agent_records_lost_pass_with(
+                hosts.path(),
+                None,
+                &SystemBoot,
+                None,
+                move || async move {
+                    std::fs::remove_file(&replaced).expect("remove the probed leaf");
+                    File::create(&replaced).expect("put another in its place");
+                },
+            )
             .await
             .expect("pass");
         assert!(pass.marked_lost.is_empty(), "{pass}");
@@ -1849,11 +1903,16 @@ mod tests {
 
         let (probed_tx, probed_rx) = tokio::sync::oneshot::channel();
         let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
-        let first =
-            db.agent_records_lost_pass_with(hosts.path(), None, &SystemBoot, move || async move {
+        let first = db.agent_records_lost_pass_with(
+            hosts.path(),
+            None,
+            &SystemBoot,
+            None,
+            move || async move {
                 probed_tx.send(()).expect("the second pass waits");
                 go_rx.await.expect("the second pass lets this one go");
-            });
+            },
+        );
         let second = async {
             probed_rx.await.expect("the first pass probed");
             let pass = db
@@ -1901,7 +1960,7 @@ mod tests {
         let (db_ref, type_ref, hosts_ref) = (&db, type_id.as_str(), hosts.path());
         let gone_ref = &gone_mark;
         let pass = db
-            .agent_records_lost_pass_with(hosts.path(), None, &SystemBoot, || async move {
+            .agent_records_lost_pass_with(hosts.path(), None, &SystemBoot, None, || async move {
                 let host = AgentHost::claim(hosts_ref).expect("a late claim");
                 let id = save(db_ref, type_ref, "bbbbbb", "builder-2", mark(&host), None).await;
                 let again = save(
@@ -2065,6 +2124,56 @@ mod tests {
             assert_eq!(session, "session-448");
             self.terminal
                 .ok_or_else(|| io::Error::other("no session list"))
+        }
+    }
+
+    /// Red: skip every same-boot terminal, even with a free host and a proven end.
+    #[tokio::test]
+    async fn restart_repairs_only_gone_terminals_of_gone_hosts() {
+        for (running, held, expected) in [
+            (Some(false), false, AgentState::Lost),
+            (Some(true), false, AgentState::Living),
+            (None, false, AgentState::Living),
+            (Some(false), true, AgentState::Living),
+        ] {
+            let (db, ty) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("hosts");
+            let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+            let id = save(
+                &db,
+                &ty,
+                "aaaaaa",
+                "orch1",
+                mark(&host),
+                Some("session-448"),
+            )
+            .await;
+            db.agent_record_bind_child(&id, Some((42, 123)))
+                .await
+                .expect("living");
+            let _kept = held.then_some(host);
+            let evidence = Observed {
+                terminal: running,
+                ..Observed::default()
+            };
+            let pass = db
+                .agent_records_lost_pass_with(
+                    hosts.path(),
+                    None,
+                    &NOW,
+                    Some(Box::new(evidence)),
+                    || async {},
+                )
+                .await
+                .expect("restart");
+            assert_eq!(
+                pass.marked_lost.contains(&id),
+                expected == AgentState::Lost,
+                "{pass}"
+            );
+            let row = db.agent_record_get(&id).await.expect("read").expect("kept");
+            assert_eq!(row.state, expected);
+            assert!(row.holds_name);
         }
     }
 

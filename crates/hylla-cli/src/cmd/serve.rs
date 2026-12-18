@@ -653,10 +653,7 @@ async fn build_parts(
     // An agent record whose host process is gone is marked lost. A failure is logged and never
     // stops the serve.
     phase("check agent records");
-    match settings
-        .agent_records_lost_pass(dirs.agent_hosts().path.as_std_path(), None)
-        .await
-    {
+    match hylla_runtime::check_agent_hosts(&settings, &dirs).await {
         Ok(pass) if pass.needs_a_look() => tracing::warn!("{pass}"),
         Ok(pass) => tracing::info!("{pass}"),
         Err(e) => tracing::warn!(error = %e, "agent records whose host is gone were not checked"),

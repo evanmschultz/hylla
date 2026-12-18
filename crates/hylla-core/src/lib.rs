@@ -72,6 +72,8 @@ mod terminal_end;
 #[cfg(unix)]
 pub use entry::{app_entry, core_hook, main_from};
 #[cfg(unix)]
+pub use hylla_runtime::check_agent_hosts;
+#[cfg(unix)]
 pub use ingest_ask::{
     BUSY_CODE, IngestAsks, IngestJob, IngestRun, IngestRunner, NEEDS_A_KEY_CODE, NEEDS_A_KEY_WORDS,
     NOT_WIRED_CODE, NOT_WIRED_WORDS, NotWired, STOPPED_CODE, check_key,

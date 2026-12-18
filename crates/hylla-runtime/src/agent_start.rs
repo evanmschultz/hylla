@@ -1070,7 +1070,39 @@ trait RecordStore {
     async fn remove_failed_start(&self, short_id: &ShortId) -> Result<(), SettingsError>;
 }
 
-struct LaunchProbe(std::path::PathBuf);
+/// Check records against one terminal listing per restart, off the async workers.
+///
+/// # Errors
+/// Returns the settings store's lost-pass error.
+pub async fn check_agent_hosts(
+    settings: &SettingsDb,
+    dirs: &DataDirs,
+) -> Result<hylla_settings::AgentLostPass, SettingsError> {
+    settings
+        .agent_records_lost_pass_with_terminals(
+            dirs.agent_hosts().path.as_std_path(),
+            LaunchProbe::new(dirs),
+        )
+        .await
+}
+
+struct LaunchProbe {
+    #[cfg(unix)]
+    socket: std::path::PathBuf,
+    #[cfg(unix)]
+    listed: OnceLock<std::io::Result<Vec<hylla_sessions::Listed>>>,
+}
+
+impl LaunchProbe {
+    fn new(_dirs: &DataDirs) -> Self {
+        Self {
+            #[cfg(unix)]
+            socket: _dirs.terminal_sessions_socket().path.into_std_path_buf(),
+            #[cfg(unix)]
+            listed: OnceLock::new(),
+        }
+    }
+}
 
 impl hylla_settings::AgentLiveness for LaunchProbe {
     #[cfg(unix)]
@@ -1080,7 +1112,20 @@ impl hylla_settings::AgentLiveness for LaunchProbe {
 
     #[cfg(unix)]
     fn terminal_running(&self, session: &str) -> std::io::Result<bool> {
-        crate::launch::terminal_running(&self.0, session)
+        let listed = self
+            .listed
+            .get_or_init(|| {
+                hylla_sessions::list(&self.socket, crate::launch::CORE_CONNECT)
+                    .map_err(std::io::Error::other)
+            })
+            .as_ref()
+            .map_err(|e| std::io::Error::from(e.kind()))?;
+        Ok(crate::launch::session_running(
+            listed
+                .iter()
+                .map(|row| (row.session.as_str(), row.exited.is_none())),
+            session,
+        ))
     }
 
     #[cfg(not(unix))]
@@ -1112,11 +1157,7 @@ impl RecordStore for SettingsDb {
     ) -> Result<TakeOver, SettingsError> {
         Ok(
             match self
-                .agent_record_save_taking_over(
-                    record,
-                    dirs,
-                    LaunchProbe(dirs.terminal_sessions_socket().path.into_std_path_buf()),
-                )
+                .agent_record_save_taking_over(record, dirs, LaunchProbe::new(dirs))
                 .await?
             {
                 NameSave::BoardHeld => TakeOver::BoardHeld,

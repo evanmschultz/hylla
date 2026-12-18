@@ -528,7 +528,7 @@ impl std::fmt::Display for Launched {
 }
 
 /// How long `hylla launch` waits to reach the core's socket when its agent's program has ended.
-const CORE_CONNECT: Duration = Duration::from_secs(2);
+pub(crate) const CORE_CONNECT: Duration = Duration::from_secs(2);
 
 /// Where a launch tells the core that its agent's program ended and its record is ended, so the
 /// core runs the agent's board step: the core's socket in the program, a fake in a test.
@@ -3354,17 +3354,10 @@ fn child_start_time(pid: u32) -> Option<i64> {
     process_start(i32::try_from(pid).ok()?).ok().flatten()
 }
 
-pub(crate) fn terminal_running(socket: &Path, session: &str) -> std::io::Result<bool> {
-    let listed = hylla_sessions::list(socket, CORE_CONNECT).map_err(std::io::Error::other)?;
-    Ok(session_running(
-        listed
-            .iter()
-            .map(|row| (row.session.as_str(), row.exited.is_none())),
-        session,
-    ))
-}
-
-fn session_running<'a>(listed: impl IntoIterator<Item = (&'a str, bool)>, session: &str) -> bool {
+pub(crate) fn session_running<'a>(
+    listed: impl IntoIterator<Item = (&'a str, bool)>,
+    session: &str,
+) -> bool {
     listed
         .into_iter()
         .any(|(id, running)| id == session && running)
