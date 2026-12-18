@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { GraphView } from "@/lib/hylla";
 import {
   act,
   cleanup,
@@ -8,10 +9,11 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VIEW } from "./compactGraph.test-support";
 
-/** One `hylla_graph_view` call, ended by the test. */
+/** One `hylla_graph_open` call, ended by the test. */
 interface ViewCall {
-  answer(view: unknown): void;
+  answer(view: GraphView): void;
   refuse(why: string): void;
 }
 
@@ -23,8 +25,10 @@ const desktop = vi.hoisted(() => ({
 }));
 await vi.hoisted(async () => {
   const { mockIPC } = await import("@tauri-apps/api/mocks");
+  const { graphReplies } = await import("./compactGraph.test-support");
+  const graph = graphReplies();
   mockIPC(
-    (cmd) => {
+    (cmd, args) => {
       if (cmd === "hylla_list_artifacts")
         return [
           {
@@ -32,11 +36,14 @@ await vi.hoisted(async () => {
             meta: { display_name: "big", latest_version: 1 },
           },
         ];
-      if (cmd === "hylla_graph_head") return desktop.head;
-      if (cmd === "hylla_graph_view")
-        return new Promise((resolve, reject) => {
+      if (cmd === "hylla_graph_published") return desktop.head;
+      if (cmd === "hylla_graph_part") return graph.part(args);
+      if (cmd === "hylla_graph_open") {
+        const snapshot = desktop.head.max_snapshot;
+        return new Promise<GraphView>((resolve, reject) => {
           desktop.views.push({ answer: resolve, refuse: reject });
-        });
+        }).then((view) => graph.open(view, snapshot));
+      }
       return null;
     },
     { shouldMockEvents: true },
@@ -96,30 +103,6 @@ vi.stubGlobal(
     }
   },
 );
-
-const VIEW = {
-  nodes: [
-    {
-      id: "big@main/root",
-      name: "root",
-      kind: "code.function_item",
-      has_children: false,
-      enriched: false,
-    },
-  ],
-  edges: [],
-  node_total: 1,
-  edge_total: 0,
-  truncated: false,
-  excluded: {
-    nodes: 0,
-    nodes_by_kind: {},
-    edges_dangling_filtered: 0,
-    edges_dangling_unresolved: 0,
-    edges_left_out: 0,
-  },
-  concept_groups: [],
-};
 
 async function advance(ms: number) {
   await act(async () => {

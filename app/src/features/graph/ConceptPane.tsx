@@ -34,7 +34,7 @@ import type { ConceptGroup, NodeId } from "@/lib/hylla";
 import { useMemo, useState } from "react";
 import { barBoxId, InHost, useGraphBar, useGraphHosts } from "./graphLayout";
 import { idSegments } from "./hitLocation";
-import { useGraphStore } from "./store";
+import { useGraphStore, viewNames } from "./store";
 
 /**
  * A slug rendered as words: `money-in-minor-units` → `Money in minor units`.
@@ -101,10 +101,7 @@ export function ConceptPane({ focusNode }: ConceptPaneProps): React.ReactNode {
   // Concept groups are CORPUS-wide while the view is one scope, so a member can
   // legitimately be absent from this canvas. Knowing which is what lets the row
   // say "not in this view" instead of silently failing to fly anywhere.
-  const inView = useMemo(
-    () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
-    [view],
-  );
+  const inView = useMemo(() => viewNames(view), [view]);
 
   return (
     <InHost part="concepts">

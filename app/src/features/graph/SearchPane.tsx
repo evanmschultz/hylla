@@ -48,7 +48,7 @@ import {
   sharedArtifact,
 } from "./hitLocation";
 import { isComposingKey } from "./stage";
-import { useGraphStore } from "./store";
+import { useGraphStore, viewNames } from "./store";
 import { useSearch } from "./useSearch";
 
 /** Sentinel select value for a cleared facet — `<select>` options need a real
@@ -164,7 +164,7 @@ export function nearestInView(
 export function pickWords(
   container: NodeId | null,
   shown: boolean,
-  names: ReadonlyMap<NodeId, string>,
+  names: Pick<ReadonlyMap<NodeId, string>, "get">,
 ): string {
   if (container === null || !shown)
     return "Not drawn in this view; selected, with nothing to show on the canvas.";
@@ -242,10 +242,7 @@ export function SearchPane({
   useEffect(() => {
     if (pickNote !== null && selection !== pickNote.selected) setPickNote(null);
   }, [selection, pickNote]);
-  const viewIds = useMemo(
-    () => new Map((view?.nodes ?? []).map((n) => [n.id, n.name])),
-    [view],
-  );
+  const viewIds = useMemo(() => viewNames(view), [view]);
 
   const {
     status,
@@ -266,8 +263,13 @@ export function SearchPane({
   // scannable ordering.
   const kindOptions = useMemo(() => {
     const set = new Set<string>(flowKinds);
-    if (flowKinds === undefined)
-      for (const n of view?.nodes ?? []) set.add(n.kind);
+    if (flowKinds === undefined && view) {
+      if ("compact" in view) {
+        for (const name of view.kindNames) set.add(name);
+      } else {
+        for (const n of view.nodes) set.add(n.kind);
+      }
+    }
     for (const h of hits) set.add(h.kind);
     return [...set].sort();
   }, [flowKinds, view, hits]);
