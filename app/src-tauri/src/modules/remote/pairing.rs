@@ -125,7 +125,7 @@ pub struct DeviceFault {
 /// the phone shows for itself, so the operator can tell which to revoke.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedDevice {
-    pub has_resumed: bool,
+    pub has_resumed: Option<bool>,
     pub id: String,
     pub label: String,
     pub enrolled_at: SystemTime,

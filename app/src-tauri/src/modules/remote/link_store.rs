@@ -144,7 +144,7 @@ impl fmt::Debug for Offer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
-    pub has_resumed: bool,
+    pub has_resumed: Option<bool>,
     pub id: String,
     pub public: [u8; KEY_LEN],
     pub label: String,
@@ -185,7 +185,7 @@ struct StoredOffer {
 #[serde(deny_unknown_fields)]
 struct StoredDevice {
     #[serde(default)]
-    has_resumed: bool,
+    has_resumed: Option<bool>,
     id: String,
     public: String,
     label: String,
@@ -361,7 +361,7 @@ impl LinkStore {
         let mut id = [0u8; DEVICE_ID_LEN];
         getrandom::fill(&mut id).map_err(LinkStoreError::Random)?;
         let device = Device {
-            has_resumed: false,
+            has_resumed: Some(false),
             id: hex(&id),
             public: *public,
             label: label.to_owned(),
@@ -388,12 +388,12 @@ impl LinkStore {
         let Some(index) = self
             .devices
             .iter()
-            .position(|d| d.id == id && !d.has_resumed)
+            .position(|d| d.id == id && d.has_resumed != Some(true))
         else {
             return Ok(());
         };
         let mut devices = self.devices.clone();
-        devices[index].has_resumed = true;
+        devices[index].has_resumed = Some(true);
         self.persist(self.keypair.private(), self.offer.as_ref(), &devices)?;
         self.devices = devices;
         Ok(())
@@ -759,14 +759,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(dir.path());
         let first = enroll(&mut store, "phone", 1, at(0));
-        assert!(!open(dir.path()).devices()[0].has_resumed);
+        assert_eq!(open(dir.path()).devices()[0].has_resumed, Some(false));
         store.note_resume(&first).unwrap();
-        assert!(open(dir.path()).devices()[0].has_resumed);
+        assert_eq!(open(dir.path()).devices()[0].has_resumed, Some(true));
         let next = enroll(&mut store, "phone", 1, at(10));
         store.note_resume(&first).unwrap();
-        assert!(!open(dir.path()).devices()[0].has_resumed);
+        assert_eq!(open(dir.path()).devices()[0].has_resumed, Some(false));
         store.note_resume(&next).unwrap();
-        assert!(open(dir.path()).devices()[0].has_resumed);
+        assert_eq!(open(dir.path()).devices()[0].has_resumed, Some(true));
     }
 
     #[test]

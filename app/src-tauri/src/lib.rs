@@ -1555,7 +1555,7 @@ enum PairingView {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceView {
-    has_resumed: bool,
+    has_resumed: Option<bool>,
     id: String,
     label: String,
     enrolled_at: u64,

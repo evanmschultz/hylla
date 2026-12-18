@@ -80,7 +80,7 @@ const HELD_OFF_NOW: Reason = {
 
 /** `DeviceView` in `src-tauri/src/lib.rs`; both instants are unix seconds. */
 export interface PairedDevice {
-  hasResumed?: boolean;
+  hasResumed?: boolean | null;
   id: string;
   label: string;
   enrolledAt: number;
@@ -885,11 +885,13 @@ export function PairingPanel({
                       ) : null}
                     </span>
                     <span role="status">
-                      {device.hasResumed
-                        ? "Linked"
-                        : "Allowed, not connected yet."}
+                      {device.hasResumed == null
+                        ? "Allowed before this update. Open Hylla on the phone to check the connection."
+                        : device.hasResumed
+                          ? "Linked"
+                          : "Allowed, not connected yet."}
                     </span>
-                    {!device.hasResumed && (
+                    {device.hasResumed === false && (
                       <span>
                         If the phone did not connect, revoke access and scan
                         again.

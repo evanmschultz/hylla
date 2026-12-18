@@ -558,8 +558,17 @@ describe("PairingPanel: a phone that scanned", () => {
     });
   });
 
+  it("does not suggest revoking an older grant before the phone opens", async () => {
+    desktop(on([IPAD]));
+    await mount();
+    expect(
+      screen.getByText(/Allowed before this update/).getAttribute("role"),
+    ).toBe("status");
+    expect(screen.queryByText(/revoke access and scan/i)).toBeNull();
+  });
+
   it("announces a link only after a confirmed connection, and keeps it after disconnect", async () => {
-    const d = desktop(on([IPHONE]));
+    const d = desktop(on([{ ...IPHONE, hasResumed: false }]));
     await mount();
     const waiting = screen.getByText("Allowed, not connected yet.");
     expect(waiting.getAttribute("role")).toBe("status");
