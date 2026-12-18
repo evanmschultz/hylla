@@ -112,7 +112,7 @@ mod workflow;
 
 pub use agent_hosts::{
     AgentHost, AgentHostError, AgentHostMark, AgentHostSlot, AgentLiveness, AgentLostPass,
-    HostLockIdentity, NameSave,
+    HostLockIdentity, NameSave, TabHandoff,
 };
 pub use agent_name::{
     NameError, NamePattern, NamePatternError, NamingRule, NamingRuleError, SHORT_ID_ALPHABET,

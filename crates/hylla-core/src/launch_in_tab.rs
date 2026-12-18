@@ -28,6 +28,7 @@ use hylla_sessions::Open;
 use hylla_settings::launcher_arguments::VALUE_LIMIT;
 use hylla_settings::{CallEditError, LaunchCall, ProfileFaultKind};
 
+use crate::launch_ask::READY_WITHIN;
 use crate::launch_line::{LaunchLineError, launch_line};
 use crate::open_and_type::{Outcome, Reason, open_and_type};
 
@@ -672,10 +673,17 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         name: Some(receipt.name.clone()),
         name_max_chars: Some(terminal.name_max_chars),
     };
+    // Subscribe before opening. Disconnect only queues a release; the daemon
+    // may not have published the session when open_and_type returns.
+    let watch = hylla_sessions::watch(&socket, READY_WITHIN).ok();
     match open_and_type(&socket, open, &typed, within) {
         Outcome::Typed => {
             file.keep();
-            Launch::Typed(receipt)
+            if visible(&socket, &receipt.session, watch) {
+                Launch::Typed(receipt)
+            } else {
+                Launch::Unknown(receipt, Reason::NotListed)
+            }
         }
         Outcome::Unknown(why) => {
             file.keep();
@@ -686,6 +694,18 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         Outcome::Existing => undo(starts, Unstarted::SessionInUse, receipt, file),
         Outcome::NotTyped(why) => undo(starts, Unstarted::NotTyped(why), receipt, file),
     }
+}
+
+pub(crate) fn visible(socket: &Path, session: &str, watch: Option<hylla_sessions::Watch>) -> bool {
+    if let Some(watch) = watch {
+        match watch.wait_for_session(session, std::time::Instant::now() + READY_WITHIN) {
+            Ok(()) => return true,
+            Err(hylla_sessions::ClientError::NoReply { .. }) => return false,
+            Err(_) => (),
+        }
+    }
+    hylla_sessions::list(socket, READY_WITHIN)
+        .is_ok_and(|tabs| tabs.iter().any(|tab| tab.session == session))
 }
 
 /// Removes the saved record and the prompt file of a launch whose line was never typed.

@@ -954,6 +954,9 @@ pub enum LaunchFault {
     /// The saved starting record could not be bound to this host.
     #[error("the saved agent record could not be bound to this host: {}", chained(.0))]
     BindSavedHost(Box<SettingsError>),
+    /// A command typed in an old tab cannot start its replacement.
+    #[error("the saved start belongs to a different terminal; nothing was started")]
+    WrongTerminal,
     /// The saved record could not be read.
     #[error("the saved agent record could not be read: {}", chained(.0))]
     ReadSaved(Box<SettingsError>),
@@ -1738,6 +1741,40 @@ fn as_found(fault: LaunchFault) -> LaunchError {
     stop(LaunchStep::Record, RecordState::LeftAsFound, fault)
 }
 
+// The environment identifies a tab, not a secret: deliberate local forgery is out of scope.
+// The generated prompt path also identifies a delayed tab command when a shell launch
+// (which stores no terminal) now holds the name, or the shell stripped the environment.
+fn check_terminal(
+    dirs: &DataDirs,
+    terminal: Option<&str>,
+    prompt: Option<&PromptFrom>,
+    exported: Option<&str>,
+) -> Result<(), LaunchError> {
+    let typed = match prompt {
+        Some(PromptFrom::File(path)) => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("hylla-prompt-"))
+            .and_then(|n| n.strip_suffix(".txt"))
+            .filter(|s| hylla_sessions::terminals::id_of(s).is_some()),
+        _ => None,
+    };
+    let wrong = || as_found(LaunchFault::WrongTerminal);
+    if typed.is_some() && typed != terminal {
+        return Err(wrong());
+    }
+    if let Some(session) = terminal {
+        let id = hylla_sessions::terminals::id_of(session).ok_or_else(wrong)?;
+        let expected = hylla_sessions::ids::IdFile::at(dirs.root.path.as_std_path())
+            .identity(id)
+            .map_err(|_| wrong())?;
+        if exported != Some(expected.as_str()) {
+            return Err(wrong());
+        }
+    }
+    Ok(())
+}
+
 /// The record a saved start of a name starts from.
 enum SavedFound {
     /// The starting record that holds the name, started as it is.
@@ -2520,6 +2557,27 @@ async fn launch_watched<W: SignalWatch>(
     calls: LaunchCalls<'_>,
     source: W,
 ) -> Result<Launched, LaunchError> {
+    launch_in_terminal(ask, calls, source, ShellTerminal).await
+}
+
+trait TerminalIdentity {
+    fn exported(&self) -> impl Future<Output = Option<String>> + Send;
+}
+
+struct ShellTerminal;
+
+impl TerminalIdentity for ShellTerminal {
+    async fn exported(&self) -> Option<String> {
+        hylla_config::terminal_identity().ok().flatten()
+    }
+}
+
+async fn launch_in_terminal<W: SignalWatch>(
+    ask: LaunchAsk,
+    calls: LaunchCalls<'_>,
+    source: W,
+    terminal: impl TerminalIdentity + Sync,
+) -> Result<Launched, LaunchError> {
     let LaunchCalls {
         starting,
         stopping,
@@ -2586,7 +2644,7 @@ async fn launch_watched<W: SignalWatch>(
             .await?
         }
         LaunchWho::Saved { name } => {
-            Box::pin(saved_start(&context, &mut watch, prompt, &name)).await?
+            Box::pin(saved_start(&context, &mut watch, prompt, &name, &terminal)).await?
         }
     };
     let took_over = begun.took_over.clone();
@@ -2845,6 +2903,7 @@ async fn saved_start<W: SignalWatch>(
     watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     name: &str,
+    identity: &(impl TerminalIdentity + Sync),
 ) -> Result<Begun, LaunchError> {
     let hosts = context.dirs.agent_hosts().path;
     let read = saved_found(context.settings, hosts.as_std_path(), name);
@@ -2855,6 +2914,17 @@ async fn saved_start<W: SignalWatch>(
             return Err(err);
         }
     };
+    // A manual earlier-boot takeover is not a tab handoff.
+    let terminal = match &found {
+        SavedFound::Starting(current) => current.agent.terminal.as_deref(),
+        SavedFound::OfAnEarlierBoot(_) => None,
+    };
+    check_terminal(
+        context.dirs,
+        terminal,
+        prompt.as_ref(),
+        identity.exported().await.as_deref(),
+    )?;
     let record = match found {
         SavedFound::Starting(record) => record,
         SavedFound::OfAnEarlierBoot(record) => {
@@ -4465,6 +4535,131 @@ mod tests {
         );
         let record = f.record(&short_id).await.expect("the record is kept");
         assert_eq!(record.state, AgentState::Living);
+    }
+
+    // At the environment read the old launcher already has its record. Simulate
+    // the opener dying and another launch taking over the still-hidden tab.
+    struct TabEnvironment<'a> {
+        exported: Option<String>,
+        replace: Option<(&'a Fixture, NewAgentRecord)>,
+    }
+
+    struct HiddenTab;
+    impl hylla_settings::AgentLiveness for HiddenTab {
+        fn process_start(&self, _: i32) -> std::io::Result<Option<i64>> {
+            unreachable!()
+        }
+        fn terminal_running(&self, _: &str) -> std::io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    impl TerminalIdentity for TabEnvironment<'_> {
+        async fn exported(&self) -> Option<String> {
+            if let Some((f, new)) = &self.replace {
+                let saved = f
+                    .settings
+                    .agent_record_save_taking_over(new, &f.dirs, HiddenTab)
+                    .await
+                    .expect("replace");
+                assert!(
+                    matches!(saved, hylla_settings::NameSave::Saved { .. }),
+                    "{saved:?}"
+                );
+            }
+            self.exported.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tab_needs_its_own_namespace_and_number_and_must_win_the_bind() {
+        for case in ["missing", "namespace", "number", "late bind"] {
+            let f = fixture().await;
+            let id = f.save("builder", "seed").await;
+            let mut old = f.record(&id).await.expect("seed").agent;
+            old.name = "builder9".into();
+            old.short_id = ShortId::parse("aaaaaa").expect("id");
+            old.terminal = Some("desktop-7".into());
+            f.settings.agent_record_save(&old).await.expect("start");
+            let ids = hylla_sessions::ids::IdFile::at(f.temp.path());
+            let mut new = old.clone();
+            new.short_id = ShortId::parse("bbbbbb").expect("id");
+            new.terminal = Some("desktop-8".into());
+            let env = TabEnvironment {
+                exported: match case {
+                    "missing" => None,
+                    "namespace" => Some("another.7".into()),
+                    "number" => Some(ids.identity(8).expect("identity")),
+                    _ => Some(ids.identity(7).expect("identity")),
+                },
+                replace: (case == "late bind").then_some((&f, new.clone())),
+            };
+            let who = LaunchWho::Saved {
+                name: old.name.clone(),
+            };
+            let prompt = PromptFrom::File(
+                f.temp
+                    .path()
+                    .join("hylla-prompts/hylla-prompt-desktop-7.txt"),
+            );
+            let mut started = false;
+            let signals = StandInSignals {
+                after: None,
+                during: None,
+                count: 0,
+            };
+            let err =
+                launch_in_terminal(f.ask(who, Some(prompt)), noting(&mut started), signals, env)
+                    .await
+                    .expect_err(case);
+            assert!(!started);
+            assert_eq!(err.record, RecordState::LeftAsFound, "{case}: {err}");
+            let held = f
+                .settings
+                .agent_record_holding_name("builder9")
+                .await
+                .expect("read")
+                .expect("holder");
+            if case == "late bind" {
+                assert!(matches!(err.source, LaunchFault::BindSavedHost(_)), "{err}");
+                assert_eq!(held.agent.short_id, new.short_id);
+            } else {
+                assert!(matches!(err.source, LaunchFault::WrongTerminal), "{err}");
+                assert_eq!(held.agent.short_id, old.short_id);
+            }
+            assert!(held.agent.host.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_tab_command_cannot_take_a_shell_replacement_by_name() {
+        let f = fixture().await;
+        let id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".into(),
+        };
+        let prompt = PromptFrom::File(
+            f.temp
+                .path()
+                .join("hylla-prompts/hylla-prompt-desktop-7.txt"),
+        );
+        let mut started = false;
+        let err = launch_agent(f.ask(who, Some(prompt)), noting(&mut started))
+            .await
+            .expect_err("wrong terminal");
+        assert_eq!(
+            (err.step, err.record),
+            (LaunchStep::Record, RecordState::LeftAsFound)
+        );
+        assert!(!started);
+        assert!(
+            f.record(&id)
+                .await
+                .expect("replacement")
+                .agent
+                .host
+                .is_none()
+        );
     }
 
     /// A line refused after a saved name is read removes the starting record, and says so: the
