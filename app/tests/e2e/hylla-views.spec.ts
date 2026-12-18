@@ -214,6 +214,41 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expectClean(page, errors);
   });
 
+  test("the board keeps its heading at the narrowest main split", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const side = await showBoardInSidebar(page, await openShell(page));
+    await side.getByRole("button", { name: "Expand board" }).click();
+    const board = page.locator('[data-main-view="board"]');
+    await expect(board.getByTestId("kanban-columns-open")).toBeVisible();
+    const edge = board.locator(
+      "xpath=ancestor::*[@data-panel][1]/preceding-sibling::*[@data-slot='resizable-handle'][1]",
+    );
+    const handle = await edge.boundingBox();
+    if (!handle) throw new Error("Board divider is missing");
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(handle.x + handle.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(760, y, { steps: 8 });
+    await page.mouse.up();
+    await expect
+      .poll(() => board.evaluate((el) => el.clientWidth))
+      .toBeLessThan(160);
+    const heading = board.getByRole("heading", { name: "Board", level: 1 });
+    await expect(heading).toBeVisible();
+    const more = board.getByRole("button", { name: "More for board" });
+    await more.focus();
+    for (const name of ["Search cards", "Columns", "Layout", "New card"]) {
+      await page.keyboard.press("Shift+Tab");
+      const tool = board.getByRole("button", { name, exact: true });
+      await expect(tool).toBeFocused();
+      await expect(tool).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(more).toBeInViewport({ ratio: 1 });
+    }
+  });
+
   /**
    * With nothing else open beside it, sending the board back must leave the
    * tabs exactly as they were: the board is a view, never a tab to close, so
@@ -526,7 +561,10 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     const graph = page
       .locator('[data-main-view="graph"]')
       .getByRole("region", { name: "Graph", exact: true });
-    await graph.locator('[data-view-frame="Graph"] [data-panel-title]').filter({ hasText: /^Graph$/ }).click();
+    await graph
+      .locator('[data-view-frame="Graph"] [data-panel-title]')
+      .filter({ hasText: /^Graph$/ })
+      .click();
     await expect(graph).toBeFocused();
     await page.keyboard.press("Control+Alt+Shift+M");
     await expect(
