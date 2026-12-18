@@ -23,7 +23,9 @@ pub(crate) mod testing;
 #[cfg(test)]
 pub(crate) use auth::AUTH_TIMEOUT;
 pub use link_store::{Device, LinkStore, LinkStoreError, LinkTtls, Offer, DEVICE_TTL_KEY};
-pub use pairing::{AutoRevoked, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError};
+pub use pairing::{
+    AutoRevoked, CameraQr, DeviceFault, FaultKind, PairedDevice, Pairing, PairingError,
+};
 pub use presence::{live as live_connections, on_change as on_connections_change, LiveConnection};
 pub use removed::RemovedBook;
 pub use requests::{

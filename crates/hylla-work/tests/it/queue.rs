@@ -132,20 +132,24 @@ fn columns() -> DeclaredColumns {
     DeclaredColumns::new(COLUMNS).expect("columns")
 }
 
-async fn card_in(work: &WorkGraph, key: &str, column: &str) -> WorkNode {
-    work.create_card(
-        NewCard {
-            key: key.to_owned(),
-            author: orch(),
-            title: format!("Title of {key}"),
-            column: column.to_owned(),
-            body: "body".to_owned(),
-            to: Vec::new(),
-        },
-        &columns(),
-    )
-    .await
-    .expect("card")
+// Box repeated fixture calls so their unoptimized callers do not reserve
+// stack space for a full write future at every await site.
+fn card_in(work: &WorkGraph, key: &str, column: &str) -> impl Future<Output = WorkNode> {
+    Box::pin(async move {
+        work.create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: orch(),
+                title: format!("Title of {key}"),
+                column: column.to_owned(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &columns(),
+        )
+        .await
+        .expect("card")
+    })
 }
 
 async fn card(work: &WorkGraph, key: &str) -> WorkNode {
@@ -201,72 +205,85 @@ fn set_of(
 }
 
 /// A first write that hands nothing over.
-async fn assign(
+fn assign(
     work: &WorkGraph,
     on: &WorkNode,
     who: Option<&str>,
     rank: Option<u32>,
     blocked_by: Vec<NodeId>,
-) -> Assignment {
-    work.assignment_set(
-        set_of(&on.id, who, rank, waiting(), blocked_by),
-        None,
-        quiet().rules(),
-        &known(),
-        &limits(),
-    )
-    .await
-    .expect("assignment")
+) -> impl Future<Output = Assignment> {
+    Box::pin(async move {
+        work.assignment_set(
+            set_of(&on.id, who, rank, waiting(), blocked_by),
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assignment")
+    })
 }
 
 /// A first write under the shipped queue.
-async fn assign_live(work: &WorkGraph, on: &WorkNode, who: &str, rank: u32) -> Assignment {
-    work.assignment_set(
-        set_of(&on.id, Some(who), Some(rank), waiting(), Vec::new()),
-        None,
-        given().rules(),
-        &known(),
-        &limits(),
-    )
-    .await
-    .expect("assignment")
+fn assign_live(
+    work: &WorkGraph,
+    on: &WorkNode,
+    who: &str,
+    rank: u32,
+) -> impl Future<Output = Assignment> {
+    Box::pin(async move {
+        work.assignment_set(
+            set_of(&on.id, Some(who), Some(rank), waiting(), Vec::new()),
+            None,
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("assignment")
+    })
 }
 
 /// A write over `was` under the shipped queue, keeping what it does not name.
-async fn rewrite(
+fn rewrite(
     work: &WorkGraph,
     was: &Assignment,
     who: Option<&str>,
     state: String,
     blocked_by: Vec<NodeId>,
-) -> Result<Assignment, AssignmentError> {
-    work.assignment_set(
-        set_of(&was.record.card, who, was.record.rank, state, blocked_by),
-        Some(was.version),
-        given().rules(),
-        &known(),
-        &limits(),
-    )
-    .await
+) -> impl Future<Output = Result<Assignment, AssignmentError>> {
+    Box::pin(async move {
+        work.assignment_set(
+            set_of(&was.record.card, who, was.record.rank, state, blocked_by),
+            Some(was.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+    })
 }
 
-async fn report(
+fn report(
     work: &WorkGraph,
     who: &str,
     row: &Assignment,
     state: String,
     note: Option<&str>,
-) -> Result<Assignment, WorkError> {
-    work.assignment_report(
-        who,
-        &row.id,
-        row.version,
-        &state,
-        note.map(str::to_owned),
-        given().rules(),
-        &limits(),
-    )
-    .await
+) -> impl Future<Output = Result<Assignment, WorkError>> {
+    Box::pin(async move {
+        work.assignment_report(
+            who,
+            &row.id,
+            row.version,
+            &state,
+            note.map(str::to_owned),
+            given().rules(),
+            &limits(),
+        )
+        .await
+    })
 }
 
 async fn start(work: &WorkGraph, who: &str, row: &Assignment) -> Assignment {

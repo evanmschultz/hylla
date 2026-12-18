@@ -399,12 +399,19 @@ pub(crate) fn hold_names_changing(dir: &Path) -> Result<NamesChanging, BoardName
     std::fs::create_dir_all(dir).map_err(io("create", dir))?;
     let folder = anchored::Folder::at(dir).map_err(io("open", dir))?;
     let path = dir.join(ADMISSION_FILE);
-    let file = folder.create(ADMISSION_FILE).map_err(io("open", &path))?;
+    let file = open_admission(&folder, anchored::Folder::create)?;
     if lock_bounded(&file, &path, RETRIES)? {
         Ok(NamesChanging { folder, lock: file })
     } else {
         Err(BoardNameClaimError::NamesChanging { path })
     }
+}
+
+fn open_admission(
+    folder: &anchored::Folder,
+    create: impl FnOnce(&anchored::Folder, &str) -> std::io::Result<File>,
+) -> Result<File, BoardNameClaimError> {
+    create(folder, ADMISSION_FILE).map_err(io("open", &folder.path().join(ADMISSION_FILE)))
 }
 
 impl NamesChanging {
@@ -568,7 +575,21 @@ mod anchored {
         /// Opens `leaf` here for reading and writing, making it when absent;
         /// refuses anything but a regular file.
         pub(super) fn create(&self, leaf: &str) -> io::Result<File> {
-            let file = self.open_at(leaf, libc::O_RDWR | libc::O_CREAT)?;
+            Self::create_with(leaf, |name, flags| self.open_at(name, flags))
+        }
+
+        fn create_with(
+            leaf: &str,
+            mut open: impl FnMut(&str, libc::c_int) -> io::Result<File>,
+        ) -> io::Result<File> {
+            // On macOS two first admissions using O_CREAT with O_NOFOLLOW can
+            // give one opener ENOENT. Neither creator renames or removes the
+            // file or folder. Try opening the winner's file once, without a
+            // wait or another create, under the same folder and link checks.
+            let file = match open(leaf, libc::O_RDWR | libc::O_CREAT) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => open(leaf, libc::O_RDWR)?,
+                opened => opened?,
+            };
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("it is not a regular file"));
             }
@@ -680,6 +701,57 @@ mod anchored {
             Err(io::Error::other(
                 "this platform cannot tell the end of a folder listing from a failure",
             ))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{ADMISSION_FILE, BoardNameClaimError};
+        use super::*;
+
+        #[test]
+        fn denied_creation_does_not_open_an_existing_file() {
+            let error = Folder::create_with(ADMISSION_FILE, |_, flags| {
+                assert_eq!(flags, libc::O_RDWR | libc::O_CREAT);
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+            .expect_err("no fallback after a denial");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn a_missing_first_create_opens_only_the_winners_file_once() {
+            let root = tempfile::tempdir().expect("root");
+            let folder = Folder::at(root.path()).expect("folder");
+            let path = root.path().join(ADMISSION_FILE);
+            let winner = File::create(&path).expect("winner");
+            for present in [true, false] {
+                let mut attempts = [libc::O_RDWR | libc::O_CREAT, libc::O_RDWR].into_iter();
+                let opened = super::super::open_admission(&folder, |dir, leaf| {
+                    Folder::create_with(leaf, |name, flags| {
+                        assert_eq!(name, ADMISSION_FILE);
+                        assert_eq!(attempts.next(), Some(flags), "only one existing-file open");
+                        if flags == libc::O_RDWR && present {
+                            dir.open_at(name, flags)
+                        } else {
+                            Err(io::ErrorKind::NotFound.into())
+                        }
+                    })
+                });
+                assert!(attempts.next().is_none(), "must open the existing leaf");
+                if present {
+                    let file = opened.expect("winner's file");
+                    assert!(same(
+                        &file.metadata().expect("opened"),
+                        &winner.metadata().expect("winner")
+                    ));
+                } else {
+                    assert!(
+                        matches!(opened, Err(BoardNameClaimError::Io { path: failed, source, .. })
+                        if failed == path && source.kind() == io::ErrorKind::NotFound)
+                    );
+                }
+            }
         }
     }
 }
@@ -1250,6 +1322,21 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::sync::Barrier;
+
+    #[test]
+    fn two_first_admissions_can_create_the_same_lock_file() {
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("sessions");
+        let start = std::sync::Barrier::new(2);
+        let admit = || {
+            start.wait();
+            drop(hold_names_changing(&dir).expect("admission"));
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(admit);
+            admit();
+        });
+    }
 
     #[tokio::test]
     async fn reserved_system_name_cannot_be_claimed() {

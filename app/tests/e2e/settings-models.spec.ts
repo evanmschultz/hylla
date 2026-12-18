@@ -2,7 +2,6 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createConnection, createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // The shipped DTOs, not a local copy: a copy drifts silently from the types the
@@ -10,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import type { Page, TestInfo } from "@playwright/test";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
+import { backendEnv, runRoot } from "../e2e-data";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
@@ -233,7 +233,7 @@ class RealBackend {
     // here would re-create cargo's own copy under a sibling worker's spawn.
     const executable = pinnedBinary(DEVSERVER);
     const port = await freshPort();
-    const runDir = await mkdtemp(join(tmpdir(), "hylla-em4f-"));
+    const runDir = await mkdtemp(join(runRoot(), "hylla-em4f-"));
     const embeddings = await spawnEmbeddingsFixture(EMBED_DIM);
     const backend = new RealBackend(executable, runDir, port, embeddings);
     try {
@@ -297,7 +297,7 @@ class RealBackend {
       {
         cwd: REPO_ROOT,
         env: {
-          ...process.env,
+          ...backendEnv(this.runDir),
           SHELL: undefined,
           HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
           // The devserver refuses to start without a COMPLETE embedding route:
