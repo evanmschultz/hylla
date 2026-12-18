@@ -8,6 +8,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { pressTab } from "./focus-tab";
 import { picture } from "./picture";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
@@ -295,7 +296,7 @@ test.describe("the [[ picker's filters work on any backend (live devserver)", ()
     const c = makeCards(info);
     const { form, field } = await search(page, c.host, c.word);
     await expect(field).toBeFocused();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(filtersOff(form)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(columnControl(form)).toBeFocused();
