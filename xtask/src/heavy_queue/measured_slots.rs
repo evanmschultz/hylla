@@ -92,7 +92,7 @@ pub const SWAP_FULL: &str = "swap is nearly full";
 pub const SWAP_UNREAD: &str = "swap use cannot be read while memory pressure is up, so nothing is \
      admitted";
 
-/// Separate locks for commands that compile nothing. Never counted as builder slots.
+/// Separate locks for format checks. Never counted as builder slots.
 pub const LIGHT_SLOTS: u32 = 2;
 
 /// The slot counts a config may set.

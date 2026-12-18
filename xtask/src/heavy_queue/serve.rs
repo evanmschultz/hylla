@@ -427,7 +427,8 @@ fn start_lines(config: &Config, issuer: &FileIssuer, open_files: OpenFiles) -> V
             config.gate_marker_limit_secs()
         ),
         format!(
-            "heavy: cargo fmt and knip use {LIGHT_SLOTS} separate slots outside the builder limits and disk floor; one running and up to {} waiting per holder across both pools",
+            "heavy: cargo fmt checks alone use {LIGHT_SLOTS} separate slots outside the builder \
+             limits and disk floor; one running and up to {} waiting per holder across both pools",
             service::MAX_WAITING,
         ),
         format!(
