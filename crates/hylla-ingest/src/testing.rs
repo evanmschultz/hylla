@@ -4,9 +4,8 @@
 //! attach a runtime; each minting its own would make every declared test value
 //! a separate source of truth for what a content-embedding runtime looks like.
 //!
-//! Every runtime here embeds through Hylla's own client, `OpenAiCompat`,
-//! against a loopback provider: the client is Hylla's code, so it is never
-//! stood in for; only the provider is.
+//! Pipeline fixtures answer in memory behind the bounded embedder. Transport
+//! tests construct their own HTTP clients and providers.
 //!
 //! Feature-gated rather than `#[cfg(test)]` because `tests/` cannot reach a
 //! `cfg(test)` module, and dev-dependency-only so a shipped artifact cannot
@@ -18,10 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hylla_llm::{
-    BatchLimits, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat,
-    TokenCounter,
+    BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, TokenCounter,
 };
-use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 
 use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
@@ -87,48 +84,80 @@ pub fn one_request_limits() -> BatchLimits {
     }
 }
 
-/// The loopback provider answering every input with [`expected_vector`], one
-/// per test process: it keeps no state, so every runtime may share it.
-fn fixed_provider() -> &'static str {
-    static PROVIDER: OnceLock<String> = OnceLock::new();
-    PROVIDER.get_or_init(|| {
-        spawn_embeddings_server(|call| {
-            EmbeddingsReply::Vectors(call.inputs.iter().map(|_| expected_vector()).collect())
-        })
-        .0
-    })
+type CapturedInputs = Arc<Mutex<Vec<Vec<String>>>>;
+
+enum Reply {
+    Fixed,
+    Text,
+    CountedText(Arc<AtomicUsize>),
+    Recorded {
+        salt: &'static str,
+        inputs: CapturedInputs,
+    },
+    #[cfg(test)]
+    CountedZeros(Arc<AtomicUsize>),
 }
 
-/// The loopback provider answering each input with its [`text_vector`].
-fn text_provider() -> &'static str {
-    static PROVIDER: OnceLock<String> = OnceLock::new();
-    PROVIDER.get_or_init(|| {
-        spawn_embeddings_server(|call| {
-            EmbeddingsReply::Vectors(call.inputs.iter().map(|t| text_vector(t)).collect())
-        })
-        .0
-    })
+struct Echo {
+    model: String,
+    reply: Reply,
 }
 
-/// A runtime whose client is Hylla's own, dialling `base_url`.
+#[async_trait::async_trait]
+impl Embedder for Echo {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+        match &self.reply {
+            Reply::Fixed => return Ok(vec![expected_vector(); inputs.len()]),
+            Reply::Text => {}
+            Reply::CountedText(calls) => {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }
+            Reply::Recorded { salt, inputs: seen } => {
+                seen.lock()
+                    .expect("inputs")
+                    .push(inputs.iter().map(|s| (*s).to_owned()).collect());
+                return Ok(inputs
+                    .iter()
+                    .map(|t| text_vector(&format!("{salt}{t}")))
+                    .collect());
+            }
+            #[cfg(test)]
+            Reply::CountedZeros(calls) => {
+                calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(vec![vec![0.0; 2]; inputs.len()]);
+            }
+        }
+        Ok(inputs.iter().map(|t| text_vector(t)).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model
+    }
+}
+
+fn bounded(model: &str, reply: Reply) -> BoundedEmbedder {
+    BoundedEmbedder::from_double_for_tests(
+        Arc::new(Echo {
+            model: model.to_owned(),
+            reply,
+        }),
+        Duration::from_secs(5),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn counting_zero_embedder(model: &str) -> (BoundedEmbedder, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    (bounded(model, Reply::CountedZeros(calls.clone())), calls)
+}
+
 fn runtime(
-    base_url: &str,
+    reply: Reply,
     model: &str,
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> ContentEmbeddingRuntime {
-    let embedder = OpenAiCompat::new(
-        format!("{base_url}/v1"),
-        model,
-        None,
-        Duration::from_secs(10),
-        Duration::from_secs(5),
-    )
-    .expect("a loopback client builds")
-    .into_bounded(DeclaredWidth {
-        width: dimension(),
-        request: false,
-    });
+    let embedder = bounded(model, reply);
     ContentEmbeddingRuntime::new(
         embedder,
         GuardConfig {
@@ -151,7 +180,7 @@ fn runtime(
 /// On a defect in this file's own declared values.
 #[must_use]
 pub fn content_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
-    runtime(fixed_provider(), model, 8_192, FallbackPolicy::Reject)
+    runtime(Reply::Fixed, model, 8_192, FallbackPolicy::Reject)
 }
 
 /// Deterministic vector of `text`: distinct texts get distinct vectors, so a
@@ -184,7 +213,7 @@ pub fn text_embedding_runtime() -> ContentEmbeddingRuntime {
 /// same width, so a re-ingest can run under another embedding declaration.
 #[must_use]
 pub fn text_embedding_runtime_for_model(model: &str) -> ContentEmbeddingRuntime {
-    runtime(text_provider(), model, 8_192, FallbackPolicy::Reject)
+    runtime(Reply::Text, model, 8_192, FallbackPolicy::Reject)
 }
 
 /// [`text_embedding_runtime`] with a declared token cap and fallback, for
@@ -194,7 +223,7 @@ pub fn capped_text_embedding_runtime(
     max_input_tokens: usize,
     fallback: FallbackPolicy,
 ) -> ContentEmbeddingRuntime {
-    runtime(text_provider(), MODEL, max_input_tokens, fallback)
+    runtime(Reply::Text, MODEL, max_input_tokens, fallback)
 }
 
 /// [`capped_text_embedding_runtime`] under `model`, plus the count of requests
@@ -206,12 +235,15 @@ pub fn counting_text_embedding_runtime(
     fallback: FallbackPolicy,
 ) -> (ContentEmbeddingRuntime, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    let (base_url, _) = spawn_embeddings_server(move |call| {
-        counted.fetch_add(1, Ordering::SeqCst);
-        EmbeddingsReply::Vectors(call.inputs.iter().map(|t| text_vector(t)).collect())
-    });
-    (runtime(&base_url, model, max_input_tokens, fallback), calls)
+    (
+        runtime(
+            Reply::CountedText(calls.clone()),
+            model,
+            max_input_tokens,
+            fallback,
+        ),
+        calls,
+    )
 }
 
 /// A runtime under `model` whose vectors are [`text_vector`] of `salt` and
@@ -223,21 +255,20 @@ pub fn recording_text_embedding_runtime(
     model: &str,
     salt: &'static str,
 ) -> (ContentEmbeddingRuntime, Arc<Mutex<Vec<Vec<String>>>>) {
-    let inputs = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&inputs);
-    let (base_url, _) = spawn_embeddings_server(move |call| {
-        seen.lock().expect("inputs").push(call.inputs.clone());
-        EmbeddingsReply::Vectors(
-            call.inputs
-                .iter()
-                .map(|t| text_vector(&format!("{salt}{t}")))
-                .collect(),
-        )
-    });
-    (
-        runtime(&base_url, model, 8_192, FallbackPolicy::Reject),
-        inputs,
-    )
+    recording_runtime(model, salt, FallbackPolicy::Reject)
+}
+
+pub(crate) fn recording_runtime(
+    model: &str,
+    salt: &'static str,
+    fallback: FallbackPolicy,
+) -> (ContentEmbeddingRuntime, CapturedInputs) {
+    let inputs = CapturedInputs::default();
+    let reply = Reply::Recorded {
+        salt,
+        inputs: inputs.clone(),
+    };
+    (runtime(reply, model, 8_192, fallback), inputs)
 }
 
 /// The shipped per-language unit declaration, as a host reading a freshly
@@ -436,7 +467,7 @@ pub fn serverless_requirements() -> Vec<(String, bool)> {
 /// an unwired tokenizer, or a model/embedder mismatch.
 #[must_use]
 pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    runtime(fixed_provider(), MODEL, 8_192, FallbackPolicy::Reject)
+    runtime(Reply::Fixed, MODEL, 8_192, FallbackPolicy::Reject)
 }
 
 /// [`content_embedding_runtime`] under fallback `split`, carrying a declared
@@ -447,7 +478,7 @@ pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 /// values.
 #[must_use]
 pub fn split_content_embedding_runtime(chars: usize) -> ContentEmbeddingRuntime {
-    runtime(fixed_provider(), MODEL, 8_192, FallbackPolicy::Split)
+    runtime(Reply::Fixed, MODEL, 8_192, FallbackPolicy::Split)
         .with_split_size(std::num::NonZeroUsize::new(chars).expect("positive"))
         .expect("the declared size fits this fixture's cap")
 }
@@ -756,6 +787,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn in_memory_embeddings_match_recorded_echo_replies() {
+        // The old echo fixture returned exact multiples of 1/1024. Keep the
+        // recorded numerators independent of text_vector and its hash.
+        let inputs = ["alpha", "β"];
+        let (salted, seen) = recording_text_embedding_runtime(MODEL, "v:");
+        let (counted, _) = counting_text_embedding_runtime(MODEL, 8192, FallbackPolicy::Reject);
+        let text = [
+            [44, 281, 922, 383, 168, 693, 134, 219],
+            [442, 197, 828, 895, 606, 521, 384, 835],
+        ];
+        for (runtime, reply) in [
+            (content_embedding_runtime(), [[128; 8]; 2]),
+            (text_embedding_runtime(), text),
+            (counted, text),
+            (
+                salted,
+                [
+                    [96, 249, 110, 711, 340, 205, 690, 811],
+                    [1014, 613, 40, 647, 66, 129, 532, 51],
+                ],
+            ),
+        ] {
+            let vectors = runtime.embedder().embed(&inputs).await.unwrap();
+            assert_eq!(
+                vectors,
+                reply.map(|row| row.map(|n: u16| f32::from(n) / 1024.0))
+            );
+        }
+        assert_eq!(*seen.lock().unwrap(), [inputs]);
+        let (zeros, _) = counting_zero_embedder(MODEL);
+        assert_eq!(zeros.as_arc().embed(&inputs).await.unwrap(), [[0.0; 2]; 2]);
+    }
+
+    #[tokio::test]
     async fn content_embedding_runtime_executes_an_embed_at_the_declared_width() {
         let runtime = content_embedding_runtime();
 
@@ -763,7 +828,7 @@ mod tests {
             .embedder()
             .embed(&["alpha", "beta"])
             .await
-            .expect("the loopback provider answers");
+            .expect("the fixture answers");
 
         assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
         assert_eq!(vectors[0].len(), DIMENSION as usize);
