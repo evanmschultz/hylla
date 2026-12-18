@@ -134,6 +134,9 @@ fn real_edge(body: &str) -> bool {
         "spawn_fixture_server(",
         "spawn_scripted_chat_server(",
         "spawn_echo_embeddings_server(",
+        "spawn_recording_fixture_server(",
+        "spawn_silent_server(",
+        "spawn_bag_of_words_embeddings_server(",
     ]
     .iter()
     .any(|call| body.contains(call))
@@ -141,6 +144,18 @@ fn real_edge(body: &str) -> bool {
             && [".spawn(", ".output(", ".status("]
                 .iter()
                 .any(|call| body.contains(call)))
+}
+
+#[test]
+fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
+    let source = concat!(
+        "#[test]\nfn plan() {\n    let _ = Command::new(\"tool\");\n    // thread::sleep(delay);\n}\n",
+        "#[test]\nfn launch() {\n    Command::new(\"tool\").output().unwrap();\n}\n",
+        "#[tokio::test(flavor = \"multi_thread\")]\nasync fn bounded() {\n",
+        "    tokio::time::timeout(limit, work).await.unwrap();\n}\n",
+        "#[test]\nfn served() {\n    spawn_scripted_chat_server(replies);\n}\n",
+    );
+    assert_eq!(direct_edges(source), ["launch", "bounded", "served"]);
 }
 
 /// One test per indented Rust item. Ignore full-line comments and non-test helpers.
@@ -168,7 +183,9 @@ fn direct_edges(source: &str) -> Vec<&str> {
         let body = lines
             .by_ref()
             .take_while(|line| *line != end)
-            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| {
+                !line.trim_start().starts_with("//") && !line.trim_start().starts_with('"')
+            })
             .collect::<Vec<_>>()
             .join("\n");
         if real_edge(&body) {
@@ -227,6 +244,19 @@ fn direct_real_edges_have_a_nightly_mark() {
                     "heavy_queue_fixture" | "heavy_serve_fixture" | "heavy_queue_restart"
                 )
             {
+                continue;
+            }
+            // Unit tests in lib.rs can live directly in `tests`; tests.rs can be
+            // the out-of-line tests module of a nested production module.
+            let unit = match module {
+                "lib" => Some("tests".to_owned()),
+                "tests" => path
+                    .strip_prefix(dir.join("src"))
+                    .ok()
+                    .map(|p| p.with_extension("").to_string_lossy().replace('/', "::")),
+                _ => None,
+            };
+            if unit.is_some_and(|name| filters.contains(&format!("test(/^{name}::[^:]+$/)"))) {
                 continue;
             }
             let program = path
