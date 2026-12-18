@@ -83,6 +83,11 @@ pub const BASE_ENV: [&str; 3] = ["USER", "LOGNAME", "LANG"];
 /// checkout's toolchain files and the argv rules pick the toolchain.
 pub const OPERATOR_ENV: [&str; 4] = ["HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR"];
 
+/// Names inherited from the parent, before each route supplies its build paths.
+pub(crate) fn inherits(mode: RunEnv, key: &str) -> bool {
+    BASE_ENV.contains(&key) || (mode == RunEnv::Operator && OPERATOR_ENV.contains(&key))
+}
+
 /// The folder under the config's `state_dir` that holds every run's owned folders.
 pub const RUN_HOMES_DIR: &str = "homes";
 
@@ -357,16 +362,9 @@ impl JobEnv {
         service_env: &[(String, String)],
     ) -> Self {
         let home = RunHome::of(&config.state_dir, &request.holder, &request.key);
-        let taken: &[&str] = match config.run_env {
-            RunEnv::Sealed => &[],
-            RunEnv::Operator => {
-                // MARK(run-service-runs-are-not-sealed-under-run-env-operator-2026-11-21): the operator's own home, Cargo home and network; nothing is sealed.
-                &OPERATOR_ENV
-            }
-        };
         let mut env: BTreeMap<String, String> = service_env
             .iter()
-            .filter(|(k, _)| BASE_ENV.contains(&k.as_str()) || taken.contains(&k.as_str()))
+            .filter(|(k, _)| inherits(config.run_env, k))
             .cloned()
             .collect();
         env.insert("PATH".into(), config.path.clone());
