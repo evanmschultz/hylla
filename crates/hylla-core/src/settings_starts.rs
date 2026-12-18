@@ -320,7 +320,7 @@ impl AgentStarts for SettingsStarts {
             working_folder: self.working_folder.clone(),
             started_at: SystemTime::now(),
             host: self.host.clone(),
-            take_over: None,
+            take_over: Some(self.preview.dirs.clone()),
         };
         let settings = self.settings.clone();
         let tell = Arc::clone(&self.unheard);

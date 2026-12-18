@@ -146,6 +146,10 @@ const SETTINGS_UNREADABLE_WORDS: &str = "settings.db could not be read; nothing 
 #[doc(hidden)]
 pub type AccountFn = Arc<dyn Fn() -> Result<Account, AccountError> + Send + Sync>;
 
+/// Reading PATH normally starts a login shell. A launch test supplies the path directly.
+type LoginPath =
+    Arc<dyn Fn(&str, &[(String, String)], &Mutex<()>) -> Option<std::ffi::OsString> + Send + Sync>;
+
 /// What answers this daemon's launch asks.
 #[derive(Clone)]
 pub(crate) struct Asks {
@@ -155,6 +159,7 @@ pub(crate) struct Asks {
     sink: fn(&str),
     fork_lock: &'static Mutex<()>,
     account: AccountFn,
+    login_path: LoginPath,
 }
 
 /// What the settings database gave for one launch.
@@ -181,6 +186,7 @@ impl Asks {
             sink,
             fork_lock,
             account,
+            login_path: Arc::new(login_search_path),
         }
     }
 
@@ -238,7 +244,7 @@ impl Asks {
         let root = dirs.root.path.clone();
         let shell = account.shell.to_string();
         let mut env = shell_env(&account, &dirs);
-        let search_path = login_search_path(&shell, &env, self.fork_lock)
+        let search_path = (self.login_path)(&shell, &env, self.fork_lock)
             .ok_or_else(|| refused("path-unread", "the login shell gave no PATH"))?;
         // Told apart from an unreadable file. The open itself never makes the file either.
         if !matches!(dirs.settings_db.path.as_std_path().try_exists(), Ok(true)) {
@@ -886,6 +892,88 @@ mod tests {
             space: None,
             ..AgentLaunchAsk::default()
         }
+    }
+
+    /// Red: disable named takeover in SettingsStarts. The ask then refuses the name
+    /// instead of reaching the deliberately absent terminal socket after saving.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_tool_launch_takes_over_an_earlier_boot_name_before_opening_the_tab() {
+        use hylla_settings::{AgentHost, AgentState, NewAgentRecord, ShortId};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("root");
+        let socket = dir.path().join("sessions.sock");
+        let host = kept(&socket, no_pieces());
+        let run = host.runtimes().runner().expect("runner");
+        let dirs = DataDirs::of_terminal_sessions_socket(&socket).expect("private root");
+        let home = dirs.root.path.clone();
+        let link = hylla_config::hylla_link(&home);
+        std::fs::create_dir_all(link.parent().expect("bin")).expect("bin");
+        for file in [link, home.join("claude")] {
+            std::fs::write(&file, b"").expect("stand-in");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        let mut request = ask();
+        request.folder = home.to_string();
+        let name = request.name.clone();
+        let (send, recv) = mpsc::sync_channel(1);
+        run(Box::pin(async move {
+            let db = SettingsDb::open(&dirs.settings_db.path)
+                .await
+                .expect("settings");
+            db.seed_default_terminal_sessions().await.expect("bounds");
+            db.seed_default_start_rows().await.expect("starts");
+            db.seed_default_agent_types().await.expect("types");
+            let ty = db
+                .agent_type_get_by_name("builder")
+                .await
+                .expect("read")
+                .expect("builder");
+            let old = ShortId::parse("aaaaaa").expect("id");
+            let owner = AgentHost::claim(dirs.agent_hosts().path.as_std_path()).expect("host");
+            let mut mark = owner.mark().expect("mark");
+            mark.boot = Some("older-boot".into());
+            db.agent_record_save(&NewAgentRecord {
+                short_id: old.clone(),
+                name,
+                type_id: ty.id,
+                terminal: Some("old-tab".into()),
+                start_folder: dirs.root.path,
+                working_folder: None,
+                hylla_made_start_folder: false,
+                started_at: std::time::SystemTime::UNIX_EPOCH.into(),
+                host: Some(mark),
+            })
+            .await
+            .expect("save");
+            db.agent_record_mark_living(&old).await.expect("living");
+            drop(owner);
+            send.send((db, old)).expect("fixture");
+        }));
+        let (db, old) = recv.recv_timeout(BOUND).expect("seeded");
+        let mut asks = asks(&host, &socket);
+        let path = home.clone().into_std_path_buf().into_os_string();
+        asks.login_path = Arc::new(move |_, _, _| Some(path.clone()));
+        asks.account = Arc::new(move || {
+            Ok(Account {
+                home: home.clone(),
+                user: "test".into(),
+                shell: "/unused".into(),
+            })
+        });
+        let answer = asks.into_handler()(request);
+        assert_eq!(code_of(&answer), "launch-undone", "{answer:?}");
+        let (send, recv) = mpsc::sync_channel(1);
+        run(Box::pin(async move {
+            let row = db
+                .agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept");
+            send.send(row.state).expect("result");
+        }));
+        assert_eq!(recv.recv_timeout(BOUND), Ok(AgentState::Ended));
     }
 
     fn code_of(answer: &AgentLaunchAnswer) -> &str {
