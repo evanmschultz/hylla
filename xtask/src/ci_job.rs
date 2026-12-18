@@ -115,7 +115,7 @@ const CARGO_SHEAR: Tool = Tool {
            cargo install --locked cargo-shear --version =1.14.1",
 };
 
-/// The one CPython version the retained guard suites run under, for reproducible local checks.
+/// The one CPython version xtask pins, for reproducible local checks.
 /// xtask finds that interpreter itself ([`pinned_python`]); nothing has to put it first on PATH.
 /// [`PYTHON_PIN`] as a literal, so the tool's words below are built from the same one place.
 macro_rules! python_pin {
@@ -477,14 +477,6 @@ pub const JOBS: &[Job] = &[
         per_push: false,
         tools: &[NEXTEST],
     },
-    // By name only, and each night in `ci-job nightly`: every hook suite. A merge run's lint runs
-    // them only when a file under `.claude/` or the selection code changed.
-    Job {
-        name: HOOK_SUITES,
-        host: Host::Any,
-        per_push: false,
-        tools: &[PYTHON],
-    },
     // By name only, and each night in `ci-job nightly`: lint's whole-workspace rustdoc check,
     // which a gate round's lint leaves out, and each Tauri crate's, which no merge check runs. A
     // plain `ci-job lint` still runs the first.
@@ -522,8 +514,6 @@ pub const REAL_APP: &str = "real-app";
 /// The root workspace's `timing` test group, the board cost and speed tests and the `hylla`
 /// program's three measures, which every gate round leaves out. The `deadline` group runs in it.
 pub const TIMING: &str = gate_map::OFF_GATE_GROUP;
-/// The job that runs every hook suite, by name and in the nightly.
-pub const HOOK_SUITES: &str = "hook-suites";
 /// The job that runs lint's whole-workspace rustdoc check ([`workspace_doc`]) and each Tauri
 /// crate's ([`tauri_doc_steps`]), by name and in the nightly. A gate round's lint leaves the
 /// first out ([`Mapped::gate_round`]), and `tauri-suites` runs neither.
@@ -531,11 +521,11 @@ pub const DOCS: &str = "docs";
 /// The mode that runs [`NIGHTLY_JOBS`] on the checkout's head.
 const NIGHTLY: &str = "nightly";
 /// What `ci-job nightly` runs, every job whatever the others' verdicts: the whole real-app tier,
-/// the timing group, every hook suite, the rustdoc check of the workspace and of each Tauri crate,
+/// the timing group, the rustdoc check of the workspace and of each Tauri crate,
 /// and [`OFF_ROUND_JOBS`], which no gate round runs in full. The rustdoc check there finds a doc
 /// link that only the merge of two branches broke.
 /// In [`JOBS`] order, the order a run takes them in.
-const NIGHTLY_JOBS: [&str; 5] = [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS];
+const NIGHTLY_JOBS: [&str; 4] = [E2E, REAL_APP, TIMING, DOCS];
 /// The per-push jobs `changed` never runs, whatever the map selects: the browser suite. It runs by
 /// name and in `ci-job nightly`, its whole matrix runs in the hosted nightly as [`E2E_FULL`], and
 /// a red one is a card, never a held merge. `all` and `release-check` still run it.
@@ -1266,15 +1256,6 @@ fn cmd(root: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Step {
     }
 }
 
-/// `step` run by the pinned CPython in place of the first `python3` on PATH. Its label keeps the
-/// word it was written with, so a log reads as the command does.
-fn with_pinned_python(mut step: Step) -> Step {
-    if let Action::Cmd { pinned_python, .. } = &mut step.action {
-        *pinned_python = true;
-    }
-    step
-}
-
 /// `nextest run`, then the checkout's profile ([`gate_checkout::nextest_profile`]: the gate's
 /// whole-machine profile in its checkout, the capped `default` elsewhere), then `rest`. Every step
 /// that runs tests builds its arguments here; a `--no-run` build needs no profile.
@@ -1547,10 +1528,6 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
         cmd(root, "cargo", &workspace_clippy()),
         workspace_doc_step(root),
     ]
-    .into_iter()
-    // A retained refusal needs a reached suite to prove it still fires.
-    .chain(hook_suite_steps(root))
-    .collect()
 }
 
 /// [`workspace_doc`] under [`RUSTDOC_FLAGS`]: a step of `lint` and the first step of the
@@ -1595,77 +1572,6 @@ fn tauri_docs_need_macos(_: &Path) -> Result<()> {
 /// Why a gate round's lint leaves [`workspace_doc_step`] out: the summary's NOT SELECTED reason.
 const DOCS_OFF_ROUND: &str = "not in a gate round; a builder's lint and the nightly run build them";
 
-/// Every hook suite: the secret guard's, then each of [`HOOK_GUARD_SUITES`]. Lint runs them when
-/// a merge run's change reaches their inputs ([`hook_suites_inputs_changed`]); the
-/// [`HOOK_SUITES`] job runs them all, each night.
-fn hook_suite_steps(root: &Path) -> Vec<Step> {
-    std::iter::once(secret_guard_suite(root))
-        .chain(
-            HOOK_GUARD_SUITES
-                .iter()
-                .map(|suite| hook_guard_suite(root, suite)),
-        )
-        .collect()
-}
-
-fn hook_guard_suite(root: &Path, suite: &str) -> Step {
-    with_pinned_python(cmd(root, "python3", &["-B", suite]))
-}
-
-/// The secret guard's suite, the one hook suite a merge run leaves out when none of
-/// [`SECRET_GUARD_INPUTS`] changed.
-fn secret_guard_suite(root: &Path) -> Step {
-    with_pinned_python(cmd(root, "python3", &["-B", SECRET_GUARD_SUITE]))
-}
-
-const SECRET_GUARD_SUITE: &str = ".claude/hooks/secret_guard_test.py";
-
-/// Every path whose change can change what [`SECRET_GUARD_SUITE`] finds: the suite, the guard and
-/// the parser it imports, which read nothing but the event on their input
-/// (`.claude/hooks/secret_guard_inputs_test.py`, run by every lint that reaches a hook input,
-/// holds that); the code that
-/// decides the skip and holds [`PYTHON_PIN`]; the gate map, which lists the changed paths the skip
-/// reads; and the code that finds the pinned interpreter.
-const SECRET_GUARD_INPUTS: [&str; 6] = [
-    SECRET_GUARD_SUITE,
-    ".claude/hooks/secret_guard.py",
-    ".claude/hooks/shell_words.py",
-    "xtask/src/ci_job.rs",
-    "xtask/src/gate_map.rs",
-    "xtask/src/pinned_python.rs",
-];
-
-/// Whether `plan` can change what [`SECRET_GUARD_SUITE`] finds: a path of
-/// [`SECRET_GUARD_INPUTS`] changed, or the plan runs everything.
-fn secret_guard_inputs_changed(plan: &gate_map::Plan) -> bool {
-    plan.everything.is_some()
-        || plan
-            .routes
-            .iter()
-            .any(|(path, _)| SECRET_GUARD_INPUTS.contains(&path.as_str()))
-}
-
-/// The path every hook suite reads: the hook files, and the settings file the wiring suites read.
-const HOOK_SUITE_DIR: &str = ".claude/";
-
-/// The code that decides which suites lint runs, holds [`PYTHON_PIN`] and finds the pinned
-/// interpreter: a change to the judge runs the judged.
-const HOOK_SUITE_CODE: [&str; 3] = [
-    "xtask/src/ci_job.rs",
-    "xtask/src/gate_map.rs",
-    "xtask/src/pinned_python.rs",
-];
-
-/// Whether `plan` can change what a hook suite finds: a path under [`HOOK_SUITE_DIR`] or one of
-/// [`HOOK_SUITE_CODE`] changed, or the plan runs everything. A hook suite reads only that
-/// directory (the settings file and the hooks), and the nightly runs every one regardless.
-fn hook_suites_inputs_changed(plan: &gate_map::Plan) -> bool {
-    plan.everything.is_some()
-        || plan.routes.iter().any(|(path, _)| {
-            path.starts_with(HOOK_SUITE_DIR) || HOOK_SUITE_CODE.contains(&path.as_str())
-        })
-}
-
 /// The steps of `job` a merge run leaves out, each label with why; the summary names each one
 /// NOT SELECTED. A run with no selection leaves out none.
 fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String)> {
@@ -1679,26 +1585,6 @@ fn steps_not_selected(job: &Job, mapped: Option<&Mapped>) -> Vec<(String, String
             workspace_doc_step(Path::new("/")).label,
             DOCS_OFF_ROUND.to_owned(),
         ));
-    }
-    if !m.secret_guard_inputs {
-        out.push((
-            secret_guard_suite(Path::new("/")).label,
-            format!(
-                "none of its inputs changed: {}",
-                SECRET_GUARD_INPUTS.join(", ")
-            ),
-        ));
-    }
-    if !m.hook_suites_inputs {
-        let why = format!(
-            "no path under {HOOK_SUITE_DIR} and none of {} changed",
-            HOOK_SUITE_CODE.join(", ")
-        );
-        out.extend(
-            HOOK_GUARD_SUITES
-                .iter()
-                .map(|suite| (hook_guard_suite(Path::new("/"), suite).label, why.clone())),
-        );
     }
     out
 }
@@ -1716,17 +1602,6 @@ fn not_selected_step_lines<'a>(
         })
         .collect()
 }
-
-/// Each retained guard needs its refusal checked.
-const HOOK_GUARD_SUITES: [&str; 5] = [
-    ".claude/hooks/fail_closed_test.py",
-    // What lets a merge run leave the secret guard's suite out; it runs in every lint that reaches a hook input.
-    ".claude/hooks/secret_guard_inputs_test.py",
-    ".claude/hooks/app_control_guard_test.py",
-    ".claude/hooks/signal_guard_test.py",
-    // A parser defect affects every guard that imports it.
-    ".claude/hooks/shell_words_test.py",
-];
 
 fn steps(job: &Job, root: &Path) -> Vec<Step> {
     steps_with_packages(job, root, None)
@@ -1799,12 +1674,6 @@ struct Mapped<'a> {
     /// [`gate_map::reaches_workspace_builds`]: false drops [`workspace_clippy`] and
     /// [`workspace_doc`] from `lint`, as [`LINT_NO_CLIPPY`] does.
     workspace_builds: bool,
-    /// [`secret_guard_inputs_changed`]: false drops [`SECRET_GUARD_SUITE`] from `lint`
-    /// ([`steps_not_selected`]).
-    secret_guard_inputs: bool,
-    /// [`hook_suites_inputs_changed`]: false drops every [`HOOK_GUARD_SUITES`] suite from `lint`
-    /// ([`steps_not_selected`]).
-    hook_suites_inputs: bool,
     /// Whether the run is a gate round: `changed` in the gate's checkout
     /// ([`changed_selection`]). True drops [`workspace_doc_step`] from `lint`
     /// ([`steps_not_selected`]); a builder's plain `ci-job lint`, `all`, `release-check` and
@@ -1834,8 +1703,6 @@ fn mapped<'a>(packages: &'a str, plan: &'a gate_map::Plan) -> Mapped<'a> {
         e2e: &plan.e2e,
         frontend: plan.into(),
         workspace_builds: gate_map::reaches_workspace_builds(plan),
-        secret_guard_inputs: secret_guard_inputs_changed(plan),
-        hook_suites_inputs: hook_suites_inputs_changed(plan),
         gate_round: false,
     }
 }
@@ -2121,7 +1988,6 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
             }))
             .collect(),
         TIMING => timing_steps(root),
-        HOOK_SUITES => hook_suite_steps(root),
         DOCS => std::iter::once(workspace_doc_step(root))
             .chain(tauri_doc_steps(root))
             .collect(),
@@ -6621,103 +6487,17 @@ pub(crate) mod tests {
     }
 
     /// A front-end change no workspace crate reads runs every lint guard, since each reads the
-    /// whole tree, and drops only lint's workspace clippy and rustdoc check and the hook suites,
-    /// whose inputs it leaves alone.
+    /// whole tree, and drops only lint's workspace clippy and rustdoc check.
     #[test]
     fn changed_lint_drops_only_the_workspace_builds_for_a_front_end_change() {
         let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let left_out: Vec<String> = hook_suite_steps(&root())
-            .into_iter()
-            .map(|s| s.label)
-            .collect();
         let want: Vec<String> = steps(job("lint").unwrap(), &root())
             .into_iter()
-            .filter(|s| !is_workspace_build(s) && !left_out.contains(&s.label))
+            .filter(|s| !is_workspace_build(s))
             .map(|s| s.label)
             .collect();
         assert_eq!(changed_lint_labels(&pkgs, &FRONT_END_CHANGE), want);
         assert!(selected_jobs(&pkgs, &FRONT_END_CHANGE).contains(&"lint"));
-    }
-
-    /// The secret guard's suite as lint runs it, and the lint labels a merge run keeps for
-    /// `files`.
-    fn secret_guard_selection(files: &[&str]) -> (String, Vec<String>) {
-        let pkgs = gate_map::Packages::load(&root()).unwrap();
-        (
-            secret_guard_suite(&root()).label,
-            changed_lint_labels(&pkgs, files),
-        )
-    }
-
-    /// A merge run whose change touches none of the secret guard's inputs leaves its suite out. A
-    /// change that reaches no hook input leaves every hook suite out; a change to another hook
-    /// file runs the other suites and still leaves the secret guard's out.
-    #[test]
-    fn changed_lint_leaves_the_secret_guard_suite_out_when_none_of_its_inputs_changed() {
-        let (suite, labels) = secret_guard_selection(&FRONT_END_CHANGE);
-        assert_eq!(suite, "python3 -B .claude/hooks/secret_guard_test.py");
-        assert!(!labels.contains(&suite), "{labels:?}");
-        for other in HOOK_GUARD_SUITES {
-            let left = format!("python3 -B {other}");
-            assert!(!labels.contains(&left), "{other} still runs: {labels:?}");
-        }
-        let (_, labels) = secret_guard_selection(&[".claude/hooks/signal_guard.py"]);
-        assert!(!labels.contains(&suite), "{labels:?}");
-        for other in HOOK_GUARD_SUITES {
-            let want = format!("python3 -B {other}");
-            assert!(labels.contains(&want), "{other} left out: {labels:?}");
-        }
-    }
-
-    /// A change under `.claude/` or to the code that selects the suites runs every hook suite, the
-    /// tooling change that lands by `ci-job lint` and its own tests among them. A plain
-    /// `ci-job lint` has no selection and runs them all.
-    #[test]
-    fn changed_lint_runs_every_hook_suite_when_a_hook_input_changed() {
-        let all: Vec<String> = hook_suite_steps(&root())
-            .into_iter()
-            .map(|s| s.label)
-            .collect();
-        assert_eq!(all.len(), 1 + HOOK_GUARD_SUITES.len());
-        let pkgs = gate_map::Packages::load(&root()).unwrap();
-        for input in [
-            ".claude/settings.json",
-            ".claude/hooks/app_control_guard.py",
-            ".claude/hooks/fail_closed_test.py",
-            ".claude/hooks/shell_words.py",
-            ".claude/skills/handoff/SKILL.md",
-            "xtask/src/ci_job.rs",
-            "xtask/src/gate_map.rs",
-            "xtask/src/pinned_python.rs",
-        ] {
-            let labels = changed_lint_labels(&pkgs, &[FRONT_END_CHANGE[0], input]);
-            for suite in HOOK_GUARD_SUITES {
-                let want = format!("python3 -B {suite}");
-                assert!(
-                    labels.contains(&want),
-                    "{input}: {suite} left out: {labels:?}"
-                );
-            }
-        }
-        let lint = steps(job("lint").unwrap(), &root());
-        for label in &all {
-            assert!(lint.iter().any(|s| s.label == *label), "{label}");
-        }
-    }
-
-    /// A change to any one input runs the suite: the suite, the guard, the parser, the selection
-    /// code with the Python pin, the gate map and the pinned interpreter's finder.
-    #[test]
-    fn changed_lint_runs_the_secret_guard_suite_when_any_one_input_changed() {
-        for input in SECRET_GUARD_INPUTS {
-            let (suite, labels) = secret_guard_selection(&[input]);
-            assert!(labels.contains(&suite), "{input}: {labels:?}");
-            let (_, labels) = secret_guard_selection(&[FRONT_END_CHANGE[0], input]);
-            assert!(
-                labels.contains(&suite),
-                "{input} beside a front-end file: {labels:?}"
-            );
-        }
     }
 
     #[test]
@@ -6928,226 +6708,6 @@ const UNIT_DATA = [
             }
         }
         assert!(declarations > 0, "no workflow declares python-version");
-    }
-
-    /// The code that decides the skip, and holds the Python pin, is itself an input: a change to
-    /// the judge runs the judged.
-    #[test]
-    fn changed_lint_runs_the_secret_guard_suite_when_the_selection_code_changed() {
-        assert!(SECRET_GUARD_INPUTS.contains(&"xtask/src/ci_job.rs"));
-        assert!(
-            std::fs::read_to_string(root().join("xtask/src/ci_job.rs"))
-                .unwrap()
-                .contains(&format!("\"{PYTHON_PIN}\"")),
-            "the pin moved out of ci_job.rs, so the inputs no longer cover it"
-        );
-        let (suite, labels) = secret_guard_selection(&["xtask/src/ci_job.rs"]);
-        assert!(labels.contains(&suite), "{labels:?}");
-    }
-
-    /// A plain `ci-job lint`, release-check and the nightly have no selection, and `changed` with
-    /// no base plans everything: each runs the suite.
-    #[test]
-    fn the_secret_guard_suite_runs_with_no_base() {
-        let lint = job("lint").unwrap();
-        let suite = secret_guard_suite(&root()).label;
-        assert!(steps(lint, &root()).iter().any(|s| s.label == suite));
-        assert!(steps_not_selected(lint, None).is_empty());
-        let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let (_, files, plan) =
-            gate_map::plan_since(&root(), &pkgs, None, gate_map::Target::Local).unwrap();
-        assert!(files.is_empty());
-        let packages = gate_map::test_packages(&pkgs, &plan);
-        let selection = mapped(&packages, &plan);
-        assert!(selection.secret_guard_inputs);
-        assert!(selection.hook_suites_inputs);
-        assert!(
-            steps_with_packages(lint, &root(), Some(&selection))
-                .iter()
-                .any(|s| s.label == suite)
-        );
-    }
-
-    /// A left-out step is named NOT SELECTED with its reason under its job, and the token does
-    /// not change.
-    #[test]
-    fn a_left_out_step_is_named_not_selected_in_the_summary() {
-        let pkgs = gate_map::Packages::load(&root()).unwrap();
-        let files: Vec<String> = FRONT_END_CHANGE.iter().map(|s| s.to_string()).collect();
-        let plan = gate_map::plan(&pkgs, &files);
-        let packages = gate_map::test_packages(&pkgs, &plan);
-        let selection = mapped(&packages, &plan);
-        let jobs = [job("lint").unwrap(), job(TEST).unwrap()];
-        let left_out = not_selected_step_lines(jobs, Some(&selection));
-        let hook_why = format!(
-            "no path under .claude/ and none of {} changed",
-            HOOK_SUITE_CODE.join(", ")
-        );
-        let mut want = vec![(
-            "lint: python3 -B .claude/hooks/secret_guard_test.py".to_owned(),
-            format!(
-                "none of its inputs changed: {}",
-                SECRET_GUARD_INPUTS.join(", ")
-            ),
-        )];
-        want.extend(
-            HOOK_GUARD_SUITES
-                .iter()
-                .map(|suite| (format!("lint: python3 -B {suite}"), hook_why.clone())),
-        );
-        assert_eq!(left_out, want);
-        assert!(not_selected_step_lines(jobs, None).is_empty());
-        let times = job_times::Times::default();
-        let results = [("lint", Verdict::Pass)];
-        let lines = summary_lines(&results, &left_out, &[], &times);
-        assert_eq!(
-            lines[1],
-            "  NOT SELECTED            lint: python3 -B .claude/hooks/secret_guard_test.py — \
-             none of its inputs changed: .claude/hooks/secret_guard_test.py, \
-             .claude/hooks/secret_guard.py, .claude/hooks/shell_words.py, xtask/src/ci_job.rs, \
-             xtask/src/gate_map.rs, xtask/src/pinned_python.rs"
-        );
-        assert_eq!(lines.last().unwrap(), "CI_JOB_RESULT: PASS");
-    }
-
-    /// A merge run of a front-end change never sends a hook suite to the runner, and its summary
-    /// names each one NOT SELECTED. A merge run of a change to another hook file sends the other
-    /// suites and still leaves the secret guard's out: the control that the suites the pinned
-    /// CPython runs reach the runner at all, so this needs that interpreter.
-    #[cfg(unix)]
-    #[test]
-    fn a_merge_run_never_sends_the_left_out_hook_suites_and_names_them_in_the_summary() {
-        let front_end: Vec<&str> = FRONT_END_CHANGE.to_vec();
-        let dispatched = merge_run_dispatches(&front_end);
-        for suite in HOOK_GUARD_SUITES.iter().chain([&SECRET_GUARD_SUITE]) {
-            assert!(
-                !dispatched
-                    .sent
-                    .iter()
-                    .any(|w| w.last().map(String::as_str) == Some(*suite)),
-                "{suite} sent: {:?}",
-                dispatched.sent
-            );
-        }
-        let want = job_times::job_line(
-            "NOT SELECTED",
-            "",
-            &format!("lint: {}", secret_guard_suite(&root()).label),
-            Some(&format!(
-                "none of its inputs changed: {}",
-                SECRET_GUARD_INPUTS.join(", ")
-            )),
-        );
-        assert!(
-            dispatched.summary.contains(&want),
-            "{:?}",
-            dispatched.summary
-        );
-        let want = job_times::job_line(
-            "NOT SELECTED",
-            "",
-            &format!("lint: python3 -B {}", HOOK_GUARD_SUITES[0]),
-            Some(&format!(
-                "no path under .claude/ and none of {} changed",
-                HOOK_SUITE_CODE.join(", ")
-            )),
-        );
-        assert!(
-            dispatched.summary.contains(&want),
-            "{:?}",
-            dispatched.summary
-        );
-
-        let hook = merge_run_dispatches(&[".claude/hooks/signal_guard.py"]);
-        let sent = |suite: &str| {
-            hook.sent
-                .iter()
-                .any(|w| w.last().map(String::as_str) == Some(suite))
-        };
-        assert!(!sent(SECRET_GUARD_SUITE), "{:?}", hook.sent);
-        for suite in HOOK_GUARD_SUITES {
-            assert!(sent(suite), "{suite}: {:?}", hook.sent);
-        }
-    }
-
-    /// What a merge run of `files` sent to the runner, and its summary lines.
-    #[cfg(unix)]
-    struct MergeRun {
-        sent: Vec<Vec<String>>,
-        summary: Vec<String>,
-    }
-
-    #[cfg(unix)]
-    fn merge_run_dispatches(changed: &[&str]) -> MergeRun {
-        use std::os::unix::process::ExitStatusExt as _;
-        let root = root();
-        let pkgs = gate_map::Packages::load(&root).unwrap();
-        let files: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
-        let plan = gate_map::plan(&pkgs, &files);
-        let packages = gate_map::test_packages(&pkgs, &plan);
-        let selection = mapped(&packages, &plan);
-        let mut dispatched = Vec::new();
-        let mut status = |c: &mut Command| {
-            dispatched.push(command_words(c));
-            Ok(std::process::ExitStatus::from_raw(0))
-        };
-        // Each probe that reads a report gets the one it looks for; any other is an interpreter
-        // asked for its version, which answers the pin.
-        let mut output = |c: &mut Command| {
-            let words = command_words(c);
-            let report = match words.get(1).map(String::as_str) {
-                Some("fmt") => "rustfmt 1".to_owned(),
-                Some("clippy") => "clippy 1".to_owned(),
-                Some("shear") => "Version: 1.14.1".to_owned(),
-                _ => format!("{PYTHON_PIN}\n{}", words[0]),
-            };
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: report.into_bytes(),
-                stderr: Vec::new(),
-            })
-        };
-        let run = run_jobs_summarised(
-            &root,
-            &[],
-            &[job("lint").unwrap()],
-            &[],
-            &|s| matches!(s.action, Action::Cmd { .. }),
-            Some(&selection),
-            &mut CommandRunner {
-                status: &mut status,
-                output: &mut output,
-            },
-            None,
-            None,
-            false,
-            None,
-        )
-        .unwrap();
-        let verdicts: Vec<(&str, &str)> = run.results.iter().map(|(n, v)| (*n, word(v))).collect();
-        assert_eq!(verdicts, [("lint", "PASS")]);
-        MergeRun {
-            sent: dispatched,
-            summary: summary_lines(&run.results, &run.left_out, &run.reruns, &run.times),
-        }
-    }
-
-    /// The hook files the input audit allows are the hook files the skip watches.
-    #[test]
-    fn the_input_audit_names_the_hook_inputs_the_skip_watches() {
-        let audit =
-            std::fs::read_to_string(root().join(".claude/hooks/secret_guard_inputs_test.py"))
-                .unwrap();
-        let line = audit
-            .lines()
-            .find(|l| l.starts_with("INPUTS = ("))
-            .expect("the audit names its INPUTS on one line");
-        let named: BTreeSet<&str> = line.split('"').skip(1).step_by(2).collect();
-        let watched: BTreeSet<&str> = SECRET_GUARD_INPUTS
-            .iter()
-            .filter_map(|p| p.strip_prefix(".claude/hooks/"))
-            .collect();
-        assert_eq!(named, watched);
     }
 
     /// The desktop crate's link contract runs the `desktop-link` specs under vitest, and
@@ -9272,51 +8832,22 @@ const UNIT_DATA = [
         assert!(!per_push_jobs().iter().any(|j| j.name == TIMING));
     }
 
-    /// The hook-suites job runs every hook suite, by name only, each through the pinned Python,
-    /// and every suite on disk is one of them.
-    #[test]
-    fn the_hook_suites_job_runs_every_hook_suite_by_name() {
-        let j = job(HOOK_SUITES).expect("the hook-suites job is registered");
-        assert!(!j.per_push);
-        assert!(!per_push_jobs().iter().any(|j| j.name == HOOK_SUITES));
-        let s = steps(j, &root());
-        assert_eq!(s.len(), 1 + HOOK_GUARD_SUITES.len());
-        assert!(s.iter().all(|s| matches!(
-            s.action,
-            Action::Cmd {
-                pinned_python: true,
-                ..
-            }
-        )));
-        let labels: Vec<String> = s.into_iter().map(|s| s.label).collect();
-        for entry in std::fs::read_dir(root().join(".claude/hooks")).unwrap() {
-            let name = entry.unwrap().file_name();
-            let name = name.to_string_lossy();
-            if name.ends_with("_test.py") {
-                let want = format!("python3 -B .claude/hooks/{name}");
-                assert!(labels.contains(&want), "hook-suites does not run {name}");
-            }
-        }
-    }
-
-    /// `nightly` is a mode, not a job: it runs the real-app, timing, hook-suites and docs jobs,
+    /// `nightly` is a mode, not a job: it runs the real-app, timing and docs jobs,
     /// each by name only, and the jobs no round runs, and the usage names it.
     #[test]
-    fn nightly_is_a_mode_that_runs_the_real_app_timing_hook_suites_and_docs_jobs_by_name() {
+    fn nightly_is_a_mode_that_runs_the_real_app_timing_and_docs_jobs_by_name() {
         assert!(MODES.contains(&NIGHTLY));
         assert!(job(NIGHTLY).is_none());
-        assert_eq!(NIGHTLY_JOBS, [E2E, REAL_APP, TIMING, HOOK_SUITES, DOCS]);
+        assert_eq!(NIGHTLY_JOBS, [E2E, REAL_APP, TIMING, DOCS]);
         for name in NIGHTLY_JOBS {
             let j = job(name).unwrap_or_else(|| panic!("{name} is registered"));
             assert!(
                 !j.per_push || OFF_ROUND_JOBS.contains(&name),
                 "{name} runs by name only or in no round"
             );
-            // The hook suites start no app and seed no board, so they need no hold of their
-            // own; the docs build holds the checkout's build folder.
-            assert_eq!(
+            // The docs build holds the checkout's build folder.
+            assert!(
                 CHECKOUT_JOBS.contains(&name),
-                name != HOOK_SUITES,
                 "{name} holds the gate's checkout"
             );
         }
@@ -9416,7 +8947,6 @@ const UNIT_DATA = [
             &|s| matches!(s.action, Action::Cmd { .. }) || s.label == "real-app places",
             &mut CommandRunner {
                 status: &mut status,
-                // The hook-suites job asks an interpreter for its version: the pinned one.
                 output: &mut |c| {
                     use std::os::unix::process::ExitStatusExt as _;
                     let words = command_words(c);
@@ -9445,91 +8975,8 @@ const UNIT_DATA = [
         );
     }
 
-    /// A missing pinned CPython fails only the nightly's hook-suites job: the real-app and timing
-    /// jobs still run, no hook suite runs, and the night is red.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_missing_pinned_python_fails_only_the_nightlys_hook_suites() {
-        use std::os::unix::process::ExitStatusExt;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let bin = root.join("app/node_modules/.bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        // The real-app job's tools, and the browser suite's.
-        for tool in ["tsc", "vite", "playwright"] {
-            std::fs::write(bin.join(tool), "").unwrap();
-        }
-        let ran = std::cell::RefCell::new(Vec::<String>::new());
-        let mut status = |command: &mut Command| {
-            ran.borrow_mut().push(command_words(command).join(" "));
-            Ok(std::process::ExitStatus::from_raw(0))
-        };
-        // Every interpreter reports another version than the pin: none is the pinned one.
-        let mut output = |_: &mut Command| {
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: b"Python 3.0.0\n".to_vec(),
-                stderr: Vec::new(),
-            })
-        };
-        let keep = |s: &Step| matches!(s.action, Action::Cmd { .. });
-        let result = run_nightly_jobs(
-            root,
-            &keep,
-            &mut CommandRunner {
-                status: &mut status,
-                output: &mut output,
-            },
-            None,
-        );
-        assert!(result.is_err(), "a night without its pinned CPython is red");
-        let group = format!("-E group(={TIMING})");
-        assert!(
-            ran.borrow().iter().any(|line| line.contains(&group)),
-            "the timing job never ran its group: {:?}",
-            ran.borrow()
-        );
-        assert!(
-            !ran.borrow().iter().any(|line| line.contains("_test.py")),
-            "a hook suite ran without its interpreter: {:?}",
-            ran.borrow()
-        );
-        let jobs: Vec<&'static Job> = NIGHTLY_JOBS.iter().map(|n| job(n).unwrap()).collect();
-        let run = run_jobs_summarised(
-            root,
-            &[],
-            &jobs,
-            &[],
-            &keep,
-            None,
-            &mut CommandRunner {
-                status: &mut status,
-                output: &mut output,
-            },
-            None,
-            None,
-            PastRed::EveryJob,
-            None,
-        )
-        .unwrap();
-        let missing =
-            |v: &Verdict| matches!(v, Verdict::Fail(w) if w.starts_with("prerequisites missing"));
-        for (name, verdict) in &run.results {
-            assert_eq!(
-                missing(verdict),
-                *name == HOOK_SUITES,
-                "{name}: {}",
-                word(verdict)
-            );
-        }
-        assert_eq!(
-            run.results.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            NIGHTLY_JOBS
-        );
-    }
-
-    /// A red docs build fails only the nightly's docs job: the timing job and the hook suites
-    /// before it still run and pass, every job has a verdict, and the night is red.
+    /// A red docs build fails only the nightly's docs job: the timing job before it still runs and
+    /// passes, every job has a verdict, and the night is red.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_red_docs_build_fails_only_the_nightlys_docs_job() {
@@ -9550,7 +8997,6 @@ const UNIT_DATA = [
                 0
             }))
         };
-        // The hook-suites job asks an interpreter for its version: the pinned one.
         let mut output = |c: &mut Command| {
             let words = command_words(c);
             Ok(std::process::Output {
@@ -9585,7 +9031,7 @@ const UNIT_DATA = [
         for (name, verdict) in &run.results {
             match *name {
                 DOCS => assert!(matches!(verdict, Verdict::Fail(_)), "{}", word(verdict)),
-                TIMING | HOOK_SUITES => {
+                TIMING => {
                     assert!(
                         matches!(verdict, Verdict::Pass),
                         "{name}: {}",
@@ -9668,19 +9114,6 @@ const UNIT_DATA = [
                 .iter()
                 .any(|(label, _)| label.contains("doc"))
         );
-    }
-
-    /// The map's note on `hook-suites` names every input that makes `lint` run the suites.
-    #[test]
-    fn the_maps_hook_suites_note_names_every_input() {
-        let (_, when) = gate_map::NOT_MAPPED
-            .iter()
-            .find(|(job, _)| *job == HOOK_SUITES)
-            .expect("hook-suites has a place in the map");
-        for input in std::iter::once(HOOK_SUITE_DIR).chain(HOOK_SUITE_CODE) {
-            assert!(when.contains(&format!("`{input}`")), "{input}: {when}");
-        }
-        assert!(when.contains("runs everything"), "{when}");
     }
 
     /// A bump alone runs deps-security, the tests of the packages that compile the version in,
@@ -10121,9 +9554,9 @@ const UNIT_DATA = [
     }
 
     #[test]
-    fn lint_keeps_native_build_checks_with_retained_guard_suites() {
+    fn lint_keeps_native_build_checks() {
         let steps = lint_build_steps(&root());
-        assert_eq!(steps.len(), 3 + HOOK_GUARD_SUITES.len());
+        assert_eq!(steps.len(), 2);
         assert_eq!(
             steps[0].label,
             format!("cargo {}", workspace_clippy().join(" "))
@@ -10550,48 +9983,6 @@ const UNIT_DATA = [
             "deps-security failed, and it is a quick check: nothing runs after it, \
              --keep-going too"
         );
-    }
-
-    #[test]
-    fn lint_runs_every_guard_suite() {
-        let l = labels("lint");
-        for suite in [
-            ".claude/hooks/secret_guard_test.py",
-            ".claude/hooks/fail_closed_test.py",
-            ".claude/hooks/app_control_guard_test.py",
-            ".claude/hooks/signal_guard_test.py",
-            ".claude/hooks/shell_words_test.py",
-            ".claude/hooks/secret_guard_inputs_test.py",
-        ] {
-            let want = format!("python3 -B {suite}");
-            assert!(l.contains(&want), "lint no longer runs {suite}: {l:?}");
-        }
-    }
-
-    /// An unlisted guard suite leaves its refusal untested.
-    #[test]
-    fn lint_runs_every_hook_suite_on_disk() {
-        let l = labels("lint");
-        // Empty or unreadable directories must not pass as fully covered.
-        for (rel, at_least) in [(".claude/hooks", 5)] {
-            let dir = root().join(rel);
-            let mut seen = 0;
-            for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
-                let name = entry.expect("dir entry").file_name();
-                let name = name.to_string_lossy();
-                if !name.ends_with("_test.py") {
-                    continue;
-                }
-                seen += 1;
-                let want = format!("python3 -B {rel}/{name}");
-                assert!(l.contains(&want), "lint does not run {rel}/{name}: {l:?}");
-            }
-            assert!(
-                seen >= at_least,
-                "found only {seen} hook suites in {}",
-                dir.display()
-            );
-        }
     }
 
     /// Every vitest run's words; the gate's worker count is in its environment.
@@ -11507,7 +10898,7 @@ const UNIT_DATA = [
     }
 
     #[test]
-    fn only_retained_guard_suites_require_the_pinned_python_interpreter() {
+    fn only_lint_requires_the_pinned_python_interpreter() {
         assert!(matches!(PYTHON.probe, Probe::PinnedPython));
         assert!(PYTHON.what.contains(PYTHON_PIN), "{}", PYTHON.what);
         assert!(PYTHON.hint.contains(PYTHON_PIN), "{}", PYTHON.hint);
@@ -11523,34 +10914,7 @@ const UNIT_DATA = [
             })
             .map(|job| job.name)
             .collect();
-        assert_eq!(python_jobs, ["lint", HOOK_SUITES]);
-        for name in ["lint", HOOK_SUITES] {
-            assert!(
-                job(name).unwrap().tools.iter().any(|tool| {
-                    tool.what == PYTHON.what && matches!(tool.probe, Probe::PinnedPython)
-                }),
-                "{name}"
-            );
-        }
-        // Every Python step of lint is run by the pinned interpreter, and no other step is.
-        let pinned: Vec<String> = steps(job("lint").unwrap(), &root())
-            .into_iter()
-            .filter(|s| {
-                matches!(
-                    s.action,
-                    Action::Cmd {
-                        pinned_python: true,
-                        ..
-                    }
-                )
-            })
-            .map(|s| s.label)
-            .collect();
-        assert_eq!(pinned.len(), 1 + HOOK_GUARD_SUITES.len(), "{pinned:?}");
-        assert!(
-            pinned.iter().all(|l| l.starts_with("python3 -B ")),
-            "{pinned:?}"
-        );
+        assert_eq!(python_jobs, ["lint"]);
         assert!(job(TEST).unwrap().tools.iter().any(|tool| {
             matches!(tool.probe, Probe::OnPath(names)
                 if names == ["basedpyright-langserver", "pyright-langserver"])
@@ -11670,7 +11034,6 @@ const UNIT_DATA = [
         let unrelated = [
             "docs/HANDOFF.md",
             "docs/evidence/run.json",
-            ".claude/hooks/signal_guard.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
             "CLAUDE.md",

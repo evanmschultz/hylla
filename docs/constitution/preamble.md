@@ -165,7 +165,7 @@ not a method this file restates**. What belongs here is only what is ours:
 3. Re-read the loaded constitution + the board (running and waiting columns, the newest order card) +
 `docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate still-tree gate before pushing.
-5. Hosted CI has two schedules: the daily dependency scan (`ci.yml`) and the nightly jobs (`nightly.yml`: docs, hook suites, timing, real app). Neither holds a merge; no Python scheduled-run helper remains.
+5. Hosted CI has two schedules: the daily dependency scan (`ci.yml`) and the nightly jobs (`nightly.yml`: docs, timing, real app). Neither holds a merge; no Python scheduled-run helper remains.
 Scheduled advisory review, coverage and browser duties, and delivery of their failures, remain owed. Check their current
 board work and recorded evidence; no run or unreadable evidence never means "all clear".
 6. Before merge, require the exact-head `cargo xtask ci-job changed --base origin/main`

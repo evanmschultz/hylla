@@ -1533,6 +1533,7 @@ mod working_band_isolation {
 
     fn params(node: &hylla_model::Node, pin: &str) -> NodeFullParams {
         NodeFullParams {
+            cursor: None,
             id: node.core.id.to_string(),
             artifact_id: art().artifact_id.to_string(),
             branch: art().branch.to_string(),
