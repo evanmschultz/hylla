@@ -158,6 +158,7 @@ package(hylla-foundation)
     | (test(/^settings_import_toml::/) & not test(=settings_import_toml::the_fixture_holds_every_key_a_retired_file_could_hold))
     | (test(/^cmd::ingest::tests::[^:]+$/) & not (
         test(=cmd::ingest::tests::a_dirty_tree_is_refused_naming_its_files_and_writes_nothing)
+        | test(=cmd::ingest::tests::a_missing_key_leaves_no_corpus_file)
         | test(=cmd::ingest::tests::a_missing_type_or_prompt_set_is_refused)
         | test(=cmd::ingest::tests::auto_git_rows_resolve_by_ordinal_and_git_hash_identically)
         | test(=cmd::ingest::tests::ingest_root_and_every_repo_subtree_help_invocation_renders_the_whole_untrusted_code_warning)
@@ -2091,6 +2092,7 @@ filter = '''package(=hylla-cli) & (
     | (test(/^settings_import_toml::/) & not test(=settings_import_toml::the_fixture_holds_every_key_a_retired_file_could_hold))
     | (test(/^cmd::ingest::tests::[^:]+$/) & not (
         test(=cmd::ingest::tests::a_dirty_tree_is_refused_naming_its_files_and_writes_nothing)
+        | test(=cmd::ingest::tests::a_missing_key_leaves_no_corpus_file)
         | test(=cmd::ingest::tests::a_missing_type_or_prompt_set_is_refused)
         | test(=cmd::ingest::tests::auto_git_rows_resolve_by_ordinal_and_git_hash_identically)
         | test(=cmd::ingest::tests::ingest_root_and_every_repo_subtree_help_invocation_renders_the_whole_untrusted_code_warning)

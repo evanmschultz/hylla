@@ -1403,6 +1403,20 @@ impl Watcher {
         self.send_slice(pending, send).await
     }
 
+    async fn poll_peer(
+        &mut self,
+        pending: &mut Vec<ChannelEvent>,
+        peer: &Peer<RoleServer>,
+    ) -> Result<send_slice::Slice, BoardChannelError> {
+        self.step(
+            pending,
+            tokio::time::Instant::now,
+            async || peer.notify_tool_list_changed().await,
+            |event| peer.send_notification(event.notification()),
+        )
+        .await
+    }
+
     /// Polls until the transport closes, which the pinned rmcp reports only
     /// once the session's service loop has ended; the serve then decides how
     /// the session ended. Every other failure is loud.
@@ -1414,14 +1428,7 @@ impl Watcher {
         let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
-            let result = self
-                .step(
-                    &mut pending,
-                    tokio::time::Instant::now,
-                    async || peer.notify_tool_list_changed().await,
-                    |event| peer.send_notification(event.notification()),
-                )
-                .await?;
+            let result = self.poll_peer(&mut pending, &peer).await?;
             if result == send_slice::Slice::Closed {
                 return Ok(());
             }
