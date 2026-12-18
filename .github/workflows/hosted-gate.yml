@@ -1823,7 +1823,7 @@ jobs:
 
     gate:
         name: gate
-        needs: [changes, quick, lint, docs, rust-build, lsp-tools, rust-tests, frontend, mac-crates, mac-tauri]
+        needs: [changes, quick, lint, docs, rust-build, lsp-tools, rust-tests, frontend]
         # Always, so a failed or cancelled job above still gives this check a verdict.
         if: ${{ always() && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
         runs-on: ubuntu-24.04
@@ -1841,9 +1841,6 @@ jobs:
                   LINT: ${{ needs.changes.outputs.lint }}
                   TEST: ${{ needs.changes.outputs.test }}
                   TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
-                  TAURI: ${{ needs.changes.outputs.tauri_suites }}
-                  MAC: ${{ needs.changes.outputs.mac_crates }}
-                  MAC_IN_NIGHTLY: ${{ needs.changes.outputs.mac_in_nightly }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
                   CARRIED: ${{ needs.changes.outputs.carried }}
@@ -1911,14 +1908,4 @@ jobs:
                   check lsp-tools "$(selected "$TEST")"
                   check rust-tests "$(selected "$TEST")"
                   check frontend "$frontend"
-                  check mac-crates "$(selected "$MAC")"
-                  # When the merged pull request's run passed mac-crates, the flag is that of the merges
-                  # before it since the green run of main (THE MERGED PULL REQUEST).
-                  if [ "$MAC_IN_NIGHTLY" = true ]; then
-                      case "$EVENT ${CARRIED:-} " in
-                          push*" mac-crates:"*) echo "::notice::mac crates did not run: the merged pull request's run passed it on the same files, and the merges before it since the green run of main touch no file with macOS-specific code in the macOS packages they reach. Those run in the nightly. Developer's ruling on card 8ea1e833." ;;
-                          *) echo "::notice::mac crates did not run: this change touches no file with macOS-specific code. It runs in the nightly. Developer's ruling on card 8ea1e833." ;;
-                      esac
-                  fi
-                  check mac-tauri "$(selected "$TAURI")"
                   exit "$failed"

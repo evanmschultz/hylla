@@ -7151,6 +7151,17 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
+    #[test]
+    fn full_mac_jobs_belong_to_nightly_not_the_pull_request_gate() {
+        let hosted = std::fs::read_to_string(root().join(HOSTED_GATE_WORKFLOW)).unwrap();
+        let nightly = std::fs::read_to_string(root().join(".github/workflows/nightly.yml")).unwrap();
+        for job in ["mac-crates", "mac-tauri"] {
+            let header = format!("\n    {job}:\n");
+            assert_eq!(nightly.matches(&header).count(), 1, "nightly owns {job}");
+            assert!(!hosted.contains(&header), "PR gate still runs {job}");
+        }
+    }
+
     /// The `mac-crates` test step, in the hosted gate and in the nightly, runs every package it
     /// names as [`TEST_PARTITIONS`] hashed partitions one after another: nextest's run ceiling is
     /// per run, and one run of every macOS package outlasts it. A red partition stops none after it.
