@@ -2762,6 +2762,12 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.non_call_edges(q), |r| {
+            r.map_err(StorageError::from)
+        }))
+    }
+
     async fn edges_page(
         &self,
         q: EdgeQuery,

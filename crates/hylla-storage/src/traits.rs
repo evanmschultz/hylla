@@ -3612,6 +3612,15 @@ pub trait Storage: Send + Sync {
     /// cursor-drained-by-default contract this mirrors.
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>>;
 
+    /// As [`Storage::edges`], excluding calls already read through a sibling.
+    /// Filter before streaming so duplicates cannot exhaust the caller's scan.
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        use futures::StreamExt;
+        Box::pin(self.edges(q).filter(|row| {
+            futures::future::ready(!matches!(row, Ok(edge) if edge.label() == "calls"))
+        }))
+    }
+
     /// Reads one bounded page of edges matching `q` — see
     /// [`Storage::nodes_page`] for the explicit-limit/`truncated` contract
     /// this mirrors.

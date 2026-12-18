@@ -178,9 +178,9 @@ pub const REGISTRY: &[ToolSpec] = &[
                   between them, out to max_hops. direction: out (default), in or both. \
                   edge_kinds filters edges. No version_pin = latest. Every cut is reported in \
                   truncation: the hop limit, max_nodes (default from settings), and nodes the \
-                  scope hides; capped_hubs lists nodes whose edges were not all read, because \
-                  they have more than the edge cap on one side; visible nodes reached through hidden ones appear with a tunnel \
-                  entry.",
+                  scope hides; capped_hubs lists sides stopped by an edge or scan limit. \
+                  A null more means the number of further links is unknown. Visible nodes \
+                  reached through hidden ones appear with a tunnel entry.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
@@ -229,7 +229,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_shortest_path",
-        summary: "Finds the fewest-hops directed path between two nodes, scope-filtered.",
+        summary: "Finds the shortest directed path at the snapshot. If path is null, reason says whether the search finished or hit a limit.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,

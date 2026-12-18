@@ -1223,6 +1223,14 @@ impl Storage for Faulty {
         self.inner.edges(q)
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        if q.from.is_none() && q.to.is_none() {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.edges_without_calls(q)
+    }
+
     async fn edges_page(
         &self,
         q: EdgeQuery,

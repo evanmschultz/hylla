@@ -903,6 +903,10 @@ impl Storage for StorageAdapter {
         self.0.edges(q)
     }
 
+    fn edges_without_calls(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0.edges_without_calls(q)
+    }
+
     async fn edges_page(
         &self,
         q: EdgeQuery,
