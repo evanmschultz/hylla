@@ -117,8 +117,7 @@ pub fn scheme_of(config: &tauri::Config) -> Option<String> {
         .map(str::to_owned)
 }
 
-// Enabled separately after native delivery and phone consent have been verified.
-const EXTERNAL_PAIRING_ENABLED: bool = false;
+const EXTERNAL_PAIRING_ENABLED: bool = true;
 
 #[derive(PartialEq, Eq)]
 enum Source {
@@ -476,14 +475,14 @@ mod tests {
             wall: SystemTime::UNIX_EPOCH + Duration::from_secs(1000),
             monotonic: Instant::now(),
         };
-        pending.receive(&raw, "hylla", Source::Opened, EXTERNAL_PAIRING_ENABLED, now);
+        pending.receive(&raw, "hylla", Source::Opened, false, now);
         assert_eq!(pending.take(), Some(OpenedLink::Unknown));
         for source in [Source::Event, Source::Push] {
             pending.receive(&raw, "hylla", source, true, now);
             assert_eq!(pending.take(), Some(OpenedLink::Unknown));
         }
         let open = || {
-            pending.receive(&raw, "hylla", Source::Opened, true, now);
+            pending.receive(&raw, "hylla", Source::Opened, EXTERNAL_PAIRING_ENABLED, now);
             let first = pending.take().unwrap();
             assert_eq!(pending.take(), None);
             let OpenedLink::Pair { handle, .. } = &first else {

@@ -44,6 +44,9 @@ const DESKTOP_FP = "aaaa:bbbb:cccc:dddd:eeee:ffff:0000:1111";
 const QR_SVG =
   '<?xml version="1.0" standalone="yes"?><svg xmlns="http://www.w3.org/2000/svg" width="29" height="29"><path d="M4 4h7v7H4z"/></svg>';
 
+const CAMERA_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 1h5"/></svg>';
+
 const IPAD: PairedDevice = {
   id: "0a".repeat(16),
   label: "ipad",
@@ -80,11 +83,16 @@ function on(
   autoRevoked: AutoRevoked[] = [],
   requests: PairRequest[] = [],
   removedProblem: string | null = null,
+  camera: Extract<PairingView, { state: "on" }>["camera"] = {
+    kind: "ready",
+    svg: CAMERA_SVG,
+  },
 ): PairingView {
   return {
     state: "on",
     link: LINK,
     qrSvg: QR_SVG,
+    camera,
     expiresAtUnix: 1_900_000_000,
     fingerprint: DESKTOP_FP,
     devices,
@@ -202,17 +210,73 @@ describe("PairingPanel: the first screen", () => {
     await mount();
 
     const qr = screen.getByRole("img", {
-      name: "Pairing QR code for this computer",
+      name: "Pairing QR code for Hylla’s scanner",
     });
     expect({
       src: qr.getAttribute("src"),
       reveal: screen.queryByRole("button", { name: /show qr/i }),
-      next: screen.getByTestId("pairing-qr-block").textContent,
+      next: screen.getByTestId("scan-instructions").textContent,
     }).toEqual({
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`,
       reveal: null,
-      next: "On your iPhone or iPad, open Hylla and tap Scan QR code.No camera?Copy link",
+      next: "On your iPhone or iPad, open Hylla and tap Scan QR code.",
     });
+  });
+
+  it("switches one code and its live instructions without changing Copy link", async () => {
+    const writeText = vi.fn(async (_t: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    desktop(on([]));
+    await mount();
+    const block = within(screen.getByTestId("pairing-qr-block"));
+    const instructions = block.getByTestId("scan-instructions");
+    expect(instructions.getAttribute("role")).toBe("status");
+    expect(instructions.parentElement?.closest("[aria-live]")).toBeNull();
+    const hylla = block.getByRole("radio", {
+      name: "Scan in Hylla (including older versions)",
+      checked: true,
+    });
+    const camera = block.getByRole("radio", {
+      name: "Scan with Camera (requires updated Hylla)",
+    });
+    fireEvent.click(camera);
+    expect(block.getAllByRole("img")).toHaveLength(1);
+    expect(
+      block
+        .getByRole("img", { name: "Pairing QR code for iPhone or iPad Camera" })
+        .getAttribute("src"),
+    ).toBe(
+      `data:image/svg+xml;charset=utf-8,${encodeURIComponent(CAMERA_SVG)}`,
+    );
+    expect(instructions.textContent).toContain("open Camera");
+    await click("Copy link");
+    expect(writeText.mock.calls).toEqual([[LINK]]);
+    fireEvent.click(hylla);
+    expect(instructions.textContent).toContain("open Hylla");
+    expect(block.getAllByRole("img")).toHaveLength(1);
+    expect(block.getByRole("img").getAttribute("alt")).toBe(
+      "Pairing QR code for Hylla’s scanner",
+    );
+  });
+
+  it.each([
+    ["address", "one or more addresses"],
+    ["tooLong", "too many addresses for a Camera code"],
+  ] as const)("keeps Hylla scanning and explains the Camera limit: %s", async (kind, reason) => {
+    desktop(on([], [], [], null, { kind }));
+    await mount();
+    const block = within(screen.getByTestId("pairing-qr-block"));
+    expect(block.queryByRole("radio")).toBeNull();
+    expect(block.getByRole("img").getAttribute("alt")).toBe(
+      "Pairing QR code for Hylla’s scanner",
+    );
+    expect(block.getByText(/Camera is unavailable/).textContent).toContain(
+      reason,
+    );
+    expect(block.getByRole("button", { name: "Copy link" })).toBeTruthy();
   });
 
   it("never draws the link's secret as text; Copy link puts it on the clipboard", async () => {
@@ -379,11 +443,17 @@ describe("PairingPanel: a phone that scanned", () => {
       { connection: 1, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await mount();
+    const notice = screen.getByTestId("pairing-code-status");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.hasAttribute("aria-label")).toBe(false);
+    expect(notice.textContent).toBe("");
     const hidden = {
       qr: screen.queryByTestId("pairing-qr"),
       calls: d.calls("remote_pairing_offering"),
     };
     await click("Pair another device");
+    expect(screen.getByTestId("pairing-code-status")).toBe(notice);
+    expect(notice.textContent).toBe("Pairing code shown for another device.");
     expect({
       hidden,
       shown: d.calls("remote_pairing_offering"),
@@ -611,22 +681,16 @@ describe("PairingPanel: a phone that scanned", () => {
     d.answer("remote_pairing_decide", () => on([IPHONE]));
     await mount();
 
+    const notice = screen.getByTestId("pairing-code-status");
+    expect(notice.textContent).toBe("");
     await click("Deny");
-    const after = {
-      said: screen.queryByTestId("pairing-denied")?.textContent ?? null,
-      role: screen.queryByTestId("pairing-denied")?.getAttribute("role"),
-      qr: screen.queryByTestId("pairing-qr") !== null,
-    };
+    expect(screen.getByTestId("pairing-code-status")).toBe(notice);
+    expect(notice.textContent).toBe("Denied. New code shown.");
+    expect(screen.getByTestId("pairing-qr")).toBeTruthy();
     d.answer("remote_pairing_show", () => on([IPHONE], [], [ASKING]));
     await d.broadcast(REMOTE_PAIR_REQUESTS_EVENT, [ASKING]);
 
-    expect({
-      after,
-      nextScan: screen.queryByTestId("pairing-denied"),
-    }).toEqual({
-      after: { said: "Denied. New code shown.", role: "status", qr: true },
-      nextScan: null,
-    });
+    expect(notice.textContent).toBe("");
   });
 
   it("a Deny that did not land claims nothing", async () => {
@@ -638,7 +702,7 @@ describe("PairingPanel: a phone that scanned", () => {
 
     await click("Deny");
 
-    expect(screen.queryByTestId("pairing-denied")).toBe(null);
+    expect(screen.getByTestId("pairing-code-status").textContent).toBe("");
   });
 
   it("Pair another phone shows a fresh code", async () => {
@@ -1262,6 +1326,51 @@ describe("PairingPanel: the networks a device connects on", () => {
       "Connects through Tailscale, at home and away.",
     );
     expect(d.refused()).toEqual([]);
+  });
+
+  it("falls back to the HTTP image if a network change rules out the selected Camera code", async () => {
+    const rows = routesRow();
+    desktop(on([]), [], {
+      ...QUIET_SETTINGS,
+      ...rows.answers,
+      remote_pairing_show: () =>
+        rows.row().next.length === 1
+          ? on([], [], [], null, { kind: "address" })
+          : on([]),
+    });
+    await mount();
+    const instructions = screen.getByTestId("scan-instructions");
+    fireEvent.click(screen.getByRole("radio", { name: /Scan with Camera/ }));
+    expect(
+      screen.getByRole("img", { name: /iPhone or iPad Camera/ }),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(
+        radio(screen.getByTestId("pairing-next-routes"), /tailscale only/i),
+      );
+    });
+    expect(await screen.findByText(/Camera is unavailable/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole("img", { name: "Pairing QR code for Hylla’s scanner" })
+        .getAttribute("src"),
+    ).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(QR_SVG)}`);
+    expect(screen.getByTestId("scan-instructions")).toBe(instructions);
+    expect(instructions.textContent).toMatch(
+      /Camera is unavailable.*open Hylla/,
+    );
+    await act(async () => {
+      fireEvent.click(
+        radio(
+          screen.getByTestId("pairing-next-routes"),
+          /Wi-Fi and Tailscale/i,
+        ),
+      );
+    });
+    expect(
+      screen.getByRole("radio", { name: /Scan in Hylla/, checked: true }),
+    ).toBeTruthy();
+    expect(instructions.textContent).not.toContain("Camera is unavailable");
   });
 
   it("a picked network this computer is not on says so, in words", async () => {

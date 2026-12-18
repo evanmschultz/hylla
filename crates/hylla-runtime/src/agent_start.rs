@@ -2052,6 +2052,7 @@ mod tests {
         Fail,
         Missing,
         Held(CancelToken),
+        UntilStopped(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>),
         Deadline(CancelToken),
         Forbidden(Arc<AtomicBool>),
         Real,
@@ -2060,7 +2061,7 @@ mod tests {
     impl Child {
         async fn run(
             self,
-            _prepared: PreparedAgentRun,
+            prepared: PreparedAgentRun,
             token: CancelToken,
             notice: Option<oneshot::Sender<()>>,
         ) -> AgentRunEnd {
@@ -2071,7 +2072,11 @@ mod tests {
                     ran.store(true, Ordering::SeqCst);
                     return run_end(ChildFate::NeverSpawned);
                 }
-                Self::Answer | Self::Fail | Self::Held(_) | Self::Deadline(_) => {}
+                Self::Answer
+                | Self::Fail
+                | Self::Held(_)
+                | Self::UntilStopped(_)
+                | Self::Deadline(_) => {}
             }
             notice
                 .expect("notice")
@@ -2082,6 +2087,21 @@ mod tests {
                     () = release.cancelled() => false,
                     () = token.cancelled() => true,
                 },
+                Self::UntilStopped(stop) => {
+                    token.cancelled().await;
+                    let audit_run_id = prepared.run_id().to_owned();
+                    let (reap, reaped) = oneshot::channel();
+                    stop.send((audit_run_id.clone(), reap))
+                        .expect("child listens");
+                    reaped.await.expect("child confirmed exit");
+                    return AgentRunEnd {
+                        result: Err(AgentSpawnError::FailedAudited {
+                            detail: "agent run terminal disposition: cancelled".into(),
+                            audit_run_id,
+                        }),
+                        fate: ChildFate::LeaderReaped,
+                    };
+                }
                 Self::Deadline(clock) => {
                     clock.cancelled().await;
                     return AgentRunEnd {
@@ -2304,22 +2324,24 @@ mod tests {
 
     /// The held child cannot finish before the test releases it. Yield between reads.
     async fn until_living(stores: &Stores, short_id: &ShortId) -> AgentRecord {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let found = record(stores, short_id).await;
-                if found.state == AgentState::Living {
-                    return found;
-                }
-                assert_eq!(
-                    found.state,
-                    AgentState::Starting,
-                    "unexpected state: {found:?}"
-                );
-                tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(20), wait_for_living(stores, short_id))
+            .await
+            .expect("the record never became living")
+    }
+
+    async fn wait_for_living(stores: &Stores, short_id: &ShortId) -> AgentRecord {
+        loop {
+            let found = record(stores, short_id).await;
+            if found.state == AgentState::Living {
+                return found;
             }
-        })
-        .await
-        .expect("the record never became living")
+            assert_eq!(
+                found.state,
+                AgentState::Starting,
+                "unexpected state: {found:?}"
+            );
+            tokio::task::yield_now().await;
+        }
     }
 
     /// How many lines `path` holds; none when it does not exist.
@@ -2331,7 +2353,7 @@ mod tests {
         }
     }
 
-    /// Yields until `path` holds a line.
+    /// Poll the nightly child’s heartbeat file every 50 ms until it holds a line.
     async fn until_beating(path: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while lines_in(path) == 0 {
@@ -2569,16 +2591,39 @@ mod tests {
         assert_quiet(&beat).await;
     }
 
-    /// The caller's cancel reaches the running child and ends its record.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn the_callers_cancel_ends_the_agent() {
+        check_child_stop(|handle, cancel| {
+            cancel.cancel();
+            handle.finished()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
+        check_child_stop(|mut handle, _| {
+            // Keep the supervisor's reply without keeping the stop guard alive.
+            let report = std::mem::replace(&mut handle.report, oneshot::channel().1);
+            drop(handle);
+            async move { report.await.map_err(|_| SupervisorLost) }
+        })
+        .await;
+    }
+
+    /// A stop request is not an exit. Hold the child alive until it confirms the
+    /// stop, then check that the supervisor passes on that run's cancellation.
+    async fn check_child_stop<F>(stop_run: impl FnOnce(AgentHandle, CancelToken) -> F)
+    where
+        F: Future<Output = Result<AgentRunReport, SupervisorLost>>,
+    {
         let mut stores = stores().await;
-        stores.child = Child::Held(CancelToken::new());
-        let program = stores.path("agent.sh");
+        let (stop, mut child) = mpsc::unbounded_channel();
+        stores.child = Child::UntilStopped(stop);
         let cancel = CancelToken::new();
         let handle = start_under(
             &stores,
-            route(&program, 30_000),
+            route(&stores.path("agent.sh"), 30_000),
             &stores.type_id,
             all_free,
             cancel.clone(),
@@ -2586,31 +2631,25 @@ mod tests {
         .await
         .expect("started");
         let id = handle.short_id().clone();
-        until_living(&stores, &id).await;
-        cancel.cancel();
-        let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
-            .await
-            .expect("the caller's cancel did not end the run")
-            .expect("a report");
+        // No clock here: nextest's slow limit flags a stalled stop or exit.
+        wait_for_living(&stores, &id).await;
+        assert!(matches!(
+            child.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let finished = stop_run(handle, cancel);
+        let (run_id, reap) = child.recv().await.expect("child received a stop");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Living);
+        reap.send(()).expect("supervisor waited for exit");
+        let report = finished.await.expect("supervisor reported the exit");
+        // The stand-in supplies fate and result; we check the supervisor forwards both.
         assert_eq!(report.fate, ChildFate::LeaderReaped);
-        assert!(report.result.is_err(), "a cancelled run is no success");
+        assert!(
+            matches!(report.result, Err(AgentSpawnError::FailedAudited { detail, audit_run_id })
+            if detail == "agent run terminal disposition: cancelled" && audit_run_id == run_id)
+        );
+        assert!(report.fault.is_none(), "{:?}", report.fault);
         report.ended.expect("the end ran").expect("ended");
-        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
-    }
-
-    /// Dropping a handle cancels the child and lets the supervisor finish.
-    #[tokio::test]
-    async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
-        let mut stores = stores().await;
-        stores.child = Child::Held(CancelToken::new());
-        let program = stores.path("agent.sh");
-        let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
-            .await
-            .expect("started");
-        let id = handle.short_id().clone();
-        until_living(&stores, &id).await;
-        drop(handle);
-        until_supervisor_gone(&stores).await;
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
