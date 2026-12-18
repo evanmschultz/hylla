@@ -1136,6 +1136,15 @@ impl Storage for StorageAdapter {
         self.0.abandon_working_band(r).await
     }
 
+    async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        self.0.has_open_working_edge(scope, band, baseline).await
+    }
+
     async fn working_band_state(
         &self,
         r: &ArtifactRef,

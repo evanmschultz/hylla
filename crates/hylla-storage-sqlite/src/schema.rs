@@ -81,6 +81,16 @@ CREATE TRIGGER IF NOT EXISTS nodes_delete_incident_edges AFTER DELETE ON nodes B
     DELETE FROM edges WHERE from_row = OLD.uuid OR to_row = OLD.uuid;
 END;";
 
+fn guard_indexes(layout: Layout) -> String {
+    let candidate = crate::window::guard_candidate_sql(layout);
+    format!("CREATE INDEX IF NOT EXISTS idx_edges_guard_members ON edges(to_id,scope_kind,artifact_id,branch,from_id)
+             WHERE edge_family='depends_on' AND relation_kind='expresses' AND {candidate};
+             CREATE INDEX IF NOT EXISTS idx_edges_guard_aliases ON edges(to_id,from_id)
+             WHERE edge_family='depends_on' AND relation_kind='alias-of' AND {candidate};
+             CREATE INDEX IF NOT EXISTS idx_edges_guard_children ON edges(scope_kind,artifact_id,branch,from_id)
+             WHERE edge_family='contains' AND {candidate};")
+}
+
 fn endpoint_rows_current(conn: &Connection) -> Result<bool, SqliteError> {
     Ok(columns_present(conn, "edges", ["from_row", "to_row"])?
         && objects_current(conn, ENDPOINT_SCHEMA_SQL)?)
@@ -957,6 +967,8 @@ impl SqliteStorage {
         }
         if self.role == StoreRole::Corpus {
             ensure_endpoint_rows(conn)?;
+            conn.execute_batch(&guard_indexes(layout))?;
+            crate::head_counts::ensure(conn, layout)?;
         }
         Ok(format)
     }
@@ -1100,6 +1112,18 @@ impl SqliteStorage {
             (
                 "corpus edge endpoints",
                 look(move |conn| Ok(role != StoreRole::Corpus || endpoint_rows_current(conn)?)),
+            ),
+            (
+                "corpus guard indexes",
+                look(move |conn| {
+                    Ok(role != StoreRole::Corpus || objects_current(conn, &guard_indexes(layout))?)
+                }),
+            ),
+            (
+                "corpus HEAD counts",
+                look(move |conn| {
+                    Ok(role != StoreRole::Corpus || crate::head_counts::current(conn, layout)?)
+                }),
             ),
         ]
     }
@@ -4274,8 +4298,8 @@ END;"
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
-                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', ?4)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str(), hylla_model::Snapshot::committed(1).unwrap().value()),
             )
             .await
             .expect("seed legacy artifact edge");
@@ -4333,11 +4357,14 @@ END;"
             "corpus node hydrates None veracity"
         );
 
-        // Edge hydrates through `row_to_edge` with veracity None.
+        // Read the stored legacy row, whose endpoint UUIDs were never recorded.
         let edge_page = storage
             .edges_page(
                 EdgeQuery {
                     scope: Some(Scope::Artifact(artifact)),
+                    snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(
+                        hylla_model::Snapshot::committed(1).unwrap(),
+                    )),
                     ..Default::default()
                 },
                 limit,
@@ -4620,8 +4647,8 @@ END;"
             .execute(
                 "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
                     relation_kind, algo_provenance, confidence, confidence_tier, snapshot_start)
-                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
-                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', ?4)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str(), hylla_model::Snapshot::committed(1).unwrap().value()),
             )
             .await
             .expect("seed legacy edge");
@@ -4736,6 +4763,10 @@ END;"
             .edges_page(
                 EdgeQuery {
                     scope: Some(Scope::Artifact(edge.artifact.clone())),
+                    // The rebuild preserves stored rows, including edges without endpoint bindings.
+                    snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(
+                        hylla_model::Snapshot::committed(1).unwrap(),
+                    )),
                     ..Default::default()
                 },
                 std::num::NonZeroU32::new(16).expect("non-zero"),
@@ -4771,6 +4802,13 @@ END;"
             [
                 "idx_edges_closed",
                 "idx_edges_from_row",
+                "idx_edges_guard_aliases",
+                "idx_edges_guard_children",
+                "idx_edges_guard_members",
+                "idx_edges_head_from",
+                "idx_edges_head_global",
+                "idx_edges_head_scope",
+                "idx_edges_head_to",
                 "idx_edges_high_water",
                 "idx_edges_into",
                 "idx_edges_open_by_to",

@@ -810,6 +810,7 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
         "keyword_terms_of",
         "work_entry_hits",
         "high_water",
+        "latest_open_snapshot",
         "work_changes_since",
         "work_receipt_edges_at",
         "work_receipt_projection_state",
@@ -856,6 +857,12 @@ async fn every_read_that_picks_its_path_by_format_refuses_a_lean_file() {
                     .await,
             ),
             "high_water" => door_outcome(store.high_water(&scope()).await),
+            "latest_open_snapshot" => match Storage::latest_open_snapshot(&store, &scope()).await {
+                Err(hylla_storage::StorageError::NotBuiltForLean { .. }) => {
+                    "not built for lean".into()
+                }
+                other => format!("{other:?}"),
+            },
             "work_changes_since" => door_outcome(
                 store
                     .work_changes_since(&scope(), &readers, at, std::num::NonZeroU32::MIN)

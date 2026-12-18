@@ -678,7 +678,18 @@ async fn an_older_rebuilt_table_is_due_at_its_step_and_current_after_the_open() 
         rusqlite::Connection::open(&path)
             .expect("open corpus fixture")
             .execute_batch(
-                "DROP TRIGGER nodes_delete_incident_edges;
+                "DROP TRIGGER head_nodes_INSERT;
+                 DROP TRIGGER head_nodes_DELETE;
+                 DROP TRIGGER head_nodes_update_OLD;
+                 DROP TRIGGER head_nodes_update_NEW;
+                 DROP TRIGGER head_edges_INSERT;
+                 DROP TRIGGER head_edges_DELETE;
+                 DROP TRIGGER head_edges_update_OLD;
+                 DROP TRIGGER head_edges_update_NEW;
+                 DROP TABLE corpus_head_counts;
+                 DROP INDEX idx_edges_head_from;
+                 DROP INDEX idx_edges_head_to;
+                 DROP TRIGGER nodes_delete_incident_edges;
                  DROP INDEX idx_edges_from_row;
                  DROP INDEX idx_edges_to_row;
                  ALTER TABLE edges DROP COLUMN from_row;
@@ -761,7 +772,7 @@ async fn a_current_file_of_another_width_is_refused() {
 /// Each line of `schema_steps`, and the look the probe holds for it. A step added to `schema_steps` fails this test until
 /// its look is in `schema_looks` and listed here: without the look a file
 /// owing only that step would be called current and never get it.
-const STEP_LOOKS: [(&str, Option<&str>); 30] = [
+const STEP_LOOKS: [(&str, Option<&str>); 32] = [
     ("let format = read_board_format(conn, self.role)?;", None),
     ("let layout = layout_of(format);", None),
     // Refuses a Lean file and writes nothing, so it holds no look.
@@ -844,6 +855,14 @@ const STEP_LOOKS: [(&str, Option<&str>); 30] = [
     (
         "ensure_endpoint_rows(conn)?;",
         Some("corpus edge endpoints"),
+    ),
+    (
+        "conn.execute_batch(&guard_indexes(layout))?;",
+        Some("corpus guard indexes"),
+    ),
+    (
+        "crate::head_counts::ensure(conn, layout)?;",
+        Some("corpus HEAD counts"),
     ),
     ("}", None),
     ("Ok(format)", None),

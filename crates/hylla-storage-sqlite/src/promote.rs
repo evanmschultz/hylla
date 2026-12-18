@@ -35,15 +35,8 @@
 //! [`SqliteError::SnapshotVersionConflict`], never a silent re-open of the
 //! retired band.
 //!
-//! Both `nodes` AND `edges` carry a working band (D3s-1a wired mint-only
-//! `EdgeOpen`/`EdgeClose` legs via [`crate::advance`]), so promotion re-stamps
-//! and drops residue on BOTH tables in the SAME transaction. Edges are
-//! mint-only (D3s-1a): an edge working row's `snapshot_start` is ALWAYS inside
-//! band `N` (no committed edge is ever closed INTO the band, unlike a node's
-//! first-edit), so the pre-session-close re-stamp matches ZERO edge rows today —
-//! it is mirrored on the edge table for symmetry with the node leg (the
-//! "nodes AND edges" mandate) and to close the class by construction if
-//! edge first-edit closes ever land.
+//! Promotion publishes working nodes and edges together: it moves surviving
+//! starts and pre-session closes to the new pin and discards working residue.
 //! [`PromoteReport::rows_promoted`]/[`residue_deleted`](PromoteReport::residue_deleted)
 //! count rows across BOTH tables (the port type is scope-shared and int-domain;
 //! a per-table split would need a new field on that shared type).
@@ -454,13 +447,9 @@ impl SqliteStorage {
                     ),
                 )?;
 
-                // RE-STAMP pre-session edge CLOSES forward, mirroring the node leg (the
-                // mandate is "nodes AND edges"). Edges are mint-only
-                // TODAY (D3s-1a): no committed edge is ever closed INTO the band, so
-                // this matches ZERO rows now. It is retained for symmetry with the node
-                // leg and to close the class by construction when edge first-edit closes
-                // land — the reopen predicate must never find a mid-band edge close. Its
-                // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
+                // Publish provisional closes at the same pin as surviving mints.
+                // A displaced edge stays bound to its old endpoint for earlier
+                // pins; after promotion, abandon must not reopen that edge.
                 let restamped_edge_closes = returned_rows(
                     &tx,
                     edge_rows::PROMOTE_PRE_SESSION_CLOSE_SQL.get(layout),
@@ -546,7 +535,7 @@ impl SqliteStorage {
                     other_working_bands,
                     // Node + edge pre-session close re-stamps (the W11-1
                     // BLOCKER-fix mandate mutation) surfaced so it is auditable, never
-                    // silent. Edge leg is 0 today (edges mint-only, D3s-1a).
+                    // silent.
                     restamped_closes: restamped_node_closes + restamped_edge_closes,
                 })
             })

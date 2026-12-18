@@ -439,6 +439,17 @@ impl Storage for CommittedOnlyReads<'_> {
         })
     }
 
+    async fn has_open_working_edge(
+        &self,
+        _scope: &Scope,
+        _band: i64,
+        _baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "has_open_working_edge",
+        })
+    }
+
     async fn working_band_state(
         &self,
         _r: &ArtifactRef,

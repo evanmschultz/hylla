@@ -49,7 +49,7 @@
 //! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
 //! (a `move` is one Open for the destination + one Close per source row).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use hylla_model::{
     ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeError, NodeId, Scope,
@@ -63,9 +63,9 @@ use hylla_storage::{
     CasDriftCause, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen,
     WorkingSetOp,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
-use crate::apply::is_gdd_working_band;
+use crate::apply::{IncidentWriter, LayoutScope, copy_incident_edges, is_gdd_working_band};
 use crate::edge_rows;
 use crate::node_rows;
 use crate::window::{Layout, PerLayout, per_layout};
@@ -341,6 +341,8 @@ struct AdvancePlan {
     first_edit: bool,
     /// The open row's current `snapshot_start` — the UPDATE/close CAS guard.
     open_start: i64,
+    /// Start of the exact node row whose still-open edges follow this successor.
+    incident_predecessor: Option<i64>,
     /// The open row's enrichment blob, carried forward on a first edit
     /// (structural edit never mints or drops enrichment) and marked
     /// `review_due` when the edit changed the node's own bytes. An in-place
@@ -393,8 +395,13 @@ fn validate_and_plan(
     // OPEN (create / move-dest): no prior-row CAS — assert open-row ABSENCE
     // and plan a fresh INSERT at the caller-derived working snapshot. Handled
     // first so the CAS read below never runs on an op with no row to anchor.
-    if let WorkingSetOp::Open(o) = op {
-        return validate_and_plan_open(tx, layout, o);
+    if let WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) = op {
+        return validate_and_plan_open(
+            tx,
+            layout,
+            o,
+            matches!(op, WorkingSetOp::OpenMoveDestination(_)),
+        );
     }
 
     // Node-only path: the caller routes edge legs to `validate_and_plan_edge`
@@ -543,6 +550,7 @@ fn validate_and_plan(
         new_snapshot,
         first_edit,
         open_start,
+        incident_predecessor: (first_edit && !op.is_close()).then_some(open_start),
         carried_enrichment,
         marks_review_due,
         carried_veracity,
@@ -591,7 +599,7 @@ pub(crate) const NODE_OPEN_GATE_SQL: PerLayout = per_layout!(|w| concat!(
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4"
 ));
 
-/// CAS-less read leg for ONE [`WorkingSetOp::Open`] (create / move-dest):
+/// CAS-less read leg for a node open (create or move destination):
 /// asserts the identity has NO open row under `tx`'s write lock — the
 /// anti-clobber gate an open runs INSTEAD of a prior-row compare-and-set (there
 /// is no prior row to anchor a snapshot/`region_hash` against). An existing open
@@ -605,6 +613,7 @@ fn validate_and_plan_open(
     tx: &Connection,
     layout: Layout,
     o: &WorkingOpen,
+    is_move_destination: bool,
 ) -> Result<AdvancePlan, SqliteError> {
     let id = &o.node.core.id;
     let open_at = o.node.version.snapshot_start;
@@ -712,6 +721,15 @@ fn validate_and_plan_open(
         first_edit: false,
         // No prior open row to guard on; the write leg is a plain INSERT.
         open_start: 0,
+        // The gate proved all windows closed and the new start strictly forward.
+        // A move into this path does not continue the closed node's links.
+        // For ordinary opens, only a close in this session can bridge the gap.
+        incident_predecessor: max_start.filter(|_| {
+            !is_move_destination
+                && max_end
+                    .map(Snapshot::new)
+                    .is_some_and(|end| is_gdd_working_band(end) && end.band() == session_band)
+        }),
         // An open edits no prior row, so it marks nothing.
         marks_review_due: false,
         // The fresh node's OWN enrichment (projected via the shared json_extract
@@ -823,7 +841,7 @@ fn execute_plan(
     let node_id = match op {
         WorkingSetOp::Advance(a) => a.node.core.id.as_str(),
         WorkingSetOp::Close(c) => c.id.as_str(),
-        WorkingSetOp::Open(o) => o.node.core.id.as_str(),
+        WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => o.node.core.id.as_str(),
         _ => unreachable!("execute_plan is node-only; edge legs route to execute_edge_plan"),
     };
     let new_snapshot = plan.new_snapshot;
@@ -833,7 +851,7 @@ fn execute_plan(
         // identity at its caller-derived snapshot. No window closed (there was
         // no prior open row — the anti-clobber gate proved it), so this cannot
         // collide with an existing row.
-        WorkingSetOp::Open(o) => {
+        WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => {
             insert_working_row(tx, scope_kind, artifact_id, branch, &o.node, plan)?;
             Ok(0)
         }
@@ -935,19 +953,14 @@ fn execute_plan(
     }
 }
 
-/// One EDGE op's VALIDATED plan (D3s-1a) — the edge counterpart of
-/// [`AdvancePlan`]. An `EdgeOpen` plans a fresh INSERT (`open_start` unused,
-/// `windows_closed = 0`); an `EdgeClose` plans a bare window-close
-/// (`open_start` = the open row's `snapshot_start` CAS guard, `windows_closed =
-/// 1`). Produced by the read leg ([`validate_and_plan_edge`]), consumed by the
-/// write leg ([`execute_edge_plan`]) so all CAS runs before any write.
+/// A validated edge mutation. An explicit mint can end the window of a
+/// published tuple bound to a displaced endpoint before inserting its new row.
 struct EdgePlan {
     /// The working snapshot the row opens at (`EdgeOpen`) or is closed AT
     /// (`EdgeClose`).
     new_snapshot: Snapshot,
-    /// The open row's current `snapshot_start` — the `EdgeClose` UPDATE CAS
-    /// guard (`0`/ignored for an `EdgeOpen`, which INSERTs a fresh row).
-    open_start: i64,
+    /// (source start, close boundary), when this operation ends a window.
+    close: Option<(i64, Snapshot)>,
 }
 
 /// A validated plan for one fold entry — node ([`AdvancePlan`]) or edge
@@ -968,9 +981,10 @@ fn validate_and_plan_edge(
     tx: &Connection,
     layout: Layout,
     op: &WorkingSetOp,
+    allow_readd: bool,
 ) -> Result<EdgePlan, SqliteError> {
     match op {
-        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, layout, o),
+        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, layout, o, allow_readd),
         WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, layout, c),
         _ => unreachable!(
             "validate_and_plan_edge is edge-only; node legs route to validate_and_plan"
@@ -993,15 +1007,12 @@ pub(crate) const EDGE_OPEN_GATE_SQL: PerLayout = per_layout!(|w| concat!(
 ));
 
 /// CAS-less read leg for ONE [`WorkingSetOp::EdgeOpen`] (D3s-1a relationship
-/// create / move-dest re-link): asserts the edge identity has NO open row under
-/// `tx`'s write lock — the anti-clobber gate an open runs INSTEAD of a
-/// prior-row compare-and-set. An existing open row is a typed
-/// [`WorkingEdgeConflict::AlreadyOpen`] reject naming the edge; otherwise it
-/// plans a fresh INSERT at the edge's own `version.snapshot_start` (honored
-/// verbatim — see [`WorkingEdgeOpen`]).
+/// create / move-dest re-link): reject an open tuple unless a committed row
+/// binds the displaced predecessor of a current endpoint. Insert at the edge's
+/// own `version.snapshot_start` (see [`WorkingEdgeOpen`]).
 ///
-/// KNOWN LIMITATION (add-edge-endpoint-TOCTOU, DEFERRED): this gate checks the
-/// EDGE identity's history ONLY — it does NOT verify endpoint existence, and the
+/// KNOWN LIMITATION (add-edge-endpoint-TOCTOU, DEFERRED): the ordinary mint
+/// does not verify endpoint existence under the lock, and the
 /// schema has no endpoint foreign key. The caller (`run_add_edge`) grounds both
 /// endpoints on a SEPARATE connection OUTSIDE this txn, so a concurrent
 /// `Close(endpoint)` between that grounding and this INSERT can persist a
@@ -1011,6 +1022,7 @@ fn validate_and_plan_edge_open(
     tx: &Connection,
     layout: Layout,
     o: &WorkingEdgeOpen,
+    allow_readd: bool,
 ) -> Result<EdgePlan, SqliteError> {
     let edge = &o.edge;
     let open_at = edge.version.snapshot_start;
@@ -1079,10 +1091,55 @@ fn validate_and_plan_edge_open(
     let open_count: i64 = row.get(0)?;
     let max_start: Option<i64> = row.get(1)?;
     let max_end: Option<i64> = row.get(2)?;
+    let mut close = None;
+    let mut endpoint_floor = None;
     if open_count > 0 {
-        return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+        if open_count != 1 || !allow_readd {
+            return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+        }
+        // A missing UUID is not evidence of replacement. Require both stored
+        // references, both current endpoints, and a closed, displaced endpoint.
+        let displaced = tx.query_row(
+            "SELECT e.snapshot_start, min(coalesce(f.snapshot_end,t.snapshot_end),
+                                         coalesce(t.snapshot_end,f.snapshot_end)),
+                    max(lf.snapshot_start,lt.snapshot_start)
+             FROM edges e JOIN nodes f ON f.uuid=e.from_row JOIN nodes t ON t.uuid=e.to_row
+             JOIN nodes lf ON lf.scope_kind=e.scope_kind AND lf.artifact_id=e.artifact_id
+                 AND lf.branch=e.branch AND lf.node_id=e.from_id AND lf.snapshot_end IS NULL
+             JOIN nodes lt ON lt.scope_kind=e.scope_kind AND lt.artifact_id=e.artifact_id
+                 AND lt.branch=e.branch AND lt.node_id=e.to_id AND lt.snapshot_end IS NULL
+             WHERE e.scope_kind=?1 AND e.artifact_id=?2 AND e.branch=?3 AND e.from_id=?4
+                 AND e.to_id=?5 AND e.edge_family=?6 AND e.relation_kind=?7 AND e.snapshot_end IS NULL
+                 AND f.scope_kind=e.scope_kind AND f.artifact_id=e.artifact_id AND f.branch=e.branch AND f.node_id=e.from_id
+                 AND t.scope_kind=e.scope_kind AND t.artifact_id=e.artifact_id AND t.branch=e.branch AND t.node_id=e.to_id
+                 AND (f.uuid=lf.uuid OR f.snapshot_end <= lf.snapshot_start)
+                 AND (t.uuid=lt.uuid OR t.snapshot_end <= lt.snapshot_start)
+                 AND (f.uuid<>lf.uuid OR t.uuid<>lt.uuid)",
+            (scope_kind, artifact_id, branch, edge.from.as_str(), edge.to.as_str(),
+             edge.edge_family.as_str(), relation_kind),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        ).optional()?;
+        let Some((start, lost_endpoint, live_start)) = displaced else {
+            return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+        };
+        if is_gdd_working_band(Snapshot::new(start)) {
+            return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+        }
+        // Leave a gap before the explicit mint. Only incident-edge carries
+        // close exactly at the successor start. A provisional close in this
+        // band reopens on abandon and moves to the next committed pin on publish.
+        let end = Snapshot::new(lost_endpoint.max(Snapshot::working(session_band, 1)?.value()));
+        if end.band() != session_band || !is_gdd_working_band(end) || start >= end.value() {
+            return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+        }
+        close = Some((start, end));
+        endpoint_floor = Some(end.value().max(live_start - 1));
     }
-    if let Some(latest) = max_start.into_iter().chain(max_end).max()
+    if let Some(latest) = max_start
+        .into_iter()
+        .chain(max_end)
+        .chain(endpoint_floor)
+        .max()
         && open_at.value() <= latest
     {
         return Err(mk_conflict(WorkingEdgeConflict::BackwardOpen {
@@ -1093,7 +1150,7 @@ fn validate_and_plan_edge_open(
 
     Ok(EdgePlan {
         new_snapshot: open_at,
-        open_start: 0,
+        close,
     })
 }
 
@@ -1161,13 +1218,38 @@ fn validate_and_plan_edge_close(
         ));
     }
 
-    // Mint-only (F-D3s-1a-2 ruling 1): an edge close targets a
-    // WORKING open row only. A committed matched row — INCLUDING a legacy band-0
-    // (`1..SCALE-1`) value, which the shared `is_gdd_working_band` single-source
-    // treats as committed, NEVER working — is `apply`/`promote`'s job; closing it
-    // through the working-band leg (probe P1 / the B0-CLOSE shape) is a LOUD
-    // zero-write `CommittedClose`, making the mint-only contract TRUE.
-    if !is_gdd_working_band(Snapshot::new(open_start)) {
+    // A carry closes its source exactly at its successor's start. An explicit
+    // EdgeOpen must leave a gap after every prior window (the forward guard).
+    let mut origin = Snapshot::new(open_start);
+    let band = origin.band();
+    if is_gdd_working_band(origin) {
+        let mut history = tx.prepare(
+            "SELECT snapshot_start, snapshot_end FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND snapshot_start < ?8 ORDER BY snapshot_start DESC",
+        )?;
+        let mut prior = history.query((
+            scope_kind,
+            artifact_id,
+            branch,
+            c.from.as_str(),
+            c.to.as_str(),
+            c.edge_family.as_str(),
+            relation_kind,
+            open_start,
+        ))?;
+        while let Some(row) = prior.next()? {
+            if row.get::<_, Option<i64>>(1)? != Some(origin.value()) {
+                break;
+            }
+            origin = Snapshot::new(row.get(0)?);
+            if !is_gdd_working_band(origin) || origin.band() != band {
+                break;
+            }
+        }
+    }
+    if !is_gdd_working_band(origin) {
         return Err(edge_conflict(
             &c.scope,
             &c.from,
@@ -1175,7 +1257,7 @@ fn validate_and_plan_edge_close(
             c.edge_family,
             c.relation_kind.as_deref(),
             WorkingEdgeConflict::CommittedClose {
-                snapshot: open_start,
+                snapshot: origin.value(),
             },
         ));
     }
@@ -1229,13 +1311,12 @@ fn validate_and_plan_edge_close(
 
     Ok(EdgePlan {
         new_snapshot,
-        open_start,
+        close: Some((open_start, new_snapshot)),
     })
 }
 
-/// Write leg for ONE already-validated edge op — an `EdgeOpen`'s fresh INSERT
-/// (MINT-ONLY, no window closed) or an `EdgeClose`'s bare window-close (no
-/// successor row). Returns the windows this op closed. MUST only run after every
+/// Write the planned window close, if any, before inserting a new edge row.
+/// Returns the windows this op closed. MUST only run after every
 /// op in the fold has passed its read-plan leg.
 fn execute_edge_plan(
     tx: &Connection,
@@ -1244,11 +1325,35 @@ fn execute_edge_plan(
     op: &WorkingSetOp,
     plan: &EdgePlan,
 ) -> Result<u64, SqliteError> {
+    let mut closed = 0;
+    if let Some((start, end)) = plan.close {
+        let WorkingSetOpIdentity::Edge {
+            from,
+            to,
+            edge_family,
+            relation_kind,
+        } = op.identity()
+        else {
+            unreachable!("edge write plan requires an edge")
+        };
+        let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+        SnapshotWindow::open(Snapshot::new(start)).close(end)?;
+        closed = tx.execute(
+            edge_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
+            (
+                end.value(),
+                scope_kind,
+                artifact_id,
+                branch,
+                from.as_str(),
+                to.as_str(),
+                edge_family.as_str(),
+                relation_kind.unwrap_or(""),
+                start,
+            ),
+        )? as u64;
+    }
     match op {
-        // EDGEOPEN: INSERT the FIRST working row for the identity at its
-        // caller-derived snapshot. A plain INSERT (never an upsert): the
-        // anti-clobber gate proved no open row, so a PK collision here is a real
-        // invariant break the backend surfaces LOUD.
         WorkingSetOp::EdgeOpen(o) => {
             let edge = &o.edge;
             let (scope_kind, artifact_id, branch) = scope_columns(&edge.scope);
@@ -1298,33 +1403,9 @@ fn execute_edge_plan(
                     err
                 }
             })?;
-            Ok(0)
+            Ok(closed)
         }
-
-        // EDGECLOSE: close the open row's window at working(N, next seq) with NO
-        // successor row. Forward guard through the domain model (never a raw
-        // `<`); the `snapshot_start = open_start` guard makes a 0-row close
-        // impossible (the CAS already proved the open row).
-        WorkingSetOp::EdgeClose(c) => {
-            let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
-            let relation_kind = c.relation_kind.as_deref().unwrap_or("");
-            SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
-            tx.execute(
-                edge_rows::CLOSE_AT_ADVANCE_SQL.get(layout),
-                (
-                    plan.new_snapshot.value(),
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    c.from.as_str(),
-                    c.to.as_str(),
-                    c.edge_family.as_str(),
-                    relation_kind,
-                    plan.open_start,
-                ),
-            )?;
-            Ok(1)
-        }
+        WorkingSetOp::EdgeClose(_) => Ok(closed),
 
         _ => unreachable!("execute_edge_plan is edge-only; node legs route to execute_plan"),
     }
@@ -1420,7 +1501,7 @@ impl SqliteStorage {
                     .validate()
                     .map_err(ChangeSetError::from)
                     .map_err(SqliteError::Validation)?,
-                WorkingSetOp::Open(o) => {
+                WorkingSetOp::Open(o) | WorkingSetOp::OpenMoveDestination(o) => {
                     // A working-band MINT requires an artifact-keyed scope:
                     // the working band is per-(artifact,branch), so a
                     // corpus-scoped open row would be un-promotable/un-reconcilable
@@ -1543,10 +1624,15 @@ impl SqliteStorage {
                 // VALIDATE ALL (every op's CAS) BEFORE ANY write — a late failure
                 // returns here and drops `tx`, leaving zero writes across the fold.
                 let mut plans = Vec::with_capacity(ops.len());
+                // A mixed node/edge fold can replace an endpoint after planning.
+                let stable_endpoints = role == crate::StoreRole::Corpus
+                    && ops
+                        .iter()
+                        .all(|op| matches!(op.identity(), WorkingSetOpIdentity::Edge { .. }));
                 for op in &ops {
                     let plan = match op {
                         WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
-                            OpPlan::Edge(validate_and_plan_edge(&tx, layout, op)?)
+                            OpPlan::Edge(validate_and_plan_edge(&tx, layout, op, stable_endpoints)?)
                         }
                         _ => OpPlan::Node(validate_and_plan(&tx, layout, op)?),
                     };
@@ -1554,12 +1640,22 @@ impl SqliteStorage {
                 }
 
                 // Whole set validated → write every op, then commit atomically.
+                let mut successors = BTreeMap::new();
                 let mut reports = Vec::with_capacity(ops.len());
                 for (op, plan) in ops.iter().zip(&plans) {
                     let closed = op.is_close();
                     let report = match plan {
                         OpPlan::Node(node_plan) => {
                             let windows_closed = execute_plan(&tx, layout, op, node_plan)?;
+                            if role == crate::StoreRole::Corpus
+                                && let Some(prior) = node_plan.incident_predecessor
+                                && let WorkingSetOpIdentity::Node(id) = op.identity()
+                            {
+                                successors
+                                    .entry(scope_columns(op.scope()))
+                                    .or_insert_with(Vec::new)
+                                    .push((id.as_str(), node_plan.new_snapshot.value(), prior));
+                            }
                             WorkingAdvanceReport {
                                 new_snapshot: node_plan.new_snapshot,
                                 // A close never inserts a row, so it is never a
@@ -1585,6 +1681,17 @@ impl SqliteStorage {
                     reports.push(report);
                 }
 
+                // Carry after explicit edge writes: a closed edge stays closed, and
+                // two replaced endpoints produce one edge generation per snapshot.
+                for ((scope_kind, artifact_id, branch), nodes) in successors {
+                    let scope = LayoutScope {
+                        layout,
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                    };
+                    copy_incident_edges(&tx, &scope, IncidentWriter::Working(&nodes))?;
+                }
                 for artifact in &artifacts {
                     bump_mutation_epoch(&tx, artifact)?;
                 }

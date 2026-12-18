@@ -33,6 +33,7 @@ mod edge_rows;
 mod embedding_rows;
 mod entry_search;
 pub mod external_facts;
+mod head_counts;
 pub mod ingest_checkpoint;
 mod journal_mode;
 #[cfg(test)]
@@ -435,6 +436,12 @@ pub enum SqliteError {
     /// upholding on write, surfaced loudly rather than silently coerced.
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
+
+    /// A read-only open cannot install the derived Corpus HEAD projection.
+    #[error(
+        "This file is from an older Hylla. Any Hylla command that opens it for writing upgrades it, for example `hylla search <word> --limit 1`."
+    )]
+    HeadCountsMissing,
 
     /// Compact Work facts cannot decode this node's content.
     #[error("work node {id} has corrupt content: {reason}")]
@@ -1774,7 +1781,15 @@ impl SqliteStorage {
                 supported: schema::CORPUS_SCHEMA_VERSION,
             });
         }
-        Ok(())
+        let layout = self.layout();
+        self.conn
+            .with_read(move |conn| {
+                if !head_counts::current(conn, layout)? {
+                    return Err(SqliteError::HeadCountsMissing);
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// The role this store was opened in.
@@ -1870,10 +1885,10 @@ impl SqliteStorage {
         self.reader_payload_rows.load(Ordering::Relaxed)
     }
 
-    /// SQLite VM steps run by the stream, keyword and card-place reads, so a
-    /// read's cost counts the edges, index entries and matches it walked, not
-    /// only the rows it returned. Clones share a saturating count; independent
-    /// opens do not.
+    /// SQLite VM steps run by the instrumented reads, including graph head
+    /// aggregates. The count includes the edges, index entries and matches a
+    /// read walked, not only the rows it returned. Clones share a saturating
+    /// count; independent opens do not.
     #[must_use]
     pub fn reader_vm_step_count(&self) -> u64 {
         self.conn.read_steps().count()
@@ -2295,6 +2310,17 @@ impl Storage for SqliteStorage {
 
     async fn abandon_working_band(&self, r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
         SqliteStorage::abandon_working_band(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn has_open_working_edge(
+        &self,
+        scope: &Scope,
+        band: i64,
+        baseline: Option<Snapshot>,
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::has_open_working_edge(self, scope, band, baseline)
             .await
             .map_err(StorageError::from)
     }

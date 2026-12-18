@@ -58,6 +58,22 @@ async fn seed_committed_head(store: &SqliteStorage, a: &ArtifactRef, band: i64) 
         .expect("seed committed anchor head");
 }
 
+async fn seed_endpoints(store: &SqliteStorage, a: &ArtifactRef, band: i64, names: &[&str]) {
+    let at = Snapshot::committed(band).unwrap().value();
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            nodes: names
+                .iter()
+                .map(|name| located_node(a, name, at, name))
+                .collect(),
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+}
+
 /// A located node opened at packed snapshot `snapshot`, named `name`.
 fn located_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
     Node {
@@ -142,6 +158,121 @@ async fn edges_at(store: &SqliteStorage, a: &ArtifactRef, pred: SnapshotPredicat
 }
 
 #[tokio::test]
+async fn edge_is_live_only_while_both_endpoint_rows_are_live() {
+    let (store, a) = fresh().await;
+    let mut target = located_node(&a, "dst", 2, "target");
+    target.version = target.version.close(Snapshot::new(4)).unwrap();
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: vec![],
+            nodes: vec![located_node(&a, "src", 1, "source"), target],
+            edges: vec![edge_at(&a, "src", "dst", 2)],
+        })
+        .await
+        .unwrap();
+    for (v, count) in [(1, 0), (2, 1), (3, 1), (4, 0)] {
+        let edges = edges_at(&store, &a, SnapshotPredicate::At(Snapshot::new(v))).await;
+        assert_eq!(edges.len(), count, "snapshot {v}");
+    }
+    assert!(head_edges(&store, &a).await.is_empty());
+    let scope = Scope::Artifact(a.clone());
+    let q = EdgeQuery {
+        scope: Some(scope.clone()),
+        ..Default::default()
+    };
+    let page = store
+        .edges_page(q.clone(), std::num::NonZeroU32::MIN, None)
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    let groups = store
+        .edge_counts(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::At(Snapshot::new(3))),
+            ..q.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].label, "imports");
+    assert_eq!(groups[0].confidence_tier, ConfidenceTier::Extracted);
+    assert_eq!(groups[0].edges, 1);
+    assert!(store.edge_counts(q).await.unwrap().is_empty());
+    let dst = id_of(&a, "dst");
+    let incoming = |at| {
+        store.edge_ends_into_at(
+            &scope,
+            std::slice::from_ref(&dst),
+            "imports",
+            Snapshot::new(at),
+        )
+    };
+    assert_eq!(
+        incoming(3).await.unwrap(),
+        vec![(dst.clone(), id_of(&a, "src"))]
+    );
+    assert!(incoming(4).await.unwrap().is_empty());
+    let head = store.graph_head(Some(scope)).await.unwrap();
+    assert_eq!(
+        (head.node_count, head.edge_count, head.max_snapshot),
+        (1, 0, 2)
+    );
+    store.check_corpus_head_counts().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_recorded_endpoints_constrain_a_corpus_edge_window() {
+    for (name, source, target, at_four) in [
+        ("both live", Some(false), Some(false), 1),
+        ("closed source", Some(true), Some(false), 0),
+        ("closed target", Some(false), Some(true), 0),
+        ("missing source", None, Some(false), 1),
+        ("missing target", Some(false), None, 1),
+        ("missing source and closed target", None, Some(true), 0),
+        ("closed source and missing target", Some(true), None, 0),
+        ("both missing", None, None, 1),
+    ] {
+        let (store, a) = fresh().await;
+        let nodes = [("src", source), ("dst", target)]
+            .into_iter()
+            .filter_map(|(id, end)| {
+                let closed = end?;
+                let mut node = located_node(&a, id, 1, id);
+                if closed {
+                    node.version = node.version.close(Snapshot::new(4)).unwrap();
+                }
+                Some(node)
+            })
+            .collect();
+        let mut edge = edge_at(&a, "src", "dst", 2);
+        edge.version = edge.version.close(Snapshot::new(6)).unwrap();
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                nodes,
+                edges: vec![edge],
+                evict_file_paths: vec![],
+            })
+            .await
+            .unwrap();
+        for (pin, expected) in [(1, 0), (2, 1), (4, at_four), (6, 0)] {
+            assert_eq!(
+                edges_at(&store, &a, SnapshotPredicate::At(Snapshot::new(pin)))
+                    .await
+                    .len(),
+                expected,
+                "{name} at {pin}"
+            );
+        }
+        assert!(
+            head_edges(&store, &a).await.is_empty(),
+            "closed edge at HEAD: {name}"
+        );
+        store.check_corpus_head_counts().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targets() {
     let (store, a) = fresh().await;
     let scope = Scope::Artifact(a.clone());
@@ -190,6 +321,7 @@ async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targe
             "endpoint pair for {to}"
         );
     }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -265,6 +397,7 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
         remaining.is_empty(),
         "deleting the target row must delete its incident edge"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -344,6 +477,11 @@ async fn promote_keeps_open_edge_to_reopened_target() {
         })
         .await
         .unwrap();
+    let history = windows().await.unwrap();
+    let open: Vec<_> = history.iter().filter(|row| row.end.is_none()).collect();
+    assert_eq!(open.len(), 1);
+    let successor = &open[0].uuid;
+    assert_ne!(successor, &original.uuid, "reopen wrote a successor edge");
     let report = store
         .promote_working(PromoteWorking {
             artifact: a.clone(),
@@ -360,16 +498,25 @@ async fn promote_keeps_open_edge_to_reopened_target() {
         1,
         "open edge to a reopened target must survive promotion"
     );
-    assert_eq!(remaining[0].uuid, original.uuid);
+    assert_eq!(&remaining[0].uuid, successor);
     let live = store.node_windows(&scope, &edge.to).await.unwrap();
     assert_eq!(live.len(), 1);
     assert_ne!(live[0].uuid, first.uuid);
+    let sources = store.node_windows(&scope, &edge.from).await.unwrap();
+    let live_source = sources.iter().find(|row| row.end.is_none()).unwrap();
+    assert_ne!(live_source.uuid, committed_source.uuid);
     assert_eq!(
-        store.edge_endpoint_rows(&original.uuid).await.unwrap(),
-        Some((source, Some(live[0].uuid.clone())))
+        store.edge_endpoint_rows(successor).await.unwrap(),
+        Some((Some(live_source.uuid.clone()), Some(live[0].uuid.clone())))
     );
     assert_eq!(report.rows_promoted, 3, "two live nodes and one open edge");
-    assert_eq!(report.residue_deleted, 2, "both unpublished target rows");
+    let closed_edges = history.iter().filter(|row| row.end.is_some()).count() as u64;
+    assert_eq!(
+        report.residue_deleted,
+        2 + closed_edges,
+        "both unpublished target rows and their superseded link generations"
+    );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// A committed edge cannot depend on a discarded working row. Undoing an
@@ -497,6 +644,7 @@ async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot(
                 leftover.push((name, index, rows.len()));
             }
         }
+        store.check_corpus_head_counts().await.unwrap();
     }
     assert!(
         leftover.is_empty(),
@@ -513,7 +661,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
     // Committed head band 2 ⇒ the working(2,1) edge opens are session-band legal;
     // the test still discriminates promote's re-stamp of the OPEN edge
     // to committed(3) + DELETE of the closed-mid-session residue edge.
-    seed_committed_head(&store, &a, 2).await;
+    seed_endpoints(&store, &a, 2, &["src", "keep", "ghost"]).await;
     let keep = edge_at(&a, "src", "keep", Snapshot::working(2, 1).unwrap().value());
     let ghost = edge_at(&a, "src", "ghost", Snapshot::working(2, 1).unwrap().value());
 
@@ -566,7 +714,6 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
         "re-stamped to committed(N+1)"
     );
 
-    // Zero working residue: the old working snapshot resolves nothing.
     assert!(
         edges_at(
             &store,
@@ -577,6 +724,335 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
         .is_empty(),
         "no working-band edge row remains after promote"
     );
+    store.check_corpus_head_counts().await.unwrap();
+}
+
+async fn published_incident_links() -> (SqliteStorage, ArtifactRef, Snapshot, [Edge; 3]) {
+    let (store, a) = fresh().await;
+    let pin = Snapshot::committed(2).unwrap();
+    let ns = hylla_model::corpus_concept_namespace();
+    let mut concept = located_node(&ns, "idea", pin.value(), "idea");
+    concept.core.scope = Scope::Corpus;
+    concept.core.kind = "concept.Concept".into();
+    concept.core.locator = None;
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            nodes: vec![concept.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+    let mut membership = edge_at(&a, "edited", "idea", pin.value());
+    membership.to = concept.core.id;
+    membership.relation_kind = Some("expresses".into());
+    let cases = [
+        edge_at(&a, "source", "edited", pin.value()),
+        edge_at(&a, "edited", "target", pin.value()),
+        membership,
+    ];
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            nodes: ["source", "edited", "target"]
+                .map(|id| located_node(&a, id, pin.value(), id))
+                .to_vec(),
+            edges: cases.to_vec(),
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+    (store, a, pin, cases)
+}
+
+fn incident_counts(cases: &[Edge; 3], rows: Vec<Edge>) -> [usize; 3] {
+    cases.each_ref().map(|expected| {
+        rows.iter()
+            .filter(|e| {
+                e.from == expected.from && e.to == expected.to && e.label() == expected.label()
+            })
+            .count()
+    })
+}
+
+#[tokio::test]
+async fn first_edit_preserves_incident_links_at_head_and_the_published_pin() {
+    let (store, a, pin, cases) = published_incident_links().await;
+    let counts = |rows| incident_counts(&cases, rows);
+    assert_eq!(
+        counts(head_edges(&store, &a).await),
+        [1, 1, 1],
+        "HEAD before edit: incoming, outgoing, membership"
+    );
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "edited", 0, "new name"),
+            expected_snapshot: pin,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        counts(edges_at(&store, &a, SnapshotPredicate::At(pin)).await),
+        [1, 1, 1],
+        "published pin after edit: incoming, outgoing, membership"
+    );
+    assert_eq!(
+        counts(head_edges(&store, &a).await),
+        [1, 1, 1],
+        "HEAD after edit: incoming, outgoing, membership"
+    );
+    store.check_corpus_head_counts().await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_link_change_survives_endpoint_edit_in_either_order() {
+    for (close, edge_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (store, a, pin, _) = published_incident_links().await;
+        let start = Snapshot::working(2, 1).unwrap();
+        let edge = edge_at(&a, "target", "edited", start.value());
+        let open = || WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: edge.clone() });
+        let change = if close {
+            store.advance_working_set(vec![open()]).await.unwrap();
+            WorkingSetOp::EdgeClose(WorkingEdgeClose {
+                scope: edge.scope.clone(),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                edge_family: edge.edge_family,
+                relation_kind: edge.relation_kind.as_deref().map(str::to_owned),
+                expected_snapshot: start,
+                expected_content_hash: fingerprint(&edge),
+            })
+        } else {
+            open()
+        };
+        let edit = WorkingSetOp::Advance(WorkingAdvance {
+            node: located_node(&a, "edited", 0, "changed"),
+            expected_snapshot: pin,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        });
+        let ops = if edge_first {
+            vec![change, edit]
+        } else {
+            vec![edit, change]
+        };
+        store.advance_working_set(ops).await.unwrap();
+        let matches = |rows: Vec<Edge>| {
+            rows.iter()
+                .filter(|e| e.from == edge.from && e.to == edge.to && e.label() == edge.label())
+                .count()
+        };
+        assert_eq!(
+            matches(head_edges(&store, &a).await),
+            usize::from(!close),
+            "close={close} edge_first={edge_first}"
+        );
+        assert_eq!(
+            matches(edges_at(&store, &a, SnapshotPredicate::At(pin)).await),
+            0
+        );
+        let history = store
+            .edge_windows(
+                &edge.scope,
+                &edge.from,
+                &edge.to,
+                "depends_on",
+                Some("imports"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            history.iter().filter(|row| row.end.is_none()).count(),
+            usize::from(!close),
+            "stored open rows: close={close} edge_first={edge_first}"
+        );
+        store.check_corpus_head_counts().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn editing_both_endpoints_copies_the_shared_link_once() {
+    for order in [["source", "edited"], ["edited", "source"]] {
+        let (store, a, pin, cases) = published_incident_links().await;
+        let ops = order.map(|id| {
+            WorkingSetOp::Advance(WorkingAdvance {
+                node: located_node(&a, id, 0, "changed"),
+                expected_snapshot: pin,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+        });
+        store.advance_working_set(Vec::from(ops)).await.unwrap();
+        assert_eq!(
+            incident_counts(&cases, head_edges(&store, &a).await),
+            [1; 3],
+            "HEAD: {order:?}"
+        );
+        assert_eq!(
+            incident_counts(
+                &cases,
+                edges_at(&store, &a, SnapshotPredicate::At(pin)).await
+            ),
+            [1; 3],
+            "published: {order:?}"
+        );
+        let shared = &cases[0];
+        let history = store
+            .edge_windows(
+                &shared.scope,
+                &shared.from,
+                &shared.to,
+                "depends_on",
+                Some("imports"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            history.len(),
+            2,
+            "one original and one successor: {order:?}"
+        );
+        store.check_corpus_head_counts().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reopening_edited_node_restores_its_incident_links() {
+    let (store, a, pin, cases) = published_incident_links().await;
+    let edit = store
+        .advance_working(WorkingAdvance {
+            node: located_node(&a, "edited", 0, "first edit"),
+            expected_snapshot: pin,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+    store
+        .advance_working_set(vec![WorkingSetOp::Close(hylla_storage::WorkingClose {
+            scope: Scope::Artifact(a.clone()),
+            id: id_of(&a, "edited"),
+            expected_snapshot: edit.new_snapshot,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })])
+        .await
+        .unwrap();
+    assert_eq!(
+        incident_counts(&cases, head_edges(&store, &a).await),
+        [0; 3],
+        "while closed"
+    );
+    store
+        .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+            node: located_node(
+                &a,
+                "edited",
+                Snapshot::working(2, 4).unwrap().value(),
+                "reopened",
+            ),
+        })])
+        .await
+        .unwrap();
+    assert_eq!(
+        incident_counts(
+            &cases,
+            edges_at(&store, &a, SnapshotPredicate::At(pin)).await
+        ),
+        [1; 3],
+        "original published pin"
+    );
+    let gap = Snapshot::working(2, 3).unwrap();
+    assert_eq!(
+        incident_counts(
+            &cases,
+            edges_at(&store, &a, SnapshotPredicate::At(gap)).await
+        ),
+        [0; 3],
+        "reopening must not fill the historical gap"
+    );
+    assert_eq!(
+        incident_counts(&cases, head_edges(&store, &a).await),
+        [1; 3],
+        "reopened HEAD"
+    );
+    store.check_corpus_head_counts().await.unwrap();
+}
+
+async fn edit_linked_node(store: &SqliteStorage, a: &ArtifactRef, pin: Snapshot) {
+    store
+        .advance_working(WorkingAdvance {
+            node: located_node(a, "edited", 0, "new name"),
+            expected_snapshot: pin,
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn promoting_edited_node_preserves_its_incident_links() {
+    let (store, a, pin, cases) = published_incident_links().await;
+    edit_linked_node(&store, &a, pin).await;
+    store
+        .promote_working(PromoteWorking {
+            artifact: a.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .unwrap();
+    for at in [pin, Snapshot::committed(3).unwrap()] {
+        assert_eq!(
+            incident_counts(
+                &cases,
+                edges_at(&store, &a, SnapshotPredicate::At(at)).await
+            ),
+            [1; 3],
+            "promoted history at {at:?}"
+        );
+    }
+    assert_eq!(
+        incident_counts(&cases, head_edges(&store, &a).await),
+        [1; 3]
+    );
+    assert!(
+        store.abandon_working_band(&a).await.unwrap().is_clean(),
+        "nothing provisional remains after promotion"
+    );
+    store.check_corpus_head_counts().await.unwrap();
+}
+
+#[tokio::test]
+async fn abandoning_edited_node_restores_its_published_incident_links() {
+    let (store, a, pin, cases) = published_incident_links().await;
+    edit_linked_node(&store, &a, pin).await;
+    store.abandon_working_band(&a).await.unwrap();
+    assert_eq!(
+        incident_counts(&cases, head_edges(&store, &a).await),
+        [1; 3]
+    );
+    for edge in cases {
+        let history = store
+            .edge_windows(
+                &edge.scope,
+                &edge.from,
+                &edge.to,
+                edge.edge_family.as_str(),
+                edge.relation_kind.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            history.len(),
+            1,
+            "only the published generation remains for {}",
+            edge.label()
+        );
+        assert_eq!(history[0].start.snapshot, pin);
+        assert!(history[0].end.is_none());
+    }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// A mixed node + edge working fold promotes together; the folded
@@ -584,6 +1060,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
 #[tokio::test]
 async fn promote_folds_node_and_edge_restamp_counts() {
     let (store, a) = fresh().await;
+    seed_endpoints(&store, &a, 2, &["dep"]).await;
     // Committed node, first-edited into the working band.
     store
         .apply(ChangeSet {
@@ -630,6 +1107,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
         "one node + one edge re-stamped, counts folded"
     );
     assert_eq!(head_edges(&store, &a).await.len(), 1, "edge at HEAD");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// mint(EdgeOpen) → reconcile: a stranded working edge (crashed session) is
@@ -640,7 +1118,7 @@ async fn reconcile_sweeps_stranded_working_edge() {
     // Committed head band 2 ⇒ the working(2,1) edge open is session-band legal;
     // the test still discriminates that reconcile SWEEPS the stranded
     // working edge (folded into working_rows_removed) and a re-sweep is clean.
-    seed_committed_head(&store, &a, 2).await;
+    seed_endpoints(&store, &a, 2, &["src", "dep"]).await;
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
             edge: edge_at(&a, "src", "dep", Snapshot::working(2, 1).unwrap().value()),
@@ -666,6 +1144,7 @@ async fn reconcile_sweeps_stranded_working_edge() {
 
     let again = store.reconcile_working_band(&a, 2).await.expect("resweep");
     assert!(again.is_clean(), "second sweep clean: {again:?}");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// Session-band consequence: a working EDGE band is
@@ -712,6 +1191,7 @@ async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() 
         "the working edge leg is still swept + counted (no silent cap)"
     );
     assert!(!report.is_clean(), "a swept row ⇒ not clean");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -787,6 +1267,7 @@ async fn ingest_refuses_a_working_edit_and_plain_apply_keeps_the_committed_endpo
             "after abandon: {after_abandon}"
         );
     }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// mint(node first-edit + EdgeOpen) → abandon: ALL working rows (nodes AND
@@ -848,6 +1329,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
     // Idempotent: a second abandon touches nothing.
     let again = store.abandon_working_band(&a).await.expect("re-abandon");
     assert!(again.is_clean(), "second abandon clean: {again:?}");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// At the PUBLIC edge read: a fresh working edge is a ghost at a
@@ -856,6 +1338,19 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
 async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
     let (store, a) = fresh().await;
     let w = Snapshot::working(1, 1).unwrap();
+    let committed = Snapshot::committed(1).unwrap().value();
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: vec![],
+            nodes: vec![
+                located_node(&a, "src", committed, "source"),
+                located_node(&a, "dep", committed, "target"),
+            ],
+            edges: vec![],
+        })
+        .await
+        .unwrap();
     store
         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
             edge: edge_at(&a, "src", "dep", w.value()),
@@ -879,6 +1374,7 @@ async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
         .is_empty(),
         "committed as_of excludes the working edge ghost"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// `abandon_working_band` is reachable through the
@@ -912,7 +1408,7 @@ async fn abandon_working_band_reachable_through_port() {
         .await
         .expect("first edit");
 
-    let port: Arc<dyn Storage> = Arc::new(store);
+    let port: Arc<dyn Storage> = Arc::new(store.clone());
     let report = port
         .abandon_working_band(&a)
         .await
@@ -928,6 +1424,7 @@ async fn abandon_working_band_reachable_through_port() {
         .await
         .expect("HEAD restored");
     assert_eq!(head.core.name.as_str(), "v0");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// Over the PUBLIC surface with a mixed node+edge session: a CLEAN
@@ -937,6 +1434,7 @@ async fn abandon_working_band_reachable_through_port() {
 #[tokio::test]
 async fn clean_promote_then_abandon_resurrects_nothing() {
     let (store, a) = fresh().await;
+    seed_endpoints(&store, &a, 2, &["dep"]).await;
     // Committed node first-edited into band 2 + a fresh working edge.
     store
         .apply(ChangeSet {
@@ -1003,4 +1501,5 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
         head_e[0].version.snapshot_start,
         Snapshot::committed(3).unwrap()
     );
+    store.check_corpus_head_counts().await.unwrap();
 }

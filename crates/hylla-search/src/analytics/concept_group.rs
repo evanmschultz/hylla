@@ -513,10 +513,10 @@ mod tests {
             .await
             .expect("member apply");
 
-        // Node-only retirement: a pre-closed window with NO eviction, so nothing
-        // touches the incident edges (`close_incident_edges` runs on eviction).
+        // Retire the member at pin 3 without evicting either member's edge.
         let mut closed = gone.clone();
-        closed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap())
+        closed.version = gone
+            .version
             .close(Snapshot::committed(3).unwrap())
             .expect("close window");
         storage
@@ -529,8 +529,10 @@ mod tests {
             .await
             .expect("close apply");
 
+        // Pin 2 precedes the source close and must return both original links.
         let mut open_edge_sources = Vec::new();
         let mut edges = storage.edges(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap())),
             kinds: vec![EXPRESSES_EDGE_KIND.into()],
             to: Some(concept.core.id.clone()),
             ..Default::default()
@@ -540,11 +542,10 @@ mod tests {
             assert!(edge.version.is_open(), "the expresses edges stay open");
             open_edge_sources.push(edge.from);
         }
-        assert!(
-            open_edge_sources.contains(&gone.core.id),
-            "the retired member's expresses edge is still open — the exclusion \
-             must come from the node read, not from a closed edge"
-        );
+        open_edge_sources.sort();
+        let mut expected = [gone.core.id.clone(), live.core.id.clone()];
+        expected.sort();
+        assert_eq!(open_edge_sources, expected, "both member edges at pin 2");
 
         let groups = get_concept_group(&storage)
             .await

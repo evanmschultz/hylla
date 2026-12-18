@@ -307,12 +307,7 @@ pub(crate) const ALIASED_NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
 /// Emits two `?` placeholders, `SCALE` then `v`; the caller binds them in that
 /// order.
 fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
-    let correlate = id
-        .identity_cols
-        .iter()
-        .map(|c| format!("succ.{c} = {}.{c}", id.outer))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let correlate = successor_identity_sql(id);
     format!(
         "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
            AND succ.{START} % ? = 0 \
@@ -321,6 +316,54 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
         table = id.table,
         outer = id.outer,
     )
+}
+
+fn successor_identity_sql(id: SnapshotIdentity) -> String {
+    id.identity_cols
+        .iter()
+        .map(|c| format!("succ.{c} = {}.{c}", id.outer))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// The row that survives abandon, on this identity's own clock. A later
+/// published successor ends the predecessor even if its end is a working stamp.
+fn published_window_sql(layout: Layout, id: SnapshotIdentity) -> String {
+    let q = id.outer;
+    let open = open(layout, &format!("{q}."));
+    let correlate = successor_identity_sql(id);
+    format!(
+        "(({q}.{START} < {scale} OR {q}.{START} % {scale} = 0) AND \
+          ({open} OR ({q}.{END} >= {scale} AND {q}.{END} % {scale} <> 0 AND NOT EXISTS \
+            (SELECT 1 FROM {table} succ WHERE {correlate} AND succ.{START} > {q}.{START} \
+             AND (succ.{START} < {scale} OR succ.{START} % {scale} = 0)))))",
+        scale = Snapshot::SCALE,
+        table = id.table,
+    )
+}
+
+/// A persistent write can only see an open edge or one provisionally closed
+/// in the working band. Match the partial indexes before checking successors.
+pub(crate) fn guard_candidate_sql(layout: Layout) -> String {
+    let open = open(layout, "");
+    format!(
+        "({open} OR ({END} >= {scale} AND {END} % {scale} <> 0))",
+        scale = Snapshot::SCALE
+    )
+}
+
+/// A persistent Corpus write guards the published edge and its exact bound
+/// endpoints. A NULL binding supplies no endpoint row to check.
+pub(crate) fn published_edge_sql(layout: Layout) -> String {
+    let mut clauses = vec![published_window_sql(layout, EDGE_IDENTITY)];
+    let endpoint = published_window_sql(layout, ALIASED_NODE_IDENTITY);
+    for column in ["from_row", "to_row"] {
+        clauses.push(format!(
+            "(edges.{column} IS NULL OR EXISTS (SELECT 1 FROM nodes n \
+             WHERE n.uuid = edges.{column} AND {endpoint}))"
+        ));
+    }
+    clauses.join(" AND ")
 }
 
 /// Pushes the window test for `pred` onto `clauses`, and its bounds onto
@@ -337,7 +380,7 @@ fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
 ///   end-stamp is a first edit not yet promoted, and it hides the committed
 ///   original only once a committed successor exists
 ///   ([`committed_successor_exists_sql`]). And rows that start in a working
-///   band are left out ([`push_exclude_working_band`]), so an in-flight row
+///   band are left out ([`exclude_working_band`]), so an in-flight row
 ///   never shows at a later committed point.
 /// - `Before`, `AtOrBefore`, `After` and `AtOrAfter` compare the row's start,
 ///   so one identity can give several rows. Each keeps committed rows only
@@ -380,7 +423,7 @@ pub(crate) fn push_snapshot_predicate(
                 params.push(Value::Integer(Snapshot::SCALE)); // end % ? <> 0
                 params.push(Value::Integer(Snapshot::SCALE)); // succ start % ?
                 params.push(Value::Integer(v.value())); // succ start <= ?
-                push_exclude_working_band(clauses, params, q);
+                clauses.push(exclude_working_band(params, q));
             } else {
                 clauses.push(format!("({open} OR {q}{END} > ?)"));
                 params.push(Value::Integer(v.value()));
@@ -418,9 +461,47 @@ pub(crate) fn push_snapshot_predicate(
     }
 }
 
+/// Corpus point reads require the edge and each recorded endpoint row to be visible.
+pub(crate) fn push_edge_visibility(
+    layout: Layout,
+    role: crate::StoreRole,
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+) {
+    // Edges 7a removes the corpus edge window after writers stop closing edges independently.
+    push_snapshot_predicate(layout, clauses, params, pred, EDGE_IDENTITY);
+    if role == crate::StoreRole::Corpus {
+        push_edge_endpoint_visibility(layout, clauses, params, pred);
+    }
+}
+
+/// Adds the bound endpoint checks for a Corpus edge point read.
+/// The caller supplies the edge's own window predicate separately.
+pub(crate) fn push_edge_endpoint_visibility(
+    layout: Layout,
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+) {
+    if !matches!(pred, None | Some(SnapshotPredicate::At(_))) {
+        return;
+    }
+
+    // NULL cannot distinguish a legacy, foreign or absent end. Only a writer or re-ingest can supply the binding.
+    for column in ["from_row", "to_row"] {
+        let mut point = vec![format!("n.uuid = edges.{column}")];
+        push_snapshot_predicate(layout, &mut point, params, pred, ALIASED_NODE_IDENTITY);
+        clauses.push(format!(
+            "(edges.{column} IS NULL OR EXISTS (SELECT 1 FROM nodes n WHERE {}))",
+            point.join(" AND ")
+        ));
+    }
+}
+
 /// Keeps rows that start on a committed boundary only: `start % SCALE = 0`.
 ///
-/// Stricter than [`push_exclude_working_band`]: it also drops raw band-0 rows.
+/// Stricter than [`exclude_working_band`]: it also drops raw band-0 rows.
 /// `SCALE` is bound as a parameter like every other bound here.
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
     clauses.push(format!("{q}{START} % ? = 0"));
@@ -432,10 +513,10 @@ fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &s
 ///
 /// It keeps committed rows and raw band-0 rows, which a committed
 /// point-in-time read must still answer from.
-fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>, q: &str) {
-    clauses.push(format!("({q}{START} < ? OR {q}{START} % ? = 0)"));
+fn exclude_working_band(params: &mut Vec<Value>, q: &str) -> String {
     params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
+    format!("({q}{START} < ? OR {q}{START} % ? = 0)")
 }
 
 /// The clause [`push_snapshot_predicate`] pushes for `At` and `AtOrBefore` on an

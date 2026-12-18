@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, EdgeQuery, Node, NodeQuery, Scope, Snapshot};
+use hylla_model::{
+    ChangeSet, Edge, EdgeFamily, EdgeQuery, Node, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+};
 use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -153,6 +155,62 @@ async fn load(store: &dyn Storage) -> Result<LiveRegistry, RefineConceptsError> 
     })
 }
 
+/// A bound endpoint can hide a stored-open projection from the live registry.
+/// Its close needs the old target's anchor, but the hidden projection is not
+/// part of that target's expected visible alias inventory.
+async fn complete_projection_closes(
+    store: &dyn Storage,
+    corpus: &mut ChangeSet,
+    anchors: &mut BTreeMap<hylla_model::NodeId, hylla_storage::traits::ConceptMutationAnchor>,
+    state: &LiveRefineState,
+    at: Snapshot,
+) -> Result<(), StorageError> {
+    let mut closes = BTreeMap::<_, BTreeSet<_>>::new();
+    for edge in &corpus.edges {
+        if edge.version.is_closed() && edge.relation_kind.as_deref() == Some(ALIAS_OF) {
+            closes
+                .entry(edge.from.clone())
+                .or_default()
+                .insert((edge.to.clone(), edge.version.snapshot_start));
+        }
+    }
+    for (source, mut planned) in closes {
+        let mut history = store.edges(EdgeQuery {
+            scope: Some(Scope::Corpus),
+            kinds: vec![SmolStr::from(ALIAS_OF)],
+            from: Some(source),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        while let Some(mut edge) = history.try_next().await? {
+            if edge.edge_family == EdgeFamily::DependsOn
+                && edge.version.is_open()
+                && planned.insert((edge.to.clone(), edge.version.snapshot_start))
+            {
+                if !anchors.contains_key(&edge.to)
+                    && let Some(target) = state.concepts.iter().find(|n| n.core.id == edge.to)
+                {
+                    anchors.insert(
+                        edge.to.clone(),
+                        hylla_storage::traits::ConceptMutationAnchor {
+                            expected_snapshot_start: target.version.snapshot_start,
+                            expected_aliases: state
+                                .aliases
+                                .iter()
+                                .filter(|(_, e)| e.to == edge.to)
+                                .map(|(n, _)| n.core.id.clone())
+                                .collect(),
+                        },
+                    );
+                }
+                edge.version.snapshot_end = Some(at);
+                corpus.edges.push(edge);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The canonical sense a refine is about, which anchors its transaction.
 fn gated(op: &RefineOp) -> &ConceptSenseId {
     match op {
@@ -201,7 +259,10 @@ pub async fn refine_concepts(
         concepts: live.concepts,
         aliases: live.aliases,
     };
-    let write = lower(&plan, &state, gated(op), at)?;
+    let mut write = lower(&plan, &state, gated(op), at)?;
+    if let Some(corpus) = &mut write.corpus {
+        complete_projection_closes(store, corpus, &mut write.anchors, &state, at).await?;
+    }
     let artifact_scopes = write.memberships.len();
     let senses_retired = write
         .retirements

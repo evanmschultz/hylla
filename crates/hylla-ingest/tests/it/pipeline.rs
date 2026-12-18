@@ -99,6 +99,7 @@ impl RetainedCallerRoute {
 async fn open_edge_endpoint_violations(
     storage: &SqliteStorage,
     scope: &hylla_model::Scope,
+    through: Snapshot,
 ) -> Vec<(
     hylla_model::NodeId,
     hylla_model::NodeId,
@@ -107,14 +108,17 @@ async fn open_edge_endpoint_violations(
     use futures::TryStreamExt;
     use hylla_model::EdgeQuery;
 
-    let edges: Vec<hylla_model::Edge> = storage
+    // Ruling 2 hides a link with a closed recorded end at HEAD. Inspect the writer's rows instead.
+    let mut edges: Vec<hylla_model::Edge> = storage
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(through)),
             ..Default::default()
         })
         .try_collect()
         .await
-        .expect("open edges");
+        .expect("stored edges");
+    edges.retain(|edge| edge.version.is_open());
     assert!(!edges.is_empty(), "endpoint oracle must read an open edge");
     let mut violations = Vec::new();
     for edge in edges {
@@ -435,7 +439,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     }
 
     assert_eq!(
-        open_edge_endpoint_violations(&storage, &scope).await,
+        open_edge_endpoint_violations(&storage, &scope, s2).await,
         Vec::new(),
         "every open edge path endpoint must have an open node generation"
     );
@@ -514,7 +518,7 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
             windows[0].end.as_ref().map(|end| end.snapshot),
             closed_only.then_some(s2)
         );
-        let violations = open_edge_endpoint_violations(&storage, &scope).await;
+        let violations = open_edge_endpoint_violations(&storage, &scope, s2).await;
         if closed_only {
             assert_eq!(
                 violations,

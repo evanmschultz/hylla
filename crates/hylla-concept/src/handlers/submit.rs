@@ -299,7 +299,7 @@ pub(crate) async fn submit_visible_concepts(
         plans.push(plan_request(store, request).await?);
     }
     reconcile_batch_plans(&plans)?;
-    preflight_sources(store, artifact, &plans, visible).await?;
+    preflight_sources(store, artifact, edge_version, &plans, visible).await?;
 
     let mut outcomes = Vec::with_capacity(plans.len());
     for plan in plans {
@@ -468,6 +468,7 @@ fn reconcile_batch_plans(plans: &[SubmissionPlan]) -> Result<(), SubmitConceptsE
 async fn preflight_sources(
     store: &dyn Storage,
     artifact: &ArtifactRef,
+    edge_version: Snapshot,
     plans: &[SubmissionPlan],
     visible: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<(), SubmitConceptsError> {
@@ -479,7 +480,27 @@ async fn preflight_sources(
     {
         let required_scope = Scope::Artifact(artifact.clone());
         match store.get_node(&required_scope, source_id).await {
-            Ok(node) if node.core.scope == required_scope && visible(node.core.kind.as_str()) => {}
+            Ok(node) if node.core.scope == required_scope && visible(node.core.kind.as_str()) => {
+                let start = node.version.snapshot_start;
+                // Legacy starts below SCALE are not GDD edits. A working source
+                // binds only to a working edge in the same artifact band.
+                let incompatible_working_source = start.band() > 0
+                    && start.is_working()
+                    && (edge_version.is_committed() || start.band() != edge_version.band());
+                if start > edge_version || incompatible_working_source {
+                    return Err(StorageError::CasDrift {
+                        id: source_id.clone(),
+                        cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                        detail: if incompatible_working_source {
+                            "membership snapshot cannot bind the working artifact source"
+                        } else {
+                            "membership snapshot predates the live artifact source"
+                        }
+                        .into(),
+                    }
+                    .into());
+                }
+            }
             Ok(_) | Err(StorageError::NodeNotFound { .. }) => {
                 return Err(SubmitConceptsError::InvalidSourceNode {
                     node_id: source_id.clone(),
@@ -695,6 +716,12 @@ async fn write_sense_with_membership(
 
     match store.apply_cas(batch(edges.clone()), expect).await {
         Ok(_) => Ok(created),
+        Err(
+            err @ StorageError::CasDrift {
+                cause: hylla_storage::CasDriftCause::StaleSnapshot,
+                ..
+            },
+        ) => Err(err.into()),
         Err(err @ StorageError::CasDrift { .. }) if initialize_expected.is_some() => {
             // A rival landed the same sense between planning and this write. Its
             // row is authoritative, so re-anchor on what is live and write the
