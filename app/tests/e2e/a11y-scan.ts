@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import type { AxeResults, NodeResult, Result } from "axe-core";
 import { transitionsDone } from "./a11y-ipc";
+import { pressTab } from "./focus-tab";
 import { foldBarFaults } from "./fold-bars";
 
 /**
@@ -677,7 +678,7 @@ export async function tabStops(page: Page, limit = 120): Promise<FocusState[]> {
   });
   const stops: FocusState[] = [];
   for (let i = 0; i < limit; i += 1) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     if (i === 0) {
       await page.evaluate(() =>
         document.getElementById("a11y-walk-start")?.remove(),

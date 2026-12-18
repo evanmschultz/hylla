@@ -14,6 +14,7 @@ import {
   TARGET_SIZE_RULE,
   WCAG_TAGS,
 } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -142,7 +143,7 @@ async function stampFocusOrder(page: Page): Promise<number> {
 /** Tabs from wherever focus is until it lands inside the pane. Bounded. */
 async function tabIntoPane(page: Page): Promise<boolean> {
   for (let i = 0; i < 80; i += 1) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     const inPane = await page.evaluate(
       (pane) => document.activeElement?.closest(pane) != null,
       HOME_PANE,
@@ -322,7 +323,7 @@ test.describe("accessibility floor", () => {
 
     const seen = [first];
     for (let i = 1; i < expected; i += 1) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       seen.push(await focusState(page));
     }
 
@@ -358,7 +359,7 @@ test.describe("accessibility floor", () => {
       const state = await focusState(page);
       expect(state, `no element focused at pane stop ${i}`).not.toBeNull();
       if (state) states.push(state);
-      if (i < total - 1) await page.keyboard.press("Tab");
+      if (i < total - 1) await pressTab(page);
     }
 
     await testInfo.attach(`focus-indicators-${testInfo.project.name}.json`, {

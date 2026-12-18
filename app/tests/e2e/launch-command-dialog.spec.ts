@@ -1,5 +1,6 @@
 import { BACKEND } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
@@ -34,10 +35,10 @@ test("a refused launch command shows its focus ring, unlike its resting look", a
       for (const a of el.getAnimations()) a.finish();
       return getComputedStyle(el).boxShadow;
     });
-  await page.keyboard.press("Tab");
+  await pressTab(page);
   await expect(field).not.toBeFocused();
   const resting = await ring();
-  await page.keyboard.press("Shift+Tab");
+  await pressTab(page, true);
   await expect(field).toBeFocused();
   expect(await ring()).not.toBe(resting);
   for (const scheme of ["light", "dark"] as const) {

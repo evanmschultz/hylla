@@ -1,4 +1,5 @@
 import type { Locator } from "@playwright/test";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -213,7 +214,7 @@ test("browser preview retains the illustrative inspector pair across the whole m
     await direction.scrollIntoViewIfNeeded();
     await direction.focus();
     await expect(direction).toBeFocused();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(
       inspector
         .getByRole("group", { name: "Chain steps" })

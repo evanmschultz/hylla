@@ -4,6 +4,7 @@ import { ownCard } from "./board-own-card";
 import { boardTile } from "./board-tile";
 import { cardActionsTrigger, openCardHeader } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import {
   expect,
   type Locator,
@@ -208,7 +209,7 @@ test.describe("board card delete (live devserver)", () => {
     await askToDelete(page, detail);
     await expect(ask).toBeVisible();
     await expect(cancel).toBeFocused();
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(
       ask.getByRole("button", { name: "Delete card" }),
     ).toBeFocused();

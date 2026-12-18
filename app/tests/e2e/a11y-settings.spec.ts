@@ -28,6 +28,7 @@ import {
   selectionMark,
   tabStops,
 } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
@@ -626,7 +627,7 @@ test.describe("settings and pairing accessibility floor", () => {
       for (const a of el.getAnimations()) a.finish();
       return getComputedStyle(el).boxShadow;
     });
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, true);
     // Shift+Tab may land on the list's text box first when it is open; walk
     // back until the address field has focus.
     for (
@@ -634,7 +635,7 @@ test.describe("settings and pairing accessibility floor", () => {
       i < 8 && !(await field.evaluate((el) => el === document.activeElement));
       i++
     ) {
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page, true);
     }
     await expect(field).toBeFocused();
     const focused = await field.evaluate((el) => {

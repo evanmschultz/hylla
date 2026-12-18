@@ -4,6 +4,7 @@ import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { boardTile } from "./board-tile";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -571,7 +572,7 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       "one bar",
     ).toBeLessThanOrEqual(56);
     // The title remains the next keyboard stop after Back and still opens.
-    await back.press("Tab");
+    await pressTab(back);
     await expect(toggle).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(detail).toHaveAttribute("data-card-head", "shown");

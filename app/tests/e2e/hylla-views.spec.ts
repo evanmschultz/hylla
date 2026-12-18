@@ -5,6 +5,7 @@ import type {
   TestInfo,
 } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -240,7 +241,7 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     const more = board.getByRole("button", { name: "More for board" });
     await more.focus();
     for (const name of ["Search cards", "Columns", "Layout", "New card"]) {
-      await page.keyboard.press("Shift+Tab");
+      await pressTab(page, true);
       const tool = board.getByRole("button", { name, exact: true });
       await expect(tool).toBeFocused();
       await expect(tool).toBeInViewport({ ratio: 1 });

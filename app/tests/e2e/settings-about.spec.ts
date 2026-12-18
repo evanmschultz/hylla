@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Result } from "axe-core";
 import { AxeBuilder } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import { installSettingsIpc, SETTINGS_WINDOW } from "./tauri-ipc-mock";
 
@@ -471,7 +472,7 @@ test("Tab reaches the install button and shows where focus is", async ({
   await page.locator("body").click({ position: { x: 1, y: 1 } });
   let reached = false;
   for (let i = 0; i < 40 && !reached; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     reached = await install.evaluate((el) => el === document.activeElement);
   }
   expect(reached, "Tab never reached the install button").toBe(true);
