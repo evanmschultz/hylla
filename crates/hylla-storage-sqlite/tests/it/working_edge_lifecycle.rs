@@ -217,6 +217,7 @@ async fn edge_is_live_only_while_both_endpoint_rows_are_live() {
         (head.node_count, head.edge_count, head.max_snapshot),
         (1, 0, 2)
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -267,6 +268,7 @@ async fn only_recorded_endpoints_constrain_a_corpus_edge_window() {
             head_edges(&store, &a).await.is_empty(),
             "closed edge at HEAD: {name}"
         );
+        store.check_corpus_head_counts().await.unwrap();
     }
 }
 
@@ -319,6 +321,7 @@ async fn working_edge_open_records_present_endpoint_rows_and_keeps_missing_targe
             "endpoint pair for {to}"
         );
     }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -394,6 +397,7 @@ async fn promote_never_leaves_an_edge_pointing_at_a_deleted_node_row() {
         remaining.is_empty(),
         "deleting the target row must delete its incident edge"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -512,6 +516,7 @@ async fn promote_keeps_open_edge_to_reopened_target() {
         2 + closed_edges,
         "both unpublished target rows and their superseded link generations"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// A committed edge cannot depend on a discarded working row. Undoing an
@@ -639,6 +644,7 @@ async fn discarding_node_rows_removes_incident_edges_outside_the_swept_snapshot(
                 leftover.push((name, index, rows.len()));
             }
         }
+        store.check_corpus_head_counts().await.unwrap();
     }
     assert!(
         leftover.is_empty(),
@@ -718,6 +724,7 @@ async fn promote_restamps_open_working_edge_and_deletes_closed_residue() {
         .is_empty(),
         "no working-band edge row remains after promote"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 async fn published_incident_links() -> (SqliteStorage, ArtifactRef, Snapshot, [Edge; 3]) {
@@ -796,6 +803,7 @@ async fn first_edit_preserves_incident_links_at_head_and_the_published_pin() {
         [1, 1, 1],
         "HEAD after edit: incoming, outgoing, membership"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -859,6 +867,7 @@ async fn explicit_link_change_survives_endpoint_edit_in_either_order() {
             usize::from(!close),
             "stored open rows: close={close} edge_first={edge_first}"
         );
+        store.check_corpus_head_counts().await.unwrap();
     }
 }
 
@@ -903,6 +912,7 @@ async fn editing_both_endpoints_copies_the_shared_link_once() {
             2,
             "one original and one successor: {order:?}"
         );
+        store.check_corpus_head_counts().await.unwrap();
     }
 }
 
@@ -964,6 +974,7 @@ async fn reopening_edited_node_restores_its_incident_links() {
         [1; 3],
         "reopened HEAD"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 async fn edit_linked_node(store: &SqliteStorage, a: &ArtifactRef, pin: Snapshot) {
@@ -1009,6 +1020,7 @@ async fn promoting_edited_node_preserves_its_incident_links() {
         store.abandon_working_band(&a).await.unwrap().is_clean(),
         "nothing provisional remains after promotion"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -1040,6 +1052,7 @@ async fn abandoning_edited_node_restores_its_published_incident_links() {
         assert_eq!(history[0].start.snapshot, pin);
         assert!(history[0].end.is_none());
     }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// A mixed node + edge working fold promotes together; the folded
@@ -1094,6 +1107,7 @@ async fn promote_folds_node_and_edge_restamp_counts() {
         "one node + one edge re-stamped, counts folded"
     );
     assert_eq!(head_edges(&store, &a).await.len(), 1, "edge at HEAD");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// mint(EdgeOpen) → reconcile: a stranded working edge (crashed session) is
@@ -1130,6 +1144,7 @@ async fn reconcile_sweeps_stranded_working_edge() {
 
     let again = store.reconcile_working_band(&a, 2).await.expect("resweep");
     assert!(again.is_clean(), "second sweep clean: {again:?}");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// Session-band consequence: a working EDGE band is
@@ -1176,6 +1191,7 @@ async fn reconcile_edge_band_swept_and_not_false_flagged_ahead_of_stale_floor() 
         "the working edge leg is still swept + counted (no silent cap)"
     );
     assert!(!report.is_clean(), "a swept row ⇒ not clean");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 #[tokio::test]
@@ -1251,6 +1267,7 @@ async fn ingest_refuses_a_working_edit_and_plain_apply_keeps_the_committed_endpo
             "after abandon: {after_abandon}"
         );
     }
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// mint(node first-edit + EdgeOpen) → abandon: ALL working rows (nodes AND
@@ -1312,6 +1329,7 @@ async fn abandon_discards_working_nodes_and_edges_and_restores_head() {
     // Idempotent: a second abandon touches nothing.
     let again = store.abandon_working_band(&a).await.expect("re-abandon");
     assert!(again.is_clean(), "second abandon clean: {again:?}");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// At the PUBLIC edge read: a fresh working edge is a ghost at a
@@ -1356,6 +1374,7 @@ async fn committed_as_of_excludes_working_edge_but_head_keeps_it() {
         .is_empty(),
         "committed as_of excludes the working edge ghost"
     );
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// `abandon_working_band` is reachable through the
@@ -1389,7 +1408,7 @@ async fn abandon_working_band_reachable_through_port() {
         .await
         .expect("first edit");
 
-    let port: Arc<dyn Storage> = Arc::new(store);
+    let port: Arc<dyn Storage> = Arc::new(store.clone());
     let report = port
         .abandon_working_band(&a)
         .await
@@ -1405,6 +1424,7 @@ async fn abandon_working_band_reachable_through_port() {
         .await
         .expect("HEAD restored");
     assert_eq!(head.core.name.as_str(), "v0");
+    store.check_corpus_head_counts().await.unwrap();
 }
 
 /// Over the PUBLIC surface with a mixed node+edge session: a CLEAN
@@ -1481,4 +1501,5 @@ async fn clean_promote_then_abandon_resurrects_nothing() {
         head_e[0].version.snapshot_start,
         Snapshot::committed(3).unwrap()
     );
+    store.check_corpus_head_counts().await.unwrap();
 }

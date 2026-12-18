@@ -36,12 +36,32 @@ fn this_binary_runs_on_stock_sqlite_and_no_other_engine() {
 
 #[tokio::test]
 async fn sqlite_storage_passes_the_full_storage_contract_suite() {
+    checked_contract(None).await;
+}
+
+// Check each case's store before releasing it. Keeping every in-memory store
+// until the end would also keep its connection worker and indexes alive.
+async fn checked_contract(width: Option<NonZeroU32>) {
+    let previous = std::cell::RefCell::new(None::<SqliteStorage>);
     hylla_test_support::storage_contract_suite(|| async {
-        SqliteStorage::open_in_memory()
-            .await
-            .expect("open_in_memory for a fresh contract-suite store")
+        let finished = previous.take();
+        if let Some(store) = finished {
+            store.check_corpus_head_counts().await.unwrap();
+        }
+        let store = SqliteStorage::open_in_memory().await.unwrap();
+        if let Some(width) = width {
+            store.configure_embedding_dim(width).unwrap();
+        }
+        previous.replace(Some(store.clone()));
+        store
     })
     .await;
+    previous
+        .into_inner()
+        .unwrap()
+        .check_corpus_head_counts()
+        .await
+        .unwrap();
 }
 
 /// The default suite run above opens vector-LESS stores (no width configured),
@@ -54,16 +74,7 @@ async fn sqlite_storage_passes_the_full_storage_contract_suite() {
 /// skip.
 #[tokio::test]
 async fn sqlite_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
-    hylla_test_support::storage_contract_suite(|| async {
-        let storage = SqliteStorage::open_in_memory()
-            .await
-            .expect("open_in_memory for a configured-dim contract-suite store");
-        storage
-            .configure_embedding_dim(NonZeroU32::new(8).expect("8 is non-zero"))
-            .expect("configure a fixed vector width before ensure_schema");
-        storage
-    })
-    .await;
+    checked_contract(Some(NonZeroU32::new(8).unwrap())).await;
 }
 
 /// Opens a schema-ready adapter behind the `Storage` port — the exact
