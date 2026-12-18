@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "b8373e27d640111963fddbc5cc1bdbaee87890b7c78c15335a561a32da3489e1",
+  "digest": "b5cc19744aaee8b99c3a561bf139018c5a68cdfbdf5693f1687a81c82b855617",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -39,7 +39,7 @@
         {
           "id": "shared-make-every-surface-accessible-and-seen",
           "title": "shared: make every surface accessible and seen",
-          "body": "Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nVitest and browser-engine tests accept UI logic for a merge. No piece waits for a real-app check before it lands. The real-app suites run nightly on GitHub and by hand. Before each release, one named agent runs a full real-app pass over every surface: it runs and uses each one in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. A green suite is not that pass. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), gets its real-app check in that pass, or sooner when its owner asks for one. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release.",
+          "body": "Keep text scannable; offer detail on request. Default to about 80% ASD-STE100, never overriding the user's instruction files.\n\nMeet keyboard, focus, names/roles, contrast, motion, screen-reader and target-size needs. Fix component defaults. Automated checks must run in a reached gate.\n\nVitest and browser-engine tests accept UI logic for a merge. No piece waits for a real-app check before it lands. The real-app suites run nightly on GitHub. Before each release, one named agent runs a full real-app pass over every surface: it runs and uses each one in the real app or simulator, as a person would, reads every screenshot and judges design as well as accessibility. A green suite is not that pass. A change that reaches native code, UI or not (the bridge, windows, drag and drop, the clipboard, a native plugin), gets its real-app check in that pass, or sooner when its owner asks for one. While the stopgap in \"tests without the app\" holds, the pass and the sooner check do not run on this Mac. This rule is Rule Zero. It wins conflicts. Under the MVP order, accessibility fixes wait until before release.",
           "source": "card constitution-shared-accessibility-draft; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); Rule Zero read with the MVP order (only the accessibility fixes wait): the developer's ruling R5 of 14 December on card 51ada139-0734-429e-9fdb-bdb7df594077"
         },
         {
@@ -135,7 +135,7 @@
         {
           "id": "shared-protect-stable-and-exact-process-ownership",
           "title": "shared: protect stable and exact process ownership",
-          "body": "Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or an orch's install after a green merge. The daemon stays untouched.\n\nFor other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. A test ends only a process it started and holds a handle to. A process a test's daemon started ends through the fixture (a rollback, or a channel the test closes), never by a signal to a process number found in a list. Test apps never steal focus. Permission for an owned test process does not cover another agent's work or the developer's apps.",
+          "body": "Never signal the stable app or its session daemon. A graceful quit of the stable app needs the developer naming stable, or an orch's install after a green merge. The daemon stays untouched.\n\nFor other authorized stops, recheck exact PID, command and ownership; never `pkill -f`. A test ends only a process it started and holds a handle to. A process a test's daemon started ends through the fixture (a rollback, or a channel the test closes), never by a signal to a process number found in a list. Permission for an owned test process does not cover another agent's work or the developer's apps.",
           "source": "card constitution-shared-process-draft"
         },
         {
@@ -193,6 +193,12 @@
           "source": "card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); card a5396b41-c8c1-45dd-a5af-3d1c8609789b (the research answer on how herdr and good Rust projects test)"
         },
         {
+          "id": "shared-tests-without-the-app",
+          "title": "shared: tests without the app",
+          "body": "Logic is tested as plain data inside its own crate. UI is tested by Playwright against the page in a browser engine, headless, with no app window. A real program, a real clock, a real language server or the real app runs only in the nightly on GitHub; a red nightly is read and carded the same day. No agent starts the Hylla app, a test copy of it, or a Tauri test suite on this Mac, for a test, a build check or a look; the tools refuse it. Two things are not touched: the stable app the developer uses, and the install, which builds the app but starts no test copy.\n\nStopgap, owner ptolemy: the before-release real-app pass of Rule Zero and the iOS simulators wait for the developer's answers on card e94458c0-1d4f-4ebe-89c0-736683cffef2. Until he answers, neither runs on this Mac. This paragraph goes out when he has answered.",
+          "source": "developer, yes on card 62ac1a8f-78fd-4020-9d01-6c34a9f42cae, question \"The rule and its name: may this text go into the shared rules?\"; card 7cda5141-d71c-4415-87e7-f1182391d477"
+        },
+        {
           "id": "shared-build-what-a-good-engineer-would",
           "title": "shared: build what a good engineer would",
           "body": "Use Rust best practice and Matt Pocock's skills; never build what a good engineer would not.",
@@ -236,7 +242,7 @@
         {
           "id": "orch-pool-lanes-and-queue-heavy-work",
           "title": "orch: pool lanes and queue heavy work",
-          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.\n\nWhen the developer's window manager stops parking test apps (AeroSpace moves a new test-app window off the screen in use), launch every test app in the background at once, never in focus. Do not wait for an answer. Tell the developer on the board to restart it. After he says it is restarted, run one control launch, then park again in every lane. Never restart or change it yourself.",
+          "body": "Pool independent work in separate owned lanes. Waiting agents stay alive for terminal results. Preserve warm caches. A run that ends with `No space left on device` or a link failure is void, not a test failure.",
           "source": "card constitution-orch-capacity-draft; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); AGENTS.md \"Heavy runs\" (the old route-2 lock)"
         },
         {
@@ -366,7 +372,7 @@
         {
           "id": "builder-prove-ios-changes-on-the-right-device",
           "title": "Builder: prove iOS changes on the right device",
-          "body": "Simulator before a physical device. Physical iPhone/iPad testing needs a time window the developer agreed, or his specific request; touch only Hylla screens. By default an iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. Use the simulator for a change to a native plugin or the Keychain. Check the iPad simulator for a layout change and before each TestFlight upload.",
+          "body": "Simulator before a physical device. Physical iPhone/iPad testing needs a time window the developer agreed, or his specific request; touch only Hylla screens. By default an iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. Use the simulator for a change to a native plugin or the Keychain. Check the iPad simulator for a layout change and before each TestFlight upload. While the stopgap in the shared rule \"tests without the app\" holds, run no simulator on this Mac; tell your orch that the piece waits on it.",
           "source": "card skill-test-devices-draft; developer's answer A on card q-orch3-where-we-waste-time-tokens-and-machine-against-terax-zephium-and-herdr-2026-11-29, question \"Skills build and test: which rules stay?\""
         },
         {
