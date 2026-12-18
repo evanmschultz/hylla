@@ -154,6 +154,8 @@ export function pairFailure(e: unknown, app = "Hylla"): string | null {
     hint?: unknown;
   };
   if (kind === "cancelled") return null;
+  if (kind === "approval-timeout")
+    return "The computer did not answer. Scan again.";
   if (kind === "refused" && code === PAIRING_DECLINED) {
     return "Declined on the computer.";
   }

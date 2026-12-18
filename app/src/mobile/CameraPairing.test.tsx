@@ -115,3 +115,16 @@ it("does not erase a newer removal reported after native Camera pairing", async 
   expect(disk["link.removed_by"]).toBe(link.pairAnswer.fingerprint);
   expect(link.paired).toEqual(link.pairAnswer);
 });
+
+it("tells the user to scan again when the computer never answers", async () => {
+  stubBrowserGaps();
+  const link = new FakeNativeLink();
+  link.refusePair = { kind: "approval-timeout", message: "expired" };
+  mockPhoneShell({ link });
+  render(<MobileApp cameraOffer={offer} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Use pairing link" }),
+  );
+  await screen.findByText("The computer did not answer. Scan again.");
+  expect(link.paired).toBeNull();
+});

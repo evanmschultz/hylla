@@ -130,31 +130,35 @@ enum Source {
 const LIFETIME: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy)]
-struct Moment {
+pub(crate) struct Moment {
     wall: SystemTime,
     monotonic: Instant,
 }
 
 impl Moment {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self {
             wall: SystemTime::now(),
             monotonic: Instant::now(),
         }
     }
 
+    pub(crate) fn remaining_since(self, opened: Self) -> Duration {
+        let Ok(wall) = self.wall.duration_since(opened.wall) else {
+            return Duration::ZERO;
+        };
+        LIFETIME.saturating_sub(wall.max(self.monotonic.duration_since(opened.monotonic)))
+    }
+
     fn within_lifetime(self, opened: Self) -> bool {
-        self.wall
-            .duration_since(opened.wall)
-            .is_ok_and(|age| age < LIFETIME)
-            && self.monotonic.duration_since(opened.monotonic) < LIFETIME
+        !self.remaining_since(opened).is_zero()
     }
 }
 
 struct Offer {
     link: PairingLink,
     opened: Moment,
-    answer: Option<Sender<PairingLink>>,
+    answer: Option<Sender<(PairingLink, Moment)>>,
 }
 
 #[derive(Default)]
@@ -231,7 +235,7 @@ impl Pending {
         (dismiss, timer)
     }
 
-    fn ask(&self, handle: &str, now: Moment) -> Option<(Prompt, Receiver<PairingLink>)> {
+    fn ask(&self, handle: &str, now: Moment) -> Option<(Prompt, Receiver<(PairingLink, Moment)>)> {
         let mut inbox = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let id = inbox.id;
         if handle != id.to_string() {
@@ -276,13 +280,13 @@ impl Pending {
         };
         if approved && now.within_lifetime(offer.opened) {
             if let Some(answer) = offer.answer {
-                let _ = answer.try_send(offer.link);
+                let _ = answer.try_send((offer.link, offer.opened));
             }
         }
         true
     }
 
-    pub(crate) async fn confirm(&self, handle: &str) -> Option<PairingLink> {
+    pub(crate) async fn confirm(&self, handle: &str) -> Option<(PairingLink, Moment)> {
         let (prompt, mut result) = self.ask(handle, Moment::now())?;
         #[cfg(target_os = "ios")]
         {
@@ -568,7 +572,14 @@ mod tests {
                 monotonic: now.monotonic + Duration::from_secs(599),
             },
         );
-        assert_eq!(answer.try_recv().unwrap().to_link_string(), http);
+        let (link, opened) = answer.try_recv().unwrap();
+        assert_eq!(link.to_link_string(), http);
+        assert_eq!(stepped_back.remaining_since(opened), Duration::ZERO);
+        let late = Moment {
+            wall: now.wall + Duration::from_secs(599),
+            ..now
+        };
+        assert_eq!(late.remaining_since(opened), Duration::from_secs(1));
         assert!(pending.ask(&last, now).is_none());
     }
 
