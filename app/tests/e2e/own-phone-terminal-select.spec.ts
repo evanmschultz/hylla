@@ -1,6 +1,7 @@
 import type { Page, TestInfo } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { picture } from "./picture";
 import { expect, test } from "./strict-page";
 
@@ -390,7 +391,7 @@ test.describe("the app's own touch selection in the phone terminal", () => {
         ).toBe(true);
         // Focus reaches the bar's buttons and the handles, with a ring drawn.
         await bar(page).getByRole("button", { name: "Copy" }).focus();
-        await page.keyboard.press("Tab");
+        await pressTab(page);
         await expect(
           bar(page).getByRole("button", { name: "Select all" }),
         ).toBeFocused();

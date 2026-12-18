@@ -6,6 +6,7 @@ import {
   judgePage,
   snapshotRest,
 } from "./a11y-scan";
+import { pressTab } from "./focus-tab";
 import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
@@ -115,7 +116,7 @@ async function tabTo(page: Page, button: Locator): Promise<void> {
   await snapshotRest(page);
   const candidates = await page.locator("button,input,a,[tabindex]").count();
   for (let i = 0; i <= candidates; i++) {
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     if (await button.evaluate((el) => el === document.activeElement)) return;
   }
   throw new Error("Tab did not reach the requested action");

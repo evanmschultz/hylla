@@ -11,6 +11,7 @@ import type { Page, TestInfo } from "@playwright/test";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { backendEnv, runRoot } from "../e2e-data";
 import { collectBrowserErrors } from "./console-collectors";
+import { pressTab } from "./focus-tab";
 import { pickOption } from "./select-option";
 import { expect, test } from "./strict-page";
 import {
@@ -1187,10 +1188,10 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
       page.getByRole("button", { name: "Save", exact: true }),
     ];
     for (const control of tabOrder) {
-      await page.keyboard.press("Tab");
+      await pressTab(page);
       await expect(control).toBeFocused();
     }
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, true);
     await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("algo-form")).toHaveCount(0);

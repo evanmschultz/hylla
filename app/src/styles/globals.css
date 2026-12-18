@@ -16,10 +16,10 @@
 /*
  * THE GENERAL FONT SIZE SCALES THE ROOT (`useApplyFonts`), and every spacing,
  * width and corner here is rem, so the room around text grows with it and
- * with zoom together (DL-550). A hard pixel is only for what a device pixel is
+ * with zoom together. A hard pixel is only for what a device pixel is
  * the point of; `hardPx.test.ts` counts them.
  *
- * TEXT IS SIZED BY ITS ROLE, NEVER BY THE ROOT (DL-598): `text-small`,
+ * TEXT IS SIZED BY ITS ROLE, NEVER BY THE ROOT: `text-small`,
  * `text-body`, `text-label`, `text-section`, `text-panel`, `text-page`. Each
  * reads a `--fs-<role>` variable `useApplyFonts` writes in whole px from the
  * base, on the root and, for a surface with its own size, on that surface
@@ -68,7 +68,7 @@
     --text-8xl--line-height: var(--lh-page, 1.4375rem);
     --text-9xl: var(--fs-page, 1.125rem);
     --text-9xl--line-height: var(--lh-page, 1.4375rem);
-    /* TWO WEIGHTS (DL-589, DL-598): the chosen weight, and bold at the bold
+    /* TWO WEIGHTS: the chosen weight, and bold at the bold
      * weight. Bold is thicker, never larger. Tailwind's other steps, for markup
      * the app does not write, are one of the two: Streamdown draws Markdown's
      * bold and headings `font-semibold`, so semibold is bold, or a reader of
@@ -101,9 +101,9 @@
 }
 
 /*
- * ONE corner size, `--radius` (DL-425, DL-551): every step is a fixed share
+ * ONE corner size, `--radius`: every step is a fixed share
  * of it, the shadcn scale, so changing `--radius` changes every corner.
- * `rounded-full` is only for what is round by nature (DL-551): switches,
+ * `rounded-full` is only for what is round by nature: switches,
  * circles and the search input; `no-pills.test.ts` holds that list. Static,
  * so stylesheets and editor themes can name the steps too.
  */
@@ -199,7 +199,7 @@
     --chart-3: oklch(0.45 0.017 213.2);
     --chart-4: oklch(0.378 0.015 216);
     --chart-5: oklch(0.275 0.011 216.9);
-    /* The developer picks this from screenshots of the candidates (DL-545). */
+    /* The developer picks this from screenshots of the candidates. */
     --radius: 0.625rem;
     --sidebar: oklch(0.987 0.002 197.1);
     --sidebar-foreground: oklch(0.148 0.004 228.8);
@@ -384,6 +384,32 @@ html[data-chrome="borderless"] #settings-root {
   overflow: hidden;
   border: 1px solid var(--border);
   background: var(--background);
+}
+
+/* A card that takes the whole window has no spare corner for notices.
+ * Give the live region its own row below the status bar. Let the front
+ * toast size it even when a resize wraps its text after delivery. */
+main:has(> [data-full-width-card]) ~ section:has(> [data-sonner-toaster]) {
+  flex: none;
+  max-height: 30vh;
+  overflow: auto;
+
+  & > [data-sonner-toaster] {
+    position: relative;
+    inset: auto;
+    width: 100%;
+  }
+
+  & [data-sonner-toast] {
+    width: 100%;
+  }
+
+  & [data-sonner-toast][data-front="true"],
+  & [data-sonner-toast][data-expanded="true"][data-visible="true"] {
+    position: relative;
+    height: auto;
+    --y: translateY(0);
+  }
 }
 
 /*
