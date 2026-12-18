@@ -209,6 +209,7 @@ const ON: PairingView = {
   state: "on",
   link: "http://100.101.102.103:47823/pair#v=2&o=offer",
   qrSvg: QR,
+  camera: { kind: "ready", svg: QR },
   expiresAtUnix: 1_900_000_000,
   fingerprint: FP,
   devices: [],

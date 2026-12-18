@@ -133,6 +133,7 @@ const PAIRING_ON: PairingOn = {
   state: "on",
   link: "http://100.101.102.103:47823/pair#v=2&o=offer",
   qrSvg: QR_SVG,
+  camera: { kind: "ready", svg: QR_SVG },
   expiresAtUnix: NOW + 600,
   fingerprint: FINGERPRINT,
   devices: [],
@@ -449,6 +450,31 @@ test.describe("settings and pairing accessibility floor", () => {
       }
     });
   }
+
+  test("pairing: arrow keys switch the QR and keep focus on the chosen scanner", async ({
+    page,
+  }) => {
+    await openSettings(page, "pairing", "Pairing", LINK_ON, PAIRING_ON);
+    const block = page.getByTestId("pairing-qr-block");
+    const hylla = block.getByRole("radio", { name: /Scan in Hylla/ });
+    const camera = block.getByRole("radio", { name: /Scan with Camera/ });
+    await expect(hylla).toBeChecked();
+    await hylla.press("ArrowDown");
+    await expect(camera).toBeFocused();
+    await expect(camera).toBeChecked();
+    await expect(block.getByRole("img")).toHaveAccessibleName(
+      "Pairing QR code for iPhone or iPad Camera",
+    );
+    await expect(block.getByTestId("scan-instructions")).toContainText(
+      "open Camera",
+    );
+    await camera.press("ArrowUp");
+    await expect(hylla).toBeFocused();
+    await expect(hylla).toBeChecked();
+    await expect(block.getByRole("img")).toHaveAccessibleName(
+      "Pairing QR code for Hylla’s scanner",
+    );
+  });
 
   /**
    * KEYBOARD: every stop on the pairing tab is reachable by Tab from the top

@@ -341,6 +341,11 @@ impl RemoteServer {
         self.shared.epoch.send_modify(|n| *n += 1);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_listing(&self, addr: SocketAddr, also: &[SocketAddr]) -> Pairing {
+        self.shared.pairing(addr, also, SystemTime::now()).unwrap()
+    }
+
     /// The open offer's v2 link, minting a fresh offer when none is open or
     /// the open one has expired.
     pub fn pairing(&self, now: SystemTime) -> Result<Pairing, PairingError> {
