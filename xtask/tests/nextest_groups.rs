@@ -95,7 +95,9 @@ fn landing_guards_stay_in_the_pull_request_round() {
                     lit.arg == "hylla-foundation" || lit.arg.starts_with('=') && lit.arg != "=xtask"
                 }
                 ("binary", false) => lit.arg == "=heavy_queue_service",
-                ("test", true) => lit.arg == "/^(gate_map|gate_proof)::/",
+                ("test", true) => {
+                    lit.arg == "/^(gate_map|gate_proof|gate_stamp::tests|ci_job::tests)::/"
+                }
                 _ => false,
             });
             assert!(safe, "{group} could take landing guards off PRs: {term:?}");
