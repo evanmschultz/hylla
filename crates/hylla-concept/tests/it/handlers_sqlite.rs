@@ -884,6 +884,7 @@ async fn stale_function_submission_cannot_claim_invisible_membership() {
                     },
                     version: SnapshotWindow::open(snapshot),
                     enrichment: None,
+                    position: None,
                 }],
                 edges: Vec::new(),
             })

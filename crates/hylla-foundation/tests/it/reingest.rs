@@ -206,6 +206,7 @@ async fn reingest_keeps_concept_membership_at_head_and_the_original_pin() {
         },
         version: SnapshotWindow::open(Snapshot::committed(20).unwrap()),
         enrichment: None,
+        position: None,
     };
     store
         .apply(ChangeSet {
