@@ -26,6 +26,9 @@ reports > "$work/before"
 
 # A separate database override would bypass the temporary root.
 unset HYLLA_STORAGE__DB_PATH
+# A refusal must exit, not stay alive waiting for someone to dismiss a dialog.
+unset HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD
+export HYLLA_DESKTOP__REFUSAL_DIALOG=none
 mkdir "$work/data"
 HYLLA_DATA_DIR="$work/data" "$program" > "$work/output" 2>&1 &
 pid=$!
@@ -37,3 +40,4 @@ if ! kill -0 "$pid" 2>/dev/null; then
   reports | grep -Fvx -f "$work/before" >&2 || true
   exit 1
 fi
+tail -n 20 "$work/output"

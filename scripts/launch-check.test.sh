@@ -30,9 +30,12 @@ t_live_program_is_stopped_and_its_private_data_removed() (
 [[ $HYLLA_DATA_DIR == "$TMPDIR"/* && -d $HYLLA_DATA_DIR && -z ${HYLLA_STORAGE__DB_PATH:-} ]] || exit 3
 printf '%s\n' "$HYLLA_DATA_DIR" > "$HOME/data-path"
 echo "$$" > "$HOME/pid"
+for n in {1..21}; do echo "startup line $n"; done
 exec sleep 5
 PROGRAM
-  check || fail "live program rejected"
+  check > "$HOME/log" || fail "live program rejected"
+  for n in {2..21}; do grep -Fxq "startup line $n" "$HOME/log" || fail "missing line $n"; done
+  if grep -Fxq 'startup line 1' "$HOME/log"; then fail "printed more than 20 lines"; fi
   read -r pid < "$HOME/pid" || fail "program never started"
   if kill -0 "$pid" 2>/dev/null; then fail "program still running"; fi
   read -r path < "$HOME/data-path" || fail "no private data path"
@@ -57,6 +60,21 @@ PROGRAM
   if grep -qF Hylla-old.ips "$HOME/log"; then fail "reported an old crash"; fi
   read -r path < "$HOME/data-path" || fail "program never started"
   test ! -e "$path" || fail "left data behind"
+)
+
+t_refusal_exits_instead_of_waiting_for_a_dialog() (
+  setup
+  export HYLLA_DESKTOP__REFUSAL_DIALOG=record HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD="$HOME/record"
+  cat > "$BIN" <<'PROGRAM'
+#!/bin/bash
+echo 'Hylla could not start: instance locked' >&2
+if [[ ${HYLLA_DESKTOP__REFUSAL_DIALOG:-} == none && -z ${HYLLA_DESKTOP__REFUSAL_DIALOG_RECORD+x} ]]; then
+  exit 1
+fi
+exec sleep 5
+PROGRAM
+  if check > "$HOME/log" 2>&1; then fail "refusal left waiting for a dialog"; fi
+  grep -qF 'instance locked' "$HOME/log" || fail "missing refusal"
 )
 
 FAILS=0
