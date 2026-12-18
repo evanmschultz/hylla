@@ -8,7 +8,13 @@ description: Use when the orch that owns the queue row writes, ranks or audits q
 Type: skill. This file is its only home: edit it here. It grants no authority; the shared
 constitution and your role's limits still apply.
 
-The queue rows and the daily audit. The queue's limits: AGENTS.md "The queue and the board" (what leaves the queue, a card for every open question) and the orch rule "queue first" (ranks, the standing order for gate and tooling fixes, the three-day limit).
+The queue rows and the daily audit. Nothing leaves the queue unless it is done, he deferred it, or he no longer wants it. Every open question, owed step and later refinement gets a card.
+
+## queue: queue first
+
+The moment an answer or an order of his is read, give it its card and a ranked row with an assignee, placed by his priorities and beside the work it fits. Nothing else happens with it before that, an acknowledgement aside. A row without an assignee and a rank is never handed out. No two rows of one assignee share a rank. An ask he repeats folds into its open row. You may run a small queued piece beside big pieces when a heavy slot is free and it slows nothing. When an agent is blocked, dispatch the blocking work to it or to another builder. Read every column once an hour and move, or name to its owner, every card in a wrong column.
+
+Gate and tooling fixes rank ahead of every other row of the builder that holds them; when one would wait behind another, give a second builder the follow-ups, ranked first there too. A fix he said yes to ranks within its assignee's first three rows, unless he ranks it lower in words. It waits no more than three days unstarted: on day three bring it to him with the reason.
 
 ## queue: rows
 

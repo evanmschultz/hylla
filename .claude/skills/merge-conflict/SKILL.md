@@ -12,7 +12,7 @@ How a merge conflict is resolved.
 
 ## merge-conflict: resolve by hand
 
-The limits (by hand only, the second read, a big conflict stops): AGENTS.md "Git and worktrees".
+No tool resolves a conflict. A big conflict stops until the owners of both sides agree.
 
 1. Orch runs `lane sync --keep-conflict <lane>`: the merge stays open and the tool names the conflicting files.
 2. The builder, or an Opus helper it briefs, resolves them by hand.
