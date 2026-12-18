@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
-use hylla_model::{Scope, Snapshot};
+use hylla_model::{
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, Scope, Snapshot, SnapshotWindow,
+};
 use hylla_storage::{
     ArtifactMeta, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest,
     IngestFinalize, Storage,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::fixtures::{make_changeset, make_node, test_artifact};
+use serde_json::{Value, json};
 
 use super::{CompactGraph, published_snapshot};
 
@@ -121,6 +124,12 @@ async fn compact_graph_tracks_publication_not_candidate_application() {
         published_snapshot(db.as_ref(), &artifact).await.unwrap(),
         Some(candidate)
     );
+    // The poll triggers the reload, so it must see publication before header() does.
+    let published = graph.published(&artifact).await.unwrap();
+    assert_eq!(
+        (published.max_snapshot, published.node_count),
+        (2_000_000, 2)
+    );
     assert_eq!(graph.part(token, 0).await.unwrap(), part);
     let raw = graph.header(&artifact, &[], false, false).await.unwrap();
     let after: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -133,27 +142,48 @@ async fn compact_graph_tracks_publication_not_candidate_application() {
     assert!(graph.part(token, 0).await.is_err());
 }
 
-#[tokio::test]
-async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
-    use hylla_model::{ConfidenceTier, Edge, EdgeFamily, SnapshotWindow};
-    use serde_json::{Value, json};
+fn link(from: &Node, to: &Node, verb: Option<&str>, at: Snapshot) -> Edge {
+    Edge {
+        from: from.core.id.clone(),
+        to: to.core.id.clone(),
+        edge_family: if verb.is_some() {
+            EdgeFamily::DependsOn
+        } else {
+            EdgeFamily::Contains
+        },
+        relation_kind: verb.map(Into::into),
+        scope: from.core.scope.clone(),
+        algo_provenance: "human-curated".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(at),
+    }
+}
 
-    let db = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
-    Storage::ensure_schema(db.as_ref()).await.unwrap();
-    let artifact = test_artifact();
-    let scope = Scope::Artifact(artifact.clone());
-    let at = Snapshot::committed(1).unwrap();
+async fn publish(db: &SqliteStorage, artifact: &ArtifactRef, latest_version: Snapshot) {
     db.upsert_artifact(
-        &artifact,
+        artifact,
         &ArtifactMeta {
             display_name: "sample".into(),
-            latest_version: at,
+            latest_version,
             split_label: None,
             structural_only: false,
         },
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
+    let db = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+    Storage::ensure_schema(db.as_ref()).await.unwrap();
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let at = Snapshot::committed(1).unwrap();
+    publish(&db, &artifact, at).await;
     let a = make_node(&artifact, "a", at.0);
     let b = make_node(&artifact, "β", at.0);
     let mut hidden = make_node(&artifact, "hidden", at.0);
@@ -178,29 +208,15 @@ async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
         (&package, Some("imports")),
         (&concept, Some("expresses")),
     ] {
-        changes.edges.push(Edge {
-            from: a.core.id.clone(),
-            to: to.core.id.clone(),
-            edge_family: if verb.is_some() {
-                EdgeFamily::DependsOn
-            } else {
-                EdgeFamily::Contains
-            },
-            relation_kind: verb.map(Into::into),
-            scope: scope.clone(),
-            algo_provenance: "human-curated".into(),
-            confidence: 1.0,
-            confidence_tier: ConfidenceTier::Extracted,
-            veracity: None,
-            span: None,
-            version: SnapshotWindow::open(at),
-        });
+        changes.edges.push(link(&a, to, verb, at));
     }
     db.apply(changes).await.unwrap();
     let graph = CompactGraph::new(db.clone());
     let raw = graph.header(&artifact, &[], false, true).await.unwrap();
     let h: Value = serde_json::from_slice(&raw).unwrap();
     assert_eq!(h["concept_groups"], json!([]));
+    let marker = graph.published(&artifact).await.unwrap();
+    assert_eq!((marker.node_count, marker.edge_count), (4, 4));
     assert_eq!(h["node_total"], 2);
     assert_eq!(h["edge_total"], 3);
     assert_eq!(h["link_count"], 1);
@@ -213,6 +229,17 @@ async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
     let token = h["token"].as_str().unwrap();
     let bytes = graph.part(token, 0).await.unwrap();
     assert_eq!(h["byte_length"], bytes.len());
+    // Two points on the canvas's 4096-unit seed disc, one golden angle apart.
+    for (xy, expected) in bytes[..16]
+        .chunks_exact(4)
+        .zip([2662.4, 2048.0, 1263.313, 2766.838])
+    {
+        let position = f32::from_le_bytes(xy.try_into().unwrap());
+        assert!(
+            (position - expected).abs() < 0.001,
+            "{position} != {expected}"
+        );
+    }
     assert_eq!(&bytes[16..24], &[0, 0, 0, 0, 1, 0, 0, 0]);
     assert_eq!(&bytes[24..36], &[0; 12]);
     assert_eq!(&bytes[56..58], &[2, 0]);
@@ -234,4 +261,144 @@ async fn parts_keep_only_drawable_links_and_refresh_the_global_catalogue() {
     assert_eq!(packages["link_count"], 2);
     assert_eq!(packages["node_total"], 3);
     assert_eq!(packages["concept_groups"], json!([]));
+}
+
+#[tokio::test]
+async fn parts_split_at_four_mib_without_truncating_text() {
+    let db = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+    Storage::ensure_schema(db.as_ref()).await.unwrap();
+    let artifact = test_artifact();
+    let at = Snapshot::committed(1).unwrap();
+    publish(&db, &artifact, at).await;
+    let mut a = make_node(&artifact, "a", at.0);
+    let mut b = make_node(&artifact, "b", at.0);
+    a.core.name = "a".repeat(2_097_152).into();
+    b.core.name = "b".repeat(2_097_152).into();
+    db.apply(make_changeset(
+        Scope::Artifact(artifact.clone()),
+        vec![a, b],
+    ))
+    .await
+    .unwrap();
+    let graph = CompactGraph::new(db);
+    let h: Value =
+        serde_json::from_slice(&graph.header(&artifact, &[], false, false).await.unwrap()).unwrap();
+    let token = h["token"].as_str().unwrap();
+    let first = graph.part(token, 0).await.unwrap();
+    assert_eq!(first.len(), 4_194_304);
+    let last = graph.part(token, first.len()).await.unwrap();
+    assert_eq!(h["byte_length"], first.len() + last.len());
+    assert!(last.iter().all(|&byte| byte == b'b'));
+}
+
+#[tokio::test]
+async fn repeated_verbs_share_a_code_but_only_containment_marks_a_parent() {
+    let db = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+    Storage::ensure_schema(db.as_ref()).await.unwrap();
+    let artifact = test_artifact();
+    let at = Snapshot::committed(1).unwrap();
+    publish(&db, &artifact, at).await;
+    let a = make_node(&artifact, "a", at.0);
+    let b = make_node(&artifact, "b", at.0);
+    let mut changes = make_changeset(
+        Scope::Artifact(artifact.clone()),
+        vec![a.clone(), b.clone()],
+    );
+    changes.edges = vec![
+        link(&a, &b, None, at),
+        link(&a, &b, Some("calls"), at),
+        link(&a, &b, Some("imports"), at),
+        link(&b, &a, Some("calls"), at),
+    ];
+    db.apply(changes).await.unwrap();
+    let graph = CompactGraph::new(db);
+    let h: Value =
+        serde_json::from_slice(&graph.header(&artifact, &[], false, false).await.unwrap()).unwrap();
+    assert_eq!(
+        h["edge_types"],
+        json!([
+            ["contains", null],
+            ["depends_on", "calls"],
+            ["depends_on", "imports"]
+        ])
+    );
+    let bytes = graph.part(h["token"].as_str().unwrap(), 0).await.unwrap();
+    // 16 position bytes, 32 endpoint bytes, 8 kind bytes, then four edge codes.
+    assert_eq!(
+        &bytes[56..72],
+        &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]
+    );
+    assert_eq!(&bytes[92..94], &[2, 0]);
+}
+
+#[tokio::test]
+async fn groups_use_only_corpus_concepts_and_each_artifacts_published_edges() {
+    let db = Arc::new(SqliteStorage::open_in_memory().await.unwrap());
+    Storage::ensure_schema(db.as_ref()).await.unwrap();
+    let one = Snapshot::committed(1).unwrap();
+    let two = Snapshot::committed(2).unwrap();
+    let namespace = hylla_concept::handlers::corpus_concept_namespace();
+    let mut concept = make_node(&namespace, "topic", one.0);
+    concept.core.scope = Scope::Corpus;
+    concept.core.kind = "concept.Concept".into();
+    let mut alias = make_node(&namespace, "alias", one.0);
+    alias.core.scope = Scope::Corpus;
+    alias.core.kind = "concept.ConceptAlias".into();
+    db.apply(make_changeset(Scope::Corpus, vec![concept.clone(), alias]))
+        .await
+        .unwrap();
+
+    // Different scopes can spell the same node id. Only the second expresses topic.
+    let a = ArtifactRef::new("a@b", "c").unwrap();
+    let b = ArtifactRef::new("a", "b@c").unwrap();
+    let local = make_node(&a, "same", one.0);
+    let mut decoy = make_node(&a, "decoy", one.0);
+    decoy.core.kind = "concept.Concept".into();
+    let mut changes = make_changeset(
+        Scope::Artifact(a.clone()),
+        vec![local.clone(), decoy.clone()],
+    );
+    changes.edges = vec![
+        link(&local, &concept, Some("imports"), one),
+        link(&local, &decoy, Some("expresses"), one),
+    ];
+    db.apply(changes).await.unwrap();
+    let other = make_node(&b, "same", one.0);
+    let later = make_node(&b, "later", one.0);
+    let second = make_node(&b, "second", two.0);
+    let mut initial = make_changeset(
+        Scope::Artifact(b.clone()),
+        vec![other.clone(), later.clone()],
+    );
+    initial
+        .edges
+        .push(link(&other, &concept, Some("expresses"), one));
+    db.apply(initial).await.unwrap();
+    let mut edges = make_changeset(Scope::Artifact(b.clone()), vec![second.clone()]);
+    edges
+        .edges
+        .push(link(&second, &concept, Some("expresses"), two));
+    db.apply(edges).await.unwrap();
+    let mut pending = make_changeset(Scope::Artifact(b.clone()), vec![]);
+    pending.edges.push(link(
+        &later,
+        &concept,
+        Some("expresses"),
+        Snapshot::committed(3).unwrap(),
+    ));
+    db.apply(pending).await.unwrap();
+    publish(&db, &a, one).await;
+    let graph = CompactGraph::new(db.clone());
+    for (pin, members) in [
+        (two, json!([other.core.id, second.core.id])),
+        (Snapshot::new(2_000_001), json!([])),
+    ] {
+        publish(&db, &b, pin).await;
+        let h: Value =
+            serde_json::from_slice(&graph.header(&a, &[], false, true).await.unwrap()).unwrap();
+        assert_eq!(
+            h["concept_groups"],
+            json!([{"concept_id":concept.core.id,"slug":"topic","summary":"","summary_missing":true,"members":members}])
+        );
+    }
 }

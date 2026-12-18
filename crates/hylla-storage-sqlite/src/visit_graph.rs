@@ -152,3 +152,99 @@ fn label<'a>(row: &'a Row<'_>, index: usize, column: &str) -> Result<&'a str, Sq
     std::str::from_utf8(bytes)
         .map_err(|e| SqliteError::CorruptRow(format!("{column} is not valid UTF-8: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hylla_model::{ConfidenceTier, Edge, SnapshotWindow};
+    use hylla_storage::Storage;
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use std::sync::Mutex;
+
+    type Point = (String, String, String, bool);
+    type Link = (String, String, EdgeFamily, Option<String>);
+
+    #[derive(Default)]
+    struct Labels {
+        nodes: Mutex<Vec<Point>>,
+        links: Mutex<Vec<Link>>,
+    }
+
+    impl GraphVisitor for Labels {
+        fn begin(&self) {
+            self.nodes.lock().unwrap().clear();
+            self.links.lock().unwrap().clear();
+        }
+        fn node(&self, id: &str, kind: &str, name: &str, enriched: bool) {
+            self.nodes
+                .lock()
+                .unwrap()
+                .push((id.into(), kind.into(), name.into(), enriched));
+        }
+        fn edge(&self, from: &str, to: &str, family: EdgeFamily, relation: Option<&str>) {
+            self.links.lock().unwrap().push((
+                from.into(),
+                to.into(),
+                family,
+                relation.map(str::to_owned),
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn visit_graph_preserves_local_ids_labels_and_optional_verbs() {
+        let db = SqliteStorage::open_in_memory().await.unwrap();
+        Storage::ensure_schema(&db).await.unwrap();
+        // The local root is known even when the branch starts with a slash.
+        let artifact = ArtifactRef::new("repo", "/main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).unwrap();
+        let a = make_node(&artifact, "a", at.0);
+        let b = make_node(&artifact, "b", at.0);
+        let mut changes = make_changeset(scope.clone(), vec![a.clone(), b.clone()]);
+        for (edge_family, relation_kind) in [
+            (EdgeFamily::Contains, None),
+            (EdgeFamily::DependsOn, Some("imports".into())),
+        ] {
+            changes.edges.push(Edge {
+                from: a.core.id.clone(),
+                to: b.core.id.clone(),
+                edge_family,
+                relation_kind,
+                scope: scope.clone(),
+                algo_provenance: "human-curated".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(at),
+            });
+        }
+        Storage::apply(&db, changes).await.unwrap();
+        let labels = Arc::new(Labels::default());
+        Storage::visit_graph(&db, &artifact, at, labels.clone())
+            .await
+            .unwrap();
+        let a = "repo@/main/a";
+        let b = "repo@/main/b";
+        assert_eq!(
+            *labels.nodes.lock().unwrap(),
+            [
+                (a.into(), "code.Function".into(), "a".into(), false),
+                (b.into(), "code.Function".into(), "b".into(), false),
+            ]
+        );
+        assert_eq!(
+            *labels.links.lock().unwrap(),
+            [
+                (a.into(), b.into(), EdgeFamily::Contains, None),
+                (
+                    a.into(),
+                    b.into(),
+                    EdgeFamily::DependsOn,
+                    Some("imports".into())
+                ),
+            ]
+        );
+    }
+}
