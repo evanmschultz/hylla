@@ -472,10 +472,8 @@ test.describe("settings and pairing accessibility floor", () => {
           remote_pairing_decide: paired,
         },
       );
-      const status = page.getByRole("status", {
-        name: "Pairing code",
-        exact: true,
-      });
+      const status = page.getByTestId("pairing-code-status");
+      await expect(status).toHaveRole("status");
       const button = page.getByRole("button", { name: action, exact: true });
       await expect(button).toBeVisible();
       await expect(status).toBeEmpty();

@@ -846,7 +846,7 @@ export function PairingPanel({
             </div>
             <p
               role="status"
-              aria-label="Pairing code"
+              data-testid="pairing-code-status"
               className={
                 denied && asking.length === 0 ? "text-body" : "sr-only"
               }

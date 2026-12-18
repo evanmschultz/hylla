@@ -443,14 +443,16 @@ describe("PairingPanel: a phone that scanned", () => {
       { connection: 1, deviceId: IPHONE.id, label: "iphone" },
     ]);
     await mount();
-    const notice = screen.getByRole("status", { name: "Pairing code" });
+    const notice = screen.getByTestId("pairing-code-status");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.hasAttribute("aria-label")).toBe(false);
     expect(notice.textContent).toBe("");
     const hidden = {
       qr: screen.queryByTestId("pairing-qr"),
       calls: d.calls("remote_pairing_offering"),
     };
     await click("Pair another device");
-    expect(screen.getByRole("status", { name: "Pairing code" })).toBe(notice);
+    expect(screen.getByTestId("pairing-code-status")).toBe(notice);
     expect(notice.textContent).toBe("Pairing code shown for another device.");
     expect({
       hidden,
@@ -679,10 +681,10 @@ describe("PairingPanel: a phone that scanned", () => {
     d.answer("remote_pairing_decide", () => on([IPHONE]));
     await mount();
 
-    const notice = screen.getByRole("status", { name: "Pairing code" });
+    const notice = screen.getByTestId("pairing-code-status");
     expect(notice.textContent).toBe("");
     await click("Deny");
-    expect(screen.getByRole("status", { name: "Pairing code" })).toBe(notice);
+    expect(screen.getByTestId("pairing-code-status")).toBe(notice);
     expect(notice.textContent).toBe("Denied. New code shown.");
     expect(screen.getByTestId("pairing-qr")).toBeTruthy();
     d.answer("remote_pairing_show", () => on([IPHONE], [], [ASKING]));
@@ -700,9 +702,7 @@ describe("PairingPanel: a phone that scanned", () => {
 
     await click("Deny");
 
-    expect(
-      screen.getByRole("status", { name: "Pairing code" }).textContent,
-    ).toBe("");
+    expect(screen.getByTestId("pairing-code-status").textContent).toBe("");
   });
 
   it("Pair another phone shows a fresh code", async () => {
