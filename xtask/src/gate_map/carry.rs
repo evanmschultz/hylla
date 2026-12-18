@@ -1489,8 +1489,8 @@ mod tests {
 
     /// The groups are the workflow's own jobs and names; a group needs nothing outside itself but
     /// `changes`; every other job is one of the four never carried; a job is in two groups only
-    /// as two steps, each run by its group's one output; and the workflow passes `--carry` with
-    /// the read it needs and prints what was carried.
+    /// as two steps, each run by its group's one output; and the workflow keeps the output
+    /// for the verdict but no longer requests a carry.
     ///
     /// A green carried job ran every step its selection asked for: in a carried job, the plan's
     /// outputs are read only by the job's own `if:`, by the `if:` of a step a group judges, and as
@@ -1672,7 +1672,7 @@ mod tests {
             "changes cannot read earlier runs"
         );
         assert!(changes.contains("carried: ${{ steps.plan.outputs.carried }}"));
-        assert!(changes.contains("--carry \"$HEAD_SHA\""));
+        assert!(!changes.contains("--carry"));
         assert!(changes.contains("GH_TOKEN: ${{ github.token }}"));
         let gate = &blocks["gate"];
         assert!(gate.contains("CARRIED: ${{ needs.changes.outputs.carried }}"));
