@@ -1184,10 +1184,14 @@ async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name()
     db.agent_record_mark_ended(&holder, ended)
         .await
         .expect("ended orch");
-    board
+    let refused = board
         .edit(&linked, &orch, None, Some("No".into()), &limits)
         .await
         .expect_err("ended even with claim");
+    assert!(
+        matches!(refused, BoardControlError::NotTheAuthor { .. }),
+        "{refused:?}"
+    );
     assert_eq!(lines(&s, &made).await.len(), 2);
 }
 
@@ -1242,20 +1246,32 @@ async fn only_the_exact_held_name_and_exact_orch_type_grant_edits() {
     let old = Author::new("old").expect("alias");
     let claim = hylla_settings::claim_board_name(s._dir.path(), "lead").expect("hold");
     let board = Board::new(&s.work, db).with_claim(&claim);
-    board
+    let refused = board
         .edit(&made, &old, None, Some("No".into()), &limits)
         .await
         .expect_err("alias not held");
-    Board::new(&s.work, db)
+    assert!(
+        matches!(refused, BoardControlError::NotTheAuthor { .. }),
+        "{refused:?}"
+    );
+    let refused = Board::new(&s.work, db)
         .edit(&made, &lead, None, Some("No".into()), &limits)
         .await
         .expect_err("no claim");
+    assert!(
+        matches!(refused, BoardControlError::NotTheAuthor { .. }),
+        "{refused:?}"
+    );
     let other = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("builder hold");
-    Board::new(&s.work, db)
+    let refused = Board::new(&s.work, db)
         .with_claim(&other)
         .edit(&made, &lead, None, Some("No".into()), &limits)
         .await
         .expect_err("another claim");
+    assert!(
+        matches!(refused, BoardControlError::NotTheAuthor { .. }),
+        "{refused:?}"
+    );
     assert!(lines(&s, &made).await.is_empty());
 }
 
