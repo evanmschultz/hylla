@@ -1009,6 +1009,16 @@ pub enum LaunchFault {
         /// The start's own fault.
         cause: std::io::Error,
     },
+    /// The child was spawned but its kernel identity could not be captured.
+    #[error(
+        "could not capture the child process identity ({cause}), so its program was asked to stop, and {stop}"
+    )]
+    CaptureChild {
+        /// Why the pid and start stamp could not be read.
+        cause: std::io::Error,
+        /// What the stop saw.
+        stop: ChildStop,
+    },
     /// The record could not be marked living, so the program was asked to stop.
     #[error(
         "the agent could not be marked living ({}), so its program was asked to stop, and {stop}",
@@ -3420,10 +3430,6 @@ pub(crate) fn process_start(_: i32) -> std::io::Result<Option<i64>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-fn child_start_time(pid: u32) -> Option<i64> {
-    process_start(i32::try_from(pid).ok()?).ok().flatten()
-}
-
 pub(crate) fn session_running<'a>(
     listed: impl IntoIterator<Item = (&'a str, bool)>,
     session: &str,
@@ -3435,8 +3441,8 @@ pub(crate) fn session_running<'a>(
 
 /// Binds the record living, waits for `child`'s end, marks the record ended, then asks the core
 /// to mark the agent's unfinished board duties. The core runs that step, with its own tries;
-/// this side runs none. A failed bind or a failed wait stops the child, and acts on the record
-/// only as far as the stop confirms the child's end.
+/// this side runs none. Failed capture or bind stops the child. Only a confirmed end permits undo.
+/// A failed first wait does not signal a process whose ownership is now uncertain.
 async fn own_child<W: SignalWatch>(
     owned: Owned<W>,
     mut child: tokio::process::Child,
@@ -3450,12 +3456,7 @@ async fn own_child<W: SignalWatch>(
         mut signals,
         core,
     } = owned;
-    let identity = child
-        .id()
-        .and_then(|pid| child_start_time(pid).map(|start| (i64::from(pid), start)));
-    if let Err(err) = settings.agent_record_bind_child(&short_id, identity).await {
-        return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
-    }
+    bind_owned_child(&settings, &short_id, folder.as_deref(), &mut child).await?;
     // A `hylla launch` killed outright, or a failed wait, leaves the record living. A record a
     // tab started names its terminal, and the end of that tab ends it. One typed at a shell
     // names no terminal: only the pass that finds its host gone marks it, as lost. Card
@@ -3486,6 +3487,36 @@ async fn own_child<W: SignalWatch>(
     })
 }
 
+async fn bind_owned_child<C: OwnedChild>(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    folder: Option<&Path>,
+    child: &mut C,
+) -> Result<(), LaunchError> {
+    let identity = match child.identity() {
+        Ok(identity) => identity,
+        Err(cause) => {
+            return Err(bind_failed(settings, short_id, folder, child, |stop| {
+                LaunchFault::CaptureChild { cause, stop }
+            })
+            .await);
+        }
+    };
+    if let Err(cause) = settings
+        .agent_record_bind_child(short_id, Some(identity))
+        .await
+    {
+        return Err(bind_failed(settings, short_id, folder, child, |stop| {
+            LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            }
+        })
+        .await);
+    }
+    Ok(())
+}
+
 /// The stop a failed living-state write gives, after `child` is asked to stop. A confirmed end
 /// removes the starting record `short_id` and the run `folder`. An end not confirmed keeps
 /// both, and the record's name, since the program may still run:
@@ -3495,14 +3526,11 @@ async fn bind_failed<C: OwnedChild>(
     short_id: &ShortId,
     folder: Option<&Path>,
     child: &mut C,
-    cause: SettingsError,
+    fault: impl FnOnce(ChildStop) -> LaunchFault,
 ) -> LaunchError {
     let stopped = stop_child(child, STOP_WAIT).await;
     let confirmed = stopped.confirmed();
-    let fault = LaunchFault::Bind {
-        cause: Box::new(cause),
-        stop: stopped,
-    };
+    let fault = fault(stopped);
     if confirmed {
         return undone(settings, short_id, folder, LaunchStep::Bind, fault).await;
     }
@@ -3585,10 +3613,27 @@ async fn child_of(
     Ok((spec, program))
 }
 
-/// The two calls a stop makes on the one child a launch started. It is private so a test can
+/// Capture and stop operate on the same owned child. It is private so a test can
 /// stand in for a child whose wait fails or never answers; [`tokio::process::Child`] is the one
 /// real implementation.
-trait OwnedChild {
+trait OwnedChild: Send {
+    fn pid(&self) -> Option<u32>;
+    fn start(&self, pid: u32) -> std::io::Result<Option<i64>>;
+
+    fn identity(&self) -> std::io::Result<(i64, i64)> {
+        let pid = self
+            .pid()
+            .filter(|pid| *pid > 0)
+            .ok_or_else(|| std::io::Error::other("child pid unavailable"))?;
+        let stamp = self
+            .start(pid)?
+            .ok_or_else(|| std::io::Error::other("no process for the child pid"))?;
+        if stamp < 0 {
+            return Err(std::io::Error::other("invalid child start stamp"));
+        }
+        Ok((i64::from(pid), stamp))
+    }
+
     /// Asks this child, and nothing else, to stop.
     ///
     /// # Errors
@@ -3599,9 +3644,20 @@ trait OwnedChild {
     fn end(
         &mut self,
     ) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send;
+
+    fn wait_bounded(&mut self, bound: Duration) -> impl Future<Output = ChildStop> + Send {
+        wait_for_stop(self, bound)
+    }
 }
 
 impl OwnedChild for tokio::process::Child {
+    fn pid(&self) -> Option<u32> {
+        self.id()
+    }
+    fn start(&self, pid: u32) -> std::io::Result<Option<i64>> {
+        process_start(i32::try_from(pid).map_err(std::io::Error::other)?)
+    }
+
     fn send_stop(&mut self) -> std::io::Result<()> {
         self.start_kill()
     }
@@ -3619,11 +3675,15 @@ impl OwnedChild for tokio::process::Child {
 async fn stop_child<C: OwnedChild>(child: &mut C, bound: Duration) -> ChildStop {
     // WHY ignored: a child that already ended cannot be stopped; the wait below decides.
     let _ = child.send_stop();
+    child.wait_bounded(bound).await
+}
+
+async fn wait_for_stop<C: OwnedChild + ?Sized>(child: &mut C, bound: Duration) -> ChildStop {
     let waited = tokio::time::timeout(bound, child.end()).await;
     match waited {
         Ok(Ok(status)) => ChildStop::Ended(child_end(status)),
         Ok(Err(err)) => ChildStop::WaitFailed(err),
-        Err(_elapsed) => ChildStop::NoAnswer(bound),
+        Err(_) => ChildStop::NoAnswer(bound),
     }
 }
 
@@ -6154,6 +6214,8 @@ mod tests {
         Fails,
         /// The wait never answers.
         Never,
+        /// The fake clock has reached the stop bound.
+        TimedOut,
         /// The wait reaps a child that the kill signal ended.
         Exits,
     }
@@ -6163,15 +6225,31 @@ mod tests {
     struct StandInChild {
         answer: Answer,
         stops: usize,
+        stamp: std::io::Result<Option<i64>>,
     }
 
     impl StandInChild {
         fn new(answer: Answer) -> Self {
-            Self { answer, stops: 0 }
+            Self {
+                answer,
+                stops: 0,
+                stamp: Err(std::io::Error::other("process table denied")),
+            }
         }
     }
 
     impl OwnedChild for StandInChild {
+        fn pid(&self) -> Option<u32> {
+            Some(42)
+        }
+        fn start(&self, pid: u32) -> std::io::Result<Option<i64>> {
+            assert_eq!(pid, 42);
+            self.stamp
+                .as_ref()
+                .copied()
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        }
+
         fn send_stop(&mut self) -> std::io::Result<()> {
             self.stops += 1;
             Err(std::io::Error::other("the stand-in has no process to stop"))
@@ -6186,10 +6264,18 @@ mod tests {
             Box::pin(async move {
                 match answer {
                     Answer::Fails => Err(std::io::Error::other("the stand-in's wait fails")),
-                    Answer::Never => std::future::pending().await,
+                    Answer::Never | Answer::TimedOut => std::future::pending().await,
                     Answer::Exits => Ok(std::process::ExitStatus::from_raw(KILL_SIGNAL)),
                 }
             })
+        }
+
+        async fn wait_bounded(&mut self, bound: Duration) -> ChildStop {
+            if matches!(self.answer, Answer::TimedOut) {
+                assert_eq!(bound, STOP_WAIT);
+                return ChildStop::NoAnswer(bound);
+            }
+            wait_for_stop(self, bound).await
         }
     }
 
@@ -6295,6 +6381,76 @@ mod tests {
         assert!(child.id().is_none(), "the child was reaped");
     }
 
+    #[tokio::test]
+    async fn child_capture_failure_stops_only_the_owned_child_and_releases_only_after_reap() {
+        for confirmed in [true, false] {
+            let f = fixture().await;
+            let id = f.save("builder", "builder9").await;
+            let host = AgentHost::claim(f.dirs.agent_hosts().path.as_std_path()).expect("host");
+            f.settings
+                .agent_record_bind_host(&id, &host)
+                .await
+                .expect("bind host");
+            let folder = run_folder(&f);
+            let mut child = StandInChild::new(if confirmed {
+                Answer::Exits
+            } else {
+                Answer::TimedOut
+            });
+            let err = bind_owned_child(&f.settings, &id, Some(&folder), &mut child)
+                .await
+                .expect_err("no stamp");
+            assert_eq!(err.step, LaunchStep::Bind);
+            assert!(err.to_string().contains("process table denied"), "{err}");
+            assert!(child.stops > 0, "the owned handle must be stopped");
+            if confirmed {
+                assert_eq!(err.record, RecordState::Removed);
+                assert!(f.record(&id).await.is_none());
+                assert!(!folder.exists());
+            } else {
+                assert!(err.to_string().contains("could not be confirmed"), "{err}");
+                assert_eq!(
+                    err.record,
+                    RecordState::EndNotConfirmed {
+                        short_id: id.clone()
+                    }
+                );
+                let kept = f.record(&id).await.expect("kept");
+                assert!(kept.holds_name);
+                assert_eq!(kept.state, AgentState::Starting);
+                assert!(folder.exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn child_capture_requires_a_process_and_keeps_the_exact_stamp() {
+        for stamp in [None, Some(123)] {
+            let f = fixture().await;
+            let id = f.save("builder", "builder9").await;
+            let mut child = StandInChild::new(Answer::Exits);
+            child.stamp = Ok(stamp);
+            let result = bind_owned_child(&f.settings, &id, None, &mut child).await;
+            if stamp.is_some() {
+                result.expect("bound");
+                assert_eq!(
+                    f.settings
+                        .agent_child_identity(&id)
+                        .await
+                        .expect("identity"),
+                    Some((42, 123))
+                );
+                assert_eq!(
+                    f.record(&id).await.expect("living").state,
+                    AgentState::Living
+                );
+            } else {
+                assert!(result.expect_err("gone").to_string().contains("no process"));
+                assert!(f.record(&id).await.is_none());
+            }
+        }
+    }
+
     /// A failed bind whose stop could not confirm the program's end keeps the starting record,
     /// its name and the run folder, and says so with the short id.
     ///
@@ -6312,7 +6468,10 @@ mod tests {
             &short_id,
             Some(folder.as_path()),
             &mut child,
-            cause,
+            |stop| LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            },
         )
         .await;
         let kept = RecordState::EndNotConfirmed {
@@ -6344,7 +6503,10 @@ mod tests {
             &short_id,
             Some(folder.as_path()),
             &mut child,
-            cause,
+            |stop| LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            },
         )
         .await;
         assert_eq!(
