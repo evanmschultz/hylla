@@ -690,6 +690,11 @@ def helper_git_refusal(command: str) -> str | None:
     a command, after `cd <dir> &&`, `;` or inside `( )`. Redirections and a `#` comment are
     dropped first. The real wall is a Rust guard or the OS sandbox (card "Tooling: remove five
     Python guards; keep three until a small Rust guard replaces them")."""
+    # Only this complete literal command is a patch check. Match the original
+    # input, not resolved shell words: no expansion, redirection, extra option
+    # or second command can inherit the exception. Keep apply in GIT_WRITES.
+    if re.fullmatch(r"git[ \t]+apply[ \t]+--check(?:[ \t]+[A-Za-z0-9_./][A-Za-z0-9_./-]*)+", command):
+        return None
     texts = [_cut_heredocs(text, {}) for text in readings(command)]
     for segment in (s for text in texts for s in split_segments(text)):
         tokens = _segment_tokens(segment.strip())

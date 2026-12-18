@@ -84,6 +84,9 @@ pub struct Plan {
     pub units: Vec<Unit>,
     /// Entries with no unit hash in their name; they are never touched.
     pub no_hash: usize,
+    nested_unknown: usize,
+    recognized_nested: bool,
+    recognized_legacy: bool,
     /// Symlinks met, never followed, counted or removed.
     pub skipped: Vec<PathBuf>,
     /// Which of [`FOLDERS`] the profile folder does not have.
@@ -93,6 +96,18 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(super) fn unrecognized_output_warning(&self) -> Option<&'static str> {
+        match (self.recognized_legacy, self.recognized_nested) {
+            (false, false) if self.no_hash > 0 => {
+                Some("warning: build output present but no units recognized; unknown entries kept")
+            }
+            (true, false) if self.nested_unknown > 0 => Some(
+                "warning: nested build output present but no nested units recognized; unknown entries kept",
+            ),
+            _ => None,
+        }
+    }
+
     /// The units a delete removes.
     pub fn stale(&self) -> impl Iterator<Item = &Unit> {
         self.units
@@ -132,17 +147,40 @@ pub struct Pruned {
 pub fn unit_of(name: &str) -> Option<(&str, &str)> {
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     let (krate, hash) = stem.rsplit_once('-')?;
-    let hex = hash.len() == 16
+    (unit_hash(hash) && !krate.is_empty()).then_some((krate, hash))
+}
+
+pub(super) fn unit_hash(hash: &str) -> bool {
+    hash.len() == 16
         && hash
             .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    (hex && !krate.is_empty()).then_some((krate, hash))
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Scans `profile`'s `.fingerprint/`, `build/` and `deps/` and groups their entries by unit
 /// hash. `max_age` and `now` decide which units [`Plan::stale`] names. Nothing is changed.
 pub fn plan(profile: &Path, max_age: Duration, now: SystemTime) -> Plan {
-    plan_with_fingerprint_reads(profile, max_age, now, true, || Ok(())).expect("unlimited plan")
+    plan_with_fingerprint_reads(profile, max_age, now, true, || Ok(())).unwrap_or_else(|err| {
+        let mut out = empty_plan(max_age, now);
+        out.errors
+            .push(format!("could not plan {}: {err:#}", profile.display()));
+        out
+    })
+}
+
+fn empty_plan(max_age: Duration, now: SystemTime) -> Plan {
+    Plan {
+        max_age,
+        now,
+        units: Vec::new(),
+        no_hash: 0,
+        nested_unknown: 0,
+        recognized_nested: false,
+        recognized_legacy: false,
+        skipped: Vec::new(),
+        missing: Vec::new(),
+        errors: Vec::new(),
+    }
 }
 
 pub(super) fn plan_with_fingerprint_reads(
@@ -152,15 +190,7 @@ pub(super) fn plan_with_fingerprint_reads(
     count_reads: bool,
     checkpoint: impl Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Plan> {
-    let mut out = Plan {
-        max_age,
-        now,
-        units: Vec::new(),
-        no_hash: 0,
-        skipped: Vec::new(),
-        missing: Vec::new(),
-        errors: Vec::new(),
-    };
+    let mut out = empty_plan(max_age, now);
     let mut units = BTreeMap::new();
     for folder in FOLDERS {
         let dir = profile.join(folder);
@@ -193,6 +223,9 @@ pub(super) fn plan_with_fingerprint_reads(
         };
         for child in children {
             let progress = checkpoint().and_then(|()| match child {
+                Ok(c) if folder == "build" && is_real_dir(&c.path()) => {
+                    add_build_entry(&mut units, &mut out, c.path(), count_reads, &checkpoint)
+                }
                 Ok(c) => add_entry(
                     &mut units,
                     &mut out,
@@ -216,6 +249,84 @@ pub(super) fn plan_with_fingerprint_reads(
     }
     out.units = units.into_values().collect();
     Ok(out)
+}
+
+/// A hash-shaped child can be a unit even when its package name ends in a legacy hash.
+/// Never hand the package directory to deletion in that case.
+fn add_build_entry(
+    units: &mut BTreeMap<String, Unit>,
+    out: &mut Plan,
+    path: PathBuf,
+    count_reads: bool,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let package = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let mut nested = false;
+    let mut unknown = 0;
+    let unreadable_part = |units: &mut BTreeMap<String, Unit>, out: &mut Plan, error| {
+        out.errors.push(failed("read", &path, error));
+        if let Some((name, hash)) = unit_of(package) {
+            planned_unit(units, name, hash).unreadable = true;
+        }
+    };
+    let children = match fs::read_dir(&path) {
+        Ok(it) => it,
+        Err(e) => {
+            unreadable_part(units, out, e);
+            return Ok(());
+        }
+    };
+    for child in children {
+        checkpoint()?;
+        let child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                unreadable_part(units, out, e);
+                return Ok(());
+            }
+        };
+        let basename = child.file_name();
+        let Some(hash) = basename.to_str().filter(|s| unit_hash(s)) else {
+            unknown += 1;
+            continue;
+        };
+        nested = true;
+        let dir = child.path();
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(err) => {
+                out.errors.push(failed("read", &dir, err));
+                planned_unit(units, package, hash).unreadable = true;
+                continue;
+            }
+        };
+        if !package.is_empty()
+            && meta.is_dir()
+            && is_real_dir(&dir.join("fingerprint"))
+            && is_real_dir(&dir.join("out"))
+        {
+            out.recognized_nested = true;
+            let fp = dir.join("fingerprint");
+            record_entry(
+                units,
+                out,
+                &dir,
+                &meta,
+                (package, hash),
+                (!count_reads).then_some(fp.as_path()),
+                checkpoint,
+            )?;
+        } else {
+            unknown += 1;
+        }
+    }
+    if nested {
+        out.no_hash += unknown;
+        out.nested_unknown += unknown;
+        Ok(())
+    } else {
+        add_entry(units, out, path, false, checkpoint)
+    }
 }
 
 /// Adds one folder entry to the unit its name's hash names. A symlink is skipped; a name with no
@@ -242,7 +353,20 @@ fn add_entry(
         out.no_hash += 1;
         return Ok(());
     };
-    let unit = units.entry(hash.to_owned()).or_insert_with(|| Unit {
+    out.recognized_legacy = true;
+    record_entry(
+        units,
+        out,
+        &path,
+        &meta,
+        (name, hash),
+        fingerprint.then_some(path.as_path()),
+        checkpoint,
+    )
+}
+
+fn planned_unit<'a>(units: &'a mut BTreeMap<String, Unit>, name: &str, hash: &str) -> &'a mut Unit {
+    units.entry(hash.to_owned()).or_insert_with(|| Unit {
         hash: hash.to_owned(),
         name: name.to_owned(),
         entries: Vec::new(),
@@ -250,27 +374,33 @@ fn add_entry(
         newest: SystemTime::UNIX_EPOCH,
         written: SystemTime::UNIX_EPOCH,
         unreadable: false,
-    });
-    match scan_entry(&path, &meta, checkpoint) {
+    })
+}
+
+fn record_entry(
+    units: &mut BTreeMap<String, Unit>,
+    out: &mut Plan,
+    path: &Path,
+    meta: &fs::Metadata,
+    (name, hash): (&str, &str),
+    ignore_reads_under: Option<&Path>,
+    checkpoint: &impl Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let unit = planned_unit(units, name, hash);
+    match scan_entry(path, meta, ignore_reads_under, checkpoint) {
         Ok(scan) => {
             unit.bytes += scan.bytes;
-            // A dry trim reads fingerprints without using the built output.
-            let used = if fingerprint {
-                scan.written
-            } else {
-                scan.newest
-            };
-            unit.newest = unit.newest.max(used);
+            unit.newest = unit.newest.max(scan.newest);
             unit.written = unit.written.max(scan.written);
             out.skipped.extend(scan.links);
         }
         Err(e) => {
             let io = e.downcast::<std::io::Error>()?;
             unit.unreadable = true;
-            out.errors.push(failed("read", &path, io));
+            out.errors.push(failed("read", path, io));
         }
     }
-    unit.entries.push(path);
+    unit.entries.push(path.to_owned());
     Ok(())
 }
 
@@ -291,6 +421,7 @@ struct Scan {
 fn scan_entry(
     path: &Path,
     meta: &fs::Metadata,
+    ignore_reads_under: Option<&Path>,
     checkpoint: &impl Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<Scan> {
     let mut scan = Scan {
@@ -299,9 +430,16 @@ fn scan_entry(
         written: SystemTime::UNIX_EPOCH,
         links: Vec::new(),
     };
+    let used = |file: &Path, metadata: &fs::Metadata| {
+        if ignore_reads_under.is_some_and(|fp| file.starts_with(fp)) {
+            metadata.modified()
+        } else {
+            last_use(metadata)
+        }
+    };
     if !meta.file_type().is_dir() {
         scan.bytes = meta.len();
-        scan.newest = last_use(meta)?;
+        scan.newest = used(path, meta)?;
         scan.written = meta.modified()?;
         return Ok(scan);
     }
@@ -319,7 +457,7 @@ fn scan_entry(
                 stack.push(child);
             } else {
                 scan.bytes += m.len();
-                scan.newest = scan.newest.max(last_use(&m)?);
+                scan.newest = scan.newest.max(used(&child, &m)?);
                 scan.written = scan.written.max(m.modified()?);
             }
         }
@@ -402,7 +540,24 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other("became a symlink after the scan"));
     }
     if kind.is_dir() {
-        fs::remove_dir_all(path)
+        fs::remove_dir_all(path)?;
+        if let Some(package) = path.parent().filter(|p| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(unit_hash)
+                && p.parent().and_then(Path::file_name) == Some(OsStr::new("build"))
+        }) {
+            // Only rmdir: a sibling, including one created since planning, keeps the parent.
+            match fs::remove_dir(package) {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                    ) => {}
+                result => result?,
+            }
+        }
+        Ok(())
     } else {
         fs::remove_file(path)
     }
@@ -434,6 +589,9 @@ pub fn lines(plan: &Plan, hours: u64) -> Vec<String> {
             "object files: stale {name}-{hash} {} GiB",
             gib(*bytes)
         ));
+    }
+    if let Some(warning) = plan.unrecognized_output_warning() {
+        out.push(warning.to_owned());
     }
     if plan.no_hash > 0 {
         let n = plan.no_hash;
