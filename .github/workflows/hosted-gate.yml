@@ -627,6 +627,8 @@ jobs:
 
     rust-build:
         name: rust build
+        env:
+            SEED: incremental-trial-${{ github.event.pull_request.number }}
         needs: changes
         # Off while the repository is private: then every runner minute is billed.
         if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && needs.changes.outputs.test == 'true' }}
@@ -634,6 +636,7 @@ jobs:
         timeout-minutes: 120
         permissions:
             contents: read
+            actions: read
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -693,9 +696,42 @@ jobs:
                   git ls-files -z -- 'crates/**/*.rs' 'xtask/**/*.rs' '.hylla/launcher/**/*.rs' | xargs -0 touch -h -m --
                   df -h /
 
+            - name: Locate this draft's seed run
+              if: github.event.action == 'synchronize'
+              id: seed
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPO_ID: ${{ github.repository_id }}
+              run: |
+                  set -euo pipefail
+                  run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$SEED" |
+                      jq -er '[.artifacts[] | select(.expired == false) | .workflow_run |
+                          select(.head_branch == env.GITHUB_HEAD_REF and (.head_repository_id | tostring) == env.REPO_ID)] |
+                          if length == 1 then .[0].id else error("expected one seed") end')
+                  echo "run=$run" >> "$GITHUB_OUTPUT"
+
+            - name: Download incremental state
+              if: github.event.action == 'synchronize'
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: ${{ env.SEED }}
+                  path: ${{ runner.temp }}
+                  github-token: ${{ github.token }}
+                  run-id: ${{ steps.seed.outputs.run }}
+
+            - name: Unpack incremental state
+              if: github.event.action == 'synchronize'
+              run: |
+                  tar --zstd -xf "$RUNNER_TEMP/seed.tar.zst"
+                  rm "$RUNNER_TEMP/seed.tar.zst"
+                  # Keep links so deleted objects cannot yield false positives through inode recycling.
+                  cp -al target/debug/incremental "$RUNNER_TEMP/before"
+                  df -h /
+
             - name: Build the test archive
               id: build
               env:
+                  CARGO_INCREMENTAL: '1'
                   PACKAGES: ${{ needs.changes.outputs.archive_packages }}
                   TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: |
@@ -721,6 +757,44 @@ jobs:
                       --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
                   if [[ $PACKAGES == --workspace ]]; then echo 'workspace=true' >> "$GITHUB_OUTPUT"; fi
                   df -h /
+
+            - name: Count reused objects in new rustc sessions
+              if: github.event.action == 'synchronize'
+              run: |
+                  python3 - <<'PY'
+                  import os, pathlib
+                  before = pathlib.Path(os.environ['RUNNER_TEMP']) / 'before'
+                  total = 0
+                  for crate in sorted(before.iterdir()):
+                      old = {p.stat().st_ino for p in crate.glob('*/*.o')}
+                      for session in (pathlib.Path('target/debug/incremental') / crate.name).glob('s-*'):
+                          if not session.is_dir() or (crate / session.name).exists():
+                              continue
+                          objects = list(session.glob('*.o'))
+                          reused = sum(p.stat().st_ino in old for p in objects)
+                          print(f'{crate.name}: reused {reused}/{len(objects)} objects in {session.name}')
+                          total += reused
+                  print(f'Reused {total} restored objects across new sessions')
+                  PY
+
+            - name: Pack incremental state
+              if: github.event.action == 'opened'
+              run: |
+                  du -sb target/debug/incremental
+                  du -sh target/debug/incremental/*
+                  tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/seed.tar.zst" target/debug/incremental
+                  stat -c '%s compressed bytes' "$RUNNER_TEMP/seed.tar.zst"
+                  df -h /
+
+            - name: Upload incremental state
+              if: github.event.action == 'opened'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: ${{ env.SEED }}
+                  path: ${{ runner.temp }}/seed.tar.zst
+                  retention-days: 1
+                  compression-level: 0
+                  if-no-files-found: error
 
             # The archive holds built test programs of a public repository's own code, nothing else; it
             # lives one day, only for the partitions of this run.
