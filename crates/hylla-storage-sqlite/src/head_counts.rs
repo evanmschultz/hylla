@@ -25,6 +25,36 @@ const KEY: &str = "scope_kind,artifact_id,branch";
 // The empty kind cannot name either a corpus or an artifact scope.
 const TOTAL: &str = "scope_kind='' AND artifact_id='' AND branch=''";
 
+// A reserved key, distinct from the global total. The marker exists only
+// inside the caller's write transaction. Errors roll back it and the inserts.
+const BULK: &str = "scope_kind='' AND artifact_id='fresh' AND branch=''";
+
+pub(crate) fn write_fresh(
+    tx: &Connection,
+    scope: &crate::apply::LayoutScope<'_>,
+    batch: &hylla_model::ChangeSet,
+    insert: impl FnOnce() -> Result<(), SqliteError>,
+) -> Result<(), SqliteError> {
+    debug_assert!(!tx.is_autocommit());
+    tx.execute(
+        &format!("INSERT INTO corpus_head_counts({FIELDS}) VALUES('','fresh','',0,0)"),
+        [],
+    )?;
+    insert()?;
+    tx.execute(&format!("DELETE FROM corpus_head_counts WHERE {BULK}"), [])?;
+    tx.execute(
+        &format!("INSERT INTO corpus_head_counts({FIELDS}) VALUES(?1,?2,?3,?4,?5)"),
+        (
+            scope.scope_kind,
+            scope.artifact_id,
+            scope.branch,
+            i64::try_from(batch.nodes.len()).expect("a Vec fits in isize"),
+            i64::try_from(batch.edges.len()).expect("a Vec fits in isize"),
+        ),
+    )?;
+    Ok(())
+}
+
 // Close/reopen seeks only open incident edges; deletion still needs the full
 // endpoint indexes to remove historical edges as well.
 fn indexes(layout: Layout) -> String {
@@ -86,8 +116,16 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
         ("NEW", "AFTER", "INSERT", 1),
     ] {
         let key = format!("{row}.scope_kind,{row}.artifact_id,{row}.branch");
-        let node_delta = format!("INSERT INTO corpus_head_counts({FIELDS}) VALUES({key},{delta},0)
-            ON CONFLICT({KEY}) DO UPDATE SET node_count=node_count+excluded.node_count;
+        // Most rows hit an existing scope. Generate a UUID only on a miss.
+        // changes() observes the preceding UPDATE, not its nested total trigger.
+        let adjust = |column: &str, nodes: i32, edges: i32| {
+            format!(
+            "UPDATE corpus_head_counts SET {column}={column}+({delta}) WHERE ({KEY})=({key});
+             INSERT INTO corpus_head_counts({FIELDS}) SELECT {key},{nodes},{edges} WHERE changes()=0;"
+        )
+        };
+        let own = adjust("node_count", delta, 0);
+        let node_delta = format!("{own}
             INSERT INTO corpus_head_counts({FIELDS}) SELECT {KEY},0,{delta}*count(*) FROM (
                 SELECT {KEY} FROM edges INDEXED BY idx_edges_head_from WHERE from_row={row}.uuid AND {visible}
                 UNION ALL
@@ -95,10 +133,7 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
                     AND from_row IS NOT {row}.uuid AND {visible}
             ) GROUP BY {KEY}
             ON CONFLICT({KEY}) DO UPDATE SET edge_count=edge_count+excluded.edge_count;");
-        let edge_delta = format!(
-            "INSERT INTO corpus_head_counts({FIELDS}) VALUES({key},0,{delta})
-            ON CONFLICT({KEY}) DO UPDATE SET edge_count=edge_count+excluded.edge_count;"
-        );
+        let edge_delta = adjust("edge_count", 0, delta);
         // BEFORE DELETE still sees the node. The existing AFTER DELETE cascade
         // sees a missing binding and cannot debit those edges a second time.
         // Only the outgoing arm counts a self-loop, under the edge’s own scope.
@@ -116,9 +151,14 @@ fn triggers(layout: Layout) -> Vec<(String, String)> {
                 &edge_delta,
             ),
         ] {
+            let gate = if action == "INSERT" {
+                format!("NOT EXISTS(SELECT 1 FROM corpus_head_counts WHERE {BULK}) AND ")
+            } else {
+                String::new()
+            };
             add(
                 format!("head_{table}_{action}"),
-                &format!("{when} {action} ON {table} WHEN {predicate}"),
+                &format!("{when} {action} ON {table} WHEN {gate}{predicate}"),
                 body,
             );
             // Upserts name snapshot_end even when nothing changed. Test null-safe

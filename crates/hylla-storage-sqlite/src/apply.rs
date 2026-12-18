@@ -2477,6 +2477,24 @@ fn write_batch_with(
             .extend(eviction.retired_embedding_windows);
     }
 
+    // The validated batch has unique identities. With both tables empty in
+    // scope and every input open, each row inserts exactly once and a binding
+    // can only resolve to another open row in this batch or remain unbound.
+    // No raw seeds, retained history, or small writes take the bulk path.
+    if role == StoreRole::Corpus
+        && !probes.nodes
+        && !probes.edges
+        && cs.nodes.len() + cs.edges.len() >= FRESH_NODE_ROWS
+        && cs.nodes.iter().all(|n| n.version.snapshot_end.is_none())
+        && cs.edges.iter().all(|e| e.version.snapshot_end.is_none())
+    {
+        crate::head_counts::write_fresh(tx, scope, cs, || {
+            insert_fresh_nodes(tx, scope_kind, artifact_id, branch, &cs.nodes)?;
+            insert_fresh_edges(tx, role, scope_kind, artifact_id, branch, &cs.edges)
+        })?;
+        return Ok(outcome);
+    }
+
     // A scope holding no node row has no window for a row to close, so its rows
     // need no probe and are written many to a statement.
     let probed_nodes: &[Node] = if probes.nodes {
@@ -7156,13 +7174,117 @@ mod tests {
         stmt.get_status(rusqlite::StatementStatus::Run)
     }
 
+    #[tokio::test]
+    async fn failed_fresh_edges_roll_back_nodes_counts_and_bulk_marker() {
+        let storage = store().await;
+        storage.conn.execute_batch("CREATE TEMP TRIGGER fail_bulk BEFORE INSERT ON edges
+            WHEN EXISTS(SELECT 1 FROM corpus_head_counts WHERE scope_kind='' AND artifact_id='fresh')
+             AND (SELECT count(*) FROM nodes)=500 BEGIN SELECT RAISE(ABORT,'bulk edge failure'); END;").await.unwrap();
+        let err = storage
+            .apply(chain_on(&artifact(), 1, 500, "first"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("bulk edge failure"), "{err}");
+        // The independent recount rejects any extra key, including a stranded marker.
+        storage.check_corpus_head_counts().await.unwrap();
+        let head = storage.graph_head(None).await.unwrap();
+        assert_eq!((head.node_count, head.edge_count), (0, 0));
+        storage
+            .apply(chain_on(&artifact(), 1, 2, "small"))
+            .await
+            .unwrap();
+        storage.check_corpus_head_counts().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_writer_cannot_see_or_use_the_bulk_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corpus.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let rival = rusqlite::Connection::open(&path).unwrap();
+        rival.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let batch = chain_on(&artifact(), 1, 500, "first");
+        let (scope_kind, artifact_id, branch) = scope_columns(&batch.scope);
+        let scope = LayoutScope {
+            layout: storage.layout(),
+            scope_kind,
+            artifact_id,
+            branch,
+        };
+        {
+            let mut conn = storage.conn.connection().await;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            crate::head_counts::write_fresh(&tx,&scope,&batch,|| {
+                insert_fresh_nodes(&tx,scope_kind,artifact_id,branch,&batch.nodes)?;
+                let marker="SELECT EXISTS(SELECT 1 FROM corpus_head_counts WHERE scope_kind='' AND artifact_id='fresh')";
+                assert!(tx.query_row(marker,[],|r|r.get::<_,bool>(0))?);
+                assert!(!rival.query_row(marker,[],|r|r.get::<_,bool>(0))?);
+                let err=rival.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+                assert!(matches!(err,rusqlite::Error::SqliteFailure(ref code,_) if code.code == rusqlite::ErrorCode::DatabaseBusy),"{err}");
+                insert_fresh_edges(&tx,storage.role,scope_kind,artifact_id,branch,&batch.edges)
+            }).unwrap();
+            tx.commit().unwrap();
+        }
+        rival
+            .execute(
+                "UPDATE nodes SET snapshot_end=2 WHERE rowid=(SELECT min(rowid) FROM nodes)",
+                [],
+            )
+            .unwrap();
+        storage.check_corpus_head_counts().await.unwrap();
+        let head = storage.graph_head(None).await.unwrap();
+        assert_eq!((head.node_count, head.edge_count), (499, 498));
+    }
+
+    #[tokio::test]
+    async fn fresh_thousand_row_write_steps() {
+        let storage = store().await;
+        let mut previous = [0; 2];
+        for version in [1, 2] {
+            ingest_write(
+                &storage,
+                chain_on(&artifact(), version, 1000, "first"),
+                HeldScopeWrite::Batched,
+            )
+            .await
+            .unwrap();
+            storage.check_corpus_head_counts().await.unwrap();
+            let conn = storage.conn.connection().await;
+            for (i, sql) in [&**FULL_FRESH_NODE_SQL, cached_edge_sql(storage.role, true)]
+                .into_iter()
+                .enumerate()
+            {
+                let steps = conn
+                    .prepare_cached(sql)
+                    .unwrap()
+                    .get_status(rusqlite::StatementStatus::VmStep);
+                let cost = steps - previous[i];
+                eprintln!("version {version} table {i}: {cost}");
+                previous[i] = steps;
+                assert!(cost > 0);
+                if version == 1 {
+                    assert!(
+                        cost < [245_000, 330_000][i],
+                        "per-row HEAD maintenance returned: {cost}"
+                    );
+                }
+            }
+        }
+    }
+
     // Measure the trigger programs independently with single-row writes.
     // Each insert maintains the snapshot time, scoped HEAD and total HEAD;
     // a node also maintains FTS. The first scope insert additionally enters
     // the total UPDATE trigger on the sentinel (its WHEN is false).
     const NODE_PROGRAMS: i32 = 4;
     const EDGE_PROGRAMS: i32 = 3;
-    const FIRST_SCOPE: i32 = 1;
+    // The fresh bulk path enters the HEAD trigger but skips its body,
+    // so the total trigger only runs once outside the chunk statements.
+    const BULK_NODE_PROGRAMS: i32 = 3;
+    const BULK_EDGE_PROGRAMS: i32 = 2;
 
     #[tokio::test]
     async fn a_single_insert_pins_the_trigger_work_per_row() {
@@ -7207,9 +7329,7 @@ mod tests {
             .await
             .expect("fresh scope at v1");
         assert_eq!(
-            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await
-                - 2 * chunk * NODE_PROGRAMS
-                - FIRST_SCOPE,
+            cached_runs(&storage, &FULL_FRESH_NODE_SQL).await - 2 * chunk * BULK_NODE_PROGRAMS,
             2,
             "two cached node chunks"
         );
@@ -7220,7 +7340,7 @@ mod tests {
         );
         assert_eq!(
             cached_runs(&storage, cached_edge_sql(storage.role, true)).await
-                - 2 * chunk * EDGE_PROGRAMS,
+                - 2 * chunk * BULK_EDGE_PROGRAMS,
             2,
             "two cached edge chunks"
         );
