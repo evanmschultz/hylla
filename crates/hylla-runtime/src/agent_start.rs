@@ -37,7 +37,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::Either;
 use hylla_config::DataDirs;
-use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, WorkflowAgentSpawner};
+use hylla_harness::{AgentRoute, AgentRunEnd, ChildFate, PreparedAgentRun, WorkflowAgentSpawner};
 use hylla_settings::{
     AgentHost, NameSave, NewAgentRecord, SettingsDb, SettingsError, ShortId, ShortIdError,
     StoredNameError, readable_name_from_stored, short_id as draw_short_id,
@@ -537,6 +537,22 @@ where
     L: Fn(&[String]) -> HolderObservation + Send + Sync + 'static,
     C: Fn() -> SystemTime + Send + Sync + 'static,
 {
+    start_agent_with(spawner, start, PreparedAgentRun::run).await
+}
+
+/// Only driving the prepared child varies. Preparation, admission, ownership
+/// and the supervision of the child are identical for either driver.
+async fn start_agent_with<L, C, R, F>(
+    spawner: &WorkflowAgentSpawner,
+    start: AgentStart<L, C>,
+    run: R,
+) -> Result<AgentHandle, AgentStartError>
+where
+    L: Fn(&[String]) -> HolderObservation + Send + Sync + 'static,
+    C: Fn() -> SystemTime + Send + Sync + 'static,
+    R: FnOnce(PreparedAgentRun, CancelToken, Option<oneshot::Sender<()>>) -> F + Send + 'static,
+    F: Future<Output = AgentRunEnd> + Send + 'static,
+{
     let AgentStart {
         settings,
         work,
@@ -590,7 +606,7 @@ where
         admission,
         book,
         run: move |token: CancelToken, spawned: Option<oneshot::Sender<()>>| {
-            prepared.run(token, spawned)
+            run(prepared, token, spawned)
         },
         caller: cancel,
     };
@@ -1404,9 +1420,9 @@ trait AgentBook: Send + Sync {
         ended: &AgentEnded,
     ) -> impl Future<Output = Result<EndedMarks, BoardStepError>> + Send;
 
-    /// How long the supervisor waits before it tries a failed board step again.
-    fn board_retry_wait(&self) -> Duration {
-        BOARD_RETRY_WAIT
+    /// Wait before retrying a failed board step.
+    fn board_retry_wait(&self) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(BOARD_RETRY_WAIT)
     }
 }
 
@@ -1743,7 +1759,7 @@ where
     };
     let mut tries = 1;
     while ended.marks.is_err() && tries < BOARD_TRIES {
-        tokio::time::sleep(book.board_retry_wait()).await;
+        book.board_retry_wait().await;
         let marks = book.board_step_again(&ended).await;
         ended.marks = marks;
         tries += 1;
@@ -1903,6 +1919,7 @@ mod tests {
         work: Arc<WorkGraph>,
         limits: WorkLimits,
         spawner: WorkflowAgentSpawner,
+        child: Child,
         type_id: String,
         /// This test's host claim, under the temp root's agent hosts folder.
         host: Arc<AgentHost>,
@@ -1999,6 +2016,7 @@ mod tests {
             work: Arc::new(work),
             limits,
             spawner,
+            child: Child::Answer,
             type_id,
             host,
         }
@@ -2022,23 +2040,63 @@ mod tests {
         path
     }
 
-    /// Script lines that print a finished claude transcript whose answer is `done`.
-    fn answer() -> String {
-        [
-            r#"{"type":"system","subtype":"init","session_id":"s","model":"m","mcp_servers":[]}"#,
-            r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#,
-        ]
-        .iter()
-        .map(|line| format!("printf '%s\\n' '{line}'\n"))
-        .collect()
+    /// A prepared child stays alive until the test releases it or supervision
+    /// forwards cancellation. No shell, heartbeat file or clock participates.
+    #[derive(Clone)]
+    enum Child {
+        Answer,
+        Fail,
+        Missing,
+        Held(CancelToken),
+        Deadline(CancelToken),
+        Forbidden(Arc<AtomicBool>),
+        Real,
     }
 
-    /// Script lines that wait for `release` to exist, for at most 15 s.
-    fn wait_for(release: &str) -> String {
-        format!(
-            "i=0\nwhile [ ! -f '{release}' ]; do\n  i=$((i+1))\n  [ \"$i\" -gt 150 ] && exit 4\n  \
-             sleep 0.1\ndone\n"
-        )
+    impl Child {
+        async fn run(
+            self,
+            _prepared: PreparedAgentRun,
+            token: CancelToken,
+            notice: Option<oneshot::Sender<()>>,
+        ) -> AgentRunEnd {
+            match self {
+                Self::Real => unreachable!("nightly takes the production path"),
+                Self::Missing => return run_end(ChildFate::NeverSpawned),
+                Self::Forbidden(ran) => {
+                    ran.store(true, Ordering::SeqCst);
+                    return run_end(ChildFate::NeverSpawned);
+                }
+                Self::Answer | Self::Fail | Self::Held(_) | Self::Deadline(_) => {}
+            }
+            notice
+                .expect("notice")
+                .send(())
+                .expect("supervisor listens");
+            let failed = match self {
+                Self::Held(release) => tokio::select! {
+                    () = release.cancelled() => false,
+                    () = token.cancelled() => true,
+                },
+                Self::Deadline(clock) => {
+                    clock.cancelled().await;
+                    return AgentRunEnd {
+                        result: Err(AgentSpawnError::FailedAudited {
+                            detail: "timed_out".into(),
+                            audit_run_id: "timed-out-child".into(),
+                        }),
+                        fate: ChildFate::LeaderReaped,
+                    };
+                }
+                Self::Fail => true,
+                _ => false,
+            };
+            let mut end = run_end(ChildFate::LeaderReaped);
+            if failed {
+                end.result = Err(AgentSpawnError::Failed("child stopped".into()));
+            }
+            end
+        }
     }
 
     /// Script lines that start a background child appending a line to `beat` every 0.2 s for at
@@ -2200,21 +2258,25 @@ mod tests {
             clock: end_clock,
             mode,
         };
-        start_agent(
-            &stores.spawner,
-            AgentStart {
-                settings: stores.settings.clone(),
-                work: Arc::clone(&stores.work),
-                route,
-                request: request(),
-                type_id: type_id.to_owned(),
-                started_at: started_at(),
-                end,
-                cancel,
-                admission,
-                host: Arc::clone(&stores.host),
-            },
-        )
+        let start = AgentStart {
+            settings: stores.settings.clone(),
+            work: Arc::clone(&stores.work),
+            route,
+            request: request(),
+            type_id: type_id.to_owned(),
+            started_at: started_at(),
+            end,
+            cancel,
+            admission,
+            host: Arc::clone(&stores.host),
+        };
+        let child = stores.child.clone();
+        if matches!(child, Child::Real) {
+            return start_agent(&stores.spawner, start).await;
+        }
+        start_agent_with(&stores.spawner, start, move |prepared, token, notice| {
+            child.run(prepared, token, notice)
+        })
         .await
     }
 
@@ -2236,20 +2298,24 @@ mod tests {
             .items
     }
 
-    /// The record once it reads `want`, read every 50 ms for at most 20 s.
-    async fn until_state(stores: &Stores, short_id: &ShortId, want: AgentState) -> AgentRecord {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let found = record(stores, short_id).await;
-            if found.state == want {
-                return found;
+    /// The held child cannot finish before the test releases it. Yield between reads.
+    async fn until_living(stores: &Stores, short_id: &ShortId) -> AgentRecord {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let found = record(stores, short_id).await;
+                if found.state == AgentState::Living {
+                    return found;
+                }
+                assert_eq!(
+                    found.state,
+                    AgentState::Starting,
+                    "unexpected state: {found:?}"
+                );
+                tokio::task::yield_now().await;
             }
-            assert!(
-                Instant::now() < deadline,
-                "the record never read {want:?}: {found:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await
+        .expect("the record never became living")
     }
 
     /// How many lines `path` holds; none when it does not exist.
@@ -2261,7 +2327,7 @@ mod tests {
         }
     }
 
-    /// Waits, for at most 20 s, until `path` holds a line.
+    /// Yields until `path` holds a line.
     async fn until_beating(path: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while lines_in(path) == 0 {
@@ -2301,14 +2367,16 @@ mod tests {
         }
     }
 
-    /// Waits, for at most 20 s, until the supervisor has let go of the work graph: its task has
+    /// Yield until the supervisor has let go of the work graph: its task has
     /// ended, so nothing still writes the stores the test is about to remove.
     async fn until_supervisor_gone(stores: &Stores) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Arc::strong_count(&stores.work) > 1 {
-            assert!(Instant::now() < deadline, "the supervisor never ended");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while Arc::strong_count(&stores.work) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the supervisor never ended");
     }
 
     /// The record reads living while the child runs, and ended once it is gone; it names the
@@ -2316,21 +2384,21 @@ mod tests {
     /// marks it living only at the end, or saves it without its host.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_record_is_living_while_the_child_runs() {
-        let stores = stores().await;
-        let release = stores.path("release");
-        let body = format!("{}{}", wait_for(&release), answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let release = CancelToken::new();
+        stores.child = Child::Held(release.clone());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
         let id = handle.short_id().clone();
-        let living = until_state(&stores, &id, AgentState::Living).await;
+        let living = until_living(&stores, &id).await;
         assert!(living.holds_name, "{living:?}");
         assert_eq!(living.agent.name, handle.name());
         assert_eq!(living.agent.host, stores.host.mark());
         assert!(living.agent.host.is_some() || !cfg!(unix), "{living:?}");
 
-        std::fs::write(release, "go").expect("release the child");
+        release.cancel();
         let report = handle.finished().await.expect("a report");
         assert_eq!(report.fate, ChildFate::LeaderReaped);
         assert!(report.fault.is_none(), "{:?}", report.fault);
@@ -2344,7 +2412,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_clean_exit_ends_the_record_and_frees_the_name() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
@@ -2374,8 +2442,9 @@ mod tests {
     /// A failing exit ends the record too. Fails when only a successful run is ended.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failing_exit_ends_the_record() {
-        let stores = stores().await;
-        let program = script(&stores, "agent.sh", "echo failing >&2\nexit 3\n");
+        let mut stores = stores().await;
+        stores.child = Child::Fail;
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
@@ -2387,12 +2456,62 @@ mod tests {
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
+    /// The harness owns the timer. When it reports a reaped timeout, the
+    /// supervisor must keep the failure and end the living record.
+    #[tokio::test]
+    async fn a_reaped_deadline_ends_the_living_record() {
+        let mut stores = stores().await;
+        let deadline = CancelToken::new();
+        stores.child = Child::Deadline(deadline.clone());
+        let handle = start(
+            &stores,
+            route(&stores.path("agent.sh"), 1_500),
+            &stores.type_id,
+            all_free,
+        )
+        .await
+        .expect("started");
+        let id = handle.short_id().clone();
+        until_living(&stores, &id).await;
+        deadline.cancel();
+        let report = handle.finished().await.expect("a report");
+        assert!(
+            matches!(report.result, Err(AgentSpawnError::FailedAudited { detail, audit_run_id }) if detail == "timed_out" && audit_run_id == "timed-out-child")
+        );
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        report.ended.expect("the end ran").expect("ended");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+    }
+
+    #[tokio::test]
+    async fn a_handle_stop_ends_the_living_record() {
+        let mut stores = stores().await;
+        stores.child = Child::Held(CancelToken::new());
+        let handle = start(
+            &stores,
+            route(&stores.path("agent.sh"), 30_000),
+            &stores.type_id,
+            all_free,
+        )
+        .await
+        .expect("started");
+        let id = handle.short_id().clone();
+        until_living(&stores, &id).await;
+        handle.stop();
+        let report = handle.finished().await.expect("a report");
+        assert_eq!(report.fate, ChildFate::LeaderReaped);
+        assert!(report.result.is_err());
+        report.ended.expect("the end ran").expect("ended");
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
+    }
+
     /// The route's deadline ends the agent, its background child too, and the record is ended,
     /// well before the script's own 15 s end. Fails when nothing ends the run at its deadline, or
     /// a process outlives the end.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_deadline_ends_the_agent_and_leaves_no_process() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Real;
         let beat = stores.path("heartbeat");
         let program = script(&stores, "agent.sh", &heartbeat(&beat));
         let begun = Instant::now();
@@ -2422,7 +2541,8 @@ mod tests {
     /// the record is ended. Fails when the stop does not reach the run.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stop_through_the_handle_ends_the_agent_and_leaves_no_process() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Real;
         let beat = stores.path("heartbeat");
         let program = script(&stores, "agent.sh", &heartbeat(&beat));
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
@@ -2445,14 +2565,12 @@ mod tests {
         assert_quiet(&beat).await;
     }
 
-    /// Cancelling the caller's token, not the handle, ends the agent within seconds, well before
-    /// the script's own 15 s end, and the record is ended. Fails when the caller's cancel is not
-    /// forwarded to the agent's token.
+    /// The caller's cancel reaches the running child and ends its record.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_callers_cancel_ends_the_agent() {
-        let stores = stores().await;
-        let beat = stores.path("heartbeat");
-        let program = script(&stores, "agent.sh", &heartbeat(&beat));
+        let mut stores = stores().await;
+        stores.child = Child::Held(CancelToken::new());
+        let program = stores.path("agent.sh");
         let cancel = CancelToken::new();
         let handle = start_under(
             &stores,
@@ -2464,7 +2582,7 @@ mod tests {
         .await
         .expect("started");
         let id = handle.short_id().clone();
-        until_beating(&beat).await;
+        until_living(&stores, &id).await;
         cancel.cancel();
         let report = tokio::time::timeout(Duration::from_secs(5), handle.finished())
             .await
@@ -2474,43 +2592,33 @@ mod tests {
         assert!(report.result.is_err(), "a cancelled run is no success");
         report.ended.expect("the end ran").expect("ended");
         assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
-        assert_quiet(&beat).await;
     }
 
-    /// A handle dropped mid-run stops its agent within seconds, its background child too, well
-    /// before the script's own 15 s end; the record is ended, and the supervisor ends by itself.
-    /// Fails when the handle's guard does not fire the agent's token on a drop: the heartbeat
-    /// beats on past the bound.
-    #[tokio::test(flavor = "multi_thread")]
+    /// Dropping a handle cancels the child and lets the supervisor finish.
+    #[tokio::test]
     async fn a_dropped_handle_stops_the_agent_and_ends_the_record() {
-        let stores = stores().await;
-        let beat = stores.path("heartbeat");
-        let program = script(&stores, "agent.sh", &heartbeat(&beat));
+        let mut stores = stores().await;
+        stores.child = Child::Held(CancelToken::new());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_free)
             .await
             .expect("started");
         let id = handle.short_id().clone();
-        until_beating(&beat).await;
+        until_living(&stores, &id).await;
         drop(handle);
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            until_state(&stores, &id, AgentState::Ended),
-        )
-        .await
-        .expect("the dropped handle did not stop the agent");
-        assert_quiet(&beat).await;
         until_supervisor_gone(&stores).await;
+        assert_eq!(record(&stores, &id).await.state, AgentState::Ended);
     }
 
-    /// An unknown type is refused before any process: the script never ran, no record and no
+    /// An unknown type is refused before any process: the child never ran, no record and no
     /// short id exist, and the prepared tree is gone. Fails when the type is read after the
     /// spawn.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unknown_type_is_refused_before_any_process() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let refused = start(&stores, route(&program, 30_000), "no-such-type", all_free)
             .await
             .expect_err("an unknown type is refused");
@@ -2521,7 +2629,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert!(records(&stores).await.is_empty());
         let given = stores
             .settings
@@ -2540,7 +2648,8 @@ mod tests {
     /// kept.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_program_that_cannot_start_leaves_no_record() {
-        let stores = stores().await;
+        let mut stores = stores().await;
+        stores.child = Child::Missing;
         let missing = stores.path("no-such-program");
         let handle = start(&stores, route(&missing, 30_000), &stores.type_id, all_free)
             .await
@@ -2558,7 +2667,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn two_starts_on_one_base_get_two_start_folders() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let mut ids = Vec::new();
         let mut handles = Vec::new();
         for _ in 0..2 {
@@ -2594,7 +2703,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_name_held_again_is_passed_on() {
         let stores = stores().await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start(&stores, route(&program, 30_000), &stores.type_id, all_held)
             .await
             .expect("started");
@@ -2608,15 +2717,15 @@ mod tests {
     }
 
     /// Four starts of one type begun together all start, with four names and four short ids,
-    /// and all four records end. Each script waits for one release file, so every name is held
+    /// and all four records end. Each child waits for the same release, so every name is held
     /// while the others are drawn. It fails without the redraw only when two starts read before
     /// either saves, which the timing does not force; the seam tests below hold the sure red.
     #[tokio::test(flavor = "multi_thread")]
     async fn four_starts_of_one_type_begun_together_all_start() {
-        let stores = stores().await;
-        let release = stores.path("release");
-        let body = format!("{}{}", wait_for(&release), answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let release = CancelToken::new();
+        stores.child = Child::Held(release.clone());
+        let program = stores.path("agent.sh");
         let begin = || start(&stores, route(&program, 30_000), &stores.type_id, all_free);
         let (a, b, c, d) = tokio::join!(begin(), begin(), begin(), begin());
         let handles = [a, b, c, d].map(|started| started.expect("started"));
@@ -2625,7 +2734,7 @@ mod tests {
         assert_eq!(names.len(), 4, "{names:?}");
         assert_eq!(ids.len(), 4, "{ids:?}");
 
-        std::fs::write(&release, "go").expect("release the children");
+        release.cancel();
         for handle in handles {
             let id = handle.short_id().clone();
             let report = tokio::time::timeout(Duration::from_secs(20), handle.finished())
@@ -2754,7 +2863,7 @@ mod tests {
         let duty = duty_on(&stores, &card).await;
         assert_eq!(duty.record.holder_ended, None, "control: not marked yet");
         let (water, before) = (high_water(&stores).await, comments(&stores).await);
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start_with(
             &stores,
             route(&program, 30_000),
@@ -2811,7 +2920,7 @@ mod tests {
         let stores = stores().await;
         let card = card_with_duty(&stores, DRAWN).await;
         let water = high_water(&stores).await;
-        let program = script(&stores, "agent.sh", &answer());
+        let program = stores.path("agent.sh");
         let handle = start_with(
             &stores,
             route(&program, 30_000),
@@ -2934,7 +3043,7 @@ mod tests {
     /// nothing, and the claim goes only once the supervisor has ended. Fails when `launch`
     /// lets the book go before the supervisor ends. That `start_agent` puts its own claim in
     /// the book is held by the book's field, not by this test.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn the_supervisor_keeps_the_host_claim_while_the_run_goes_on() {
         let stores = stores().await;
         let hosts = stores.dirs.agent_hosts().path.into_std_path_buf();
@@ -2993,15 +3102,11 @@ mod tests {
 
         release.send(()).expect("the run waits");
         handle.finished().await.expect("a report");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while claim.upgrade().is_some() {
-            assert!(
-                Instant::now() < deadline,
-                "the claim outlived the supervisor"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
         until_supervisor_gone(&stores).await;
+        assert!(
+            claim.upgrade().is_none(),
+            "the claim outlived the supervisor"
+        );
     }
 
     /// A start that never spawned has its record removed in either mode, and the board is not
@@ -3188,9 +3293,7 @@ mod tests {
             std::future::ready(self.board_attempt())
         }
 
-        fn board_retry_wait(&self) -> Duration {
-            Duration::from_millis(1)
-        }
+        async fn board_retry_wait(&self) {}
     }
 
     fn ended_record(short_id: &ShortId) -> AgentRecord {
@@ -4490,15 +4593,15 @@ mod tests {
         assert_eq!(store.removed(), [store.saves()[0].short_id.clone()]);
     }
 
-    /// A start whose every name a serve holds is refused before any process: the script never
+    /// A start whose every name a serve holds is refused before any process: the child never
     /// ran, no record is left, and the prepared tree is gone. Fails when the start spawns
     /// before its name is admitted.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_whose_every_name_is_held_runs_nothing_and_leaves_no_record() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let held = admit_sync(|names| Admission::Held {
             name: names.join(" "),
         });
@@ -4516,7 +4619,7 @@ mod tests {
             matches!(&refused, AgentStartError::SavesUsedUp { tries: 5, .. }),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert!(records(&stores).await.is_empty());
         assert_eq!(
             run_trees(&stores),
@@ -4526,14 +4629,14 @@ mod tests {
     }
 
     /// A start whose refused record cannot be removed stops with that fault before any
-    /// process: the script never ran, and the prepared tree is gone. Fails when the start
+    /// process: the child never ran, and the prepared tree is gone. Fails when the start
     /// spawns, or draws again, once the removal failed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_removal_runs_nothing() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let settings = stores.settings.clone();
         // The read moves the saved record on to living, so its removal as a failed start is
         // refused.
@@ -4572,7 +4675,7 @@ mod tests {
             ),
             "{refused:?}"
         );
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         let left: Vec<String> = records(&stores)
             .await
             .into_iter()
@@ -5001,10 +5104,10 @@ mod tests {
     /// `drive`; the starting record then stays.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_dropped_during_its_admission_spawns_nothing_and_leaves_no_record() {
-        let stores = stores().await;
-        let marker = stores.path("ran");
-        let body = format!(": > '{marker}'\n{}", answer());
-        let program = script(&stores, "agent.sh", &body);
+        let mut stores = stores().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        stores.child = Child::Forbidden(Arc::clone(&ran));
+        let program = stores.path("agent.sh");
         let (at_admission, (reached, go)) = hook();
         let slot = Arc::new(Mutex::new(Some(at_admission)));
         let admission: AdmissionRead = Box::new(move |_names: Vec<String>| -> AdmissionAnswer {
@@ -5040,7 +5143,7 @@ mod tests {
         until_supervisor_gone(&stores).await;
         let left = records(&stores).await;
         assert!(left.is_empty(), "{left:?}");
-        assert!(!Path::new(&marker).exists(), "the program ran");
+        assert!(!ran.load(Ordering::SeqCst), "the program ran");
         assert_eq!(
             run_trees(&stores),
             0,
@@ -5724,7 +5827,7 @@ mod tests {
         go.send(()).expect("the admission read waits");
         tokio::time::timeout(Duration::from_secs(5), async {
             while !held_names(&db).await.is_empty() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -5752,7 +5855,7 @@ mod tests {
         let owner = tokio::spawn(own_draw(input, reply, heard_taken, Arc::default()));
         tokio::time::timeout(Duration::from_secs(10), async {
             while answer.is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -6107,7 +6210,7 @@ mod tests {
             let stores = stores().await;
             let sessions = stores.dirs.board_sessions().path.into_std_path_buf();
             let serve = claim_board_name(&sessions, "builder-1").expect("the serve's lock");
-            let program = script(&stores, "agent.sh", &answer());
+            let program = stores.path("agent.sh");
             let admission = board_admission(&stores.dirs).expect("the folder");
             let handle = start_admitted(
                 &stores,
