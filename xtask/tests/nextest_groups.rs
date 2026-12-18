@@ -78,6 +78,31 @@ fn default_excludes_exactly_the_nightly_groups() {
     }
 }
 
+/// The PR filter inherits the grouped exclusions checked above. Only the service
+/// binary has a separate xtask deadline; the landing guards live in bin/xtask.
+#[test]
+fn landing_guards_stay_in_the_pull_request_round() {
+    let config = config(".config/nextest.toml");
+    for entry in default_overrides(&config) {
+        let Some(group) = entry.get("test-group") else {
+            continue;
+        };
+        let filter = entry["filter"].as_str().unwrap();
+        let expr = parse(&tokens(filter)).expect("grouped filter");
+        for term in terms(&expr, false) {
+            let safe = term.iter().any(|lit| match (lit.name, lit.negated) {
+                ("package", false) => {
+                    lit.arg == "hylla-foundation" || lit.arg.starts_with('=') && lit.arg != "=xtask"
+                }
+                ("binary", false) => lit.arg == "=heavy_queue_service",
+                ("test", true) => lit.arg == "/^(gate_map|gate_proof)::/",
+                _ => false,
+            });
+            assert!(safe, "{group} could take landing guards off PRs: {term:?}");
+        }
+    }
+}
+
 /// A group lost here is lost from the only run left to it. Build-only
 /// commands and the separate Tauri workspaces do not run root tests.
 #[test]
@@ -242,10 +267,13 @@ fn direct_real_edges_have_a_nightly_mark() {
         for path in files {
             let module = path.file_stem().unwrap().to_str().unwrap();
             if package == "xtask"
-                && matches!(
+                && (matches!(
                     module,
                     "heavy_queue_fixture" | "heavy_serve_fixture" | "heavy_queue_restart"
-                )
+                ) || ["gate_map", "gate_proof"].iter().any(|name| {
+                    let source = dir.join("src").join(name);
+                    path == source.with_extension("rs") || path.starts_with(source)
+                }))
             {
                 continue;
             }
