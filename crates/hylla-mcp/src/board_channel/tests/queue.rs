@@ -1,5 +1,7 @@
 //! Queue requests over the in-memory rmcp transport. Each session owns a
 //! current-thread runtime: the watcher moves only on an explicit client tick.
+mod channel;
+
 use super::super::{BoardChannel, ChannelEvent, Watcher, board_name};
 use crate::{
     CardPin, HyllaServer, ScopeBinding,
@@ -118,9 +120,7 @@ impl Session {
                 }
                 server = server.with_board_channel(channel);
             }
-            let mut watcher = server.board_channel.clone().map(|channel| {
-                Watcher::start(channel, server.work.clone().expect("work"), Some(db))
-            });
+            let mut watcher = crate::session_watcher(&server).expect("board channel");
             let (running, client) = serve_fixture(server, 64 * 1024).await;
             if let Some(w) = &mut watcher {
                 w.begin().await.expect("channel start");
@@ -183,7 +183,13 @@ impl Session {
     }
 
     fn tick(&mut self) {
-        let Some(w) = &mut self.watcher else { return };
+        self.try_tick().expect("poll");
+    }
+
+    fn try_tick(&mut self) -> Result<(), crate::board_channel::BoardChannelError> {
+        let Some(w) = &mut self.watcher else {
+            return Ok(());
+        };
         self.runtime.block_on(async {
             self.now += Duration::from_secs(1);
             w.step(
@@ -196,9 +202,9 @@ impl Session {
                     std::future::ready(Ok(()))
                 },
             )
-            .await
-            .expect("send");
-        });
+            .await?;
+            Ok(())
+        })
     }
 
     fn next_event(&mut self) -> Value {
@@ -541,9 +547,12 @@ fn a_pinned_serve_is_told_it_has_no_queue() {
 
     let mut open = Session::as_agent(dir, "b-x");
     assert!(
-        open.client.instructions.contains(NEXT),
+        open.client.init["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(NEXT),
         "{}",
-        open.client.instructions
+        open.client.init
     );
     let listed = open.request("tools/list", json!({}));
     for tool in [NEXT, AVAILABLE, REPORT] {
@@ -556,9 +565,12 @@ fn a_pinned_serve_is_told_it_has_no_queue() {
 
     let mut pinned = Session::pinned(dir, "work", "b-x");
     assert!(
-        !pinned.client.instructions.contains(NEXT),
+        !pinned.client.init["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(NEXT),
         "{}",
-        pinned.client.instructions
+        pinned.client.init
     );
     let listed = pinned.request("tools/list", json!({}));
     for (tool, args) in [
@@ -4536,8 +4548,32 @@ fn a_bad_row_is_repaired_by_the_holder_and_the_queue_works_again() {
             .get_node_at(&scope, &id, pin)
             .await
             .expect("history");
-        assert_eq!(old.core.content, Some(bytes));
+        assert_eq!(old.core.content.as_ref(), Some(&bytes));
         assert!(!old.version.is_open());
+
+        use futures::TryStreamExt as _;
+        let now = work.high_water().await.expect("latest snapshot");
+        let versions: Vec<_> = work
+            .storage()
+            .node_versions_by_ids_at(&scope, std::slice::from_ref(&id), now)
+            .try_collect()
+            .await
+            .expect("all assignment versions");
+        let (open, closed): (Vec<_>, Vec<_>) =
+            versions.iter().partition(|row| row.version.is_open());
+        assert_eq!(
+            closed
+                .iter()
+                .filter(|row| row.core.content.as_ref() == Some(&bytes))
+                .count(),
+            1,
+            "one closed copy of the damaged assignment"
+        );
+        assert_eq!(open.len(), 1, "one current assignment");
+        assert_ne!(
+            open[0].core.content.as_ref().expect("repaired bytes"),
+            &bytes
+        );
     });
 
     let next = ok_as(dir, "b-y", NEXT, json!({}));

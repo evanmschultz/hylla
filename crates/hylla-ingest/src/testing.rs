@@ -328,6 +328,8 @@ pub fn rust_analyzer() -> crate::LanguageServers {
         rust.candidates()
             .iter()
             .map(|candidate| crate::lsp::detect::ServerCandidate {
+                #[cfg(test)]
+                peer: None,
                 command: candidate.command.clone(),
                 args: candidate.args.clone(),
                 install_hint: candidate.install_hint.clone(),

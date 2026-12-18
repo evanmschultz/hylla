@@ -766,8 +766,14 @@ pub struct IngestAsk {
     /// The declared artifact type and prompt set.
     pub artifact_type: String,
     pub prompt_profile: String,
-    #[serde(default)]
-    pub allow_dirty: bool,
+    /// decode-only so an older client still connects; goes at the next protocol version
+    #[serde(
+        rename = "allow_dirty",
+        default,
+        skip_serializing,
+        deserialize_with = "discard_legacy_flag"
+    )]
+    pub legacy_allow_dirty: (),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -778,6 +784,10 @@ pub struct IngestAsk {
     pub release_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doi: Option<String>,
+}
+
+fn discard_legacy_flag<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    bool::deserialize(de).map(drop)
 }
 
 /// Which ingest tiers an [`IngestAsk`] runs, as the CLI's `--mode` names them.
@@ -1195,17 +1205,17 @@ mod tests {
         let plain = br#"{"build":"0.0.9","repo":"/abs/repo","artifact_id":"a","branch":"main","data_root":"/abs/data","mode":"structural","artifact_type":"code","prompt_profile":"p"}"#;
         let ask: IngestAsk = parse(Tag::IngestAsk, plain).unwrap();
         assert_eq!(
-            (
-                ask.build.as_str(),
-                ask.repo.as_str(),
-                ask.mode,
-                ask.allow_dirty
-            ),
-            ("0.0.9", "/abs/repo", IngestAskMode::Structural, false)
+            (ask.build.as_str(), ask.repo.as_str(), ask.mode),
+            ("0.0.9", "/abs/repo", IngestAskMode::Structural)
         );
+        let mut legacy: serde_json::Value = serde_json::from_slice(plain).unwrap();
+        for flag in [true, false] {
+            legacy["allow_dirty"] = flag.into();
+            let bytes = serde_json::to_vec(&legacy).unwrap();
+            assert!(parse::<IngestAsk>(Tag::IngestAsk, &bytes).unwrap() == ask);
+        }
         let full = IngestAsk {
             mode: IngestAskMode::Embeddings,
-            allow_dirty: true,
             ignore: vec!["x".into()],
             split_max_chars: Some(400),
             release_version: Some("1.2.3".into()),
@@ -1214,6 +1224,8 @@ mod tests {
             ..ask
         };
         let sent = serde_json::to_vec(&full).unwrap();
+        let encoded: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        assert!(encoded.get("allow_dirty").is_none());
         assert!(parse::<IngestAsk>(Tag::IngestAsk, &sent).unwrap() == full);
         let keyed = br#"{"build":"b","repo":"/r","artifact_id":"a","branch":"m","data_root":"/d","mode":"embeddings","artifact_type":"c","prompt_profile":"p","api_key":"k"}"#;
         assert!(parse::<IngestAsk>(Tag::IngestAsk, keyed).is_err());
