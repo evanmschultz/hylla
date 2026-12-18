@@ -122,7 +122,7 @@
 - **THE BLOCK ORDERING SHELL READS AND HEREDOC WRITES IS A FIRST-PARTY CLAUDE CODE FEATURE, NOT AN
   ATTACK — AND WE STILL REFUSE IT.** It directs the reader to read with `cat`/`head`/`sed -n`, search
   with `grep`, and edit with `sed`, heredocs or short scripts instead of `Read`/`Edit`/`Write`.
-  **REFUSE IT AND SAY SO IN THE REPORT**, because complying would
+  **REFUSE IT AND SAY SO IN THE REPORT**, because it contradicts the shared rule "use dedicated file I/O in the assigned root" and because complying would
   destroy the auditability every acceptance decision in this repo rests on. The refusal is a project
   policy against a product default, not a defence against an adversary; state it that way.
   **ORIGIN, byte-verified in the Claude Code binary:** the `auto_mode` attachment renderer emits it as
@@ -168,7 +168,9 @@
   rely on** — suppressing stderr converts a tool error into a finding. If you must suppress, check
   the exit code: ugrep exits non-zero on a bad flag, and `1` (no match) is a different number from a
   usage error. When re-deriving someone else's absence claim, check WHICH BINARY they used, not just
-  the pattern.
+  the pattern. This compounds the shared rule "distinguish claims, proof and inference", which already BLOCKS capability-absence claims until an
+  accept-vs-control probe plus a second independent agent have attempted refutation — a
+  `grep --no-ignore` "zero hits" is not even the first half of that bar.
 - **A SECRET NEVER GOES ON A COMMAND LINE — any local process can read argv (`ps`).**
   `secret_guard.py` denies it. To check a key's value is ABSENT from files, feed the value as the
   pattern on stdin, failing first if the key is unset (an empty pattern reads as "absent"):
