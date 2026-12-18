@@ -577,8 +577,7 @@ pub fn project_dirs<'a>(
 pub type ProjectDirs = BTreeMap<String, BTreeSet<Utf8PathBuf>>;
 
 /// Spawns the candidate with no stdio and kills it at once: success of the
-/// spawn is the whole proof. The child is always reaped so a probe never
-/// leaves a zombie.
+/// spawn is the whole proof. Wait for exit only after a successful stop.
 struct ProcessProbe;
 
 impl CandidateProbe for ProcessProbe {
@@ -594,19 +593,72 @@ impl CandidateProbe for ProcessProbe {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
-        child
-            .kill()
-            .map_err(|e| format!("spawned but could not be stopped: {e}"))?;
-        child
-            .wait()
-            .map_err(|e| format!("spawned but could not be reaped: {e}"))?;
-        Ok(())
+        child.finish_probe()
+    }
+}
+
+trait ProbeChild {
+    fn stop(&mut self) -> std::io::Result<()>;
+    fn reap(&mut self) -> std::io::Result<()>;
+    fn try_reap(&mut self) -> std::io::Result<()>;
+
+    fn finish_probe(&mut self) -> Result<(), String> {
+        if let Err(error) = self.stop() {
+            // It may still be running. Reap only if it already exited.
+            let _ = self.try_reap();
+            return Err(format!("spawned but could not be stopped: {error}"));
+        }
+        self.reap()
+            .map_err(|e| format!("spawned but could not be reaped: {e}"))
+    }
+}
+
+impl ProbeChild for std::process::Child {
+    fn stop(&mut self) -> std::io::Result<()> {
+        self.kill()
+    }
+
+    fn reap(&mut self) -> std::io::Result<()> {
+        self.wait().map(|_| ())
+    }
+
+    fn try_reap(&mut self) -> std::io::Result<()> {
+        self.try_wait().map(|_| ())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_stop_checks_for_exit_without_waiting_and_keeps_the_stop_error() {
+        struct Unstoppable {
+            checked: bool,
+        }
+        impl ProbeChild for Unstoppable {
+            fn stop(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("stop denied"))
+            }
+
+            fn reap(&mut self) -> std::io::Result<()> {
+                panic!("the child may still be running")
+            }
+
+            fn try_reap(&mut self) -> std::io::Result<()> {
+                assert!(!self.checked, "do not poll a running child");
+                self.checked = true;
+                Err(std::io::Error::other("exit status unavailable"))
+            }
+        }
+
+        let mut child = Unstoppable { checked: false };
+        assert_eq!(
+            child.finish_probe().unwrap_err(),
+            "spawned but could not be stopped: stop denied"
+        );
+        assert!(child.checked, "an exited child could be left unreaped");
+    }
 
     const ABSENT: &str = "hylla-ingest-detect-absent-server";
 
@@ -803,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn detection_spawns_stops_and_reaps_a_real_candidate() {
+    fn detection_skips_an_absent_command_and_selects_a_runnable_one() {
         let runnable = candidate("sleep", &["60"], None);
         let servers = LanguageServers::new([(
             "python".into(),
