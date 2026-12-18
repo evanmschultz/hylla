@@ -6,7 +6,7 @@
 > **The hosted gate holds the merge.** `.github/workflows/hosted-gate.yml` runs the hosted gate on
 > each pull request to main, on each push to main and on demand (see "Local entry points" below).
 > Its `gate` check, green on the pull request's exact head commit, is the merge gate (AGENTS.md,
-> "Git and worktrees"); no gate round runs on this Mac (card a62797e3-da9f-46eb-b543-914352be7c02).
+> "Git and lanes"); no gate round runs on this Mac (card a62797e3-da9f-46eb-b543-914352be7c02).
 > `.github/workflows/ci.yml` runs `format` (`cargo fmt --check` for the three cargo workspaces) and
 > `dependencies` (osv-scanner and cargo-deny with our ignore files) on a free Linux runner: on each
 > pull request to main, on demand, and the dependencies job once a day; it holds no merge.
@@ -44,7 +44,7 @@ cargo xtask feature-checks # hylla-fe-api checked with each declared feature alo
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
-Machine-specific paths live in AGENTS.md "This Mac: build folders and heavy runs" and skill `heavy-runs`, never here.
+Machine-specific paths live in AGENTS.md "This Mac" and skill `heavy-runs`, never here.
 
 ## Remaining hooks and local tooling
 
@@ -595,14 +595,14 @@ and runs only what it selects.
 `cargo xtask ci-job changed` runs the local jobs the same map selects.
 
 **Before a ready call, a builder runs `cargo xtask check-mine`**, plainly in its own checkout, as
-the builder rule "run check-mine before a ready call" says: it runs what this map says the change reaches and sends
+skill `testing` says: it runs what this map says the change reaches and sends
 its own heavy parts through the run service. The hosted gate runs
 the whole-workspace clippy, the rustdoc check of the reached packages (every package after the
 merge, on main's push run), and the whole front-end suite (card a62797e3-da9f-46eb-b543-914352be7c02).
 `cargo xtask gate-plan --base main` alone prints what the lane owes without running it.
 
 **LAND THROUGH A PULL REQUEST.** The one proof is the hosted gate's check `gate`, green on the pull
-request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as AGENTS.md "Git and worktrees" says.
+request's exact head commit (card a62797e3-da9f-46eb-b543-914352be7c02). A docs or rules change, the install script and a tooling change land with no `gate` check, as skill `orch-landing` says.
 
 **Only after `gate` passes, orch lands the pull request**, with `lane land --hosted`
 (skill `orch-landing`), or by hand with git and `gh` for a change `lane land` does not
@@ -1001,7 +1001,7 @@ rule), so the devserver cannot start undeclared and no compiled fallback may be 
 
 ## Local check ownership and owed automation
 
-**Only the hosted gate's check `gate` holds a merge**, but for the changes AGENTS.md "Git and worktrees" lands with no `gate` check. The `format` and `dependencies` jobs
+**Only the hosted gate's check `gate` holds a merge**, but for the changes skill `orch-landing` lands with no `gate` check. The `format` and `dependencies` jobs
 (`ci.yml`) and the nightly jobs (`nightly.yml`) hold none; a red one is a
 card. Read `steps()` in `xtask/src/ci_job.rs` for the local job bodies.
 Other hosted results, workflow YAML, workflow drift checks, hosted cache keys and hosted shard
@@ -1334,7 +1334,7 @@ without the pinned CPython fails `hook-suites` and still runs every other nightl
   The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
   downloads, which the test build (`rust-build`) saves on a push to main under its own save's guard, and then
   fetches what a changed lock adds. The hosted gate's `gate` check, green on a pull
-  request's exact head commit, is the merge gate (AGENTS.md, "Git and worktrees").
+  request's exact head commit, is the merge gate (AGENTS.md, "Git and lanes").
 - **A timer starts `nightly` every other night.** `cargo xtask nightly-timer install` writes the
   launchd timer `io.hylla.nightly` into `~/Library/LaunchAgents/io.hylla.nightly.plist` and loads
   it; `nightly-timer remove` unloads it and removes the file and the program; `nightly-timer
@@ -1471,7 +1471,7 @@ setting belongs to the shell that owns the pipeline, and there the outer shell o
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 orch commits, brings the board up to date and pushes (standing-authorized); the hosted check `gate`
-on the exact head SHA is the merge proof, but for the changes AGENTS.md "Git and worktrees" lands
+on the exact head SHA is the merge proof, but for the changes skill `orch-landing` lands
 with no `gate` check. The
 ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**.
 
