@@ -1316,6 +1316,25 @@ async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
         .expect("the developer resume runs");
     assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
 
+    // Unlike the in-memory child, the real harness must promote both answers itself.
+    let agents = fixture
+        .audit()
+        .await
+        .runs_by_workflow_run(RUN_ID, None)
+        .await
+        .expect("read promoted agents")
+        .items;
+    assert_eq!(agents.len(), 2, "one agent per step: {agents:?}");
+    for agent in agents {
+        assert!(
+            agent
+                .output_bytes
+                .expect("a promoted agent records its bytes")
+                > 0,
+            "the stub harness answered: {agent:?}"
+        );
+    }
+
     let runs = fixture
         .dirs
         .agent_runs()
