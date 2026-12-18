@@ -115,7 +115,10 @@ pub struct LinkTtls {
     pub device: Duration,
 }
 
+const MAX_OFFER_LIFETIME: Duration = Duration::from_secs(600);
+
 pub struct Offer {
+    minted_at_unix: u64,
     secret: PairingSecret,
     expires_at: SystemTime,
 }
@@ -172,6 +175,7 @@ impl fmt::Debug for LinkStore {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredOffer {
+    minted_at_unix: Option<u64>,
     secret: String,
     expires_at_unix: u64,
 }
@@ -252,13 +256,17 @@ impl LinkStore {
             .map_err(|e| corrupt(format!("private_key: {e}")))?;
         let offer = stored
             .offer
-            .map(|o| {
+            // Legacy offers have no provable age. Never renew one on restart.
+            .and_then(|o| Some((o.minted_at_unix?, o)))
+            .map(|(minted_at_unix, o)| {
+                let latest = minted_at_unix.saturating_add(MAX_OFFER_LIFETIME.as_secs());
                 Ok::<_, LinkStoreError>(Offer {
+                    minted_at_unix,
                     secret: PairingSecret::from_bytes(
                         decode::<SECRET_LEN>(&o.secret)
                             .ok_or_else(|| corrupt("offer secret is not 64 hex".to_owned()))?,
                     ),
-                    expires_at: unix(o.expires_at_unix)
+                    expires_at: unix(o.expires_at_unix.min(latest))
                         .ok_or_else(|| corrupt("offer expiry out of range".to_owned()))?,
                 })
             })
@@ -302,6 +310,13 @@ impl LinkStore {
         self.offer.as_ref()
     }
 
+    pub fn offer_remaining(&self, secret: &[u8; SECRET_LEN], now: SystemTime) -> Option<Duration> {
+        let offer = self.offer()?;
+        let remaining = offer.expires_at.duration_since(now).ok()?;
+        (!remaining.is_zero() && secrets_equal(offer.secret.as_bytes(), secret))
+            .then_some(remaining.min(MAX_OFFER_LIFETIME))
+    }
+
     pub fn devices(&self) -> &[Device] {
         &self.devices
     }
@@ -311,8 +326,13 @@ impl LinkStore {
         let mut secret = [0u8; SECRET_LEN];
         getrandom::fill(&mut secret).map_err(LinkStoreError::Random)?;
         let offer = Offer {
+            minted_at_unix: unix_secs(now),
             secret: PairingSecret::from_bytes(secret),
-            expires_at: expiry(now, self.ttls.offer, PAIRING_TTL_KEY)?,
+            expires_at: expiry(
+                now,
+                self.ttls.offer.min(MAX_OFFER_LIFETIME),
+                PAIRING_TTL_KEY,
+            )?,
         };
         self.persist(self.keypair.private(), Some(&offer), &self.devices)?;
         Ok(self.offer.insert(offer))
@@ -421,6 +441,7 @@ impl LinkStore {
         let stored = Stored {
             private_key: hex(private),
             offer: offer.map(|o| StoredOffer {
+                minted_at_unix: Some(o.minted_at_unix),
                 secret: hex(o.secret.as_bytes()),
                 expires_at_unix: unix_secs(o.expires_at),
             }),
@@ -656,6 +677,59 @@ mod tests {
             ),
             (false, true, true, true, true, 1),
         );
+    }
+
+    #[test]
+    fn a_long_setting_cannot_extend_an_offer_even_across_restart() {
+        for (configured, lifetime) in [(86400, 600), (90, 90)] {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let ttls = LinkTtls {
+                offer: Duration::from_secs(configured),
+                ..TTLS
+            };
+            let mut store = LinkStore::load_or_create_at(dir.path(), ttls).unwrap();
+            let secret = offered(&mut store, at(17));
+            assert_eq!(store.offer().unwrap().expires_at(), at(17 + lifetime));
+            let mut reopened = LinkStore::load_or_create_at(dir.path(), ttls).unwrap();
+            assert!(matches!(
+                reopened.consume_offer_and_enroll(&secret, &phone(1), "late", at(17 + lifetime)),
+                Err(LinkStoreError::OfferExpired)
+            ));
+            assert!(reopened.devices().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_undated_legacy_offer_is_discarded_but_enrollment_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(dir.path());
+        let id = enroll(&mut store, "ipad", 1, at(0));
+        offered(&mut store, at(1));
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap();
+        legacy["offer"]
+            .as_object_mut()
+            .unwrap()
+            .remove("minted_at_unix");
+        std::fs::write(store.path(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let reopened = open(dir.path());
+        assert!(reopened.offer().is_none());
+        assert_eq!(reopened.devices()[0].id, id);
+        assert_eq!(reopened.keypair().public(), store.keypair().public());
+    }
+
+    #[test]
+    fn only_the_current_secret_can_wait_until_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(dir.path());
+        let old = offered(&mut store, at(0));
+        let current = offered(&mut store, at(1));
+        assert_eq!(store.offer_remaining(old.as_bytes(), at(2)), None);
+        assert_eq!(
+            store.offer_remaining(current.as_bytes(), at(600)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(store.offer_remaining(current.as_bytes(), at(601)), None);
     }
 
     #[test]

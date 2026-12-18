@@ -428,6 +428,7 @@ impl RemoteServer {
     pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {
         let mut store = self.shared.store();
         let before: Vec<[u8; KEY_LEN]> = store.devices().iter().map(|d| d.public).collect();
+        let had_offer = store.offer().is_some();
         store.prune_expired(now)?;
         if store.devices().len() != before.len() {
             for public in before
@@ -437,6 +438,8 @@ impl RemoteServer {
                 self.shared.removed.note(*public);
             }
             self.shared.forget_unenrolled(&store);
+        }
+        if store.devices().len() != before.len() || (had_offer && store.offer().is_none()) {
             self.shared.epoch.send_modify(|n| *n += 1);
         }
         Ok(store
@@ -871,14 +874,6 @@ impl Shared {
         })
     }
 
-    /// The offer the hello was keyed with is still the open, unexpired one, so
-    /// Allow could still enroll the phone holding it.
-    fn offer_open(&self, psk: &[u8; PSK_LEN], now: SystemTime) -> bool {
-        self.store()
-            .offer()
-            .is_some_and(|o| now < o.expires_at() && o.secret().as_bytes() == psk)
-    }
-
     /// Consumes the offer the hello was keyed with and enrolls the phone in one
     /// write; a replaced or expired offer refuses.
     fn enroll(
@@ -935,8 +930,8 @@ enum Waited {
 }
 
 /// Holds a phone that proved the offer until the owner answers on this
-/// desktop. It is sealed in but served nothing: no terminal, no call. No
-/// timer: the request lasts while the phone waits, and a hang-up, a stop, a
+/// desktop. It is sealed in but served nothing: no terminal, no call. The caller
+/// bounds the wait by the remaining offer lifetime. A hang-up, a stop, a
 /// pause, a new offer or an answer to any other request ends it.
 async fn await_owner(
     shared: &Shared,
@@ -974,7 +969,7 @@ async fn await_owner(
                 let closed = changed.is_err()
                     || shared.stopped.load(Ordering::SeqCst)
                     || shared.paused.load(Ordering::SeqCst);
-                if closed || !shared.offer_open(&psk, SystemTime::now()) {
+                if closed || shared.store().offer_remaining(&psk, SystemTime::now()).is_none() {
                     return Waited::Answered(CLOSE_REVOKED);
                 }
             }
@@ -1590,6 +1585,12 @@ async fn admission<S, F>(
         return;
     };
     if let Some(psk) = pair {
+        // Subscribe before rechecking: rotation during CONFIRM must not leave
+        // a stale request waiting for a change that already happened.
+        let Some(remaining) = shared.store().offer_remaining(&psk, SystemTime::now()) else {
+            return;
+        };
+        let deadline = tokio::time::Instant::now() + remaining;
         let public = *session.remote_static();
         let label = session.device_label().unwrap_or_default().to_owned();
         let (Ok(print), Ok(code)) = (fingerprint(&public), match_code(session.handshake_hash()))
@@ -1606,10 +1607,16 @@ async fn admission<S, F>(
             shared.buckets.clone(),
             shared.keystrokes,
         );
-        if link.admit().await.is_err() {
-            return;
-        }
-        match await_owner(&shared, &mut link, epoch, psk, public, label, asked).await {
+        let wait = async {
+            if link.admit().await.is_err() {
+                return Waited::Gone;
+            }
+            await_owner(&shared, &mut link, epoch, psk, public, label, asked).await
+        };
+        match tokio::time::timeout_at(deadline, wait)
+            .await
+            .unwrap_or(Waited::Answered(CLOSE_REVOKED))
+        {
             Waited::Answered(close) => link.close(close).await,
             Waited::PhoneClosed => link.finish().await,
             Waited::Gone => {}
