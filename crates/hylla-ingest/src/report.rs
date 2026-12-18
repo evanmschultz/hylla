@@ -1305,14 +1305,93 @@ pub struct DeclaredBodyGap {
     pub reason: DeclaredBodyGapReason,
 }
 
-/// One callable declaration its language server, while ready, placed no
-/// call-hierarchy item at: rust-analyzer does this for code
-/// its build configuration leaves out. It carries no `calls` edge, which is
-/// not evidence that it calls nothing.
+/// A declaration whose calls may be incomplete. A server that places no
+/// callable and one that never answers give different evidence.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CallHierarchyGap {
     /// The declaration's node id.
     pub node_id: String,
+    /// Why an answer is missing. Absent when the server placed no callable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Root-relative source file, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl CallHierarchyGap {
+    /// Older receipts only identify the declaration, not its source file.
+    pub(crate) fn location_and_reason(&self) -> (&str, &str) {
+        (
+            self.path.as_deref().unwrap_or(&self.node_id),
+            self.reason.as_deref().unwrap_or("no callable placed"),
+        )
+    }
+}
+
+/// Counts for a single file, or a declaration when an old receipt lacks a path.
+#[derive(Debug, Default)]
+pub struct GapFile<'a> {
+    /// Affected functions or imported uses.
+    pub count: usize,
+    /// Distinct reasons for this location.
+    pub reasons: std::collections::BTreeSet<&'a str>,
+}
+
+/// A bounded preview of a full set of call or import gaps.
+#[derive(Debug, Default)]
+pub struct GapSummary<'a> {
+    /// Functions or uses, including those not shown.
+    pub total: usize,
+    /// Counts across every location.
+    pub by_reason: BTreeMap<&'a str, usize>,
+    /// First ten locations in lexical order.
+    pub files: BTreeMap<&'a str, GapFile<'a>>,
+    /// Locations not shown.
+    pub more_files: usize,
+    /// First ten affected call declarations and their reasons, in receipt order.
+    pub examples: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> GapSummary<'a> {
+    /// Preview functions whose calls may be incomplete.
+    pub fn calls(gaps: &'a [CallHierarchyGap]) -> Self {
+        Self::group(gaps.iter().map(|gap| {
+            let (path, reason) = gap.location_and_reason();
+            (path, reason, Some(gap.node_id.as_str()))
+        }))
+    }
+
+    /// Preview imported uses whose targets may be incomplete.
+    pub fn imports(gaps: &'a [crate::lsp::imports::UnresolvedImport]) -> Self {
+        Self::group(gaps.iter().map(|gap| {
+            (
+                gap.path.as_str(),
+                gap.reason.as_deref().unwrap_or("no target found"),
+                None,
+            )
+        }))
+    }
+
+    fn group(rows: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>) -> Self {
+        const LIMIT: usize = 10;
+        let mut summary = Self::default();
+        for (path, reason, node) in rows {
+            summary.total += 1;
+            *summary.by_reason.entry(reason).or_default() += 1;
+            let file = summary.files.entry(path).or_default();
+            file.count += 1;
+            file.reasons.insert(reason);
+            if let Some(id) = node
+                && summary.examples.len() < LIMIT
+            {
+                summary.examples.push((id, reason));
+            }
+        }
+        summary.more_files = summary.files.len().saturating_sub(LIMIT);
+        summary.files = summary.files.into_iter().take(LIMIT).collect();
+        summary
+    }
 }
 
 /// Why a re-exporting statement has no edge to what it exposes.
@@ -1422,9 +1501,8 @@ pub struct IngestReport {
     /// rather than read as a complete graph. Sorted by node id.
     #[serde(default)]
     pub declared_body_gaps: Vec<DeclaredBodyGap>,
-    /// Callable declarations a ready server placed no call-hierarchy item at,
-    /// sorted by node id: they carry no `calls` edge, which a reader must not
-    /// take for calling nothing. Older wire reports deserialize as none.
+    /// Declarations with incomplete call hierarchy answers, sorted by node id.
+    /// Missing edges are not evidence that a declaration calls nothing.
     #[serde(default)]
     pub call_hierarchy_gaps: Vec<CallHierarchyGap>,
     /// Re-exporting statements left with no edge to what they expose, and
@@ -2116,6 +2194,8 @@ mod tests {
                 reason: DeclaredBodyGapReason::ServerPlacedNowhere,
             }],
             call_hierarchy_gaps: vec![CallHierarchyGap {
+                reason: None,
+                path: None,
                 node_id: "example/foo@main::src/lib.rs/windows_only".to_string(),
             }],
             re_export_gaps: vec![ReExportGap {

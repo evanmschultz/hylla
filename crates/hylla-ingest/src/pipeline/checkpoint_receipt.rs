@@ -53,6 +53,12 @@ pub(crate) struct ReceiptSeed {
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) call_hierarchy_gaps: Vec<CallHierarchyGap>,
+    /// Node kinds let a scoped walk omit examples it cannot show.
+    #[serde(default)]
+    pub(crate) call_gap_kinds: std::collections::BTreeMap<String, String>,
+    /// Old receipts cannot establish which languages had unnamed functions.
+    #[serde(default)]
+    pub(crate) unnamed_calls: Option<Vec<super::call_coverage::UnnamedCalls>>,
     /// Defaulted for the same reason as `unserved_languages`.
     #[serde(default)]
     pub(crate) re_export_gaps: Vec<ReExportGap>,
@@ -159,6 +165,16 @@ pub(crate) fn finalized_base_seed(
         return None;
     }
     decode_seed(&base.receipt_seed).ok()
+}
+
+pub(super) fn call_coverage(
+    checkpoint: &IngestCheckpoint,
+    at: Snapshot,
+) -> Option<super::call_coverage::Coverage> {
+    if checkpoint.state != IngestCheckpointState::Finalized || at != checkpoint.candidate_snapshot {
+        return None;
+    }
+    decode(SEED_KIND, "seed", &checkpoint.receipt_seed).ok()
 }
 
 /// The embedding model a graph's vectors were made with.
@@ -491,6 +507,8 @@ mod tests {
             implements_gaps: Vec::new(),
             declared_body_gaps: Vec::new(),
             call_hierarchy_gaps: Vec::new(),
+            call_gap_kinds: Default::default(),
+            unnamed_calls: Some(Vec::new()),
             re_export_gaps: Vec::new(),
             lockfile_dependencies: Vec::new(),
             skip_list: SkipListReport::default(),
@@ -696,6 +714,8 @@ mod tests {
         };
         let call = |node: &Node| CallHierarchyGap {
             node_id: node.core.id.to_string(),
+            path: None,
+            reason: None,
         };
         let declared = |node: &Node| DeclaredBodyGap {
             node_id: node.core.id.to_string(),

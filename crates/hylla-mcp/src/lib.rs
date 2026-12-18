@@ -460,6 +460,7 @@ pub struct CommitIdentity {
 pub struct HyllaServer {
     scope: std::sync::Arc<ScopeBinding>,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
+    call_coverage: std::sync::Arc<hylla_ingest::pipeline::CallCoverage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
     #[cfg(test)]
     ephemeral_wal: Option<std::sync::Arc<tempfile::TempDir>>,
@@ -822,6 +823,9 @@ impl HyllaServer {
     ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
+            call_coverage: std::sync::Arc::new(hylla_ingest::pipeline::CallCoverage::new(
+                storage.clone(),
+            )),
             storage,
             gdd: std::sync::Arc::new(gdd),
             #[cfg(test)]
