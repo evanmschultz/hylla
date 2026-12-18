@@ -919,9 +919,11 @@ pub enum NameSave {
         took_over_from: Option<ShortId>,
     },
     /// A connected session or a board alias prevents replacement.
-    BoardHeld,
+    BoardHeld(String),
     /// A board lock could not be checked.
-    BoardUnreadable,
+    BoardUnreadable(String),
+    /// The proof that the old owner is gone failed. Only safe display text, no paths.
+    Held(String),
     /// A record of another agent type holds the name. A name is taken over
     /// only for the type its record had, so nothing was written.
     HeldByAnotherType {
@@ -929,6 +931,10 @@ pub enum NameSave {
         holder: ShortId,
         /// The id of that record's agent type.
         holder_type_id: String,
+        /// Safe name, if known.
+        holder_type: Option<String>,
+        /// State and terminal evidence, without the session name.
+        details: String,
     },
 }
 
@@ -945,7 +951,9 @@ pub trait AgentLiveness: Send + Sync + 'static {
 }
 
 /// The record that holds a name, as a take-over reads it.
+#[derive(Clone)]
 struct NameHolder {
+    type_name: Option<String>,
     short_id: ShortId,
     type_id: String,
     host: Option<String>,
@@ -959,32 +967,117 @@ struct NameHolder {
 }
 
 impl NameHolder {
-    fn gone(&self, probe: &dyn AgentLiveness, same_boot: bool) -> bool {
-        // Neither a child nor a terminal survives a reboot. A reused pid or session
-        // string in this boot says nothing about a holder from the previous one.
-        if !same_boot {
-            return self.state != AgentState::Ended;
+    fn shown_type(&self) -> Option<&str> {
+        self.type_name.as_deref().filter(|name| {
+            name.len() <= 100
+                && !name.contains(['/', '\\'])
+                && !name.chars().any(char::is_control)
+                && crate::key_shape::key_like(name).is_none()
+        })
+    }
+
+    fn details(&self, terminal: &str) -> String {
+        let ty = self.shown_type().unwrap_or("unknown");
+        format!(
+            "record {} (type: {ty}, state: {}, terminal: {terminal})",
+            self.short_id,
+            self.state.as_str()
+        )
+    }
+
+    fn terminal_status(
+        &self,
+        earlier: bool,
+        probe: &dyn AgentLiveness,
+    ) -> (&'static str, Option<&'static str>) {
+        match self.terminal.as_deref() {
+            None => ("none", None),
+            Some(_) if earlier => ("not running (earlier boot)", None),
+            Some(session) if !session.trim().is_empty() => match probe.terminal_running(session) {
+                Ok(true) => ("running", Some("terminal still running")),
+                Ok(false) => ("not running", None),
+                Err(_) => ("unknown", Some("terminal status unreadable")),
+            },
+            Some(_) => ("unknown", Some("invalid terminal")),
         }
+    }
+
+    // The refusal uses the same observations as the decision. Never include a probe's
+    // raw error: a failed read can name a private path.
+    fn check(
+        &self,
+        hosts: &Path,
+        own: bool,
+        now: Option<&str>,
+        probe: &dyn AgentLiveness,
+    ) -> Result<String, String> {
+        let earlier = earlier_boot(
+            self.host_boot.as_deref(),
+            now,
+            self.host.as_deref(),
+            self.host_lock.as_deref(),
+        )
+        .is_some();
+        let (terminal, failure) = self.terminal_status(earlier, probe);
+        let details = self.details(terminal);
+        let refuse = |why: &str| Err(format!("{details}: {why}"));
         if self.state == AgentState::Ended {
-            return false;
+            return refuse("inconsistent ended holder");
         }
-        if let Some(session) = &self.terminal
-            && (session.trim().is_empty() || !matches!(probe.terminal_running(session), Ok(false)))
-        {
-            return false;
+        if self.state == AgentState::Starting && self.host.is_none() && self.terminal.is_some() {
+            return refuse("a start that never claimed its terminal; no stored identity");
         }
-        // A new launch may have failed to read a still-running child's start stamp.
-        // Only a row that predates identity capture can rely on the other proofs alone.
-        match (self.pid, self.start) {
-            (None, None) => self.legacy == 1,
-            (Some(pid), Some(start)) if pid > 0 && start >= 0 => {
-                i32::try_from(pid).is_ok_and(|pid| match probe.process_start(pid) {
-                    Ok(None) => true,
-                    Ok(Some(now)) => now >= 0 && now != start,
-                    Err(_) => false,
-                })
+        if let Some(why) = failure {
+            return refuse(why);
+        }
+        if !earlier {
+            match (self.pid, self.start) {
+                (None, None) if self.legacy == 1 => (),
+                (None, None) => return refuse("no stored identity"),
+                (Some(pid), Some(start)) if pid > 0 && start >= 0 => {
+                    let Ok(pid) = i32::try_from(pid) else {
+                        return refuse("invalid process identity");
+                    };
+                    match probe.process_start(pid) {
+                        Ok(None) => (),
+                        Ok(Some(stamp)) if stamp == start => return refuse("process alive"),
+                        Ok(Some(stamp)) if stamp >= 0 => (),
+                        _ => return refuse("process status unreadable"),
+                    }
+                }
+                _ => return refuse("invalid process identity"),
             }
-            _ => false,
+        }
+        if !earlier && (now.is_none() || self.host_boot.as_deref() != now) {
+            return refuse("boot identity unavailable");
+        }
+        if own {
+            return refuse("host lock held");
+        }
+        match self.host_proof(hosts, earlier) {
+            Ok(()) => Ok(details),
+            Err(why) => refuse(why),
+        }
+    }
+
+    fn host_proof(&self, hosts: &Path, earlier: bool) -> Result<(), &'static str> {
+        let Some(host) = self.host.as_deref().filter(|id| is_host_id(id)) else {
+            return Err("no host identity");
+        };
+        let Some(recorded) = self.host_lock.as_deref().and_then(HostLockIdentity::parse) else {
+            return Err("no host lock identity");
+        };
+        match probe_published(hosts, host) {
+            Probe::Taken { identity, .. }
+                if recorded == identity || (earlier && recorded.ino == identity.ino) =>
+            {
+                Ok(())
+            }
+            Probe::Absent if earlier => Ok(()),
+            Probe::Held => Err("host lock held"),
+            Probe::Failed(_) => Err("host lock unreadable"),
+            Probe::Absent => Err("host lock missing"),
+            Probe::Taken { .. } | Probe::Replaced => Err("host lock replaced"),
         }
     }
 }
@@ -1035,42 +1128,59 @@ impl SettingsDb {
         check_new(agent)?;
         let started_at = utc_rfc3339(agent.started_at)?;
         let now = boot_now(boot);
-        let own = agent.host.as_ref().map(|host| host.id.as_str());
-        let ends = self
-            .holder_to_end(
-                &agent.name,
-                hosts,
-                own,
-                now.as_deref(),
-                Some(Box::new(probe)),
-            )
-            .await?;
-        if let Some(holder) = &ends
-            && holder.type_id != agent.type_id
-        {
-            return Ok(NameSave::HeldByAnotherType {
-                holder: holder.short_id.clone(),
-                holder_type_id: holder.type_id.clone(),
-            });
+        let probe = Arc::new(probe);
+        let ends = self.name_holder(&agent.name).await?;
+        let mut details = String::new();
+        if let Some(holder) = ends.as_ref() {
+            let own = agent
+                .host
+                .as_ref()
+                .is_some_and(|host| Some(&host.id) == holder.host.as_ref());
+            let hosts = hosts.to_owned();
+            let checked = holder.clone();
+            let probe = Arc::clone(&probe);
+            let result =
+                blocking(move || checked.check(&hosts, own, now.as_deref(), &*probe)).await;
+            after_probe().await;
+            details = match result {
+                Some(Ok(details)) => details,
+                Some(Err(why)) => return Ok(NameSave::Held(why)),
+                None => {
+                    return Ok(NameSave::Held(format!(
+                        "{}: probe unavailable",
+                        holder.details("unknown")
+                    )));
+                }
+            };
+            if holder.type_id != agent.type_id {
+                return Ok(NameSave::HeldByAnotherType {
+                    holder: holder.short_id.clone(),
+                    holder_type_id: holder.type_id.clone(),
+                    holder_type: holder.shown_type().map(str::to_owned),
+                    details,
+                });
+            }
+        } else {
+            after_probe().await;
         }
-        after_probe().await;
         // Hold admission through the write, not merely while sampling the locks. A serve
         // must not bind between a free observation and the irreversible end.
         let admission = if ends.is_some() {
             let Some(Ok(guard)) = blocking(move || hold_names_changing(&sessions)).await else {
-                return Ok(NameSave::BoardUnreadable);
+                return Ok(NameSave::BoardUnreadable(details));
             };
             let names = crate::BoardNames::new(self.board_aliases().await?, Vec::new())
                 .all_names_of(&agent.name);
             if names.first() != Some(&agent.name) {
-                return Ok(NameSave::BoardHeld);
+                return Ok(NameSave::BoardHeld(details));
             }
+            let held = details.clone();
             let checked = blocking(move || {
                 for name in names {
                     match guard.seen(&name) {
                         LockSeen::Free => (),
-                        LockSeen::Held => return Err(NameSave::BoardHeld),
-                        LockSeen::Unknown(_) => return Err(NameSave::BoardUnreadable),
+                        LockSeen::Held => return Err(NameSave::BoardHeld(held)),
+                        LockSeen::Unknown(_) => return Err(NameSave::BoardUnreadable(held)),
                     }
                 }
                 Ok(guard)
@@ -1079,13 +1189,15 @@ impl SettingsDb {
             match checked {
                 Some(Ok(guard)) => Some(guard),
                 Some(Err(reason)) => return Ok(reason),
-                None => return Ok(NameSave::BoardUnreadable),
+                None => return Ok(NameSave::BoardUnreadable(details)),
             }
         } else {
             None
         };
+        let requested = agent.name.clone();
         let agent = agent.clone();
-        self.conn()
+        let saved = self
+            .conn()
             .with_conn(move |conn| {
                 let tx = begin_with_lock_retry(conn, TransactionBehavior::Immediate, |_| ())?;
                 let took_over_from = match ends {
@@ -1121,7 +1233,7 @@ impl SettingsDb {
                     .as_ref()
                     .is_some_and(|guard| guard.check().is_err())
                 {
-                    return Ok(NameSave::BoardUnreadable);
+                    return Ok(NameSave::BoardUnreadable(details));
                 }
                 commit_with_lock_retry(tx)?;
                 Ok(NameSave::Saved {
@@ -1129,7 +1241,32 @@ impl SettingsDb {
                     took_over_from,
                 })
             })
-            .await
+            .await;
+        // A concurrent winner or an alias can block the insert even after the proof.
+        // The transaction has rolled back. Explain the current holder, never retry the write.
+        if matches!(
+            saved,
+            Err(SettingsError::AgentRecordTaken { field: "name", .. })
+        ) {
+            let names = crate::BoardNames::new(self.board_aliases().await?, Vec::new());
+            for spelling in names.all_names_of(&requested) {
+                if let Some(holder) = self.name_holder(&spelling).await? {
+                    let reason = if spelling == requested {
+                        "holder changed during launch"
+                    } else {
+                        "board alias held"
+                    };
+                    let info =
+                        blocking(move || holder.details(holder.terminal_status(false, &*probe).0))
+                            .await;
+                    if let Some(info) = info {
+                        return Ok(NameSave::Held(format!("{info}: {reason}")));
+                    }
+                    break;
+                }
+            }
+        }
+        saved
     }
 
     /// The short id of an earlier-boot holder with a free host lock. This is a candidate
@@ -1157,52 +1294,25 @@ impl SettingsDb {
         boot: &dyn BootIdentity,
     ) -> Result<Option<ShortId>, SettingsError> {
         let now = boot_now(boot);
-        Ok(self
-            .holder_to_end(name, hosts, None, now.as_deref(), None)
-            .await?
-            .map(|holder| holder.short_id))
-    }
-
-    /// With no probe this is the earlier-boot read for saved starts only.
-    async fn holder_to_end(
-        &self,
-        name: &str,
-        hosts: &Path,
-        own: Option<&str>,
-        now: Option<&str>,
-        probe: Option<Box<dyn AgentLiveness>>,
-    ) -> Result<Option<NameHolder>, SettingsError> {
         let Some(holder) = self.name_holder(name).await? else {
             return Ok(None);
         };
-        let (Some(stored), Some(today), Some(host), Some(recorded)) = (
-            holder.host_boot.as_deref().filter(|id| is_boot_id(id)),
-            now,
-            holder.host.as_deref().filter(|id| is_host_id(id)),
-            holder
-                .host_lock
-                .as_deref()
-                .and_then(HostLockIdentity::parse),
-        ) else {
-            return Ok(None);
-        };
-        let same_boot = stored == today;
-        if own == Some(host) || (same_boot && probe.is_none()) {
+        if earlier_boot(
+            holder.host_boot.as_deref(),
+            now.as_deref(),
+            holder.host.as_deref(),
+            holder.host_lock.as_deref(),
+        )
+        .is_none()
+        {
             return Ok(None);
         }
-        let (root, id) = (hosts.to_path_buf(), host.to_owned());
+        let hosts = hosts.to_owned();
         Ok(blocking(move || {
-            let free = match probe_published(&root, &id) {
-                Probe::Taken { identity, .. } if same_boot => recorded == identity,
-                Probe::Taken { identity, .. } => recorded.ino == identity.ino,
-                Probe::Absent => !same_boot,
-                Probe::Held | Probe::Replaced | Probe::Failed(_) => false,
-            };
-            (free
-                && probe
-                    .as_ref()
-                    .is_none_or(|probe| holder.gone(&**probe, same_boot)))
-            .then_some(holder)
+            holder
+                .host_proof(&hosts, true)
+                .ok()
+                .map(|()| holder.short_id)
         })
         .await
         .flatten())
@@ -1215,7 +1325,7 @@ impl SettingsDb {
             .conn()
             .query(
                 "SELECT short_id, type_id, host, host_lock, host_boot, state, terminal, \
-                 agent_pid, agent_start_time, legacy_process_record FROM agent_records \
+                 agent_pid, agent_start_time, legacy_process_record, (SELECT name FROM agent_types WHERE uuid = agent_records.type_id) FROM agent_records \
                  WHERE name = ?1 AND holds_name = 1",
                 [Value::Text(name.to_owned())],
             )
@@ -1236,6 +1346,7 @@ impl SettingsDb {
             pid: row.get(7).seal()?,
             start: row.get(8).seal()?,
             legacy: row.get(9).seal()?,
+            type_name: row.get(10).seal()?,
         }))
     }
 }
@@ -2218,13 +2329,7 @@ mod tests {
                 "{saved:?}"
             );
         } else {
-            assert!(
-                matches!(
-                    saved,
-                    Err(SettingsError::AgentRecordTaken { field: "name", .. })
-                ),
-                "{saved:?}"
-            );
+            assert!(matches!(saved, Ok(NameSave::Held(_))), "{saved:?}");
         }
         let prior = db
             .agent_record_get(&old)
@@ -2232,6 +2337,42 @@ mod tests {
             .expect("read")
             .expect("kept");
         assert_eq!(prior.holds_name, !replace);
+    }
+
+    /// Red: let the unique-index refusal lose the holder under another spelling.
+    #[tokio::test]
+    async fn a_held_alias_reports_the_record_without_replacing_it() {
+        let (db, ty) = store_with_type().await;
+        db.setting_set(
+            crate::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"old": "current"}}),
+        )
+        .await
+        .expect("alias");
+        let hosts = tempfile::tempdir().expect("hosts");
+        let old = save(&db, &ty, "aaaaaa", "current", None, None).await;
+        let host = AgentHost::claim_in_boot(hosts.path(), &NOW).expect("claim");
+        let saved = db
+            .agent_record_save_taking_over_with(
+                &launch_record(&ty, "bbbbbb", "old", &host),
+                hosts.path(),
+                hosts.path().join("sessions"),
+                Observed::default(),
+                &NOW,
+                || async {},
+            )
+            .await;
+        assert!(
+            matches!(&saved, Ok(NameSave::Held(why)) if why.contains("aaaaaa") && why.contains("alias")),
+            "{saved:?}"
+        );
+        assert!(
+            db.agent_record_get(&old)
+                .await
+                .expect("read")
+                .expect("kept")
+                .holds_name
+        );
     }
 
     /// Red: require Lost even though neither the terminal nor its child survived.
@@ -2430,7 +2571,10 @@ mod tests {
                 || async {},
             )
             .await;
-        assert_eq!(saved.expect("board check"), NameSave::BoardHeld);
+        assert!(matches!(
+            saved.expect("board check"),
+            NameSave::BoardHeld(_)
+        ));
         assert_eq!(
             db.agent_record_holding_name("orch1")
                 .await
@@ -2606,11 +2750,24 @@ mod tests {
                 allowed,
                 "{case:?}: {saved:?}"
             );
+            if let Some(reason) = match case {
+                TerminalRunning => Some("terminal still running"),
+                TerminalUnreadable => Some("terminal status unreadable"),
+                ChildAlive | LegacyChildAlive => Some("process alive"),
+                ProcessUnreadable => Some("process status unreadable"),
+                HostHeld => Some("host lock held"),
+                _ => None,
+            } {
+                assert!(
+                    matches!(&saved, Ok(NameSave::Held(why)) if why.contains(reason) && why.contains("aaaaaa") && why.contains("state: lost")),
+                    "{case:?}: {saved:?}"
+                );
+            }
             if case == AliasHeld {
-                assert!(matches!(&saved, Ok(NameSave::BoardHeld)));
+                assert!(matches!(&saved, Ok(NameSave::BoardHeld(_))));
             }
             if case == BoardUnreadable {
-                assert!(matches!(&saved, Ok(NameSave::BoardUnreadable)));
+                assert!(matches!(&saved, Ok(NameSave::BoardUnreadable(_))));
             }
             if case == OtherType {
                 assert!(
@@ -2668,7 +2825,7 @@ mod tests {
             .await;
         assert!(matches!(
             saved,
-            Err(SettingsError::AgentRecordTaken { field: "name", .. })
+            Ok(NameSave::Held(ref why)) if why.contains("holder changed")
         ));
         assert_eq!(
             db.agent_record_get(&old)
@@ -2835,7 +2992,7 @@ mod tests {
             match want {
                 Want::Refused => {
                     assert!(
-                        matches!(&saved, Err(SettingsError::AgentRecordTaken { field: "name", value }) if value == "orch1"),
+                        matches!(&saved, Ok(NameSave::Held(why)) if why.contains("aaaaaa")),
                         "{why}"
                     );
                     assert_eq!(record_tables(&db).await, records_before, "{why}");
@@ -2918,12 +3075,8 @@ mod tests {
             )
             .await
             .expect("no error");
-        assert_eq!(
-            saved,
-            NameSave::HeldByAnotherType {
-                holder: old,
-                holder_type_id: type_id,
-            }
+        assert!(
+            matches!(saved, NameSave::HeldByAnotherType { holder, holder_type_id, .. } if holder == old && holder_type_id == type_id)
         );
         assert_eq!((record_tables(&db).await, other_tables(&db).await), before);
     }
@@ -3009,12 +3162,7 @@ mod tests {
         assert_eq!(took.len(), 1, "{answers:?}");
         let refused = answers
             .iter()
-            .filter(|answer| {
-                matches!(
-                    answer,
-                    Err(SettingsError::AgentRecordTaken { field: "name", .. })
-                )
-            })
+            .filter(|answer| matches!(answer, Ok(NameSave::Held(_))))
             .count();
         assert_eq!(refused, 1, "{answers:?}");
         let holding = one

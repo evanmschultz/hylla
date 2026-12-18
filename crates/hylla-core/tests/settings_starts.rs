@@ -773,7 +773,7 @@ fn a_taken_name_is_told_and_saves_nothing_and_opens_nothing() {
     let starts = store.starts(&exec, &request);
 
     let launch = launched(request, starts);
-    assert_eq!(launch, Launch::NameTaken);
+    assert!(matches!(launch, Launch::NameTaken(ref words) if words.contains(&holder.short_id)));
     assert_eq!(store.held(&exec), BTreeSet::from([NAME.to_owned()]));
     let kept = store
         .record(&exec, &holder.short_id)
@@ -804,7 +804,7 @@ fn a_name_a_board_session_holds_is_told_as_taken_and_leaves_nothing() {
     let serve = claim_board_name(&sessions, NAME).expect("the serve's lock");
 
     let launch = launched(request, starts);
-    assert_eq!(launch, Launch::NameTaken);
+    assert!(matches!(launch, Launch::NameTaken(ref words) if words.contains("board")));
     assert!(store.held(&exec).is_empty());
     assert_eq!(
         store.given(&exec).len(),

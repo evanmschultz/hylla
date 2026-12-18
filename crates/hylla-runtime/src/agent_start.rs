@@ -220,8 +220,12 @@ pub enum AgentStartError {
         tries: u32,
     },
     /// Board ownership was unreadable before a take-over. No record changed.
-    #[error("who holds the name {name:?} on the board could not be read. Nothing was saved")]
+    #[error(
+        "who holds the name {name:?} on the board could not be read. Nothing was saved. {details}"
+    )]
     BoardUnreadable {
+        /// Holder whose replacement was blocked.
+        details: String,
         /// The requested name.
         name: String,
     },
@@ -288,11 +292,13 @@ pub enum AgentStartError {
     #[error(
         "the name {name} is held by agent record {holder}, which \
          is of {}, not {type_name}. A launch takes over a name only for the type its record \
-         had. Nothing was saved. Give another name{}.",
+         had. Nothing was saved. Give another name{}. {details}",
         holder_kind(.holder_type.as_deref()),
         launch_hint(.holder_type.as_deref())
     )]
     NameHeldByAnotherType {
+        /// State and terminal evidence.
+        details: String,
         /// The name the caller gave.
         name: String,
         /// The short id of the record that holds it.
@@ -340,7 +346,9 @@ pub enum TakenBy {
     /// Another agent Hylla started holds it: this start's save was refused.
     Agent,
     /// A connected session blocked a take-over before the old record was ended.
-    BoardBeforeSave,
+    BoardBeforeSave(String),
+    /// The holder and the proof that failed.
+    Holder(String),
     /// A connected board session holds it, or the board knows it as an older name of another
     /// session. The saved record was removed.
     Board,
@@ -354,9 +362,12 @@ fn taken_words(name: &str, by: &TakenBy) -> String {
              other name was drawn. Give another name, or give none to draw one by the type's \
              rule."
         ),
-        TakenBy::BoardBeforeSave => format!(
+        TakenBy::Holder(why) => format!(
+            "the name {name} is held by another agent Hylla started. {why}. Nothing was saved."
+        ),
+        TakenBy::BoardBeforeSave(details) => format!(
             "{name} is already connected on the board, or is an older name of another session. \
-             Nothing was saved. The old record still holds the name."
+             Nothing was saved. The old record still holds the name. {details}."
         ),
         TakenBy::Board => format!(
             "{name} is already connected on the board, or is an older name of another session. \
@@ -1160,26 +1171,20 @@ impl RecordStore for SettingsDb {
                 .agent_record_save_taking_over(record, dirs, LaunchProbe::new(dirs))
                 .await?
             {
-                NameSave::BoardHeld => TakeOver::BoardHeld,
-                NameSave::BoardUnreadable => TakeOver::BoardUnreadable,
+                NameSave::BoardHeld(details) => TakeOver::BoardHeld(details),
+                NameSave::Held(why) => TakeOver::Held(why),
+                NameSave::BoardUnreadable(details) => TakeOver::BoardUnreadable(details),
                 NameSave::Saved { took_over_from, .. } => TakeOver::Saved(took_over_from),
                 NameSave::HeldByAnotherType {
                     holder,
-                    holder_type_id,
-                } => {
-                    // WHY a failed read names no type: the refusal stands either way, and only
-                    // its words lose the type to launch.
-                    let holder_type = self
-                        .agent_type_get(&holder_type_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|row| row.declaration.name);
-                    TakeOver::HeldByAnotherType {
-                        holder,
-                        holder_type,
-                    }
-                }
+                    holder_type,
+                    details,
+                    ..
+                } => TakeOver::HeldByAnotherType {
+                    holder,
+                    holder_type,
+                    details,
+                },
             },
         )
     }
@@ -1211,12 +1216,14 @@ struct Naming<'a> {
 /// What a save that may take a name over answered.
 #[derive(Debug)]
 enum TakeOver {
-    BoardHeld,
-    BoardUnreadable,
+    BoardHeld(String),
+    BoardUnreadable(String),
+    Held(String),
     /// Saved; the short id of the record it ended, if any.
     Saved(Option<ShortId>),
     /// A record of another type holds the name; nothing was saved.
     HeldByAnotherType {
+        details: String,
         /// The short id of that record.
         holder: ShortId,
         /// The name of that record's type; `None` when it cannot be named.
@@ -1306,19 +1313,29 @@ where
             _ => store.save(&record).await.map(|()| TakeOver::Saved(None)),
         };
         let took_over_from = match saved {
-            Ok(TakeOver::BoardHeld) => {
+            Ok(TakeOver::Held(why)) => {
                 return Err(AgentStartError::NameTaken {
                     name,
-                    by: TakenBy::BoardBeforeSave,
+                    by: TakenBy::Holder(why),
                 });
             }
-            Ok(TakeOver::BoardUnreadable) => return Err(AgentStartError::BoardUnreadable { name }),
+            Ok(TakeOver::BoardHeld(details)) => {
+                return Err(AgentStartError::NameTaken {
+                    name,
+                    by: TakenBy::BoardBeforeSave(details),
+                });
+            }
+            Ok(TakeOver::BoardUnreadable(details)) => {
+                return Err(AgentStartError::BoardUnreadable { name, details });
+            }
             Ok(TakeOver::Saved(took_over_from)) => took_over_from,
             Ok(TakeOver::HeldByAnotherType {
+                details,
                 holder,
                 holder_type,
             }) => {
                 return Err(AgentStartError::NameHeldByAnotherType {
+                    details,
                     name,
                     holder,
                     type_name: naming.type_name.to_owned(),
@@ -5464,13 +5481,17 @@ mod tests {
             ),
         ] {
             let err = AgentStartError::NameHeldByAnotherType {
+                details: "terminal: none".into(),
                 name: "ana".to_owned(),
                 holder: ShortId::parse("aaaaaa").expect("a short id"),
                 type_name: "coder".to_owned(),
                 holder_type: holder_type.map(str::to_owned),
             };
             let words = err.to_string();
-            assert!(words.ends_with(want), "{case}: {words}");
+            assert!(
+                words.ends_with(&format!("{want} terminal: none")),
+                "{case}: {words}"
+            );
         }
     }
 

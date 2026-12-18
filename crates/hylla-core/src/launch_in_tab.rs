@@ -182,10 +182,10 @@ pub enum StartRefused {
 }
 
 /// Why the save of a record refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveRefused {
     /// Another agent holds the name. Nothing was saved.
-    NameTaken,
+    NameTaken(String),
     /// The declared name is not a board name, or is the name Hylla's own notes are signed with.
     /// Nothing was saved.
     GivenNameInvalid,
@@ -493,7 +493,7 @@ pub enum Launch {
     Refused(Refusal),
     /// Another agent holds the declared name. Nothing was saved or opened, and the prompt file
     /// was removed.
-    NameTaken,
+    NameTaken(String),
     /// A record was saved, but the line was never typed, so the record was taken back.
     Undone(Undone),
 }
@@ -513,9 +513,7 @@ impl fmt::Display for Launch {
                 receipt.name, receipt.short_id, receipt.session
             ),
             Self::Refused(why) => write!(f, "nothing was saved: {why}"),
-            Self::NameTaken => f.write_str(
-                "another agent holds the name; nothing was saved and nothing was opened",
-            ),
+            Self::NameTaken(words) => f.write_str(words),
             Self::Undone(undone) => write!(f, "nothing was launched: {undone}"),
         }
     }
@@ -627,7 +625,7 @@ pub fn launch_in_tab(request: LaunchRequest, starts: &impl AgentStarts) -> Launc
         Err(refused) => {
             file.remove();
             return match refused {
-                SaveRefused::NameTaken => Launch::NameTaken,
+                SaveRefused::NameTaken(words) => Launch::NameTaken(words),
                 SaveRefused::GivenNameInvalid => Launch::Refused(Refusal::GivenNameInvalid),
                 SaveRefused::GivenNameHyphen => Launch::Refused(Refusal::GivenNameHyphen),
                 SaveRefused::Other => Launch::Refused(Refusal::SaveRefused),

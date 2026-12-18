@@ -8217,7 +8217,17 @@ mod tests {
                 .contains("the name ana is held by another agent Hylla started"),
             "{err}"
         );
-        assert!(err.name_taken().is_some(), "{err:?}");
+        let words = err.name_taken().expect("name refusal");
+        for part in [
+            "abcdef",
+            "coder",
+            "starting",
+            "terminal: none",
+            "no stored identity",
+        ] {
+            assert!(words.contains(part), "missing {part}: {words}");
+        }
+        assert!(!words.contains(f.temp.path().to_str().expect("root")));
         let left = std::fs::read(&path).expect("the prompt file is left");
         assert_eq!(left, PROMPT_BYTES, "the prompt file is unchanged");
         assert!(!started, "nothing started");
@@ -8995,7 +9005,7 @@ mod tests {
                     Board::Holds => matches!(
                         draw,
                         Some(AgentStartError::NameTaken {
-                            by: TakenBy::BoardBeforeSave,
+                            by: TakenBy::BoardBeforeSave(_),
                             ..
                         })
                     ),

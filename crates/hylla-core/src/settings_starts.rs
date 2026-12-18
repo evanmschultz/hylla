@@ -374,7 +374,9 @@ impl AgentStarts for SettingsStarts {
 /// and every other refusal is another reason.
 fn refused(refusal: &AgentStartError) -> SaveRefused {
     match refusal {
-        AgentStartError::NameTaken { .. } => SaveRefused::NameTaken,
+        AgentStartError::NameTaken { .. }
+        | AgentStartError::NameHeldByAnotherType { .. }
+        | AgentStartError::BoardUnreadable { .. } => SaveRefused::NameTaken(refusal.to_string()),
         AgentStartError::GivenNameInvalid { .. } => SaveRefused::GivenNameInvalid,
         AgentStartError::GivenNameHyphen { .. } => SaveRefused::GivenNameHyphen,
         _ => SaveRefused::Other,

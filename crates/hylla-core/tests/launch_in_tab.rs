@@ -403,8 +403,8 @@ impl AgentStarts for Records {
                 short_id: SHORT_ID.into(),
                 name: name.unwrap_or(&self.drawn).into(),
             }),
-            Save::NameTaken => Err(SaveRefused::NameTaken),
-            Save::Refuses(why) => Err(why),
+            Save::NameTaken => Err(SaveRefused::NameTaken("held".into())),
+            Save::Refuses(ref why) => Err(why.clone()),
             Save::Panics => panic!("the save panics"),
         }
     }
@@ -691,7 +691,7 @@ fn a_declared_name_the_save_refuses_is_told_by_its_own_kind_and_leaves_no_file()
         (SaveRefused::Other, Refusal::SaveRefused),
     ];
     for (refused, told) in cases {
-        let records = Records::new(Check::Passes, Save::Refuses(refused));
+        let records = Records::new(Check::Passes, Save::Refuses(refused.clone()));
 
         let launch = launch_in_tab(place.request(Some(NAME)), &records);
         assert_eq!(launch, Launch::Refused(told), "{refused:?}");
@@ -777,7 +777,7 @@ fn a_name_already_taken_is_told_and_leaves_no_file_and_no_tab() {
     let records = Records::new(Check::Passes, Save::NameTaken);
 
     let launch = launch_in_tab(place.request(Some(NAME)), &records);
-    assert_eq!(launch, Launch::NameTaken);
+    assert_eq!(launch, Launch::NameTaken("held".into()));
     says_nothing_secret(&launch);
     assert_eq!(records.calls(), saved_calls(Some(NAME)));
     place.no_prompt_file();
