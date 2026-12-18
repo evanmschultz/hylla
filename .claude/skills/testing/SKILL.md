@@ -33,6 +33,6 @@ Commit everything, then run `cargo xtask check-mine` in your lane, on that commi
 
 ## testing: iOS, waits and restarts
 
-An iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. A native plugin or Keychain change needs the simulator; a layout change, and each TestFlight upload, the iPad simulator. A physical device needs a time window the developer agreed. While the stopgap in the shared rule "tests without the app" holds, run no simulator: tell your orch that the piece waits on it.
+An iOS change is proved by the Rust tests on the Mac and the phone-sized browser specs. No builder starts a simulator: before a phone upload the uploading orch starts the release build once in a simulator (the shared rule "tests without the app"). What only a real device shows goes on the developer's list before the release.
 
 A wait or hold that can stop every session's work has a time limit, and a test of that limit. A service that keeps state across a restart has a test that walks each state its code can leave at a restart.

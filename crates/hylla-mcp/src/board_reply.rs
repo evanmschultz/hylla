@@ -119,7 +119,11 @@ pub(super) fn check(
         }
     }
     let error = ErrorData::invalid_params(
-        "Board read exceeds its reply budget. Request less detail where available.",
+        if name == "hylla_board_get" {
+            "Board reply too large. Retry with a smaller limit or name only the cards you need in card_ids."
+        } else {
+            "Board read exceeds its reply budget. Request less detail where available."
+        },
         Some(
             json!({ "hylla_error": "board-reply-too-large", "max_wire_bytes": limit,
             "wire_bytes": bytes }),

@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "e56d292fdfe0529cc24faefb5b47fffc7e7a7ec07581b3b308247999bfd7ecf0",
+  "digest": "b829ae59f8c83c1924d61f5aa2a27c1953adf7890cae80985c0e33734cdbec0d",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -63,8 +63,8 @@
         {
           "id": "shared-tests-without-the-app",
           "title": "shared: tests without the app",
-          "body": "Logic is tested as plain data inside its own crate. UI is tested by Playwright against the page in a browser engine, headless, with no app window. A real program, a real clock, a real language server or the real app runs only in the nightly on GitHub; a red nightly is read and carded the same day. No agent starts the Hylla app, a test copy of it, or a Tauri test suite on this Mac, for a test, a build check or a look; the tools refuse it. Two things are not touched: the stable app the developer uses, and the install, which builds the app but starts no test copy.\n\nStopgap, owner ptolemy: the before-release real-app pass of Rule Zero and the iOS simulators wait for the developer's answers on card e94458c0-1d4f-4ebe-89c0-736683cffef2. Until he answers, neither runs on this Mac. This paragraph goes out when he has answered.",
-          "source": "developer, yes on card 62ac1a8f-78fd-4020-9d01-6c34a9f42cae, question \"The rule and its name: may this text go into the shared rules?\"; card 7cda5141-d71c-4415-87e7-f1182391d477"
+          "body": "Logic is tested as plain data inside its own crate. UI is tested by Playwright against the page in a browser engine, headless, with no app window. A real program, a real clock, a real language server or the real app runs only in the nightly on GitHub; a red nightly is read and carded the same day. No agent starts the Hylla app, a test copy of it, or a Tauri test suite on this Mac, for a test, a build check or a look; the tools refuse it. Two things are not touched: the stable app the developer uses, and the install, which builds the app but starts no test copy.\n\nThe real app is checked in two ways and no other. Before each update build or phone upload, one script starts the release build once and fails if it is gone after 20 seconds: on GitHub for the Mac app; for the phone app once in a simulator, by the orch that uploads. Before each release the developer walks a short written list on the real app, accessibility first; the releasing orch writes the list and cards what he finds. No builder starts a simulator.",
+          "source": "the developer's yes on card e94458c0-1d4f-4ebe-89c0-736683cffef2"
         },
         {
           "id": "shared-helpers",
@@ -75,7 +75,7 @@
         {
           "id": "shared-standing-orders",
           "title": "shared: standing orders",
-          "body": "Keep going: his standing order until he confirms the MVP. Report, then go on to the next step. Stop only for a hard block, a fork that is his, an approval, or the end. When you are blocked, tell your orch at once and do the work that does not wait. If he stops you by hand, say so in one line on your card and start nothing until he speaks in your terminal.\n\nThe MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour or a foundation test. Merge small: a ready piece lands at once.\n\nRule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release one named agent runs a full real-app pass (skill `release-real-app-pass`).",
+          "body": "Keep going: his standing order until he confirms the MVP. Report, then go on to the next step. Stop only for a hard block, a fork that is his, an approval, or the end. When you are blocked, tell your orch at once and do the work that does not wait. If he stops you by hand, say so in one line on your card and start nothing until he speaks in your terminal.\n\nThe MVP order: we need the MVP, working, now. What is slow, unsafe (a leak, data loss, a security hole) or breaks a core idea blocks. A rare edge case does not: give it a card under release card 7a432ca1-cb4b-43d5-b346-1298c5c4215a, turn its test off as a declared skip that names the card, and move on. Never turn off a test of normal core behaviour or a foundation test. Merge small: a ready piece lands at once.\n\nRule Zero wins conflicts: every surface is accessible (keyboard, focus, names and roles, contrast, motion, screen reader, target size). Accessibility fixes wait until before release and are never dropped. Before each release the developer walks the written real-app list (skill `release-real-app-pass`).",
           "source": "card constitution-shared-temporary-draft; order-mvp-edge-cases-never-block-2026-11-04; card a62797e3-da9f-46eb-b543-914352be7c02 (the developer's order: the hosted gate, lighter tests, the volumes); accessibility words: the developer's ruling R5 of 14 December on card 51ada139-0734-429e-9fdb-bdb7df594077; the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         }
       ]
