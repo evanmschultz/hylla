@@ -53,7 +53,8 @@
 //!   foundation run hylla-foundation; fail unless its failures are exactly KNOWN_RED.txt.
 //!              Needs the declared language servers on PATH.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims
-//!   ci-job     <job|all|changed|nightly|release-check|list>: local check groups (ci_job.rs);
+//!   ci-job     <job|all|changed|nightly|release-check|list>: check groups (ci_job.rs);
+//!              groups that can launch the app run only in the nightly on GitHub.
 //!              `changed` runs the groups the gate map selects for the change set, less
 //!              `e2e`; `nightly` runs `e2e`, `real-app`, `timing` and `docs` on
 //!              HEAD whatever changed;
@@ -197,6 +198,18 @@ const COVERAGE_FLOOR: u32 = 70;
 
 fn main() -> Result<()> {
     let task = std::env::args().nth(1);
+    // Refuse before checkout locks, build trims or any child process.
+    if let Some(command @ ("ci-job" | "gate-flakes")) = task.as_deref()
+        && let Err((code, message)) = ci_job::admit(
+            command,
+            &std::env::args().nth(2).unwrap_or_default(),
+            std::env::var("CI").as_deref() == Ok("true"),
+            std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        )
+    {
+        eprintln!("{message}");
+        std::process::exit(code);
+    }
     match task.as_deref() {
         Some("fmt") => fmt(),
         Some("fmt-manifest") => {
