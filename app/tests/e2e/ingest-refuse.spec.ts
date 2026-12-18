@@ -18,9 +18,9 @@ import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
  * fills only from the user's saved choice for the chosen type. Every file the
  * walk leaves out before routing is named, in the refusal and in the summary.
  *
- * PROVISIONS ITS OWN tree, with a LITERAL artifact id: the core names the
- * artifact of a folder that is not a git repository after the folder, so the
- * tmp dir is the id.
+ * PROVISIONS ITS OWN tree, with a LITERAL artifact id: the tree has no git
+ * origin, so the core refuses it unnamed, and the form gives it a name no
+ * other tree has.
  */
 
 const BACKEND = BACKEND_ADDR;
@@ -163,6 +163,7 @@ test.describe("ingest refuses what it cannot parse", () => {
     await expect(type).toBeEnabled({ timeout: 30_000 });
 
     await page.getByTestId("ingest-repo-input").fill(bookRepo.path);
+    await page.getByTestId("ingest-name").fill(bookRepo.name);
     await type.selectOption("code");
     await page.getByTestId("ingest-prompt-set").selectOption("default");
     await expect(page.getByTestId("ingest-ignore")).toBeHidden();

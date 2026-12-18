@@ -30,7 +30,7 @@ The local tools (`lane`, `hylla-build`) live in `tools/`, a git repository of it
 
 12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.
 
-Heavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. Any other `cargo xtask` command starts plainly; `cargo xtask check-mine` sends its own heavy parts.
+Heavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. `cargo fmt` and any other `cargo xtask` command start plainly; `cargo xtask check-mine` sends its own heavy parts.
 
 `queued` or `held`: the run waits; do not send it again. A run's `--key` starts with a letter: lower-case letters and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.
 

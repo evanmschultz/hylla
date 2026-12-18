@@ -24,7 +24,19 @@ fn limits() -> hylla_work::WorkLimits {
 /// Every board read the held graph answers equals the same read on a graph
 /// opened fresh on the same file, which reads the board whole. `ask` is what
 /// a reader last held, so the changes since it compare too.
-async fn same_as_whole(
+// The script awaits this after each write. Keep the full comparison future
+// out of the script's unoptimized poll frame at each of those sites.
+fn same_as_whole(
+    work: &WorkGraph,
+    store: &Arc<SqliteStorage>,
+    settings: &SettingsDb,
+    ask: &mut KanbanBoardSinceRequest,
+    step: &str,
+) -> impl Future<Output = ()> {
+    Box::pin(compare_whole(work, store, settings, ask, step))
+}
+
+async fn compare_whole(
     work: &WorkGraph,
     store: &Arc<SqliteStorage>,
     settings: &SettingsDb,
@@ -131,36 +143,41 @@ async fn a_held_board_reads_as_a_whole_read_after_every_kind_of_write() {
         .unwrap();
     same_as_whole(&work, &store, &settings, &mut ask, "comment").await;
 
-    work.move_card(&card(3).await, author("developer"), "done", &cols)
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "move").await;
+    // Poll each group of writes separately so their temporary futures do not
+    // share the stack with the large seed_board call above.
+    let mut change_cards = async || {
+        work.move_card(&card(3).await, author("developer"), "done", &cols)
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "move").await;
 
-    let edited = card(4).await;
-    board
-        .edit(
-            &edited,
-            &work.maker(&edited.id).await.unwrap(),
-            Some("A new title".into()),
-            Some("New words.".into()),
-            &limits,
-        )
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "edit").await;
+        let edited = card(4).await;
+        board
+            .edit(
+                &edited,
+                &work.maker(&edited.id).await.unwrap(),
+                Some("A new title".into()),
+                Some("New words.".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "edit").await;
 
-    work.archive_card(&card(5).await, author("developer"))
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "archive").await;
+        work.archive_card(&card(5).await, author("developer"))
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "archive").await;
 
-    work.unarchive_card(&card(5).await, author("developer"))
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "unarchive").await;
+        work.unarchive_card(&card(5).await, author("developer"))
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "unarchive").await;
 
-    work.delete_card(&card(7).await).await.unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "delete").await;
+        work.delete_card(&card(7).await).await.unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "delete").await;
+    };
+    change_cards().await;
 
     let question = work
         .node(&work.id_for(WorkNodeKind::Question, "q-2").unwrap())
@@ -197,113 +214,119 @@ async fn a_held_board_reads_as_a_whole_read_after_every_kind_of_write() {
     .unwrap();
     same_as_whole(&work, &store, &settings, &mut ask, "receipt").await;
 
-    work.reparent_card(
-        &card(9).await,
-        Some(&card_id(10)),
-        hylla_work::ChangeLine {
-            author: author("developer"),
-            body: "Put under another card.".into(),
-            change: hylla_work::BoardChange::Pinned,
-            to: Vec::new(),
-        },
-    )
-    .await
-    .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "reparent").await;
-
-    // A nest or unnest closes an edge and opens none at the same endpoints,
-    // so the closed edge is all that tells the held board it went.
-    let line = || hylla_work::ChangeLine {
-        author: author("developer"),
-        body: "Nest.".into(),
-        change: hylla_work::BoardChange::Pinned,
-        to: Vec::new(),
-    };
-    work.reparent_card(&card(20).await, Some(&card_id(21)), line())
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "nest").await;
-    work.reparent_card(&card(21).await, Some(&card_id(22)), line())
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "nest a chain").await;
-    work.reparent_card(&card(20).await, None, line())
-        .await
-        .unwrap();
-    work.reparent_card(&card(22).await, Some(&card_id(20)), line())
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "unnest and nest again").await;
-
-    let run = work.id_for(WorkNodeKind::Run, "run%2F0").unwrap();
-    let step = work
-        .create(
-            node(WorkNodeKind::Card, "run%2F0:step%3A9", "doing"),
-            &[(WorkEdgeKind::StepOf, run)],
-        )
-        .await
-        .unwrap();
-    work.create(
-        node(WorkNodeKind::Question, "eq-rq", "Carry on?"),
-        &[(WorkEdgeKind::On, step.id.clone())],
-    )
-    .await
-    .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "run step").await;
-
-    board
-        .place(&card(12).await, &author("developer"), "todo", Some(0))
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "place").await;
-
-    board
-        .pin(&card(13).await, &author("developer"), true)
-        .await
-        .unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "pin").await;
-
-    // Made, changed and moved between two checks: its first version is
-    // already closed when the held board next moves.
-    let made = work
-        .create_card(
-            hylla_work::NewCard {
-                key: "eq-made".into(),
-                author: author("orchestrator"),
-                title: "Made between checks".into(),
-                column: "todo".into(),
-                body: "First words.".into(),
+    let mut change_parents = async || {
+        work.reparent_card(
+            &card(9).await,
+            Some(&card_id(10)),
+            hylla_work::ChangeLine {
+                author: author("developer"),
+                body: "Put under another card.".into(),
+                change: hylla_work::BoardChange::Pinned,
                 to: Vec::new(),
             },
-            &cols,
         )
         .await
         .unwrap();
-    let made = board
-        .edit(
-            &made,
-            &author("orchestrator"),
-            None,
-            Some("Second words.".into()),
-            &limits,
+        same_as_whole(&work, &store, &settings, &mut ask, "reparent").await;
+
+        // A nest or unnest closes an edge and opens none at the same endpoints,
+        // so the closed edge is all that tells the held board it went.
+        let line = || hylla_work::ChangeLine {
+            author: author("developer"),
+            body: "Nest.".into(),
+            change: hylla_work::BoardChange::Pinned,
+            to: Vec::new(),
+        };
+        work.reparent_card(&card(20).await, Some(&card_id(21)), line())
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "nest").await;
+        work.reparent_card(&card(21).await, Some(&card_id(22)), line())
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "nest a chain").await;
+        work.reparent_card(&card(20).await, None, line())
+            .await
+            .unwrap();
+        work.reparent_card(&card(22).await, Some(&card_id(20)), line())
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "unnest and nest again").await;
+    };
+    change_parents().await;
+
+    let mut change_board = async || {
+        let run = work.id_for(WorkNodeKind::Run, "run%2F0").unwrap();
+        let step = work
+            .create(
+                node(WorkNodeKind::Card, "run%2F0:step%3A9", "doing"),
+                &[(WorkEdgeKind::StepOf, run)],
+            )
+            .await
+            .unwrap();
+        work.create(
+            node(WorkNodeKind::Question, "eq-rq", "Carry on?"),
+            &[(WorkEdgeKind::On, step.id.clone())],
         )
         .await
         .unwrap();
-    work.move_card(&made, author("orchestrator"), "doing", &cols)
+        same_as_whole(&work, &store, &settings, &mut ask, "run step").await;
+
+        board
+            .place(&card(12).await, &author("developer"), "todo", Some(0))
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "place").await;
+
+        board
+            .pin(&card(13).await, &author("developer"), true)
+            .await
+            .unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "pin").await;
+
+        // Made, changed and moved between two checks: its first version is
+        // already closed when the held board next moves.
+        let made = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "eq-made".into(),
+                    author: author("orchestrator"),
+                    title: "Made between checks".into(),
+                    column: "todo".into(),
+                    body: "First words.".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let made = board
+            .edit(
+                &made,
+                &author("orchestrator"),
+                None,
+                Some("Second words.".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        work.move_card(&made, author("orchestrator"), "doing", &cols)
+            .await
+            .unwrap();
+        // Several kinds in one stretch.
+        work.create(
+            node(WorkNodeKind::Comment, "eq-comment-2", "Another."),
+            &[(WorkEdgeKind::On, card_id(14))],
+        )
         .await
         .unwrap();
-    // Several kinds in one stretch.
-    work.create(
-        node(WorkNodeKind::Comment, "eq-comment-2", "Another."),
-        &[(WorkEdgeKind::On, card_id(14))],
-    )
-    .await
-    .unwrap();
-    work.archive_card(&card(15).await, author("developer"))
-        .await
-        .unwrap();
-    work.delete_card(&card(19).await).await.unwrap();
-    same_as_whole(&work, &store, &settings, &mut ask, "many in one stretch").await;
+        work.archive_card(&card(15).await, author("developer"))
+            .await
+            .unwrap();
+        work.delete_card(&card(19).await).await.unwrap();
+        same_as_whole(&work, &store, &settings, &mut ask, "many in one stretch").await;
+    };
+    change_board().await;
 
     // What hangs on a thread entry rather than on the card.
     work.attach(

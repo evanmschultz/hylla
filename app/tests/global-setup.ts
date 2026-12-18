@@ -10,6 +10,7 @@ import {
   KANBAN_DEMO,
   pinnedBinary,
 } from "./e2e-bins";
+import { backendEnv } from "./e2e-data";
 import { fixtureFailure } from "./fixture-bound";
 import { watchPageServerForRun } from "./page-server-watch";
 import { ViteWarmupOwner } from "./vite-warm-entry";
@@ -49,12 +50,19 @@ export function runSeeder(
   workDb: string,
   cwd: string,
 ): void {
-  runPinned(`${label} (kanban_demo)`, KANBAN_DEMO, [settingsDb], cwd);
+  const env = backendEnv(path.dirname(workDb));
+  if (settingsDb !== env.HYLLA_SETTINGS_DB || workDb !== env.HYLLA_WORK_DB) {
+    throw new Error(
+      "Both seed databases must belong to the run's data folder.",
+    );
+  }
+  runPinned(`${label} (kanban_demo)`, KANBAN_DEMO, [settingsDb], cwd, env);
   runPinned(
     `${label} (project)`,
     DEVSERVER,
     ["--project-logged-runs", "--settings-db", settingsDb, "--work-db", workDb],
     cwd,
+    env,
   );
 }
 
@@ -74,12 +82,13 @@ function runPinned(
   binary: CargoBinary,
   args: string[],
   cwd: string,
+  env: NodeJS.ProcessEnv,
 ): void {
   const executable = pinnedBinary(binary);
   try {
     execFileSync(executable, args, {
       cwd,
-      env: { ...process.env, SHELL: undefined },
+      env: { ...env, SHELL: undefined },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 300_000,
       maxBuffer: SEED_CAPTURE_LIMIT_BYTES,

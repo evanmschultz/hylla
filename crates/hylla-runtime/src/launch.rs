@@ -162,6 +162,8 @@ pub struct LaunchAsk {
     pub dirs: DataDirs,
     /// Which agent starts.
     pub who: LaunchWho,
+    /// Graph name supplied for this launch only, independent of the agent name.
+    pub artifact_id: Option<String>,
     /// The first prompt, when one is given.
     pub prompt: Option<PromptFrom>,
     /// Words the caller adds to the line, put where the line says they may go.
@@ -2397,6 +2399,7 @@ async fn store_call(
 /// What every step of one launch reads: the parts of its [`LaunchAsk`] but the agent and the
 /// prompt.
 struct Context<'a> {
+    artifact_id: Option<&'a str>,
     settings: &'a SettingsDb,
     dirs: &'a DataDirs,
     extra: &'a [String],
@@ -2532,6 +2535,7 @@ async fn launch_watched<W: SignalWatch>(
         return Err(stop(LaunchStep::Signals, RecordState::NoneSaved, fault));
     }
     let LaunchAsk {
+        artifact_id,
         settings,
         dirs,
         who,
@@ -2543,6 +2547,7 @@ async fn launch_watched<W: SignalWatch>(
         call,
     } = ask;
     let context = Context {
+        artifact_id: artifact_id.as_deref(),
         settings: &settings,
         dirs: &dirs,
         extra: &extra,
@@ -3155,6 +3160,7 @@ async fn run_begun<W: SignalWatch>(
     let settings = context.settings;
     let minted = if begun.uses_board_config {
         let ask = MintSaved {
+            artifact_id: context.artifact_id,
             settings,
             dirs: context.dirs,
             short_id: &begun.short_id,
@@ -3859,6 +3865,7 @@ mod tests {
         /// What a launch of `who` with `prompt` takes in this fixture.
         fn ask(&self, who: LaunchWho, prompt: Option<PromptFrom>) -> LaunchAsk {
             LaunchAsk {
+                artifact_id: None,
                 settings: self.settings.clone(),
                 dirs: self.dirs.clone(),
                 who,
@@ -9001,6 +9008,7 @@ mod tests {
                     ),
                     Board::Unreadable => {
                         matches!(draw, Some(AgentStartError::BoardUnreadable { .. }))
+                            && err.to_string().contains("ana.lock")
                     }
                 };
                 assert!(at_the_check, "{case}: {err:?}");

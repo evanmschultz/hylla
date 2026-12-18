@@ -5399,133 +5399,138 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
     let author = || ASKER.to_owned();
     let private_key = || WALK_CARD.to_owned();
 
-    // The reads.
-    for entry in [&note, &answered.id, &answer] {
-        let got = orch
-            .run_board_entry_get(BoardEntryGetParams {
-                entry_id: entry.to_string(),
-            })
-            .await;
-        replies.push(("hylla_board_entry_get", said(got)));
-    }
-    replies.push((
-        "hylla_board_get",
-        said(
-            orch.run_board_get(BoardGetParams {
-                include_threads: Some(true),
-                ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_board_get",
-        said(
-            orch.run_board_get(BoardGetParams {
-                card_ids: Some(vec![private_key()]),
-                include_threads: Some(true),
-                ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_board_get",
-        said(
-            orch.run_board_get(BoardGetParams {
-                columns: Some(vec!["drafts".to_owned(), WALK_COLUMN.to_owned()]),
-                include_archived: true,
-                include_threads: Some(true),
-                ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_board_pending",
-        said(
-            reader
-                .run_board_pending(BoardPendingParams::default())
+    // Poll each phase separately: at opt-level 0 the inline awaits otherwise
+    // reserve their temporary stack space for the entire test.
+    let mut read_routes = async || {
+        // The reads.
+        for entry in [&note, &answered.id, &answer] {
+            let got = orch
+                .run_board_entry_get(BoardEntryGetParams {
+                    entry_id: entry.to_string(),
+                })
+                .await;
+            replies.push(("hylla_board_entry_get", said(got)));
+        }
+        replies.push((
+            "hylla_board_get",
+            said(
+                orch.run_board_get(BoardGetParams {
+                    include_threads: Some(true),
+                    ..Default::default()
+                })
                 .await,
-        ),
-    ));
-    for word in [
-        WALK_TITLE,
-        WALK_BODY,
-        WALK_NOTE,
-        WALK_ANSWER,
-        WALK_HELD_TITLE,
-    ] {
-        let found = orch
-            .run_board_search(crate::tools::board_search::BoardSearchParams {
-                query: Some(word.into()),
-                ..Default::default()
-            })
-            .await;
-        // A reply may repeat the word asked for, which says nothing of the board.
-        replies.push(("hylla_board_search", said(found).replace(word, "<asked>")));
-    }
-    for named in [WALK_CARD, "walk-"] {
-        let got = orch
-            .run_card_get(CardGetParams {
-                card_id: named.to_owned(),
-                include_threads: Some(true),
-                ..Default::default()
-            })
-            .await;
-        replies.push(("hylla_card_get", said(got)));
+            ),
+        ));
+        replies.push((
+            "hylla_board_get",
+            said(
+                orch.run_board_get(BoardGetParams {
+                    card_ids: Some(vec![private_key()]),
+                    include_threads: Some(true),
+                    ..Default::default()
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_board_get",
+            said(
+                orch.run_board_get(BoardGetParams {
+                    columns: Some(vec!["drafts".to_owned(), WALK_COLUMN.to_owned()]),
+                    include_archived: true,
+                    include_threads: Some(true),
+                    ..Default::default()
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_board_pending",
+            said(
+                reader
+                    .run_board_pending(BoardPendingParams::default())
+                    .await,
+            ),
+        ));
+        for word in [
+            WALK_TITLE,
+            WALK_BODY,
+            WALK_NOTE,
+            WALK_ANSWER,
+            WALK_HELD_TITLE,
+        ] {
+            let found = orch
+                .run_board_search(crate::tools::board_search::BoardSearchParams {
+                    query: Some(word.into()),
+                    ..Default::default()
+                })
+                .await;
+            // A reply may repeat the word asked for, which says nothing of the board.
+            replies.push(("hylla_board_search", said(found).replace(word, "<asked>")));
+        }
+        for named in [WALK_CARD, "walk-"] {
+            let got = orch
+                .run_card_get(CardGetParams {
+                    card_id: named.to_owned(),
+                    include_threads: Some(true),
+                    ..Default::default()
+                })
+                .await;
+            replies.push(("hylla_card_get", said(got)));
+            let children = orch
+                .run_card_children(CardChildrenParams {
+                    card_key: named.to_owned(),
+                    limit: None,
+                    cursor: None,
+                })
+                .await;
+            replies.push(("hylla_card_children", said(children)));
+        }
         let children = orch
             .run_card_children(CardChildrenParams {
-                card_key: named.to_owned(),
+                card_key: WALK_PUBLIC.to_owned(),
                 limit: None,
                 cursor: None,
             })
             .await;
         replies.push(("hylla_card_children", said(children)));
-    }
-    let children = orch
-        .run_card_children(CardChildrenParams {
-            card_key: WALK_PUBLIC.to_owned(),
-            limit: None,
-            cursor: None,
-        })
-        .await;
-    replies.push(("hylla_card_children", said(children)));
-    replies.push((
-        "hylla_card_get",
-        said(
-            pinned
-                .run_card_get(CardGetParams {
-                    card_id: private_key(),
-                    include_threads: Some(true),
-                    ..Default::default()
-                })
-                .await,
-        ),
-    ));
-    let history = orch
-        .run_card_history(CardHistoryParams {
-            card_key: private_key(),
-        })
-        .await;
-    replies.push(("hylla_card_history", said(history)));
-    replies.push(("hylla_board_columns", said(orch.run_board_columns().await)));
-    for card_key in [Some(private_key()), None] {
-        let failed = orch
-            .run_board_embed_failed(BoardEmbedFailedParams {
-                card_key,
-                limit: None,
+        replies.push((
+            "hylla_card_get",
+            said(
+                pinned
+                    .run_card_get(CardGetParams {
+                        card_id: private_key(),
+                        include_threads: Some(true),
+                        ..Default::default()
+                    })
+                    .await,
+            ),
+        ));
+        let history = orch
+            .run_card_history(CardHistoryParams {
+                card_key: private_key(),
             })
             .await;
-        replies.push(("hylla_board_embed_failed", said(failed)));
-    }
-    let retried = orch
-        .run_board_embed_retry(BoardEmbedRetryParams {
-            card_key: Some(private_key()),
-            all: None,
-        })
-        .await;
-    replies.push(("hylla_board_embed_retry", said(retried)));
+        replies.push(("hylla_card_history", said(history)));
+        replies.push(("hylla_board_columns", said(orch.run_board_columns().await)));
+        for card_key in [Some(private_key()), None] {
+            let failed = orch
+                .run_board_embed_failed(BoardEmbedFailedParams {
+                    card_key,
+                    limit: None,
+                })
+                .await;
+            replies.push(("hylla_board_embed_failed", said(failed)));
+        }
+        let retried = orch
+            .run_board_embed_retry(BoardEmbedRetryParams {
+                card_key: Some(private_key()),
+                all: None,
+            })
+            .await;
+        replies.push(("hylla_board_embed_retry", said(retried)));
+    };
+    read_routes().await;
 
     // The column change, both ways a refusal can quote a private row.
     let change = |yes: &NodeId| BoardColumnChangeParams {
@@ -5561,280 +5566,286 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
         ),
     ));
 
-    // The single writes, each naming the private card.
-    let archive = || CardArchiveParams {
-        card_key: private_key(),
-        author: author(),
-        archive_reach: None,
-    };
-    replies.push((
-        "hylla_card_archive",
-        said(
-            orch.run_card_archive("hylla_card_archive", true, archive())
+    let mut create_and_note_routes = async || {
+        // The single writes, each naming the private card.
+        let archive = || CardArchiveParams {
+            card_key: private_key(),
+            author: author(),
+            archive_reach: None,
+        };
+        replies.push((
+            "hylla_card_archive",
+            said(
+                orch.run_card_archive("hylla_card_archive", true, archive())
+                    .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_unarchive",
+            said(
+                orch.run_card_archive("hylla_card_unarchive", false, archive())
+                    .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_attach",
+            said(
+                orch.run_card_attach(CardAttachParams {
+                    card_key: private_key(),
+                    target_id: None,
+                    author: author(),
+                    paths: vec!["/nonexistent/walk.md".to_owned()],
+                })
                 .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_unarchive",
-        said(
-            orch.run_card_archive("hylla_card_unarchive", false, archive())
-                .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_attach",
-        said(
-            orch.run_card_attach(CardAttachParams {
-                card_key: private_key(),
-                target_id: None,
-                author: author(),
-                paths: vec!["/nonexistent/walk.md".to_owned()],
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_comment",
-        said(
-            orch.run_card_comment(CardCommentParams {
-                card_key: Some(private_key()),
-                author: Some(author()),
-                body: "walking".into(),
-                ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_comment",
-        said(
-            orch.run_card_comment(CardCommentParams {
-                card_key: Some(WALK_PUBLIC.to_owned()),
-                author: Some(author()),
-                body: "see [it](./ref/k)".into(),
-                links: vec![LinkWire {
-                    key: "k".into(),
-                    target: LinkTargetWire::Comment {
-                        node_id: note.to_string(),
-                    },
-                }],
-                ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_outcome",
-        said(
-            orch.run_card_note(
-                "hylla_card_outcome",
-                WorkNodeKind::Outcome,
-                CardNoteParams {
+            ),
+        ));
+        replies.push((
+            "hylla_card_comment",
+            said(
+                orch.run_card_comment(CardCommentParams {
                     card_key: Some(private_key()),
                     author: Some(author()),
                     body: "walking".into(),
                     ..Default::default()
-                },
-            )
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_ask",
-        said(
-            pinned
-                .run_card_ask(CardWriteParams {
-                    card_id: private_key(),
-                    agent_id: AGENT.into(),
-                    body: "walking".into(),
-                    links: Vec::new(),
                 })
                 .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_batch",
-        said(
-            pinned
-                .run_card_batch(CardBatchParams {
-                    card_id: private_key(),
-                    agent_id: AGENT.into(),
-                    items: vec![CardBatchItem::Comment {
+            ),
+        ));
+        replies.push((
+            "hylla_card_comment",
+            said(
+                orch.run_card_comment(CardCommentParams {
+                    card_key: Some(WALK_PUBLIC.to_owned()),
+                    author: Some(author()),
+                    body: "see [it](./ref/k)".into(),
+                    links: vec![LinkWire {
+                        key: "k".into(),
+                        target: LinkTargetWire::Comment {
+                            node_id: note.to_string(),
+                        },
+                    }],
+                    ..Default::default()
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_outcome",
+            said(
+                orch.run_card_note(
+                    "hylla_card_outcome",
+                    WorkNodeKind::Outcome,
+                    CardNoteParams {
+                        card_key: Some(private_key()),
+                        author: Some(author()),
+                        body: "walking".into(),
+                        ..Default::default()
+                    },
+                )
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_ask",
+            said(
+                pinned
+                    .run_card_ask(CardWriteParams {
+                        card_id: private_key(),
+                        agent_id: AGENT.into(),
                         body: "walking".into(),
                         links: Vec::new(),
-                    }],
-                })
-                .await,
-        ),
-    ));
-    for creating in [
-        CardCreateParams {
-            card_id: Some(private_key()),
-            author: author(),
-            column: "ready".into(),
-            title: "Mine".into(),
-            body: "text".into(),
-            ..Default::default()
-        },
-        CardCreateParams {
-            parent_card_id: Some(private_key()),
-            author: author(),
-            column: "ready".into(),
-            title: "Mine".into(),
-            body: "text".into(),
-            ..Default::default()
-        },
-    ] {
-        replies.push((
-            "hylla_card_create",
-            said(orch.run_card_create(creating).await),
+                    })
+                    .await,
+            ),
         ));
-    }
-    let version = card.uuid.to_string();
-    replies.push((
-        "hylla_card_delete",
-        said(
-            orch.run_card_delete(CardDeleteParams {
-                card_key: private_key(),
-                version: version.clone(),
-                thread: Vec::new(),
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_delete",
-        said(
-            orch.run_card_delete(delete_params(&orch, WALK_PUBLIC).await)
-                .await,
-        ),
-    ));
-    replies.push((
-        "hylla_board_purge_archived",
-        said(
-            orch.run_archive_purge(ArchivePurgeParams {
-                keep_authors: vec![author()],
-                keep_commenters: Vec::new(),
-                keep_keys: vec![WALK_PUBLIC.to_owned()],
-                dry_run: true,
-                expected_selection: None,
-                project: "/nonexistent".to_owned(),
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_edit",
-        said(
-            orch.run_card_edit(CardEditParams {
-                card_key: private_key(),
-                author: author(),
-                version: Some(version.clone()),
-                title: Some("Read it".into()),
-                body: None,
-                links: None,
-                to: None,
-                editors: None,
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_outline",
-        said(
-            orch.run_card_outline(CardOutlineParams {
-                card_key: private_key(),
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_patch",
-        said(
-            orch.run_card_patch(CardPatchParams {
-                card_key: private_key(),
-                author: author(),
-                version,
-                title: Some("Read it".into()),
-                ops: Vec::new(),
-                links_add: Vec::new(),
-                links_remove: Vec::new(),
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_move",
-        said(
-            orch.run_card_move(CardMoveParams {
-                card_key: private_key(),
+        replies.push((
+            "hylla_card_batch",
+            said(
+                pinned
+                    .run_card_batch(CardBatchParams {
+                        card_id: private_key(),
+                        agent_id: AGENT.into(),
+                        items: vec![CardBatchItem::Comment {
+                            body: "walking".into(),
+                            links: Vec::new(),
+                        }],
+                    })
+                    .await,
+            ),
+        ));
+        for creating in [
+            CardCreateParams {
+                card_id: Some(private_key()),
                 author: author(),
                 column: "ready".into(),
-                position: None,
-                ask: None,
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_card_pin",
-        said(
-            orch.run_card_pin(CardPinParams {
-                card_key: private_key(),
-                author: author(),
-                pinned: true,
-            })
-            .await,
-        ),
-    ));
-    for (card_key, parent_card_key) in [(WALK_CARD, ""), (WALK_PUBLIC, WALK_CARD)] {
-        let moved = orch
-            .run_card_reparent(CardReparentParams {
-                card_key: card_key.to_owned(),
-                author: author(),
-                parent_card_key: parent_card_key.to_owned(),
-                version: None,
-            })
-            .await;
-        replies.push(("hylla_card_reparent", said(moved)));
-    }
-    replies.push((
-        "hylla_card_style",
-        said(
-            orch.run_card_style(CardStyleParams {
-                card_key: private_key(),
-                author: author(),
-                kind: None,
-                colour: None,
-            })
-            .await,
-        ),
-    ));
-    replies.push((
-        "hylla_question_ask",
-        said(
-            orch.run_question_ask(QuestionAskParams {
-                card_id: private_key(),
-                author: author(),
-                title: "Walking?".into(),
+                title: "Mine".into(),
                 body: "text".into(),
                 ..Default::default()
-            })
-            .await,
-        ),
-    ));
-    for question in [&answered.id, &open.id] {
-        let replied = orch
-            .run_question_answer(QuestionAnswerParams {
-                question_id: question.to_string(),
+            },
+            CardCreateParams {
+                parent_card_id: Some(private_key()),
                 author: author(),
-                body: "walking".into(),
-                follow_up: None,
-                links: Vec::new(),
-            })
-            .await;
-        replies.push(("hylla_question_answer", said(replied)));
-    }
+                column: "ready".into(),
+                title: "Mine".into(),
+                body: "text".into(),
+                ..Default::default()
+            },
+        ] {
+            replies.push((
+                "hylla_card_create",
+                said(orch.run_card_create(creating).await),
+            ));
+        }
+    };
+    create_and_note_routes().await;
+    let mut edit_and_question_routes = async || {
+        let version = card.uuid.to_string();
+        replies.push((
+            "hylla_card_delete",
+            said(
+                orch.run_card_delete(CardDeleteParams {
+                    card_key: private_key(),
+                    version: version.clone(),
+                    thread: Vec::new(),
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_delete",
+            said(
+                orch.run_card_delete(delete_params(&orch, WALK_PUBLIC).await)
+                    .await,
+            ),
+        ));
+        replies.push((
+            "hylla_board_purge_archived",
+            said(
+                orch.run_archive_purge(ArchivePurgeParams {
+                    keep_authors: vec![author()],
+                    keep_commenters: Vec::new(),
+                    keep_keys: vec![WALK_PUBLIC.to_owned()],
+                    dry_run: true,
+                    expected_selection: None,
+                    project: "/nonexistent".to_owned(),
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_edit",
+            said(
+                orch.run_card_edit(CardEditParams {
+                    card_key: private_key(),
+                    author: author(),
+                    version: Some(version.clone()),
+                    title: Some("Read it".into()),
+                    body: None,
+                    links: None,
+                    to: None,
+                    editors: None,
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_outline",
+            said(
+                orch.run_card_outline(CardOutlineParams {
+                    card_key: private_key(),
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_patch",
+            said(
+                orch.run_card_patch(CardPatchParams {
+                    card_key: private_key(),
+                    author: author(),
+                    version,
+                    title: Some("Read it".into()),
+                    ops: Vec::new(),
+                    links_add: Vec::new(),
+                    links_remove: Vec::new(),
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_move",
+            said(
+                orch.run_card_move(CardMoveParams {
+                    card_key: private_key(),
+                    author: author(),
+                    column: "ready".into(),
+                    position: None,
+                    ask: None,
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_card_pin",
+            said(
+                orch.run_card_pin(CardPinParams {
+                    card_key: private_key(),
+                    author: author(),
+                    pinned: true,
+                })
+                .await,
+            ),
+        ));
+        for (card_key, parent_card_key) in [(WALK_CARD, ""), (WALK_PUBLIC, WALK_CARD)] {
+            let moved = orch
+                .run_card_reparent(CardReparentParams {
+                    card_key: card_key.to_owned(),
+                    author: author(),
+                    parent_card_key: parent_card_key.to_owned(),
+                    version: None,
+                })
+                .await;
+            replies.push(("hylla_card_reparent", said(moved)));
+        }
+        replies.push((
+            "hylla_card_style",
+            said(
+                orch.run_card_style(CardStyleParams {
+                    card_key: private_key(),
+                    author: author(),
+                    kind: None,
+                    colour: None,
+                })
+                .await,
+            ),
+        ));
+        replies.push((
+            "hylla_question_ask",
+            said(
+                orch.run_question_ask(QuestionAskParams {
+                    card_id: private_key(),
+                    author: author(),
+                    title: "Walking?".into(),
+                    body: "text".into(),
+                    ..Default::default()
+                })
+                .await,
+            ),
+        ));
+        for question in [&answered.id, &open.id] {
+            let replied = orch
+                .run_question_answer(QuestionAnswerParams {
+                    question_id: question.to_string(),
+                    author: author(),
+                    body: "walking".into(),
+                    follow_up: None,
+                    links: Vec::new(),
+                })
+                .await;
+            replies.push(("hylla_question_answer", said(replied)));
+        }
+    };
+    edit_and_question_routes().await;
 
     // The batches, one item at a time so that each item's refusal is read.
     for item in [
@@ -7434,115 +7445,130 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
     assert_eq!(rig.witness.format(), format, "the board's format");
     let server = rig.server(None).await;
     let person = Person::of(&rig);
-    rig.make_private("secret", true).await;
-    person.born_in("hidden", "secret", "hidden body").await;
-    person
-        .comment("hidden", "hidden-note", "hidden words", &["orch"])
-        .await;
-    person.born_in("was-secret", "secret", "first text").await;
-    person
-        .rename_with_text("was-secret", "Renamed while private", "private-era text")
-        .await;
-    person.move_to("was-secret", "backlog").await;
-    person.born_in("parent", "backlog", "parent body").await;
-    person.born_in("child", "backlog", "child body").await;
-    let parent = person.card("parent").await.id;
-    person.put_under("child", &parent).await;
-    let hidden = person.card("hidden").await.id;
-    person
-        .born_in("under-hidden", "backlog", "under a private card")
-        .await;
-    person.put_under("under-hidden", &hidden).await;
-    person.born_in("old", "backlog", "old body").await;
-    person
-        .comment("old", "old-note", "a note on an old card", &[])
-        .await;
-    person.archive("old").await;
-    person
-        .born_in("old-hidden", "secret", "old and private")
-        .await;
-    person.archive("old-hidden").await;
-    let asked = |key: &str, title: &str| hylla_work::NewQuestion {
-        key: key.to_owned(),
-        author: Author::new("orch").expect("author"),
-        title: title.to_owned(),
-        body: "a question".to_owned(),
-        refs: Vec::new(),
-        to: Vec::new(),
-        terminal: None,
+    // Poll each phase separately: at opt-level 0 the inline awaits otherwise
+    // reserve their temporary stack space for the entire test.
+    let seed_cards = async || {
+        let seed_private = async || {
+            rig.make_private("secret", true).await;
+            person.born_in("hidden", "secret", "hidden body").await;
+            person
+                .comment("hidden", "hidden-note", "hidden words", &["orch"])
+                .await;
+            person.born_in("was-secret", "secret", "first text").await;
+            person
+                .rename_with_text("was-secret", "Renamed while private", "private-era text")
+                .await;
+            person.move_to("was-secret", "backlog").await;
+        };
+        seed_private().await;
+        person.born_in("parent", "backlog", "parent body").await;
+        person.born_in("child", "backlog", "child body").await;
+        let parent = person.card("parent").await.id;
+        person.put_under("child", &parent).await;
+        let hidden = person.card("hidden").await.id;
+        person
+            .born_in("under-hidden", "backlog", "under a private card")
+            .await;
+        person.put_under("under-hidden", &hidden).await;
+        person.born_in("old", "backlog", "old body").await;
+        person
+            .comment("old", "old-note", "a note on an old card", &[])
+            .await;
+        person.archive("old").await;
+        person
+            .born_in("old-hidden", "secret", "old and private")
+            .await;
+        person.archive("old-hidden").await;
+        (parent, hidden)
     };
-    let target = person.card(KEY).await;
-    let answered = person
-        .work
-        .ask(
-            &target.id,
-            asked("answered", "Ship it?"),
-            &person.limits,
-            &[],
-        )
-        .await
-        .expect("question");
-    person
-        .work
-        .answer(&answered, Person::me(), "yes")
-        .await
-        .expect("answer");
-    person
-        .work
-        .ask(&parent, asked("open", "Which one?"), &person.limits, &[])
-        .await
-        .expect("open question");
+    let (parent, hidden) = seed_cards().await;
+    let seed_questions = async || {
+        let asked = |key: &str, title: &str| hylla_work::NewQuestion {
+            key: key.to_owned(),
+            author: Author::new("orch").expect("author"),
+            title: title.to_owned(),
+            body: "a question".to_owned(),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: None,
+        };
+        let target = person.card(KEY).await;
+        let answered = person
+            .work
+            .ask(
+                &target.id,
+                asked("answered", "Ship it?"),
+                &person.limits,
+                &[],
+            )
+            .await
+            .expect("question");
+        person
+            .work
+            .answer(&answered, Person::me(), "yes")
+            .await
+            .expect("answer");
+        person
+            .work
+            .ask(&parent, asked("open", "Which one?"), &person.limits, &[])
+            .await
+            .expect("open question");
+    };
+    seed_questions().await;
     let _project = person.link_a_file(&rig, "parent").await;
     person.link_a_card(&rig, KEY, &hidden).await;
     person.pin("child").await;
-    // Decided in `settings.db` alone: the card's row and number do not move.
-    person.born_in("decided", "backlog", "decided body").await;
-    let request = asked_on(&rig, "decided").await;
-    hylla_work::settings_request::record(
-        &rig.witness,
-        &rig.witness_settings,
-        &request.id,
-        &Person::me(),
-        hylla_settings::SettingsDecision::Deny { comment: None },
-        None,
-    )
-    .await
-    .expect("recorded ahead of the board");
-    // A run's step cards hold their column in their body.
-    let orch = Author::new("orch").expect("author");
-    let run = person
-        .work
-        .create(
-            hylla_work::NewWorkNode {
-                kind: WorkNodeKind::Run,
-                key: "run1".into(),
-                author: orch.clone(),
-                body: "wf".into(),
-                to: Vec::new(),
-            },
-            &[],
+    let seed_decision_and_run = async || {
+        // Decided in `settings.db` alone: the card's row and number do not move.
+        person.born_in("decided", "backlog", "decided body").await;
+        let request = asked_on(&rig, "decided").await;
+        hylla_work::settings_request::record(
+            &rig.witness,
+            &rig.witness_settings,
+            &request.id,
+            &Person::me(),
+            hylla_settings::SettingsDecision::Deny { comment: None },
+            None,
         )
         .await
-        .expect("run");
-    for (key, column) in [
-        ("run1:open-step", "backlog"),
-        ("run1:hidden-step", "secret"),
-    ] {
-        person
+        .expect("recorded ahead of the board");
+        // A run's step cards hold their column in their body.
+        let orch = Author::new("orch").expect("author");
+        let run = person
             .work
             .create(
                 hylla_work::NewWorkNode {
-                    kind: WorkNodeKind::Card,
-                    key: key.into(),
+                    kind: WorkNodeKind::Run,
+                    key: "run1".into(),
                     author: orch.clone(),
-                    body: column.into(),
+                    body: "wf".into(),
                     to: Vec::new(),
                 },
-                &[(WorkEdgeKind::StepOf, run.id.clone())],
+                &[],
             )
             .await
-            .expect("step card");
-    }
+            .expect("run");
+        for (key, column) in [
+            ("run1:open-step", "backlog"),
+            ("run1:hidden-step", "secret"),
+        ] {
+            person
+                .work
+                .create(
+                    hylla_work::NewWorkNode {
+                        kind: WorkNodeKind::Card,
+                        key: key.into(),
+                        author: orch.clone(),
+                        body: column.into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::StepOf, run.id.clone())],
+                )
+                .await
+                .expect("step card");
+        }
+    };
+    seed_decision_and_run().await;
 
     let latest = board_reads_agree(&server, &[None, Some(0)]).await;
     // The fixture holds what the replies are compared on.
