@@ -184,7 +184,7 @@ html[data-keyboard="open"] [data-slot="alert-dialog-content"] {
  * padding. With the keyboard up the heading and padding take the room the
  * form's fields and Create card need, so they give way. The heading is
  * clipped, not removed; the form says "New card" itself. A card shown has
- * neither: it fills the page under its own one bar (DL-607). The form sits in
+ * neither: it fills the page under its own one bar. The form sits in
  * the page's own `display: contents` fieldset, which switches it off while the
  * computer cannot be reached, so it is the page's grandchild by markup and its
  * child by layout.
@@ -247,7 +247,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-routing] {
  * leaves the box, as it does once a reply is sent.
  */
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-card-dock] :focus)
+  [data-card-panel]:has([data-card-dock] :focus, [data-composer-to-summary] [aria-expanded="true"], [data-composer-to-summary] [data-list-active])
   [data-testid="kanban-card-body"] {
   flex-basis: 0;
 }
@@ -255,7 +255,7 @@ html[data-keyboard="open"]
 /*
  * While the pinned box is typed in above the keyboard, who it goes to is on
  * the box's own label line, one button that opens the same list, rather than
- * in a row of finger-sized chips: the thread above needs that row (DL-641).
+ * in a row of finger-sized chips: the thread above needs that row.
  * The chips come back when focus leaves the box, as the keyboard goes. While
  * the line's own list is open the line stays, focus being in the list: gone,
  * the list would hang from a button no longer drawn. Shut, the list is still
@@ -350,7 +350,13 @@ html[data-keyboard="open"]
   }
 }
 
-/* Keep one readable line as the floor, with room to grow as text wraps. */
+/* markTightPanel removes the tight mark to measure the full layout. The
+ * textarea still has its compact inline height until the next render, so
+ * reserve one line with the full py-3 padding and both borders now. */
+html[data-keyboard="open"] [data-card-panel] [data-composer-box] textarea {
+  min-height: calc(1lh + 6 * var(--spacing) + 2px);
+}
+
 html[data-keyboard="open"] [data-card-tight] [data-composer-box] textarea {
   padding-block: var(--spacing);
   min-height: calc(1lh + 2.5 * var(--spacing));
@@ -438,7 +444,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
   /*
    * Controls hidden from sight must not take focus either. The shortcut hint
    * names keys a phone has none of; the box still reads it as its description.
-   * The box's label line stays: it says who the text goes to (DL-641).
+   * The box's label line stays: it says who the text goes to.
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
   html[data-keyboard="open"] [data-card-panel] [data-card-head-routing],
@@ -549,7 +555,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
 }
 
 /*
- * The tab bar's colour runs on to the screen's edges (DL-559 item 1). The
+ * The tab bar's colour runs on to the screen's edges. The
  * frame insets the page by the safe areas, so the bar alone would leave a
  * band of the page's colour under it, over the home indicator, and beside it
  * when the phone is sideways. While the bar stands, the frame paints that
