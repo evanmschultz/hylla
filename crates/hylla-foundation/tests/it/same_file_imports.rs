@@ -90,7 +90,7 @@ async fn value_and_macro_uses_reach_their_definitions() {
     tree.insert(
         "src/lib.rs".to_owned(),
         b"fn handler() {}\nfn get(_: fn()) {}\npub fn router() { get(handler); }\n\
-          fn helper() -> u32 { 1 }\nmod tests {\n    use super::*;\n    #[test]\n    fn check() { assert_eq!(helper(), 1); }\n}\n"
+          fn helper() -> u32 { 1 }\nmod tests {\n    use super::helper;\n    #[test]\n    fn check() { assert_eq!(helper(), 1); }\n}\n"
             .to_vec(),
     );
     let world = Foundation::with_files(tree);
