@@ -417,6 +417,22 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     drop(settings);
     let write_contention = common::resolve_write_contention(&cascade)?;
     let vector_index = common::resolve_vector_index(&cascade)?;
+    // Opening storage creates the corpus even on a fresh install. Resolve the
+    // runtime and finish any terminal key read before that can happen.
+    let content_runtime = match embedding_dim.as_ref().filter(|_| embed_content) {
+        Some(corpus_dim) => {
+            let (runtime, key) =
+                hylla_ingest::content_runtime::content_runtime_with_key_read(&cascade, corpus_dim)
+                    .context("resolve the content-embedding runtime this ingest writes through")?;
+            if let Some(key) = key {
+                key.ready()
+                    .await
+                    .context("check the content-embedding key")?;
+            }
+            Some(runtime)
+        }
+        None => None,
+    };
     let storage = common::open_corpus_storage_at_dim(
         &dirs.corpus_db,
         embedding_dim.as_ref(),
@@ -444,37 +460,10 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             .with_call_ignore(call_ignore)
             .with_skip_list(skip_list),
     );
-    // Resolve against the same cascade as the corpus width. Unlike a long-lived
-    // server, this one-shot command must check the key before starting the walk.
-    //
-    // ABSENCE STAYS THE PIPELINE GUARD'S CALL, unlike `serve`, which refuses a
-    // widthless corpus outright because a vector-less corpus has nowhere for an
-    // embedding to land (serve.rs:137-140), while this one-shot ingest already
-    // knows its own corpus, and only the guard knows whether THIS walk carries
-    // eligible content (pipeline.rs:1125-1130). Refusing here would reject a
-    // contentless ingest the guard legitimately permits; deferring keeps the
-    // eligible-node-count reject (`IngestError::MissingEmbeddingDeclaration`)
-    // as the single enforcement point (pipeline.rs:1128, the one construction
-    // site). What the resolve checks (content_runtime.rs:305-353) fails loud
-    // here, before a graph row is written, though on the on-disk path the
-    // corpus file and its schema already exist by then (common.rs:285-321, run
-    // at :246). An unreachable `base_url` or a wire model the provider rejects
-    // surfaces only at request time, mid-ingest (openai_compat.rs:88-106 builds
-    // a client and stores strings).
-    //
-    // `--mode structural` WITHHOLDS the runtime even when the declaration
-    // resolves, and DECLARES the ingest structural-only, which is what lets
-    // eligible content publish vector-less under a label rather than refuse.
-    let pipeline = match embedding_dim.as_ref().filter(|_| embed_content) {
-        Some(corpus_dim) => {
-            let (runtime, key) =
-                hylla_ingest::content_runtime::content_runtime_with_key_read(&cascade, corpus_dim)
-                    .context("resolve the content-embedding runtime this ingest writes through")?;
-            if let Some(key) = key {
-                key.ready()
-                    .await
-                    .context("check the content-embedding key")?;
-            }
+    // Structural mode needs no runtime. For an undeclared embedding width,
+    // only the pipeline knows whether the walk found content to embed.
+    let pipeline = match content_runtime {
+        Some(runtime) => {
             // The per-ingest size, rebound on the SAME cap-checking constructor
             // the global declaration goes through, so none can skip the check.
             let runtime = match args.split_max_chars {
@@ -840,6 +829,36 @@ mod tests {
         .await;
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         (repo, config_path)
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_leaves_no_corpus_file() {
+        const KEY: &str = "HYLLA_TEST_MISSING_INGEST_KEY";
+        let repo_dir = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let rows = hylla_test_support::embed_content_rows("http://127.0.0.1:1/v1")
+            .into_iter()
+            .map(|(name, row)| {
+                let mut value: serde_json::Value = serde_json::from_str(&row).unwrap();
+                if name == "providers.fixture" {
+                    value["auth_mode"] = "api_key".into();
+                    value["key_env_var"] = KEY.into();
+                }
+                (name, value)
+            })
+            .collect();
+        let (repo, env) = repo_and_config(&repo_dir, &config_dir, rows).await;
+        let err = run(&env, ingest_args(repo, "github.com/hylla-io/missing-key"))
+            .await
+            .expect_err("the fixture key is absent");
+        assert!(format!("{err:#}").contains(KEY), "{err:#}");
+        assert!(
+            !config_dir
+                .path()
+                .join("corpus.sqlite3")
+                .try_exists()
+                .unwrap()
+        );
     }
 
     /// Every pre-existing arm asserts a STRUCTURAL outcome, so it asks for the

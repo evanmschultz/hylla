@@ -49,6 +49,33 @@ async fn check_lines(closed: ServeStdioError, failed: bool, cause: &str, state: 
 }
 
 #[tokio::test]
+async fn serving_closes_the_run_opened_by_the_clients_first_tool_call() {
+    let audit = AuditDb::open_in_memory().await.expect("audit");
+    let server = super::server().await.with_audit(audit.clone());
+    crate::serve_with_audit(server, async |server| {
+        let (running, mut client) = super::serve_fixture(server, 64 * 1024).await;
+        client.send(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "hylla_audit_query_agent", "arguments": {"agent_id": "session-end-test"}}
+        })).await;
+        let reply = client.line().await.expect("tool response");
+        assert_eq!(reply["id"], 2, "{reply}");
+        assert!(reply.get("result").is_some(), "{reply}");
+        drop(client);
+        crate::session_ended(running.waiting().await?)
+    }).await.expect("clean disconnect");
+    let runs = audit
+        .runs_by_agent("session-end-test", None)
+        .await
+        .expect("runs");
+    let [run] = runs.items.as_slice() else {
+        panic!("expected one session run")
+    };
+    assert_eq!(run.outcome, "exited");
+    assert!(run.ended_ms.is_some());
+}
+
+#[tokio::test]
 async fn a_session_that_fails_closes_its_audit_run_as_failed() {
     let audit = AuditDb::open_in_memory().await.expect("audit");
     live_run(&audit, ID, 1).await;

@@ -97,6 +97,33 @@ fn assert_comment_event(event: &Value, item: &str, text: &str) {
 }
 
 impl Session {
+    /// Read through a ping response so even a missing notification ends the check.
+    fn poll_notifications(&mut self) -> Vec<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.runtime.block_on(async {
+            if let Some(watcher) = &mut self.watcher {
+                watcher
+                    .poll_peer(&mut self.pending, self.running.peer())
+                    .await
+                    .expect("poll");
+            }
+            self.client
+                .send(&json!({"jsonrpc":"2.0", "id":id, "method":"ping"}))
+                .await;
+            let mut sent = Vec::new();
+            loop {
+                let line = self.client.line().await.expect("ping response");
+                if line.get("id").is_some() {
+                    assert_eq!(line["id"], id, "{line}");
+                    assert!(line.get("result").is_some(), "{line}");
+                    return sent;
+                }
+                sent.push(line);
+            }
+        })
+    }
+
     fn call_with_events(&mut self, tool: &str, args: Value) -> (Value, Vec<Value>) {
         self.tick();
         (self.call(tool, args), self.events.drain(..).collect())
@@ -1001,10 +1028,18 @@ fn with_the_channel_off_nothing_is_declared_or_sent() {
     assert!(init["capabilities"].get("experimental").is_none());
     assert!(init["capabilities"]["tools"].get("listChanged").is_none());
     assert!(init.get("instructions").is_none());
-    rt.block_on(message(&work, "c-said", "hello"));
-    serve.tick();
+    let item = rt.block_on(message(&work, "c-said", "hello"));
+    assert_eq!(serve.poll_notifications(), Vec::<Value>::new());
     serve.ok("hylla_board_get", json!({}));
     assert!(serve.close().is_empty());
+
+    // The same message is due as soon as a channel is enabled.
+    let mut enabled = Session::as_agent(dir, ASKER);
+    let sent = enabled.poll_notifications();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["method"], "notifications/claude/channel");
+    assert_comment_event(&sent[0]["params"], &item, "hello");
+    assert!(enabled.close().is_empty());
 }
 
 #[test]
@@ -1131,15 +1166,18 @@ fn a_change_the_person_makes_to_the_columns_refreshes_the_tool_list() {
         &author(PERSON),
     ))
     .expect("add");
-    serve.tick();
-    assert_eq!(serve.list_changes, 1);
+    let sent = serve.poll_notifications();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["method"], "notifications/tools/list_changed");
+    assert!(sent[0].get("id").is_none());
     for tool in ["hylla_card_move", "hylla_card_create", "hylla_board_get"] {
         let text = describe(&mut serve, tool);
         assert!(text.contains("Ready for review (review)"), "{tool}: {text}");
     }
     let last = rt.block_on(message(&work, "last", "done"));
-    assert_comment_event(&serve.next_event(), &last, "done");
-    assert_eq!(serve.list_changes, 1);
+    let sent = serve.poll_notifications();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_comment_event(&sent[0]["params"], &last, "done");
     assert!(serve.close().is_empty());
 }
 

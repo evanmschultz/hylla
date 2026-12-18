@@ -25,6 +25,34 @@ use crate::link::PairingLink;
 use crate::pacing::{InputPacer, OsTail, Pace, PacingError};
 use crate::record::{Inbound, LinkBounds, PAIRING_APPROVED, RecordCodec, RecordError};
 
+/// Bound the device's wait by the time left on the original offer. Check
+/// both before polling and after a reply: the device may have slept. A short
+/// wake interval also catches wall-clock jumps on a completely silent socket.
+async fn within_pairing_budget<T>(
+    work: impl std::future::Future<Output = T>,
+    remaining: impl Fn() -> Duration,
+) -> Option<T> {
+    use std::future::Future;
+    use std::task::Poll;
+    let mut work = std::pin::pin!(work);
+    let interval = || remaining().min(Duration::from_secs(1));
+    let mut wake = std::pin::pin!(tokio::time::sleep(interval()));
+    std::future::poll_fn(|cx| {
+        if remaining().is_zero() {
+            return Poll::Ready(None);
+        }
+        if let Poll::Ready(value) = work.as_mut().poll(cx) {
+            return Poll::Ready((!remaining().is_zero()).then_some(value));
+        }
+        if wake.as_mut().poll(cx).is_ready() {
+            wake.as_mut().set(tokio::time::sleep(interval()));
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 type Socket = WebSocketStream<Stream>;
 
 /// The byte stream the link reads and writes: the TCP stream itself. A build with the
@@ -336,9 +364,16 @@ impl SealedClient {
         }
     }
 
-    /// After [`Self::pair`]: the owner's answer on the desktop. Unbounded in time on purpose: the
-    /// owner may be across the room, and the phone's user ends the wait by dropping this. `Ok`
-    /// only for [`PAIRING_APPROVED`]; any other close is `Rejected` carrying its own code.
+    /// After [`Self::pair`], wait only for the offer's remaining lifetime.
+    /// `None` means the deadline passed; only a sealed approval returns `Some(Ok(()))`.
+    pub async fn owner_answer_within(
+        &mut self,
+        remaining: impl Fn() -> Duration,
+    ) -> Option<Result<(), ClientError>> {
+        within_pairing_budget(self.owner_answer(), remaining).await
+    }
+
+    /// Read a sealed answer when the caller supplies its own outer timeout.
     pub async fn owner_answer(&mut self) -> Result<(), ClientError> {
         loop {
             match self.recv().await? {
@@ -586,6 +621,27 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[tokio::test]
+    async fn pairing_budget_ends_silent_waits_and_refuses_late_replies() {
+        use std::cell::Cell;
+        let left = Cell::new(Duration::from_secs(1));
+        let silent = std::future::pending::<()>();
+        let mut wait = std::pin::pin!(within_pairing_budget(silent, || left.get()));
+        assert!(futures::poll!(&mut wait).is_pending());
+        left.set(Duration::ZERO);
+        assert_eq!(futures::poll!(&mut wait), std::task::Poll::Ready(None));
+        left.set(Duration::from_secs(1));
+        let late = async {
+            left.set(Duration::ZERO);
+            true
+        };
+        assert_eq!(within_pairing_budget(late, || left.get()).await, None);
+        assert_eq!(
+            within_pairing_budget(async { true }, || Duration::from_secs(1)).await,
+            Some(true)
+        );
+    }
 
     /// Two networks on a schedule: index 0 is the one listed first (home Wi-Fi), index 1 the
     /// other (Tailscale). Each answers after its delay, or fails then when `None`.
