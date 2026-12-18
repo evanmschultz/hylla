@@ -4366,6 +4366,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::lsp::peer::{ImportAnswer, Script};
     use crate::testing::{
         LOADING_LIB, calls, implementations, loading_server_candidate, quiescent_signal, refuse,
         resolves, scripted_server, scripted_server_as, scripted_server_program,
@@ -6876,7 +6877,9 @@ mod tests {
         let (blobs, _bd) = blob_store();
         // Go declared as needing no server: the one way its code ingests with
         // none. Only Go is declared, so the call leaves `go.mod` out.
-        let pl = embedding_pipeline(storage, blobs)
+        let pl = pipeline(storage, blobs)
+            .with_structural_only()
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 LanguageServers::default().with_language_requirements([("go".to_owned(), false)]),
             )
@@ -7433,9 +7436,9 @@ mod tests {
         shipped_rust_declared(declare)
     }
 
-    /// The shipped rust declaration, `declare` applied to each candidate, for
-    /// a test that starts no server: its project refuses at the locate step,
-    /// which runs before any server spawns.
+    /// The shipped rust declaration with `declare` applied to each candidate.
+    /// Tests without a real analyzer either refuse at project lookup or
+    /// substitute a peer before the plan probes a candidate.
     fn shipped_rust_declared(
         declare: impl Fn(crate::lsp::detect::ServerCandidate) -> crate::lsp::detect::ServerCandidate,
     ) -> LanguageServers {
@@ -7485,6 +7488,7 @@ mod tests {
     /// A settings candidate as the one ingest launches, every member carried.
     fn as_declared(c: &hylla_settings::LspCandidate) -> crate::lsp::detect::ServerCandidate {
         crate::lsp::detect::ServerCandidate {
+            peer: None,
             command: c.command.clone(),
             args: c.args.clone(),
             install_hint: c.install_hint.clone(),
@@ -7621,7 +7625,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
             );
@@ -7638,7 +7643,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// A declared server that never answers `initialize` refuses the ingest
@@ -7742,7 +7747,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .in_workspace_root(workspace)
                     .with_session_bounds(session_bounds(std::time::Duration::from_millis(60))),
             );
@@ -7758,7 +7764,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// Two ingests of one branch through one shared pool reuse one server,
@@ -7831,7 +7837,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(server("sleep", &["3600"]));
+            .with_language_servers(Script::Ready.rust());
         let error = pl
             .ingest(&root, artifact, Snapshot::committed(1).unwrap())
             .await
@@ -7844,7 +7850,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
     }
 
     /// A served language the host passed no unit declarations for is refused
@@ -7934,7 +7940,8 @@ mod tests {
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_root_markers([("Rust".to_owned(), markers.clone())])
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     .with_session_pool_policy(warm(std::time::Duration::from_secs(60))),
@@ -7978,7 +7985,7 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in {text}");
         }
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -8013,7 +8020,8 @@ mod tests {
         requirements.remove("go");
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(
-                server("sleep", &["3600"])
+                Script::Ready
+                    .rust()
                     .with_language_requirements(requirements)
                     .with_root_markers([("rust".to_owned(), markers)])
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
@@ -8041,7 +8049,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(pl.session_pool.spawned().is_empty());
+        assert_eq!(pl.session_pool.starts(), 0);
         assert!(
             matches!(
                 Storage::get_artifact(&storage, &artifact).await,
@@ -8101,6 +8109,15 @@ mod tests {
             .in_workspace_root(workspace)
             .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
             .with_session_pool_policy(policy)
+    }
+
+    /// The in-memory peer, ready at once, declared whole for a single ingest.
+    fn peer_at(workspace: Utf8PathBuf) -> LanguageServers {
+        Script::Ready
+            .rust()
+            .in_workspace_root(workspace)
+            .with_session_bounds(session_bounds(std::time::Duration::from_secs(30)))
+            .with_session_pool_policy(warm(std::time::Duration::ZERO))
     }
 
     /// The servers start while the parse still runs: the parse's end waits
@@ -8567,7 +8584,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_language_servers(peer_at(workspace))
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest_with_publication_and_trace(
                 &root,
@@ -8609,7 +8626,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_language_servers(scripted_at(workspace, warm(std::time::Duration::ZERO)))
+            .with_language_servers(peer_at(workspace))
             .with_embedding_units(crate::testing::shipped_embedding_units());
         let artifact = ArtifactRef::new("github.com/me/held-burst", "main").unwrap();
         let source = Arc::new(SourceTree::open(&root, &artifact.branch).expect("source"));
@@ -9042,7 +9059,7 @@ mod tests {
         let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_lib_with_server(
             &lib,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -9069,7 +9086,7 @@ mod tests {
         let lib = format!("{LOADING_LIB}\npub fn hidden () -> i32 {{\n    2\n}}\n");
         let (storage, outcome) = ingest_fixture_with_server(
             &[("lib.rs", &lib)],
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
             true,
@@ -9087,9 +9104,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unnamed_call_unit_stores_its_file_in_the_receipt() {
         let artifact = ArtifactRef::new("fixture/unnamed-gap", "main").unwrap();
-        let candidate = quiescent_signal(loading_server_candidate(&["0".into(), String::new()]));
-        let servers = LanguageServers::new([("typescript".into(), vec![candidate])])
-            .with_language_requirements(shipped_requirements());
+        let servers = Script::Ready.servers("typescript");
         let (storage, outcome) = ingest_fixture_with_server(
             &[("bound.ts", "let l1 = () => 2;\n")],
             servers,
@@ -9136,7 +9151,7 @@ mod tests {
                 ("lib.rs", LOADING_LIB),
                 ("body.rs", "trait SizedBody { const SIZE: usize; }\nstruct Body;\nimpl SizedBody for Body { const SIZE: usize = 1; }\n"),
             ],
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
             true,
@@ -9158,7 +9173,7 @@ mod tests {
         let artifact = ArtifactRef::new("fixture/directory-gaps", "main").unwrap();
         let (storage, outcome) = ingest_lib_with_server(
             LOADING_LIB,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -9204,7 +9219,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/gap-file-serverless", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let report = embedding_pipeline(storage.clone(), blobs)
+        let report = pipeline(storage.clone(), blobs)
+            .with_structural_only()
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("ingest");
@@ -9382,10 +9399,13 @@ mod tests {
         let pool = crate::LspSessionPool::new();
         let mut bounds = session_bounds(std::time::Duration::from_secs(60));
         bounds.ready_deadline = std::time::Duration::from_secs(120);
-        let declared = rust_analyzer()
-            .in_workspace_root(workspace)
-            .with_session_bounds(bounds)
-            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        let declared = shipped_rust_declared(|real| crate::lsp::detect::ServerCandidate {
+            restart_on: real.restart_on,
+            ..quiescent_signal(Script::Warm.candidate())
+        })
+        .in_workspace_root(workspace)
+        .with_session_bounds(bounds)
+        .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
         let ingest = |snapshot: i64| {
             let (storage, pool, declared) = (storage.clone(), pool.clone(), declared.clone());
             let root = root.clone();
@@ -9394,13 +9414,13 @@ mod tests {
                 let (blobs, _bd) = blob_store();
                 IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
                     .with_language_servers(crate::testing::serverless_languages())
-                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_structural_only()
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(declared)
                     .with_session_pool(pool)
                     .ingest(&root, artifact, Snapshot::committed(snapshot).unwrap())
                     .await
-                    .expect("ingest with rust-analyzer");
+                    .expect("ingest with a warm peer");
             }
         };
         ingest(1).await;
@@ -9418,7 +9438,7 @@ mod tests {
         );
         ingest(2).await;
         assert_eq!(
-            pool.spawned().len(),
+            pool.starts(),
             1,
             "the server was started over for a commit that reshapes nothing"
         );
@@ -9466,9 +9486,7 @@ mod tests {
     async fn a_server_with_no_declared_ready_signal_is_named_in_the_report() {
         let artifact = ArtifactRef::new("github.com/me/unsignalled", "main").unwrap();
         let (storage, outcome) = ingest_with_loading_server(
-            loading_server_declared(std::time::Duration::from_secs(3600), "", |candidate| {
-                candidate
-            }),
+            Script::Loading.servers("rust"),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -9478,7 +9496,7 @@ mod tests {
             report.servers_without_ready_signal,
             [crate::report::ServerWithoutReadySignal {
                 language: "rust".to_owned(),
-                command: scripted_server_program(),
+                command: Script::COMMAND.to_owned(),
             }]
         );
         assert_eq!(
@@ -9559,7 +9577,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let outcome = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_structural_only()
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
                 servers
@@ -9574,17 +9592,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn missing_tool_refuses_ingest_with_server_remedy_and_no_publication() {
-        let mut candidate = loading_server_candidate(
-            &[
-                ["0".to_owned(), String::new()].as_slice(),
-                &refuse(
-                    "textDocument/definition",
-                    "",
-                    "needed [compiler-tool] missing",
-                ),
-            ]
-            .concat(),
-        );
+        let mut candidate = Script::Missing("textDocument/definition", "").candidate();
         candidate.install_hint = Some("install-custom-toolchain".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
             prefix: "needed [".into(),
@@ -9602,7 +9610,7 @@ mod tests {
         let error = outcome.expect_err("missing tool refuses ingest");
         assert!(
             matches!(&error, IngestError::CallEdges(CallEdgeError::MissingExecutable(missing))
-            if missing.command == scripted_server_program() && missing.executable == "compiler-tool")
+            if missing.command == Script::COMMAND && missing.executable == "compiler-tool")
         );
         assert!(
             error.to_string().contains("install-custom-toolchain"),
@@ -10057,6 +10065,36 @@ mod tests {
         );
     }
 
+    // The retained summary needs an embedded graph, but not an HTTP provider.
+    fn fixed_vectors() -> ContentEmbeddingRuntime {
+        struct Fixed;
+        #[async_trait::async_trait]
+        impl hylla_llm::Embedder for Fixed {
+            async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+                Ok(vec![crate::testing::expected_vector(); inputs.len()])
+            }
+            fn model_id(&self) -> &str {
+                crate::testing::MODEL
+            }
+        }
+        ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_double_for_tests(
+                Arc::new(Fixed),
+                std::time::Duration::from_secs(5),
+            ),
+            GuardConfig {
+                max_input_tokens: 8192,
+                margin: 0,
+                batch: crate::testing::one_request_limits(),
+            },
+            TokenCounter::resolve(CL100K_BASE).unwrap(),
+            crate::testing::MODEL,
+            crate::testing::dimension(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_import_keeps_only_an_unchanged_units_surviving_targets() {
         for case in [
@@ -10112,15 +10150,6 @@ mod tests {
             };
             let target = unit("b.rs", "target");
             for snapshot in 1..=4 {
-                let mut args = vec!["0".to_owned()];
-                args.extend(resolves(&[]));
-                if snapshot == 4 {
-                    args.extend(crate::testing::refuse(
-                        "textDocument/definition",
-                        "+ target()",
-                        "no target",
-                    ));
-                }
                 if matches!(snapshot, 2 | 3) {
                     match case {
                         "file import" | "module import" => std::fs::write(
@@ -10152,21 +10181,21 @@ mod tests {
                         .unwrap(),
                         _ => {}
                     }
-                    args.extend(crate::testing::hold(
-                        "textDocument/definition",
-                        "+ target()",
-                        &[2],
-                    ));
                 }
-                let mut bounds = session_bounds(std::time::Duration::from_secs(30));
-                bounds.call_timeout = std::time::Duration::from_millis(300);
-                bounds.query_deadline = bounds.call_timeout;
+                let bounds = session_bounds(std::time::Duration::from_secs(30));
                 let pipeline = || {
-                    let servers = scripted_server(&args, quiescent_signal)
-                        .in_workspace_root(workspace.clone())
-                        .with_session_bounds(bounds.clone())
-                        .with_session_pool_policy(warm(std::time::Duration::ZERO));
-                    embedding_pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                    let servers = Script::Imports(match snapshot {
+                        1 => ImportAnswer::Found,
+                        2 | 3 => ImportAnswer::Silent,
+                        _ => ImportAnswer::Refused,
+                    })
+                    .rust()
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(bounds.clone())
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO));
+                    pipeline(storage.clone(), FsBlobStore::new(utf8_root(&blob_dir)))
+                        .with_content_embedding(fixed_vectors())
+                        .with_embedding_units(crate::testing::shipped_embedding_units())
                         .with_language_servers(servers)
                 };
                 let version = Snapshot::committed(snapshot).unwrap();
@@ -10444,7 +10473,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/gap-file-import", "main").unwrap();
         let (storage, outcome) = ingest_fixture_with_server(
             &[("lib.rs", PACKAGE_ONLY_LIB)],
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
             true,
@@ -10466,7 +10495,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/packages-only-signalled", "main").unwrap();
         let (_storage, outcome) = ingest_lib_with_server(
             PACKAGE_ONLY_LIB,
-            loading_server(std::time::Duration::ZERO, ""),
+            Script::Ready.rust(),
             session_bounds(std::time::Duration::from_secs(30)),
             &artifact,
         )
@@ -10959,16 +10988,10 @@ mod tests {
 
     async fn missing_tool_at(
         files: &[(&str, &str)],
-        method: &str,
-        at: &str,
+        method: &'static str,
+        at: &'static str,
     ) -> IngestError<<PdfiumDocLoader as DocLoader>::Error> {
-        let mut candidate = quiescent_signal(loading_server_candidate(
-            &[
-                ["0".to_owned(), String::new()].as_slice(),
-                &refuse(method, at, "needed [compiler-tool] missing"),
-            ]
-            .concat(),
-        ));
+        let mut candidate = quiescent_signal(Script::Missing(method, at).candidate());
         candidate.install_hint = Some("install-server".into());
         candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
             prefix: "needed [".into(),
@@ -11835,7 +11858,8 @@ mod tests {
             )
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(
-                warm_rust_server(&[&calls(answer)])
+                Script::Calls(answer)
+                    .rust()
                     .in_workspace_root(workspace.clone())
                     .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
                     // Closed at release: the next ingest starts its own.
@@ -13797,10 +13821,10 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/go-no-call-kinds", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let server = scripted_server_as("go", &[]);
+        let server = Script::Ready.servers("go");
         let err = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_language_servers(crate::testing::serverless_languages())
-            .with_content_embedding(crate::testing::split_content_embedding_runtime(4096))
+            .with_structural_only()
             .with_embedding_units(units)
             .with_language_servers(
                 server
@@ -14463,10 +14487,15 @@ mod tests {
                 .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_structural_only()
                 .with_language_servers(
-                    scripted_server_as("rust", &[&calls(&[("f", callee)])])
-                        .in_workspace_root(workspace.clone())
-                        .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
-                        .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                    Script::Calls(if callee == "g" {
+                        &[("f", "g")]
+                    } else {
+                        &[("f", "h")]
+                    })
+                    .rust()
+                    .in_workspace_root(workspace.clone())
+                    .with_session_bounds(session_bounds(std::time::Duration::from_secs(60)))
+                    .with_session_pool_policy(warm(std::time::Duration::ZERO)),
                 )
                 .ingest(&root, artifact.clone(), Snapshot::committed(at).unwrap())
                 .await

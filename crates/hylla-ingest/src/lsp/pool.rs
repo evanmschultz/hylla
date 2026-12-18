@@ -185,6 +185,8 @@ pub struct LspSessionPool {
     watch: Option<Arc<dyn ServerWatch>>,
     #[cfg(test)]
     spawned: Mutex<Vec<(u32, Utf8PathBuf)>>,
+    #[cfg(test)]
+    starts: std::sync::atomic::AtomicUsize,
 }
 
 impl LspSessionPool {
@@ -267,6 +269,13 @@ impl LspSessionPool {
             failures.extend(entry.close().await);
         }
         failures
+    }
+
+    /// All sessions started before their handshake, including in-memory peers
+    /// which do not have OS process ids.
+    #[cfg(test)]
+    pub(crate) fn starts(&self) -> usize {
+        self.starts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Every server this pool started and the root it was opened at, in
@@ -397,6 +406,11 @@ impl LspSessionPool {
         if let Some(watch) = &self.watch {
             watch.started(&sessions.marked_servers());
         }
+        #[cfg(test)]
+        self.starts.fetch_add(
+            sessions.scopes().count(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         #[cfg(test)]
         self.spawned
             .lock()

@@ -428,6 +428,7 @@ impl RemoteServer {
     pub fn prune_expired(&self, now: SystemTime) -> Result<Option<SystemTime>, LinkStoreError> {
         let mut store = self.shared.store();
         let before: Vec<[u8; KEY_LEN]> = store.devices().iter().map(|d| d.public).collect();
+        let had_offer = store.offer().is_some();
         store.prune_expired(now)?;
         if store.devices().len() != before.len() {
             for public in before
@@ -437,6 +438,8 @@ impl RemoteServer {
                 self.shared.removed.note(*public);
             }
             self.shared.forget_unenrolled(&store);
+        }
+        if store.devices().len() != before.len() || (had_offer && store.offer().is_none()) {
             self.shared.epoch.send_modify(|n| *n += 1);
         }
         Ok(store
@@ -830,6 +833,21 @@ impl Shared {
         (!closed).then(|| self.epoch.subscribe())
     }
 
+    /// CONFIRM may have outlived the offer. Check and subscribe under one
+    /// lock so a rotation either refuses admission or wakes the waiter.
+    pub(super) fn pair_wait(
+        &self,
+        secret: &[u8; PSK_LEN],
+        now: SystemTime,
+    ) -> Option<(watch::Receiver<u64>, PairDeadline)> {
+        let store = self.store();
+        let remaining = store.offer_remaining(secret, now)?;
+        Some((
+            self.admit_epoch(&store)?,
+            PairDeadline(tokio::time::Instant::now() + remaining),
+        ))
+    }
+
     /// Records how `public`'s wait in [`park`] stands, for tests only.
     #[cfg(test)]
     fn park_saw(&self, public: &[u8; KEY_LEN], seen: ParkSeen) {
@@ -869,14 +887,6 @@ impl Shared {
             epoch: self.epoch.subscribe(),
             parked: true,
         })
-    }
-
-    /// The offer the hello was keyed with is still the open, unexpired one, so
-    /// Allow could still enroll the phone holding it.
-    fn offer_open(&self, psk: &[u8; PSK_LEN], now: SystemTime) -> bool {
-        self.store()
-            .offer()
-            .is_some_and(|o| now < o.expires_at() && o.secret().as_bytes() == psk)
     }
 
     /// Consumes the offer the hello was keyed with and enrolls the phone in one
@@ -934,9 +944,19 @@ enum Waited {
     Gone,
 }
 
+pub(super) struct PairDeadline(tokio::time::Instant);
+
+impl PairDeadline {
+    async fn until(self, wait: impl Future<Output = Waited>) -> Waited {
+        tokio::time::timeout_at(self.0, wait)
+            .await
+            .unwrap_or(Waited::Answered(CLOSE_REVOKED))
+    }
+}
+
 /// Holds a phone that proved the offer until the owner answers on this
-/// desktop. It is sealed in but served nothing: no terminal, no call. No
-/// timer: the request lasts while the phone waits, and a hang-up, a stop, a
+/// desktop. It is sealed in but served nothing: no terminal, no call. The caller
+/// bounds the wait by the remaining offer lifetime. A hang-up, a stop, a
 /// pause, a new offer or an answer to any other request ends it.
 async fn await_owner(
     shared: &Shared,
@@ -974,7 +994,7 @@ async fn await_owner(
                 let closed = changed.is_err()
                     || shared.stopped.load(Ordering::SeqCst)
                     || shared.paused.load(Ordering::SeqCst);
-                if closed || !shared.offer_open(&psk, SystemTime::now()) {
+                if closed || shared.store().offer_remaining(&psk, SystemTime::now()).is_none() {
                     return Waited::Answered(CLOSE_REVOKED);
                 }
             }
@@ -1549,10 +1569,15 @@ async fn admission<S, F>(
     let gated = permit.is_none();
     let started = Instant::now();
     let admitted = if permit.is_some() && origin_allowed {
-        tokio::time::timeout(AUTH_TIMEOUT, handshake(&mut socket, &shared, path, arrived))
-            .await
-            .ok()
-            .flatten()
+        tokio::time::timeout(
+            AUTH_TIMEOUT,
+            handshake(&mut socket, &shared, path, |device| {
+                shared.on_route(arrived, device)
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
     } else {
         None
     };
@@ -1589,7 +1614,7 @@ async fn admission<S, F>(
         link::settle(&mut socket).await;
         return;
     };
-    if let Some(psk) = pair {
+    if let Some((psk, deadline)) = pair {
         let public = *session.remote_static();
         let label = session.device_label().unwrap_or_default().to_owned();
         let (Ok(print), Ok(code)) = (fingerprint(&public), match_code(session.handshake_hash()))
@@ -1606,10 +1631,13 @@ async fn admission<S, F>(
             shared.buckets.clone(),
             shared.keystrokes,
         );
-        if link.admit().await.is_err() {
-            return;
-        }
-        match await_owner(&shared, &mut link, epoch, psk, public, label, asked).await {
+        let wait = async {
+            if link.admit().await.is_err() {
+                return Waited::Gone;
+            }
+            await_owner(&shared, &mut link, epoch, psk, public, label, asked).await
+        };
+        match deadline.until(wait).await {
             Waited::Answered(close) => link.close(close).await,
             Waited::PhoneClosed => link.finish().await,
             Waited::Gone => {}
@@ -1711,11 +1739,29 @@ async fn admission<S, F>(
 struct Handshaken {
     session: Session,
     epoch: watch::Receiver<u64>,
-    pair: Option<[u8; PSK_LEN]>,
+    pair: Option<([u8; PSK_LEN], PairDeadline)>,
     /// A RESUME to a paused desktop: proven, held unadmitted by [`park`].
     parked: bool,
     /// A RESUME that proved a key unpaired here: told so, never admitted.
     removed: bool,
+}
+
+trait HandshakePeer {
+    fn now(&self) -> SystemTime;
+    async fn read(&mut self) -> Option<Vec<u8>>;
+    async fn reply(&mut self, reply: Vec<u8>) -> Option<()>;
+}
+
+impl HandshakePeer for WebSocket {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    async fn read(&mut self) -> Option<Vec<u8>> {
+        next_binary(self).await
+    }
+    async fn reply(&mut self, reply: Vec<u8>) -> Option<()> {
+        self.send(Message::Binary(reply.into())).await.ok()
+    }
 }
 
 /// Message 1, the enrollment or offer check, message 2, then CONFIRM. Nothing
@@ -1725,13 +1771,13 @@ struct Handshaken {
 /// did not choose is answered like any other until CONFIRM, then refused with
 /// the uniform close: a phone learns nothing it has not proved.
 async fn handshake(
-    socket: &mut WebSocket,
+    socket: &mut impl HandshakePeer,
     shared: &Shared,
     path: &str,
-    arrived: SocketAddr,
+    on_route: impl FnOnce(Option<&str>) -> Result<(), crate::phone_link::OffRoute>,
 ) -> Option<Handshaken> {
-    let hello = next_binary(socket).await?;
-    let now = SystemTime::now();
+    let hello = socket.read().await?;
+    let now = socket.now();
     let (keys, offer) = {
         let store = shared.store();
         let offer = store
@@ -1771,7 +1817,7 @@ async fn handshake(
     };
     // A removed phone has no networks of its own, and is told only what its proof earns.
     if !removed && !refused {
-        if let Err(why) = shared.on_route(arrived, device.as_deref()) {
+        if let Err(why) = on_route(device.as_deref()) {
             log::warn!("remote: {path} admission refused: {why}");
             // A pairing hello already proved the shown code, so it may be refused here.
             resumed.as_ref()?;
@@ -1783,8 +1829,8 @@ async fn handshake(
     // Only a RESUME reaching here named a phone that is enrolled now, on its own network.
     let enrolled = resumed.is_some();
     let (awaiting, reply) = responder.respond().ok()?;
-    socket.send(Message::Binary(reply.into())).await.ok()?;
-    let confirm = next_binary(socket).await?;
+    socket.reply(reply).await?;
+    let confirm = socket.read().await?;
     let session = match awaiting.admit(&confirm) {
         Ok(session) => session,
         Err(_) => {
@@ -1798,6 +1844,10 @@ async fn handshake(
         return None;
     }
     if let Some(epoch) = resumed {
+        // Only a proved RESUME, never Allow or a hello, confirms the grant.
+        if let Err(e) = shared.store().note_resume(device.as_deref()?) {
+            log::warn!("remote: could not save the first connection: {e}");
+        }
         shared.authenticated(&claimed);
         if parked {
             // Proven, so its failure count clears; but it is held, and the row says why.
@@ -1821,15 +1871,12 @@ async fn handshake(
         });
     }
     let psk = offer?;
-    // A stopped or paused server lists no request the owner could not grant.
-    let epoch = {
-        let store = shared.store();
-        shared.admit_epoch(&store)?
-    };
+    // A stale offer follows the same uniform pre-ADMIT close as every refusal.
+    let (epoch, deadline) = shared.pair_wait(&psk, socket.now())?;
     Some(Handshaken {
         session,
         epoch,
-        pair: Some(psk),
+        pair: Some((psk, deadline)),
         parked: false,
         removed: false,
     })
@@ -2281,6 +2328,158 @@ mod tests {
             ),
             "{no_queue_max}\n{zero_queue_max}\n{no_fanout}\n{no_filters}\n{bad_selector}\n{zero_hold}\n{no_typing_hold}\n{zero_typing_hold}\n{no_wait_limit}\n{zero_wait_limit}\n{whole:?}"
         );
+    }
+
+    async fn unbound(dir: &std::path::Path) -> RemoteServer {
+        let cascade = declared(
+            &[
+                &FANOUT[..],
+                &FILTERS[..],
+                &GATE[..],
+                &[BUCKETS],
+                &PACING[..],
+            ]
+            .concat(),
+        );
+        start_unbound_if_declared(
+            &cascade,
+            testing::store_in(dir),
+            &super::super::mock_app_handle(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pruning_only_an_offer_wakes_the_waiter_at_expiry() {
+        let _fresh = testing::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let server = unbound(dir.path()).await;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let shown = server.pairing(now).unwrap();
+        let link = PairingLink::parse(&shown.link()).unwrap();
+        let (epoch, _) = server
+            .shared
+            .pair_wait(link.secret().as_bytes(), now)
+            .unwrap();
+        server
+            .prune_expired(now + Duration::from_secs(599))
+            .unwrap();
+        assert!(!epoch.has_changed().unwrap());
+        server
+            .prune_expired(now + Duration::from_secs(600))
+            .unwrap();
+        assert!(epoch.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_confirm_after_rotation_or_expiry_cannot_start_a_wait() {
+        let _fresh = testing::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let server = unbound(dir.path()).await;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let shown = server.pairing(now).unwrap();
+        let link = PairingLink::parse(&shown.link()).unwrap();
+        let secret = link.secret().as_bytes();
+        assert!(server
+            .shared
+            .pair_wait(secret, shown.expires_at())
+            .is_none());
+        server.rotate().unwrap();
+        server.pairing(now).unwrap();
+        assert!(server.shared.pair_wait(secret, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_elapsed_pair_deadline_ends_a_pending_answer_without_a_prune() {
+        let elapsed = tokio::time::Instant::now() - Duration::from_secs(1);
+        let mut wait = std::pin::pin!(PairDeadline(elapsed).until(std::future::pending()));
+        let result =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx))).await;
+        assert!(matches!(
+            result,
+            std::task::Poll::Ready(Waited::Answered(CLOSE_REVOKED))
+        ));
+    }
+
+    #[tokio::test]
+    async fn only_a_proved_on_route_resume_marks_the_grant_seen_at_hello() {
+        use hylla_remote_link::handshake::Initiator;
+        struct Peer<'a> {
+            hello: Option<Vec<u8>>,
+            phone: Option<Initiator>,
+            confirm: Option<Vec<u8>>,
+            replace: Option<&'a dyn Fn()>,
+            corrupt: bool,
+            now: SystemTime,
+        }
+        impl HandshakePeer for Peer<'_> {
+            fn now(&self) -> SystemTime {
+                self.now
+            }
+            async fn read(&mut self) -> Option<Vec<u8>> {
+                self.hello.take().or_else(|| self.confirm.take())
+            }
+            async fn reply(&mut self, reply: Vec<u8>) -> Option<()> {
+                let (_, mut confirm) = self.phone.take()?.read_reply(&reply).ok()?;
+                if self.corrupt {
+                    confirm[0] ^= 1;
+                }
+                if let Some(replace) = self.replace {
+                    replace();
+                }
+                self.confirm = Some(confirm);
+                Some(())
+            }
+        }
+        let _fresh = testing::fresh();
+        let dir = tempfile::tempdir().unwrap();
+        let server = unbound(dir.path()).await;
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let phone = StaticKeypair::generate().unwrap();
+        let grant = || {
+            let link = PairingLink::parse(&server.pairing(now).unwrap().link()).unwrap();
+            server
+                .shared
+                .enroll(link.secret().as_bytes(), phone.public(), "phone", now)
+                .unwrap();
+        };
+        grant();
+        let desktop = *server.shared.store().keypair().public();
+        for (corrupt, refused, replaced) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            let (initiator, hello) =
+                Initiator::resume(&phone, &desktop, WS_PATH.as_bytes()).unwrap();
+            let mut peer = Peer {
+                hello: Some(hello),
+                phone: Some(initiator),
+                confirm: None,
+                replace: replaced.then_some(&grant),
+                corrupt,
+                now,
+            };
+            let arrived = server.addr();
+            let result = handshake(&mut peer, &server.shared, WS_PATH, |_| {
+                if refused {
+                    Err(crate::phone_link::OffRoute::Unrouted { arrived })
+                } else {
+                    Ok(())
+                }
+            })
+            .await;
+            if corrupt || refused {
+                assert!(result.is_none());
+            }
+            assert_eq!(
+                server.pairing(now).unwrap().devices()[0].has_resumed,
+                Some(!corrupt && !refused && !replaced)
+            );
+        }
     }
 
     async fn whole() -> Result<Option<testing::Served>, RemoteError> {
@@ -3084,9 +3283,17 @@ mod tests {
             .answer(true)
             .await;
         let after_allow = enrolled(&server);
+        assert_eq!(
+            server.pairing(SystemTime::now()).unwrap().devices()[0].has_resumed,
+            Some(false)
+        );
         let resumed =
             testing::Phone::try_resume(server.addr(), fresh.desktop_key(), owner_key, WS_PATH)
                 .await;
+        assert_eq!(
+            server.pairing(SystemTime::now()).unwrap().devices()[0].has_resumed,
+            Some(true)
+        );
         let spent = testing::Phone::try_ask(&fresh, key(), WS_PATH)
             .await
             .map(drop);

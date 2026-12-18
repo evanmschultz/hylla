@@ -107,15 +107,57 @@ describe("useOpenBoardOnLinkedQuestion", () => {
 });
 
 describe("QuestionLinks", () => {
-  it("delivers Camera pairing links on cold and warm starts without displaying them", async () => {
+  const cold = {
+    kind: "pair",
+    handle: "cold",
+    hosts: ["10.0.0.1:4953"],
+    fingerprint: "aaaa:bbbb",
+  };
+
+  it("does not replace a warm preview with a late cold reply", async () => {
     const offer = vi.fn();
-    native.queue.push({ kind: "pair", link: "cold-secret" });
+    let release!: () => void;
+    native.queue.push(
+      new Promise((resolve) => {
+        release = () => resolve(cold);
+      }),
+    );
+    render(<QuestionLinks onPair={offer} />);
+    await act(async () => {});
+    const warm = { ...cold, handle: "warm" };
+    await arrive(warm);
+    await act(async () => release());
+    expect(offer).toHaveBeenLastCalledWith(warm);
+  });
+
+  it("delivers only public previews to the pairing screen", async () => {
+    const offer = vi.fn();
+    native.queue.push(cold);
     const view = render(<QuestionLinks onPair={offer} />);
     await act(async () => {});
-    expect(offer).toHaveBeenCalledWith("cold-secret");
-    await arrive({ kind: "pair", link: "warm-secret" });
-    expect(offer).toHaveBeenCalledWith("warm-secret");
+    expect(offer).toHaveBeenCalledWith(cold);
+    const warm = { ...cold, handle: "warm" };
+    await arrive(warm);
+    expect(offer).toHaveBeenLastCalledWith(warm);
     expect(view.container.textContent).toBe("");
+    await arrive({ kind: "pair", link: "raw-secret" });
+    expect(screen.getByRole("alert").textContent).not.toContain("raw-secret");
+    expect(offer).toHaveBeenLastCalledWith(null);
+    await arrive(warm);
+    await arrive({ kind: "cleared" });
+    expect(offer).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes the cold preview when event registration fails", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "question_link_take") return cold;
+      throw new Error("unavailable");
+    });
+    const offer = vi.fn();
+    render(<QuestionLinks onPair={offer} />);
+    await act(async () => {});
+    expect(offer).toHaveBeenCalledWith(cold);
   });
 
   it("a cold start's link is taken on mount and opens the board once", async () => {

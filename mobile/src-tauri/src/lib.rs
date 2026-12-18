@@ -70,7 +70,18 @@ fn shipped<R: tauri::Runtime>(
     builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(opener())
-        // A tapped push opens what an opened link opens, through the same route.
+        .plugin(
+            tauri::plugin::Builder::<R>::new("scheme-guard")
+                .on_navigation(|view, url| {
+                    use tauri::Manager;
+                    question_link::page_allowed(
+                        url,
+                        question_link::scheme_of(view.app_handle().config()).as_deref(),
+                    )
+                })
+                .build(),
+        )
+        // Push delivery never grants a pairing offer.
         .plugin(hylla_push::init(question_link::on_tapped))
         .setup(|app| {
             use tauri::Manager;
@@ -131,9 +142,11 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_barcode_scanner::init())
         .plugin(tauri_plugin_hylla_markup::init());
-    shipped(builder, tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(on_event);
+    let app = shipped(builder, tauri::generate_context!())
+        .expect("error while building tauri application");
+    #[cfg(target_os = "ios")]
+    question_link::install_scene_urls(app.handle());
+    app.run(on_event);
 }
 
 /// The loop's only listener: a URL iOS opened the app with.
