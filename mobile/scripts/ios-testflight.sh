@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the App Store export of the iOS app and upload it to App Store Connect,
 # where TestFlight serves it.
+# The uploading orch runs launch-check.sh first, before this separate device build.
 #
 #   ios-testflight.sh [--register-devices]
 #
