@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "b829ae59f8c83c1924d61f5aa2a27c1953adf7890cae80985c0e33734cdbec0d",
+  "digest": "d8fb37c7bcb78abe66ef33976517c8173d3dcbc598532c670a7555120e943117",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -33,7 +33,7 @@
         {
           "id": "shared-this-mac",
           "title": "shared: this Mac",
-          "body": "12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.\n\nHeavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. Any other `cargo xtask` command starts plainly; `cargo xtask check-mine` sends its own heavy parts.\n\n`queued` or `held`: the run waits; do not send it again. A run's `--key` starts with a letter: lower-case letters and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.\n\nNever copy a build folder, and never run a full `cargo clean`. Before you remove anything on a build volume, load skill `free-space`.\n\nNever touch `hylla-stable-dda8-*`, his simulators `iPhone 17 Pro` and `iPhone 17e`, or the window manager. Never `simctl delete unavailable`, and no broad prune of a volume.",
+          "body": "12 cores, 64 GB, many agents at once. New lanes build on `/Volumes/Theseus`.\n\nHeavy: any cargo build, check, test, clippy or doc; a Tauri build; a headless Playwright suite; `pnpm knip`; a vitest run of more than one file; any `cargo xtask ci-job`. One heavy run at a time for each agent. Send a heavy command with `/Volumes/HyllaBuild/heavy-bin/heavy run`. What the service refuses goes by the second route in skill `heavy-runs`. `cargo fmt` and any other `cargo xtask` command start plainly; `cargo xtask check-mine` sends its own heavy parts.\n\n`queued` or `held`: the run waits; do not send it again. A run's `--key` starts with a letter: lower-case letters and hyphens, at most one group of digits, at most 24 characters. The same key twice is the same run.\n\nNever copy a build folder, and never run a full `cargo clean`. Before you remove anything on a build volume, load skill `free-space`.\n\nNever touch `hylla-stable-dda8-*`, his simulators `iPhone 17 Pro` and `iPhone 17e`, or the window manager. Never `simctl delete unavailable`, and no broad prune of a volume.",
           "source": "the developer's yes on card draft-the-short-prompt-the-short-agents-md-and-every-rule-that-goes-2026-12-17"
         },
         {
