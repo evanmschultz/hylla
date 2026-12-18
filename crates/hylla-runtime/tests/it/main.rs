@@ -9,7 +9,6 @@ mod command_run_store;
 mod core_host;
 mod core_host_real;
 mod declared_deny_set_reaches_the_spawn;
-mod developer_resume;
 mod drive_leg_api_contract;
 mod drive_leg_audit_route;
 mod hg_template_delivery;

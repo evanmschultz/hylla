@@ -7693,7 +7693,7 @@ impl HyllaServer {
                 .board_holes(
                     Some(declared.rules()),
                     &developer,
-                    time::OffsetDateTime::now_utc,
+                    self.holes_clock,
                     |assignment, head, now| {
                         let Some(assignee) = assignment.record.assignee.as_deref() else {
                             return Ok(hylla_work::HoleEvidence::default());
