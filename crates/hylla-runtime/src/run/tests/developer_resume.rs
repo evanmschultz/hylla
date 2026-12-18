@@ -7,16 +7,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::RuntimeError;
+use crate::admission::{AdmissionError, mint_and_record_root};
+use crate::run::{
+    DeclaredRunError, DeclaredRunHost, admit_resume, resume_as_developer, resume_declared,
+    run_declared,
+};
 use hylla_audit::{AdmissionRecord, AuditDb};
 use hylla_config::{
     Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
     resolve_data_dirs,
-};
-use hylla_runtime::RuntimeError;
-use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
-use hylla_runtime::run::{
-    DeclaredRunError, DeclaredRunHost, admit_resume, resume_as_developer, resume_declared,
-    run_declared,
 };
 use hylla_settings::{AgentRouteRow, ApiAuthMode, GateOpen, OutputMode, ProfileName, SettingsDb};
 use hylla_test_support::warm_up::write_admitted_script;
@@ -57,10 +57,9 @@ fn upstream_starts(dir: &Path) -> PathBuf {
     dir.join("upstream-cwds.txt")
 }
 
-/// Answers `initialize` and `tools/list` with the sealed enrichment ceiling's tools, after
-/// appending its own working dir to [`upstream_starts`].
-fn stub_upstream(dir: &Path) -> PathBuf {
-    let tools: Vec<Value> = [
+/// Both the nightly server and the in-memory probe advertise these tools.
+fn tools() -> Vec<Value> {
+    [
         "hylla_enrichment_context",
         "hylla_submit_summary",
         "hylla_enrichment_ready",
@@ -82,7 +81,11 @@ fn stub_upstream(dir: &Path) -> PathBuf {
             }
         })
     })
-    .collect();
+    .collect()
+}
+
+fn stub_upstream(dir: &Path) -> PathBuf {
+    let tools = tools();
     let initialize = json!({"jsonrpc": "2.0", "id": 1, "result": {
         "protocolVersion": "2025-11-25", "capabilities": {},
         "serverInfo": {"name": "stub", "version": "0.0.0"}}});
@@ -166,12 +169,17 @@ fn cascade(root: &Path) -> Cascade {
 struct Fixture {
     tmp: TempDir,
     dirs: DataDirs,
+    real_programs: bool,
 }
 
 impl Fixture {
     /// Declares [`WF_ID`] with a gate timing out after `gate_timeout_ms`, its prompt and a stub
     /// route.
     async fn declare(gate_timeout_ms: u64) -> Self {
+        Self::build(gate_timeout_ms, false).await
+    }
+
+    async fn build(gate_timeout_ms: u64, real_programs: bool) -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dirs = resolve_data_dirs(&cascade(tmp.path()), None).expect("data dirs resolve");
         assert!(
@@ -196,8 +204,9 @@ impl Fixture {
             .expect("prompt body");
 
         let harness = tmp.path().join("harness.sh");
-        write_script(&harness, "printf 'stub harness done\\n'\n");
-
+        if real_programs {
+            write_script(&harness, "printf 'stub harness done\\n'\n");
+        }
         // The route's deny set is the SHIPPED default rather than a hand-written one: the spawn
         // reads whatever the set says, so a test set that drifted from the shipped one would
         // exercise a policy nobody ships.
@@ -222,7 +231,11 @@ impl Fixture {
             )
             .await
             .expect("declare the stub floor");
-        let upstream = stub_upstream(tmp.path());
+        let upstream = if real_programs {
+            stub_upstream(tmp.path())
+        } else {
+            tmp.path().join("upstream.sh")
+        };
         settings
             .seed_default_harness_profiles()
             .await
@@ -264,7 +277,11 @@ impl Fixture {
             })
             .await
             .expect("declare the route");
-        Self { tmp, dirs }
+        Self {
+            tmp,
+            dirs,
+            real_programs,
+        }
     }
 
     async fn settings(&self) -> SettingsDb {
@@ -284,18 +301,21 @@ impl Fixture {
 
     /// A fresh "process": new handles on every store, nothing carried from the last.
     async fn host(&self) -> DeclaredRunHost {
-        // The event-id generator is per emitter; a fresh one must not mint into the millisecond
-        // the previous phase's emitter last used.
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let cascade = cascade(self.tmp.path());
-        DeclaredRunHost::new(
+        let mut host = DeclaredRunHost::new(
             self.settings().await,
             self.audit().await,
             resolve_data_dirs(&cascade, None).expect("data dirs resolve"),
             cascade,
             hylla_work::Author::new("dev-resume-test").expect("author"),
-            hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
-        )
+            crate::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+        );
+        if !self.real_programs {
+            host.probe =
+                |_, _, _| Ok(serde_json::from_value(json!(tools())).expect("tool definitions"));
+            host.child = Some(Answer(host.audit.clone()));
+        }
+        host
     }
 
     /// PROCESS A: mint the root grant for `run_id`, drive the run to its gate, and drop every
@@ -369,7 +389,7 @@ fn runtime_refusal(err: &DeclaredRunError) -> &RuntimeError {
 /// memory, resumes it by run id and completes it. The resume is attributable: a CHILD admission
 /// descends from the run's root at depth 1 over the identical scope, and the step after the gate
 /// names the answer event as its cause.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resumes_a_run_suspended_by_another_process_by_run_id_alone() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -435,7 +455,7 @@ async fn developer_resumes_a_run_suspended_by_another_process_by_run_id_alone() 
 /// suspended drive leaves no report, and the resume that completes the run records one, in
 /// `audit.db`, naming every agent the run spawned across both drives with its share of what they
 /// produced.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_run_is_audited_when_it_completes_and_not_while_it_waits() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -505,7 +525,7 @@ async fn a_run_is_audited_when_it_completes_and_not_while_it_waits() {
 /// A run that FINISHES but whose audit cannot be recorded is refused loudly, and the refusal
 /// carries what the drive returned: the run id and its terminal disposition. Told only "failed",
 /// a caller would re-run work that already completed. The report already stored is untouched.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_finished_run_whose_audit_fails_still_hands_back_its_report() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -535,7 +555,7 @@ async fn a_finished_run_whose_audit_fails_still_hands_back_its_report() {
     assert!(
         matches!(
             source,
-            hylla_runtime::run_audit::RunAuditError::Audit(
+            crate::run_audit::RunAuditError::Audit(
                 hylla_audit::AuditError::WorkflowAuditExists { workflow_run_id }
             ) if workflow_run_id == RUN_ID
         ),
@@ -563,7 +583,7 @@ async fn a_finished_run_whose_audit_fails_still_hands_back_its_report() {
 /// not, so it tells a caller nothing about which ids exist; and no event row, no admission and no
 /// `work.db` follow it. A minted grant on the same fixture is the positive control: it drives, and
 /// the same three observables then show the run.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_unminted_capability_is_refused_before_the_declaration_is_read_or_anything_written() {
     const UNDECLARED: &str = "wf-dev-never-declared-5c1e";
     const ADMITTED_RUN: &str = "run-dev-admit-order-5c1e";
@@ -651,7 +671,7 @@ async fn an_unminted_capability_is_refused_before_the_declaration_is_read_or_any
 }
 
 /// A run that completes on its first drive is audited by that drive, over its one agent.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_run_that_completes_on_its_first_drive_is_audited_by_it() {
     const DIRECT_WF: &str = "wf-dev-audit-direct-5c1e";
     const DIRECT_RUN: &str = "run-dev-audit-direct-5c1e";
@@ -780,7 +800,7 @@ async fn spawned(audit: &AuditDb, run_id: &str) -> Vec<String> {
 
 /// A run that ends on an ENGINE error has still spent its agents, and the engine logs it failed:
 /// it is audited like any other finished run, and the caller still gets the engine's error.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_run_that_ends_on_an_engine_error_is_audited_by_its_drive() {
     const THROWN_WF: &str = "wf-dev-audit-thrown-5c1e";
     const THROWN_RUN: &str = "run-dev-audit-thrown-5c1e";
@@ -835,7 +855,7 @@ async fn a_run_that_ends_on_an_engine_error_is_audited_by_its_drive() {
 
 /// The same holds for the drive a RESUME makes: its engine error ends the run, and the report
 /// covers the agents of both drives.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_resume_that_ends_on_an_engine_error_is_audited_by_it() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
@@ -864,7 +884,7 @@ async fn a_resume_that_ends_on_an_engine_error_is_audited_by_it() {
 
 /// A run that ends on an engine error AND cannot be audited says both: neither failure hides the
 /// other.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_errored_run_whose_audit_fails_names_both_failures() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
@@ -911,7 +931,7 @@ async fn an_errored_run_whose_audit_fails_names_both_failures() {
     assert!(
         matches!(
             source.as_ref(),
-            hylla_runtime::run_audit::RunAuditError::Audit(
+            crate::run_audit::RunAuditError::Audit(
                 hylla_audit::AuditError::WorkflowAuditExists { .. }
             )
         ),
@@ -959,6 +979,48 @@ impl RunAdmission for Answering {
     }
 }
 
+/// The child answers without a process. Like a harness it promotes its own
+/// result, never the workflow report whose contents these tests check.
+#[derive(Clone)]
+pub(crate) struct Answer(AuditDb);
+
+impl AgentSpawner for Answer {
+    async fn spawn(
+        &self,
+        req: AgentSpawnRequest,
+        _: CancelToken,
+    ) -> Result<AgentOutcome, AgentSpawnError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let text = "stub harness done";
+        let row = hylla_audit::RunMeta {
+            run_id: id.clone(),
+            workflow_id: Some(req.authority.workflow_id),
+            agent_id: uuid::Uuid::new_v4().to_string(),
+            run_kind: req.agent_type,
+            step_key: Some(req.step_key),
+            harness: "stub".into(),
+            model: "fixture".into(),
+            started_ms: 1,
+            ended_ms: Some(2),
+            outcome: "ok".into(),
+            usage_json: "{}".into(),
+            transcript_xxh64: "0000000000000000".into(),
+            applied_deny_json: None,
+            failure_detail: None,
+            workflow_run_id: Some(req.run_id),
+            output_bytes: Some(i64::try_from(text.len()).expect("fits")),
+        };
+        self.0
+            .promote(&row, &[], &[])
+            .await
+            .expect("promote the child answer");
+        Ok(AgentOutcome {
+            output: json!(text),
+            audit_run_id: Some(id),
+        })
+    }
+}
+
 /// A spawner for a drive that must be refused before it spawns anything.
 struct NeverSpawns;
 
@@ -977,7 +1039,7 @@ impl AgentSpawner for NeverSpawns {
 /// and drive A, answering the same gate after it, is refused by the engine and leaves no report
 /// behind although the log now holds B's `run_started`. The run is audited once, by the drive
 /// that finishes it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
     let fixture = Fixture::declare(HOUR_MS).await;
     two_gates()
@@ -995,7 +1057,6 @@ async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
         Some(AFTER)
     );
 
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let engine = Engine::new(
         NeverSpawns,
         StepCache::new(fixture.dirs.step_cache().path.into_std_path_buf()),
@@ -1016,9 +1077,9 @@ async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
         "{:?}",
         a.result
     );
-    let audited = hylla_runtime::run_audit::audit_drive_end(
+    let audited = crate::run_audit::audit_drive_end(
         &fixture.audit().await,
-        hylla_runtime::run_audit::DriveEnd::Errored {
+        crate::run_audit::DriveEnd::Errored {
             run_id: RUN_ID,
             start: &a.start,
         },
@@ -1056,7 +1117,7 @@ async fn a_refused_drive_does_not_audit_a_run_another_drive_left_waiting() {
 /// already holds an event minted by a process whose clock ran a day ahead, so the resume's events
 /// and that one do not sort by their clocks; the resume still ends the run on an engine error, and
 /// is audited.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_failing_drive_is_audited_when_the_log_holds_an_event_from_a_later_clock() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let mut thrown = definition(WF_ID, "Developer Resume", HOUR_MS);
@@ -1151,7 +1212,7 @@ async fn viewless_run(fixture: &Fixture) -> String {
 /// A run that FINISHES is audited even when its board projection fails: the projection is a view
 /// of the run, and its failure does not un-spend the agents. The caller gets the projection's
 /// error and the run's report.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_finished_run_is_audited_when_its_projection_fails() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let token = viewless_run(&fixture).await;
@@ -1176,7 +1237,7 @@ async fn a_finished_run_is_audited_when_its_projection_fails() {
             &unprojected.error,
             RuntimeError::Projection(projection) if matches!(
                 **projection,
-                hylla_runtime::work_projection::ProjectionError::ColumnWithoutStep { .. }
+                crate::work_projection::ProjectionError::ColumnWithoutStep { .. }
             )
         ),
         "{err:?}"
@@ -1194,7 +1255,7 @@ async fn a_finished_run_is_audited_when_its_projection_fails() {
 
 /// A run that FINISHES keeps its report when its projection and its audit both fail: the drive is
 /// over, whatever else failed, and a caller told only "failed" could run finished work again.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_finished_run_whose_projection_and_audit_both_fail_keeps_its_report() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let token = viewless_run(&fixture).await;
@@ -1236,7 +1297,7 @@ async fn a_finished_run_whose_projection_and_audit_both_fail_keeps_its_report() 
             &**drive,
             RuntimeError::Projection(projection) if matches!(
                 **projection,
-                hylla_runtime::work_projection::ProjectionError::ColumnWithoutStep { .. }
+                crate::work_projection::ProjectionError::ColumnWithoutStep { .. }
             )
         ),
         "{err:?}"
@@ -1246,9 +1307,9 @@ async fn a_finished_run_whose_projection_and_audit_both_fail_keeps_its_report() 
 /// Every upstream a declared run starts for itself, on the first drive and on the resume, runs
 /// in a RunDir under the host's `agent-runs`, never under this process's working dir: that dir is
 /// whatever checkout the host was launched from.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
-    let fixture = Fixture::declare(HOUR_MS).await;
+    let fixture = Fixture::build(HOUR_MS, true).await;
     fixture.suspend(RUN_ID).await;
     let report = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
         .await
@@ -1279,7 +1340,7 @@ async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
 }
 
 /// A run whose definition was removed after it suspended has nothing to resume under.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_an_unknown_definition() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1304,7 +1365,7 @@ async fn developer_resume_refuses_an_unknown_definition() {
 }
 
 /// An answered gate is not waiting, and neither is a gate the run never opened.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_a_gate_that_is_not_waiting() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1350,12 +1411,10 @@ async fn developer_resume_refuses_a_gate_that_is_not_waiting() {
 /// capability: both are refused by name before anything is minted, and the waiting gate stays
 /// as it was. Fails without the refusal in `resumable`: the developer resume mints a child
 /// admission before the engine refuses the drive, so `assert_nothing_minted` fails.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_resume_of_a_run_with_an_unknown_end_is_refused_before_anything_is_minted() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let token = fixture.suspend(RUN_ID).await;
-    // A fresh emitter must not mint into the millisecond the suspending one last used.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let settings = fixture.settings().await;
     let marked = EventEmitter::new(settings.clone(), 16)
         .emit_caused(
@@ -1408,13 +1467,20 @@ async fn a_resume_of_a_run_with_an_unknown_end_is_refused_before_anything_is_min
 }
 
 /// Past its declared deadline the gate belongs to its expiry action, not to a late answer.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_an_expired_gate() {
-    let fixture = Fixture::declare(300).await;
+    let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-
-    let host = fixture.host().await;
+    let mut host = fixture.host().await;
+    let deadline = host
+        .settings
+        .gate_get(RUN_ID, GATED)
+        .await
+        .expect("read")
+        .expect("waiting gate")
+        .open
+        .deadline_ms;
+    host.gate_time = std::sync::Arc::new(move || deadline);
     let err = resume_as_developer(&host, RUN_ID, GATED, json!(ANSWER))
         .await
         .expect_err("the gate expired");
@@ -1431,7 +1497,7 @@ async fn developer_resume_refuses_an_expired_gate() {
 
 /// A gate naming a workflow the run was never admitted for is not this run's to resume under
 /// that workflow — even though that workflow is declared.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_a_gate_naming_a_workflow_the_run_was_never_admitted_for() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1478,12 +1544,10 @@ async fn developer_resume_refuses_a_gate_naming_a_workflow_the_run_was_never_adm
 /// The ancestry refusal comes before the unknown-end read: a grant outside the gate
 /// definition's ancestry reads the same refusal on a marked run as on an unmarked one, and
 /// nothing of the marked step or its event.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_grant_outside_the_gates_ancestry_learns_nothing_of_an_unknown_end() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
-    // A fresh emitter must not mint into the millisecond the suspending one last used.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let settings = fixture.settings().await;
     EventEmitter::new(settings.clone(), 16)
         .emit_caused(
@@ -1536,7 +1600,7 @@ async fn a_grant_outside_the_gates_ancestry_learns_nothing_of_an_unknown_end() {
 }
 
 /// A token minted for ANOTHER run never resumes this one, on either resume entry point.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn capability_resume_refuses_a_token_minted_for_another_run() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1608,7 +1672,7 @@ async fn capability_resume_refuses_a_token_minted_for_another_run() {
 
 /// The capability resume presents a seed; any seed but the one the run was driven with re-keys
 /// every conditional's cache, so it is refused naming the run and the gate.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn capability_resume_refuses_a_hook_seed_the_run_was_not_driven_with() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let token = fixture.suspend(RUN_ID).await;
@@ -1633,7 +1697,7 @@ async fn capability_resume_refuses_a_hook_seed_the_run_was_not_driven_with() {
 }
 
 /// A re-drive cannot re-key the run either: the binding is written once, before the first drive.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_redrive_under_another_seed_is_refused_before_it_drives() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let token = fixture.suspend(RUN_ID).await;
@@ -1672,7 +1736,7 @@ async fn a_redrive_under_another_seed_is_refused_before_it_drives() {
 }
 
 /// A definition re-declared between suspend and resume is not the one the run executed.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_a_definition_changed_since_the_run_was_driven() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1702,7 +1766,7 @@ async fn developer_resume_refuses_a_definition_changed_since_the_run_was_driven(
 
 /// A run with no recorded binding offers nothing to check a resume against, so it is refused
 /// rather than trusted.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_a_run_with_no_replay_binding() {
     let fixture = Fixture::declare(HOUR_MS).await;
     fixture.suspend(RUN_ID).await;
@@ -1750,7 +1814,7 @@ async fn developer_resume_refuses_a_run_with_no_replay_binding() {
 }
 
 /// A run nobody admitted has no lineage for a child to descend from.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn developer_resume_refuses_a_run_that_was_never_admitted() {
     let fixture = Fixture::declare(HOUR_MS).await;
     let host = fixture.host().await;
@@ -1775,14 +1839,12 @@ fn upstream_start_count(fixture: &Fixture) -> usize {
 
 /// A run whose agent's end is unknown is refused by `run_declared` with the typed refusal, and
 /// before anything is composed: no route probe starts an upstream server for it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_redrive_of_a_run_with_an_unknown_end_starts_no_route_probe() {
-    let fixture = Fixture::declare(HOUR_MS).await;
+    let fixture = Fixture::build(HOUR_MS, true).await;
     let token = fixture.suspend(RUN_ID).await;
     let probed = upstream_start_count(&fixture);
     assert!(probed > 0, "CONTROL: the first drive probed its route");
-    // A fresh emitter must not mint into the millisecond the suspending one last used.
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     EventEmitter::new(fixture.settings().await, 16)
         .emit_caused(
             EventName::StepFailed,
