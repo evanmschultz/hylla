@@ -976,7 +976,7 @@ fn keep_declared<'q>(
 /// not dropped. A server with no declared signal cannot be told apart this
 /// way, and the report names it.
 ///
-/// Both stages share the session's deadline budget. A missing answer names
+/// Both stages share the call pass's silence budget. A missing answer names
 /// the queried unit, even when another item for that unit yielded calls.
 /// Transport errors, refusals and malformed batches still fail the pass.
 fn outgoing(
@@ -2091,6 +2091,46 @@ class K {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn call_budget_stops_only_after_two_consecutive_silent_batches() {
+        let query = query();
+        let timeout = || {
+            Err::<Vec<u32>, _>(LspError::QueryDeadline {
+                method: "textDocument/prepareCallHierarchy".into(),
+                path: "/root/lib.rs".into(),
+                after: Duration::from_secs(1),
+                last: "no response".into(),
+            })
+        };
+        let silent = Err("The language server did not answer before the deadline.");
+        let mut budget = Deadlines::default();
+        for _ in 0..2 {
+            let partial = budget
+                .batch(&[&query, &query], |_| vec![timeout(), Ok(vec![7])])
+                .unwrap();
+            assert_eq!(partial, [silent.clone(), Ok(vec![7])]);
+        }
+        let healthy = budget.batch(&[&query], |_| vec![Ok(vec![8])]).unwrap();
+        assert_eq!(healthy, [Ok(vec![8])]);
+
+        let miss = |budget: &mut Deadlines| budget.batch(&[&query], |_| vec![timeout()]).unwrap();
+        assert_eq!(miss(&mut budget), [silent.clone()]);
+        // A completed empty answer is progress, unlike an empty outgoing stage.
+        assert_eq!(
+            budget
+                .batch::<u32>(&[&query], |_| vec![Ok(vec![])])
+                .unwrap(),
+            [Ok(vec![])]
+        );
+        assert_eq!(miss(&mut budget), [silent.clone()]);
+        assert!(budget.batch::<u32>(&[], |_| vec![]).unwrap().is_empty());
+        assert_eq!(miss(&mut budget), [silent]);
+        assert_eq!(
+            budget.batch(&[&query], |_| vec![Ok(vec![9])]).unwrap(),
+            [Err("This lookup was not sent after two deadlines.")]
+        );
     }
 
     #[test]
