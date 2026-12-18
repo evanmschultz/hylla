@@ -114,12 +114,21 @@ done
 
 # Only the merge ref itself can reuse these. Never infer closure from absence.
 pulls=$(jq -r '[.[].ref | capture("^refs/pull/(?<n>[0-9]+)/merge$").n] | unique[]' <<<"$before")
+closed=0
+open=0
+unknown=0
 for number in $pulls; do
-    if ! state=$(gh api "repos/{owner}/{repo}/pulls/$number" --jq .state); then
-        echo "::warning::Could not check pull request $number; leaving its caches alone"
-        continue
-    fi
-    [ "$state" = closed ] || continue
+    # gh may add hints to stdout. Require one exact state line and a successful request.
+    state=$(gh api "repos/{owner}/{repo}/pulls/$number" --jq .state | grep -xE 'open|closed') || state=unknown
+    case "$state" in
+        closed) closed=$((closed + 1)) ;;
+        open) open=$((open + 1)); continue ;;
+        *)
+            unknown=$((unknown + 1))
+            echo "::warning::Could not check pull request $number; leaving its caches alone"
+            continue
+            ;;
+    esac
     plan=$(jq -r --arg ref "refs/pull/$number/merge" '
         .[] | select(.ref == $ref) | ["closed pull request", .id, .ref] | @tsv' <<<"$before")
     apply_plan "$plan"
@@ -153,6 +162,7 @@ summary=$(printf '%s\n' "$before" "$after" | jq -rs '
 {
     printf '### Cache pruning (ceiling %s GiB)\n\n' "$ceiling"
     printf '| Family | Before (GiB) | After (GiB) |\n|---|---:|---:|\n%s\n' "$summary"
+    printf '\nPull requests: %s closed, %s open, %s unknown\n' "$closed" "$open" "$unknown"
     printf '\nDeleted by cache ID:\n\n%s\n' "${reasons:-None}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 bytes=$(jq 'map(.size_in_bytes) | add // 0' <<<"$after")

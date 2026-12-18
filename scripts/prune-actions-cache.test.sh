@@ -55,10 +55,15 @@ if [ "\$1 \$2" = "cache delete" ]; then
   exit \$?
 fi
 case "\$2" in
-  */pulls/946) echo closed; exit 0 ;;
-  */pulls/947) echo open; exit 0 ;;
+  */pulls/946) echo 'hint: check settings'; echo closed; echo 'hint: done'; exit 0 ;;
+  */pulls/947) echo open; echo 'hint: closed'; exit 0 ;;
+  */pulls/948) echo closed; exit 1 ;;
 esac
-if [[ "\$*" == *actions/caches* ]]; then jq '{actions_caches:.}' "$CASE/listing.json"; exit 0; fi
+if [[ "\$*" == *actions/caches* ]]; then
+  jq '{actions_caches:.}' "$CASE/listing.json"
+  if [ -f "$CASE/fail-next-page" ]; then exit 83; fi
+  exit 0
+fi
 echo "stand-in gh: unexpected call: \$*" >&2
 exit 97
 EOF
@@ -174,6 +179,40 @@ t_only_older_groups_unread_for_48_hours_expire() (
   want_out "keep   5 "
 )
 
+t_partial_listing_stops_before_any_delete() (
+  setup "[
+    {\"id\":1,\"key\":\"$TESTS-$CURRENT-$C1\"},
+    {\"id\":2,\"key\":\"$TESTS-$CURRENT-$C2\"}
+  ]"
+  touch "$CASE/fail-next-page"
+  bash "$SCRIPT" rust-v1-tests- > "$OUT" 2>&1; want_rc $? 83
+  jq -e 'map(.id) == [1,2]' "$CASE/listing.json" >/dev/null || fail 'deleted from a partial list'
+)
+
+t_update_keys_without_commits_keep_distinct_hashes() (
+  update=rust-v1-app-update-macOS-ARM64-1.99.0
+  setup "[
+    {\"id\":1,\"key\":\"$update-$L1\"},
+    {\"id\":2,\"key\":\"$update-$L2\"}
+  ]"
+  bash "$SCRIPT" --dry-run rust-v1-app-update- > "$OUT" 2>&1; want_rc $? 0
+  want_out 'keep   1 '
+  want_out 'keep   2 '
+)
+
+t_hash_not_similar_commit_decides_the_group() (
+  commit=1111111111111111111111111111111111111111
+  setup "[
+    {\"id\":1,\"key\":\"$TESTS-$L1-$commit\"},
+    {\"id\":2,\"key\":\"$TESTS-$L1-$C2\"},
+    {\"id\":3,\"key\":\"$TESTS-$L2-$commit\"}
+  ]"
+  run; want_rc $? 0
+  want_out 'delete 1 '
+  want_out 'keep   2 '
+  want_out 'keep   3 '
+)
+
 t_only_confirmed_closed_merge_refs_are_deleted() (
   node="node-cache-macOS-arm64-pnpm-a97f7fc0bba8289340595f7f8d6f92594a4410230b96e065e53ef8643103d5fb"
   setup "[
@@ -188,6 +227,21 @@ t_only_confirmed_closed_merge_refs_are_deleted() (
   want_out "delete 1 "
   want_out "closed pull request"
   want_out "deleted 1, failed 0"
+)
+
+t_noisy_states_are_counted_once_per_pull_request() (
+  setup '[
+    {"id":1,"key":"node-cache-a","ref":"refs/pull/946/merge"},
+    {"id":2,"key":"node-cache-b","ref":"refs/pull/946/merge"},
+    {"id":3,"key":"node-cache-c","ref":"refs/pull/947/merge"},
+    {"id":4,"key":"node-cache-d","ref":"refs/pull/948/merge"}
+  ]'
+  bash "$SCRIPT" rust-v1-tests- > "$OUT" 2>&1; want_rc $? 0
+  want_out 'deleted 2, failed 0'
+  OUT="$GITHUB_STEP_SUMMARY"
+  want_out 'Pull requests: 1 closed, 1 open, 1 unknown'
+  want_out '1: closed pull request'
+  want_out '2: closed pull request'
 )
 
 t_summary_reports_actual_totals_and_reasons_at_ceiling() (
