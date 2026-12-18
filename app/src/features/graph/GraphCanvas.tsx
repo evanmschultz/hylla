@@ -1201,6 +1201,7 @@ function Drawing({
   const [stages, setStages] = useState<{
     projected?: number;
     first?: number;
+    setupMs?: number;
     settled?: number;
   }>({});
   useLayoutEffect(() => {
@@ -1735,11 +1736,6 @@ function Drawing({
         showProjectionLinks.current?.(currentInput.hasVisibleLinks);
         loadProjection(cosmos, currentInput);
         if (!active) return;
-        // Submission, not GPU completion: never read pixels to time a draw.
-        if (timing) {
-          const first = graphMark("first draw");
-          setStages((previous) => ({ ...previous, first }));
-        }
         // The first frame shows the seed cloud framed; the layout's own
         // settle frames the laid-out graph after.
         fitNow(
@@ -1755,6 +1751,12 @@ function Drawing({
         readyRaf1Ref.current = window.requestAnimationFrame(() => {
           readyRaf1Ref.current = null;
           if (!active) return;
+          // Cosmos schedules its draw before this frame callback. This is
+          // submission, not GPU completion: never read pixels to time it.
+          if (timing) {
+            const first = graphMark("first draw");
+            setStages((previous) => ({ ...previous, first }));
+          }
           readyRaf2Ref.current = window.requestAnimationFrame(() => {
             readyRaf2Ref.current = null;
             if (!active) return;
@@ -1768,7 +1770,12 @@ function Drawing({
               onReady();
             };
             // The resting state is a laid-out graph, never the seed scatter.
+            const start = timing && graphMark("layout setup");
             runLayoutRef.current?.();
+            if (active && start !== undefined) {
+              const setupMs = graphMark("layout started") - start;
+              setStages((previous) => ({ ...previous, setupMs }));
+            }
           });
         });
       } catch {
@@ -2903,6 +2910,12 @@ function Drawing({
           )}
           {stages.settled !== undefined && (
             <p>Settled: {Math.round(stages.settled - timing.asked)} ms</p>
+          )}
+          {stages.setupMs !== undefined && (
+            <p className="mt-1">
+              Layout setup paused the page for {Math.round(stages.setupMs)} ms.
+              You can filter while points move.
+            </p>
           )}
           {preparationMs !== undefined && (
             <p className="mt-1">

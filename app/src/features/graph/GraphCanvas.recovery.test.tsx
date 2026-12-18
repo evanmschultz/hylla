@@ -9,7 +9,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { GraphCanvas } from "./GraphCanvas";
 import { toGraphology } from "./toGraphology";
 import { useFold } from "./useFold";
@@ -171,10 +171,30 @@ it("does not stop a renderer again inside its own end notification", async () =>
 });
 
 it("reports the seed draw before settling and starts fresh after loss", async () => {
+  vi.useFakeTimers();
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
   const map = drawing(undefined, true);
   fireEvent.click(screen.getByRole("button", { name: "Show load times" }));
   expect(screen.getByText("Body: reused")).toBeTruthy();
-  await waitFor(() => expect(map.devices[0].moving).toBe(true));
+  try {
+    await advance(0);
+    expect(screen.queryByText(/^First draw:/)).toBeNull();
+    await advance(16);
+    expect(map.devices[0].moving).toBe(false);
+    expect(screen.getByText("First draw: 16 ms")).toBeTruthy();
+    await advance(16);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(map.devices[0].moving).toBe(true);
+  expect(
+    screen.getByText(
+      "Layout setup paused the page for 0 ms. You can filter while points move.",
+    ),
+  ).toBeTruthy();
   expect(screen.getByText(/^Projected: \d+ ms$/)).toBeTruthy();
   expect(screen.getByText(/^First draw: \d+ ms$/)).toBeTruthy();
   expect(screen.queryByText(/^Settled:/)).toBeNull();

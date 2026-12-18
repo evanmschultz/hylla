@@ -11,7 +11,15 @@ export interface GraphReadTiming {
 }
 
 export function graphMark(
-  stage: "asked" | "header" | "body" | "projected" | "first draw" | "settled",
+  stage:
+    | "asked"
+    | "header"
+    | "body"
+    | "projected"
+    | "first draw"
+    | "layout setup"
+    | "layout started"
+    | "settled",
 ): number {
   const name = `graph:${stage}`;
   // Keep the browser timeline bounded even when the head changes often.
