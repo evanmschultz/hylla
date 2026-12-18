@@ -206,6 +206,8 @@ export interface CosmosInput {
   readonly pinned: boolean;
   /** Links uploaded, including links hidden by kind — `links.length / 2`. */
   readonly linkCount: number;
+  /** A kind mask can hide every edge without changing the topology. */
+  readonly hasVisibleLinks: boolean;
   /** Every node kind present with its count and canvas colour, commonest
    * first. COMPLETE — a consumer that shows fewer rows reports the remainder. */
   readonly legend: readonly LegendEntry[];
@@ -236,13 +238,16 @@ export function filterByKind(
   // Replacing links also rebuilds both force tables. Keep the topology and
   // make each link to a filtered point transparent instead.
   const linkColors = input.linkColors.slice();
+  let hasVisibleLinks = false;
   for (let i = 0; i < input.linkCount; i++) {
     const from = input.links[i * 2];
     const to = input.links[i * 2 + 1];
     if (!pointSizes[from] || !pointSizes[to]) linkColors[i * 4 + 3] = 0;
+    else if (linkColors[i * 4 + 3] > 0) hasVisibleLinks = true;
   }
   const filtered = {
     ...input,
+    hasVisibleLinks,
     pointSizes,
     pointColors,
     visibleCount,
@@ -736,6 +741,7 @@ export function toCosmos(
     pinnedOutCount,
     pinned: isPinned,
     linkCount: links.length / 2,
+    hasVisibleLinks: links.length > 0,
     legend: [...kindCounts]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([kind, count]) => ({

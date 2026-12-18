@@ -57,6 +57,9 @@ it("filters points and both ends of links without losing the original drawing", 
   expect(hover?.linkColors[7]).toBeGreaterThan(0);
   expect(hover?.linkColors[11]).toBe(0);
   const files = filterByKind(all, "file");
+  expect(files.hasVisibleLinks).toBe(false);
+  expect(shown.hasVisibleLinks).toBe(true);
+  expect(all.hasVisibleLinks).toBe(true);
   expect(files.pointColors[7]).toBe(0);
   expect(files.pointColors[11]).toBe(0);
   const restored = filterByKind(all, null);

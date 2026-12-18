@@ -445,7 +445,8 @@ export function updateProjection(
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
   if (previous?.links !== input.links) cosmos.setLinks(input.links);
-  cosmos.setLinkColors(input.linkColors);
+  if (input.hasVisibleLinks || previous?.links !== input.links)
+    cosmos.setLinkColors(input.linkColors);
   if (previous?.linkWidths !== input.linkWidths)
     cosmos.setLinkWidths(input.linkWidths);
   cosmos.render(undefined, 0);
@@ -1162,6 +1163,7 @@ function Drawing({
   const probeRaf2Ref = useRef<number | null>(null);
   const projectionReadyRef = useRef(false);
   const uploadedInputRef = useRef<CosmosInput | null>(null);
+  const showProjectionLinks = useRef<((visible: boolean) => void) | null>(null);
   const devRendererGenerationRef = useRef<number | null>(null);
 
   const selection = useGraphStore((state) => state.selection);
@@ -1481,12 +1483,12 @@ function Drawing({
     let cosmos: Graph;
     let gestureStart: number | null = null;
     let linksVisible = true;
+    let projectionLinks = true;
     const showLinks = (elapsed: number | null) => {
       if (!active) return;
-      const visible = linksDuringGesture(
-        inputRef.current?.linkCount ?? 0,
-        elapsed,
-      );
+      const visible =
+        projectionLinks &&
+        linksDuringGesture(inputRef.current?.linkCount ?? 0, elapsed);
       if (linksVisible === visible) return;
       linksVisible = visible;
       cosmos.setConfigPartial({ renderLinks: visible });
@@ -1702,12 +1704,19 @@ function Drawing({
     );
 
     cosmosRef.current = cosmos;
+    showProjectionLinks.current = (visible) => {
+      projectionLinks = visible;
+      showLinks(
+        gestureStart === null ? null : performance.now() - gestureStart,
+      );
+    };
     void (async () => {
       try {
         await cosmos.ready;
         if (!active) return;
         const currentInput = inputRef.current;
         if (!currentInput) throw new Error("cosmos projection was unavailable");
+        showProjectionLinks.current?.(currentInput.hasVisibleLinks);
         loadProjection(cosmos, currentInput);
         if (!active) return;
         // The first frame shows the seed cloud framed; the layout's own
@@ -1742,6 +1751,7 @@ function Drawing({
 
     return () => {
       active = false;
+      showProjectionLinks.current = null;
       projectionReadyRef.current = false;
       settledRef.current = false;
       pendingReadyRef.current = null;
@@ -1805,8 +1815,8 @@ function Drawing({
     };
   }, [cancelCameraProbeFrames, onReady, onFailure, fitNow, mapHover, gpu]);
 
-  // Fold changes preserve point indices and reload only the projected arrays.
-  useEffect(() => {
+  // Apply the mask before Cosmos draws another dense frame under the new count.
+  useLayoutEffect(() => {
     const cosmos = cosmosRef.current;
     if (
       !cosmos?.isReady ||
@@ -1819,8 +1829,19 @@ function Drawing({
     uploadedInputRef.current = input;
     if (previous?.lit !== input.lit)
       cosmos.setConfigPartial(linkFade(input.lit !== null));
+    // The dense edge pass can cost several frames. Let the points appear
+    // first when clearing the kind mask, without replacing the link buffers.
+    const restore =
+      input === projection &&
+      previous?.links === input.links &&
+      input.hasVisibleLinks;
+    const show = showProjectionLinks.current;
+    show?.(input.hasVisibleLinks && !restore);
     updateProjection(cosmos, input, previous ?? undefined);
-  }, [input, readyGeneration]);
+    if (!restore) return;
+    const frame = window.requestAnimationFrame(() => show?.(true));
+    return () => window.cancelAnimationFrame(frame);
+  }, [input, projection, readyGeneration]);
 
   // New data ends the hover box: its point may be gone or drawn otherwise.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new input is new data.

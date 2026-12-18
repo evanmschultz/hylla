@@ -22,13 +22,22 @@ const graph = toGraphology({
       id: "root",
       name: "root",
       kind: "file",
+      has_children: true,
+      enriched: false,
+    },
+    {
+      id: "child",
+      name: "child",
+      kind: "item",
       has_children: false,
       enriched: false,
     },
   ],
-  edges: [],
-  node_total: 1,
-  edge_total: 0,
+  edges: [
+    { from: "root", to: "child", edge_family: "contains", relation_kind: null },
+  ],
+  node_total: 2,
+  edge_total: 1,
   truncated: false,
   concept_groups: [],
   excluded: {
@@ -57,6 +66,8 @@ class Gpu {
   error!: () => unknown;
   settle!: () => void;
   moving = false;
+  linksVisible = true;
+  visiblePoints = 0;
   destroy() {
     this.released = true;
   }
@@ -194,10 +205,15 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
             ? Promise.reject(new Error("initialization failed"))
             : pending,
         isReady: true,
-        setConfigPartial() {},
+        setConfigPartial(change: Partial<GraphConfig>) {
+          if (change.renderLinks !== undefined)
+            device.linksVisible = change.renderLinks;
+        },
         setPointPositions() {},
         setPointColors() {},
-        setPointSizes() {},
+        setPointSizes(sizes: Float32Array) {
+          device.visiblePoints = sizes.filter((size) => size > 0).length;
+        },
         setLinks() {},
         setLinkColors() {},
         setLinkWidths() {},
@@ -241,10 +257,17 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
   const onReady = () => {
     ready = true;
   };
-  function MapView({ notify }: { notify?: () => void }) {
+  function MapView({
+    notify,
+    kind,
+  }: {
+    notify?: () => void;
+    kind?: string | null;
+  }) {
     return (
       <GraphCanvas
         gpu={gpu}
+        kind={kind}
         graph={graph}
         fold={useFold(graph)}
         selectedFold={{ canFold: false, isFolded: false, toggle() {} }}
@@ -258,10 +281,31 @@ function drawing(failure?: "construction" | "initialization" | "upload") {
     ...view,
     devices,
     ready: () => ready,
+    filter: (kind: string | null) =>
+      view.rerender(<MapView notify={unavailable} kind={kind} />),
     subscribe: (notify?: () => void) =>
       view.rerender(<MapView notify={notify} />),
   };
 }
+
+it("shows points before restoring links and cancels a superseded restore", async () => {
+  const map = drawing();
+  const device = map.devices[0];
+  await waitFor(() => expect(device.moving).toBe(true));
+  act(() => device.settle());
+  map.filter("file");
+  expect(device.visiblePoints).toBe(1);
+  expect(device.linksVisible).toBe(false);
+  map.filter(null);
+  expect(device.visiblePoints).toBe(2);
+  expect(device.linksVisible).toBe(false);
+  map.filter("item");
+  await new Promise(requestAnimationFrame);
+  expect(device.linksVisible).toBe(false);
+  map.filter(null);
+  await waitFor(() => expect(device.linksVisible).toBe(true));
+  expect(device.canvas.isConnected).toBe(true);
+});
 
 it("notifies only the current consumer and supports a standalone drawing", () => {
   const map = drawing();
