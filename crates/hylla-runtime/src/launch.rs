@@ -2,8 +2,7 @@
 //! name and short id.
 //!
 //! A launch has two ways in. [`LaunchWho::Type`] draws a new record from a stored agent type.
-//! [`LaunchWho::Saved`] takes the starting record that holds a name, saved before by another
-//! step; when the record that holds the name is of an earlier boot of this machine, in any state
+//! [`LaunchWho::Saved`] takes an unclaimed start saved by another step; when the record that holds the name is of an earlier boot of this machine, in any state
 //! that holds a name, it starts a new record in its place, under the same name, type, folders
 //! and kept call, and ends the old one in the new one's save. Either way the name and the short
 //! id come from one record, so the two never part.
@@ -19,8 +18,8 @@
 //!    first.
 //! 2. A new start draws and saves its record: its short id, and the name given or one drawn by
 //!    the type's rule. So a name that is taken never costs the prompt file. A given name held by
-//!    a proven-gone holder is taken over in the same save: that record is
-//!    ended and kept, and the caller is told so in [`Starting::took_over`]. The launch's own
+//!    a proven-gone holder is taken over in the same save. An unclaimed tab is undone;
+//!    other holders are ended and kept, reported in [`Starting::took_over`]. The launch's own
 //!    call is saved on the record, so a later saved start of the same agent asks the same.
 //! 3. A prompt given as a private file is read whole and removed.
 //! 4. The board entry is minted from the record, when the line has a `{board_config}` slot.
@@ -714,7 +713,7 @@ impl std::fmt::Display for RecordState {
 /// Why a launch stopped, at which step, and what it left.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-#[error("stopped at {step}: {source}; record: {record}{}", folder_words(.folder.as_ref()))]
+#[error("stopped at {step}: {source}; record: {record}{}{}", folder_words(.folder.as_ref()), capture_advice(.source, .record))]
 pub struct LaunchError {
     /// The step that stopped.
     pub step: LaunchStep,
@@ -801,6 +800,15 @@ impl LaunchError {
             self.took_over = Some(Box::new(took_over));
         }
         self
+    }
+}
+
+/// A confirmed stop alone is not proof the record released its name.
+fn capture_advice(fault: &LaunchFault, record: &RecordState) -> &'static str {
+    if matches!(fault, LaunchFault::CaptureChild { .. }) && *record == RecordState::Removed {
+        "; the agent did not finish starting; the name is free; try launching again"
+    } else {
+        ""
     }
 }
 
@@ -954,6 +962,9 @@ pub enum LaunchFault {
     /// The saved starting record could not be bound to this host.
     #[error("the saved agent record could not be bound to this host: {}", chained(.0))]
     BindSavedHost(Box<SettingsError>),
+    /// A command typed in an old tab cannot start its replacement.
+    #[error("the saved start belongs to a different terminal; nothing was started")]
+    WrongTerminal,
     /// The saved record could not be read.
     #[error("the saved agent record could not be read: {}", chained(.0))]
     ReadSaved(Box<SettingsError>),
@@ -964,6 +975,14 @@ pub enum LaunchFault {
     #[error("no agent record holds the name {name:?}. Start the agent from its type")]
     NoSavedAgent {
         /// The name asked for.
+        name: String,
+    },
+    /// Another launcher already claimed this start, even if its host has since died.
+    #[error(
+        "agent {name} has a start that bound its host and stored no program identity. Its program may still run. If the launcher died, use another name until the next boot"
+    )]
+    AlreadyBound {
+        /// The held name.
         name: String,
     },
     /// The record that holds the name is not starting, so its launch is over or under way.
@@ -1005,6 +1024,16 @@ pub enum LaunchFault {
         program: PathBuf,
         /// The start's own fault.
         cause: std::io::Error,
+    },
+    /// The child was spawned but its kernel identity could not be captured.
+    #[error(
+        "could not capture the child process identity ({cause}), so its program was asked to stop, and {stop}"
+    )]
+    CaptureChild {
+        /// Why the pid and start stamp could not be read.
+        cause: std::io::Error,
+        /// What the stop saw.
+        stop: ChildStop,
     },
     /// The record could not be marked living, so the program was asked to stop.
     #[error(
@@ -1702,12 +1731,17 @@ async fn record_holding(settings: &SettingsDb, name: &str) -> Result<AgentRecord
     })
 }
 
-/// `record`, when it is starting; any other state stops the launch and leaves it as found.
+/// Only an unclaimed start may be handed off. A dead host may have left a live child.
 fn starting_only(record: AgentRecord, name: &str) -> Result<AgentRecord, LaunchError> {
     if record.state != AgentState::Starting {
         return Err(as_found(LaunchFault::NotStarting {
             name: name.to_owned(),
             state: record.state,
+        }));
+    }
+    if record.agent.host.is_some() {
+        return Err(as_found(LaunchFault::AlreadyBound {
+            name: name.to_owned(),
         }));
     }
     Ok(record)
@@ -1738,6 +1772,40 @@ fn as_found(fault: LaunchFault) -> LaunchError {
     stop(LaunchStep::Record, RecordState::LeftAsFound, fault)
 }
 
+// The environment identifies a tab, not a secret: deliberate local forgery is out of scope.
+// The generated prompt path also identifies a delayed tab command when a shell launch
+// (which stores no terminal) now holds the name, or the shell stripped the environment.
+fn check_terminal(
+    dirs: &DataDirs,
+    terminal: Option<&str>,
+    prompt: Option<&PromptFrom>,
+    exported: Option<&str>,
+) -> Result<(), LaunchError> {
+    let typed = match prompt {
+        Some(PromptFrom::File(path)) => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("hylla-prompt-"))
+            .and_then(|n| n.strip_suffix(".txt"))
+            .filter(|s| hylla_sessions::terminals::id_of(s).is_some()),
+        _ => None,
+    };
+    let wrong = || as_found(LaunchFault::WrongTerminal);
+    if typed.is_some() && typed != terminal {
+        return Err(wrong());
+    }
+    if let Some(session) = terminal {
+        let id = hylla_sessions::terminals::id_of(session).ok_or_else(wrong)?;
+        let expected = hylla_sessions::ids::IdFile::at(dirs.root.path.as_std_path())
+            .identity(id)
+            .map_err(|_| wrong())?;
+        if exported != Some(expected.as_str()) {
+            return Err(wrong());
+        }
+    }
+    Ok(())
+}
+
 /// The record a saved start of a name starts from.
 enum SavedFound {
     /// The starting record that holds the name, started as it is.
@@ -1750,7 +1818,7 @@ enum SavedFound {
 
 /// The record that holds `name`, and how a saved start uses it: a record proven of an earlier
 /// boot of this machine, with `hosts` the agent hosts folder, is taken over whatever its
-/// state; any other record must be starting. Every stop leaves the record as found.
+/// state; any other record must be starting and unclaimed. Every stop leaves the record as found.
 async fn saved_found(
     settings: &SettingsDb,
     hosts: &Path,
@@ -2442,9 +2510,9 @@ struct Begun {
 /// program found, all before anything is saved; then this process claims its place as a host
 /// of agents, the record is drawn and saved with the given name, or one the type's rule draws,
 /// and no terminal, and only then a prompt file is taken. On [`LaunchWho::Saved`] the starting
-/// record that holds the name is read; then the line is checked, the program found and a
-/// prompt file taken. Then, on both: the board entry is minted from the record when the
-/// line has a `{board_config}` slot; the line is filled with the record's values; `starting`
+/// record must still be unclaimed; the line is checked and the program found, then the
+/// launch binds its host before taking the prompt file. Then, on both: the board entry is
+/// minted from the record when the line has a `{board_config}` slot; the line is filled with the record's values; `starting`
 /// is called; the program starts with no shell, by its absolute path, in the record's start
 /// folder, with the terminal's input and output; one owner task takes the program, marks the
 /// record living, waits, taking in the terminal's interrupt, quit and hangup signals, marks the
@@ -2520,6 +2588,27 @@ async fn launch_watched<W: SignalWatch>(
     calls: LaunchCalls<'_>,
     source: W,
 ) -> Result<Launched, LaunchError> {
+    launch_in_terminal(ask, calls, source, ShellTerminal).await
+}
+
+trait TerminalIdentity {
+    fn exported(&self) -> impl Future<Output = Option<String>> + Send;
+}
+
+struct ShellTerminal;
+
+impl TerminalIdentity for ShellTerminal {
+    async fn exported(&self) -> Option<String> {
+        hylla_config::terminal_identity().ok().flatten()
+    }
+}
+
+async fn launch_in_terminal<W: SignalWatch>(
+    ask: LaunchAsk,
+    calls: LaunchCalls<'_>,
+    source: W,
+    terminal: impl TerminalIdentity + Sync,
+) -> Result<Launched, LaunchError> {
     let LaunchCalls {
         starting,
         stopping,
@@ -2586,7 +2675,7 @@ async fn launch_watched<W: SignalWatch>(
             .await?
         }
         LaunchWho::Saved { name } => {
-            Box::pin(saved_start(&context, &mut watch, prompt, &name)).await?
+            Box::pin(saved_start(&context, &mut watch, prompt, &name, &terminal)).await?
         }
     };
     let took_over = begun.took_over.clone();
@@ -2845,6 +2934,7 @@ async fn saved_start<W: SignalWatch>(
     watch: &mut Watch<'_, W>,
     prompt: Option<PromptFrom>,
     name: &str,
+    identity: &(impl TerminalIdentity + Sync),
 ) -> Result<Begun, LaunchError> {
     let hosts = context.dirs.agent_hosts().path;
     let read = saved_found(context.settings, hosts.as_std_path(), name);
@@ -2855,6 +2945,17 @@ async fn saved_start<W: SignalWatch>(
             return Err(err);
         }
     };
+    // A manual earlier-boot takeover is not a tab handoff.
+    let terminal = match &found {
+        SavedFound::Starting(current) => current.agent.terminal.as_deref(),
+        SavedFound::OfAnEarlierBoot(_) => None,
+    };
+    check_terminal(
+        context.dirs,
+        terminal,
+        prompt.as_ref(),
+        identity.exported().await.as_deref(),
+    )?;
     let record = match found {
         SavedFound::Starting(record) => record,
         SavedFound::OfAnEarlierBoot(record) => {
@@ -2864,7 +2965,13 @@ async fn saved_start<W: SignalWatch>(
     let short_id = record.agent.short_id.clone();
     if let Some(signal) = watch.arrived(LaunchStep::Record) {
         let step = LaunchStep::Record;
-        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+        return Err(unclaimed_stop(
+            context.settings,
+            &short_id,
+            step,
+            LaunchFault::Signalled { signal },
+        )
+        .await);
     }
     let saved = match saved_call(context.settings, context.call, &record).await {
         Ok(saved) => saved,
@@ -2887,16 +2994,22 @@ async fn saved_start<W: SignalWatch>(
             return Err(stop(step, RecordState::LeftAsFound, fault));
         }
         Err((step, fault)) => {
-            return Err(undone(context.settings, &short_id, None, step, fault).await);
+            return Err(unclaimed_stop(context.settings, &short_id, step, fault).await);
         }
     };
     // Asked before the prompt file is taken, so a stop here leaves the file where it was.
     if let Some(signal) = watch.arrived(LaunchStep::Program) {
         let step = LaunchStep::Program;
-        return Err(signalled(context.settings, &short_id, None, step, signal).await);
+        return Err(unclaimed_stop(
+            context.settings,
+            &short_id,
+            step,
+            LaunchFault::Signalled { signal },
+        )
+        .await);
     }
-    // Only Unix supplies a lock identity. Elsewhere the saved start stays unmarked.
-    let host = if cfg!(unix) && record.agent.host.is_none() {
+    // The read is not a reservation: two saved launches can both see no host.
+    let host = {
         let host = match AgentHost::claim(hosts.as_std_path()) {
             Ok(host) => host,
             Err(err) => {
@@ -2923,9 +3036,6 @@ async fn saved_start<W: SignalWatch>(
             .await);
         }
         Some(Arc::new(host))
-    } else {
-        // The host that prepared a terminal handoff keeps its own claim.
-        None
     };
     if let Err(fault) = keep_call(context.settings, &short_id, &call, &line).await {
         let step = LaunchStep::Record;
@@ -3069,8 +3179,8 @@ async fn signalled(
 
 /// Removes the starting record `short_id`, and says what was done. A refused removal is logged
 /// with its cause, which the record state does not carry. A short id is never given twice, so a
-/// record that another start saved under the same name is never removed here. Two launches that
-/// read the same starting record hold the same short id, so this cannot tell them apart.
+/// record that another start saved under the same name is never removed here. Before binding
+/// a saved start, use `unclaimed_stop` instead: another launcher may have bound that id.
 async fn remove_record(settings: &SettingsDb, short_id: &ShortId) -> RecordState {
     match settings.agent_record_remove_failed_start(short_id).await {
         Ok(()) => RecordState::Removed,
@@ -3350,10 +3460,6 @@ pub(crate) fn process_start(_: i32) -> std::io::Result<Option<i64>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-fn child_start_time(pid: u32) -> Option<i64> {
-    process_start(i32::try_from(pid).ok()?).ok().flatten()
-}
-
 pub(crate) fn session_running<'a>(
     listed: impl IntoIterator<Item = (&'a str, bool)>,
     session: &str,
@@ -3365,8 +3471,8 @@ pub(crate) fn session_running<'a>(
 
 /// Binds the record living, waits for `child`'s end, marks the record ended, then asks the core
 /// to mark the agent's unfinished board duties. The core runs that step, with its own tries;
-/// this side runs none. A failed bind or a failed wait stops the child, and acts on the record
-/// only as far as the stop confirms the child's end.
+/// this side runs none. Failed capture or bind stops the child. Only a confirmed end permits undo.
+/// A failed first wait does not signal a process whose ownership is now uncertain.
 async fn own_child<W: SignalWatch>(
     owned: Owned<W>,
     mut child: tokio::process::Child,
@@ -3380,12 +3486,7 @@ async fn own_child<W: SignalWatch>(
         mut signals,
         core,
     } = owned;
-    let identity = child
-        .id()
-        .and_then(|pid| child_start_time(pid).map(|start| (i64::from(pid), start)));
-    if let Err(err) = settings.agent_record_bind_child(&short_id, identity).await {
-        return Err(bind_failed(&settings, &short_id, folder.as_deref(), &mut child, err).await);
-    }
+    bind_owned_child(&settings, &short_id, folder.as_deref(), &mut child).await?;
     // A `hylla launch` killed outright, or a failed wait, leaves the record living. A record a
     // tab started names its terminal, and the end of that tab ends it. One typed at a shell
     // names no terminal: only the pass that finds its host gone marks it, as lost. Card
@@ -3416,6 +3517,36 @@ async fn own_child<W: SignalWatch>(
     })
 }
 
+async fn bind_owned_child<C: OwnedChild>(
+    settings: &SettingsDb,
+    short_id: &ShortId,
+    folder: Option<&Path>,
+    child: &mut C,
+) -> Result<(), LaunchError> {
+    let identity = match child.identity() {
+        Ok(identity) => identity,
+        Err(cause) => {
+            return Err(bind_failed(settings, short_id, folder, child, |stop| {
+                LaunchFault::CaptureChild { cause, stop }
+            })
+            .await);
+        }
+    };
+    if let Err(cause) = settings
+        .agent_record_bind_child(short_id, Some(identity))
+        .await
+    {
+        return Err(bind_failed(settings, short_id, folder, child, |stop| {
+            LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            }
+        })
+        .await);
+    }
+    Ok(())
+}
+
 /// The stop a failed living-state write gives, after `child` is asked to stop. A confirmed end
 /// removes the starting record `short_id` and the run `folder`. An end not confirmed keeps
 /// both, and the record's name, since the program may still run:
@@ -3425,14 +3556,11 @@ async fn bind_failed<C: OwnedChild>(
     short_id: &ShortId,
     folder: Option<&Path>,
     child: &mut C,
-    cause: SettingsError,
+    fault: impl FnOnce(ChildStop) -> LaunchFault,
 ) -> LaunchError {
     let stopped = stop_child(child, STOP_WAIT).await;
     let confirmed = stopped.confirmed();
-    let fault = LaunchFault::Bind {
-        cause: Box::new(cause),
-        stop: stopped,
-    };
+    let fault = fault(stopped);
     if confirmed {
         return undone(settings, short_id, folder, LaunchStep::Bind, fault).await;
     }
@@ -3515,10 +3643,27 @@ async fn child_of(
     Ok((spec, program))
 }
 
-/// The two calls a stop makes on the one child a launch started. It is private so a test can
+/// Capture and stop operate on the same owned child. It is private so a test can
 /// stand in for a child whose wait fails or never answers; [`tokio::process::Child`] is the one
 /// real implementation.
-trait OwnedChild {
+trait OwnedChild: Send {
+    fn pid(&self) -> Option<u32>;
+    fn start(&self, pid: u32) -> std::io::Result<Option<i64>>;
+
+    fn identity(&self) -> std::io::Result<(i64, i64)> {
+        let pid = self
+            .pid()
+            .filter(|pid| *pid > 0)
+            .ok_or_else(|| std::io::Error::other("child pid unavailable"))?;
+        let stamp = self
+            .start(pid)?
+            .ok_or_else(|| std::io::Error::other("no process for the child pid"))?;
+        if stamp < 0 {
+            return Err(std::io::Error::other("invalid child start stamp"));
+        }
+        Ok((i64::from(pid), stamp))
+    }
+
     /// Asks this child, and nothing else, to stop.
     ///
     /// # Errors
@@ -3529,9 +3674,20 @@ trait OwnedChild {
     fn end(
         &mut self,
     ) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + Send;
+
+    fn wait_bounded(&mut self, bound: Duration) -> impl Future<Output = ChildStop> + Send {
+        wait_for_stop(self, bound)
+    }
 }
 
 impl OwnedChild for tokio::process::Child {
+    fn pid(&self) -> Option<u32> {
+        self.id()
+    }
+    fn start(&self, pid: u32) -> std::io::Result<Option<i64>> {
+        process_start(i32::try_from(pid).map_err(std::io::Error::other)?)
+    }
+
     fn send_stop(&mut self) -> std::io::Result<()> {
         self.start_kill()
     }
@@ -3549,11 +3705,15 @@ impl OwnedChild for tokio::process::Child {
 async fn stop_child<C: OwnedChild>(child: &mut C, bound: Duration) -> ChildStop {
     // WHY ignored: a child that already ended cannot be stopped; the wait below decides.
     let _ = child.send_stop();
+    child.wait_bounded(bound).await
+}
+
+async fn wait_for_stop<C: OwnedChild + ?Sized>(child: &mut C, bound: Duration) -> ChildStop {
     let waited = tokio::time::timeout(bound, child.end()).await;
     match waited {
         Ok(Ok(status)) => ChildStop::Ended(child_end(status)),
         Ok(Err(err)) => ChildStop::WaitFailed(err),
-        Err(_elapsed) => ChildStop::NoAnswer(bound),
+        Err(_) => ChildStop::NoAnswer(bound),
     }
 }
 
@@ -4465,6 +4625,131 @@ mod tests {
         );
         let record = f.record(&short_id).await.expect("the record is kept");
         assert_eq!(record.state, AgentState::Living);
+    }
+
+    // At the environment read the old launcher already has its record. Simulate
+    // the opener dying and another launch taking over the still-hidden tab.
+    struct TabEnvironment<'a> {
+        exported: Option<String>,
+        replace: Option<(&'a Fixture, NewAgentRecord)>,
+    }
+
+    struct HiddenTab;
+    impl hylla_settings::AgentLiveness for HiddenTab {
+        fn process_start(&self, _: i32) -> std::io::Result<Option<i64>> {
+            unreachable!()
+        }
+        fn terminal_running(&self, _: &str) -> std::io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    impl TerminalIdentity for TabEnvironment<'_> {
+        async fn exported(&self) -> Option<String> {
+            if let Some((f, new)) = &self.replace {
+                let saved = f
+                    .settings
+                    .agent_record_save_taking_over(new, &f.dirs, HiddenTab)
+                    .await
+                    .expect("replace");
+                assert!(
+                    matches!(saved, hylla_settings::NameSave::Saved { .. }),
+                    "{saved:?}"
+                );
+            }
+            self.exported.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tab_needs_its_own_namespace_and_number_and_must_win_the_bind() {
+        for case in ["missing", "namespace", "number", "late bind"] {
+            let f = fixture().await;
+            let id = f.save("builder", "seed").await;
+            let mut old = f.record(&id).await.expect("seed").agent;
+            old.name = "builder9".into();
+            old.short_id = ShortId::parse("aaaaaa").expect("id");
+            old.terminal = Some("desktop-7".into());
+            f.settings.agent_record_save(&old).await.expect("start");
+            let ids = hylla_sessions::ids::IdFile::at(f.temp.path());
+            let mut new = old.clone();
+            new.short_id = ShortId::parse("bbbbbb").expect("id");
+            new.terminal = Some("desktop-8".into());
+            let env = TabEnvironment {
+                exported: match case {
+                    "missing" => None,
+                    "namespace" => Some("another.7".into()),
+                    "number" => Some(ids.identity(8).expect("identity")),
+                    _ => Some(ids.identity(7).expect("identity")),
+                },
+                replace: (case == "late bind").then_some((&f, new.clone())),
+            };
+            let who = LaunchWho::Saved {
+                name: old.name.clone(),
+            };
+            let prompt = PromptFrom::File(
+                f.temp
+                    .path()
+                    .join("hylla-prompts/hylla-prompt-desktop-7.txt"),
+            );
+            let mut started = false;
+            let signals = StandInSignals {
+                after: None,
+                during: None,
+                count: 0,
+            };
+            let err =
+                launch_in_terminal(f.ask(who, Some(prompt)), noting(&mut started), signals, env)
+                    .await
+                    .expect_err(case);
+            assert!(!started);
+            assert_eq!(err.record, RecordState::LeftAsFound, "{case}: {err}");
+            let held = f
+                .settings
+                .agent_record_holding_name("builder9")
+                .await
+                .expect("read")
+                .expect("holder");
+            if case == "late bind" {
+                assert!(matches!(err.source, LaunchFault::BindSavedHost(_)), "{err}");
+                assert_eq!(held.agent.short_id, new.short_id);
+            } else {
+                assert!(matches!(err.source, LaunchFault::WrongTerminal), "{err}");
+                assert_eq!(held.agent.short_id, old.short_id);
+            }
+            assert!(held.agent.host.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_tab_command_cannot_take_a_shell_replacement_by_name() {
+        let f = fixture().await;
+        let id = f.save("builder", "builder9").await;
+        let who = LaunchWho::Saved {
+            name: "builder9".into(),
+        };
+        let prompt = PromptFrom::File(
+            f.temp
+                .path()
+                .join("hylla-prompts/hylla-prompt-desktop-7.txt"),
+        );
+        let mut started = false;
+        let err = launch_agent(f.ask(who, Some(prompt)), noting(&mut started))
+            .await
+            .expect_err("wrong terminal");
+        assert_eq!(
+            (err.step, err.record),
+            (LaunchStep::Record, RecordState::LeftAsFound)
+        );
+        assert!(!started);
+        assert!(
+            f.record(&id)
+                .await
+                .expect("replacement")
+                .agent
+                .host
+                .is_none()
+        );
     }
 
     /// A line refused after a saved name is read removes the starting record, and says so: the
@@ -5959,6 +6244,8 @@ mod tests {
         Fails,
         /// The wait never answers.
         Never,
+        /// The fake clock has reached the stop bound.
+        TimedOut,
         /// The wait reaps a child that the kill signal ended.
         Exits,
     }
@@ -5968,15 +6255,31 @@ mod tests {
     struct StandInChild {
         answer: Answer,
         stops: usize,
+        stamp: std::io::Result<Option<i64>>,
     }
 
     impl StandInChild {
         fn new(answer: Answer) -> Self {
-            Self { answer, stops: 0 }
+            Self {
+                answer,
+                stops: 0,
+                stamp: Err(std::io::Error::other("process table denied")),
+            }
         }
     }
 
     impl OwnedChild for StandInChild {
+        fn pid(&self) -> Option<u32> {
+            Some(42)
+        }
+        fn start(&self, pid: u32) -> std::io::Result<Option<i64>> {
+            assert_eq!(pid, 42);
+            self.stamp
+                .as_ref()
+                .copied()
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        }
+
         fn send_stop(&mut self) -> std::io::Result<()> {
             self.stops += 1;
             Err(std::io::Error::other("the stand-in has no process to stop"))
@@ -5991,10 +6294,18 @@ mod tests {
             Box::pin(async move {
                 match answer {
                     Answer::Fails => Err(std::io::Error::other("the stand-in's wait fails")),
-                    Answer::Never => std::future::pending().await,
+                    Answer::Never | Answer::TimedOut => std::future::pending().await,
                     Answer::Exits => Ok(std::process::ExitStatus::from_raw(KILL_SIGNAL)),
                 }
             })
+        }
+
+        async fn wait_bounded(&mut self, bound: Duration) -> ChildStop {
+            if matches!(self.answer, Answer::TimedOut) {
+                assert_eq!(bound, STOP_WAIT);
+                return ChildStop::NoAnswer(bound);
+            }
+            wait_for_stop(self, bound).await
         }
     }
 
@@ -6100,6 +6411,113 @@ mod tests {
         assert!(child.id().is_none(), "the child was reaped");
     }
 
+    /// Nightly only. Keep the child alive on a pipe until both reads have finished.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_spawned_child_records_its_kernel_identity() {
+        let f = fixture().await;
+        let id = f.save("builder", "builder9").await;
+        let mut child = tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("start the pipe reader");
+        let pid = child.id().expect("spawned pid");
+        let bound = bind_owned_child(&f.settings, &id, None, &mut child).await;
+        let stamp = process_start(i32::try_from(pid).expect("pid"));
+        // Closing stdin lets the reader exit even if an assertion below fails.
+        drop(child.stdin.take());
+        let status = child.wait().await.expect("reap the pipe reader");
+        bound.expect("capture the live child's identity");
+        assert!(status.success());
+        let stamp = stamp.expect("kernel read").expect("live process");
+        assert!(stamp > 0);
+        assert_eq!(
+            f.settings
+                .agent_child_identity(&id)
+                .await
+                .expect("stored identity"),
+            Some((i64::from(pid), stamp))
+        );
+    }
+
+    #[tokio::test]
+    async fn child_capture_failure_stops_only_the_owned_child_and_releases_only_after_reap() {
+        for confirmed in [true, false] {
+            let f = fixture().await;
+            let id = f.save("builder", "builder9").await;
+            let host = AgentHost::claim(f.dirs.agent_hosts().path.as_std_path()).expect("host");
+            f.settings
+                .agent_record_bind_host(&id, &host)
+                .await
+                .expect("bind host");
+            let folder = run_folder(&f);
+            let mut child = StandInChild::new(if confirmed {
+                Answer::Exits
+            } else {
+                Answer::TimedOut
+            });
+            let err = bind_owned_child(&f.settings, &id, Some(&folder), &mut child)
+                .await
+                .expect_err("no stamp");
+            assert_eq!(err.step, LaunchStep::Bind);
+            assert!(err.to_string().contains("process table denied"), "{err}");
+            assert!(child.stops > 0, "the owned handle must be stopped");
+            if confirmed {
+                assert!(
+                    err.to_string()
+                        .contains("the name is free; try launching again"),
+                    "{err}"
+                );
+                assert_eq!(err.record, RecordState::Removed);
+                assert!(f.record(&id).await.is_none());
+                assert!(!folder.exists());
+            } else {
+                assert!(!err.to_string().contains("name is free"));
+                assert!(err.to_string().contains("could not be confirmed"), "{err}");
+                assert_eq!(
+                    err.record,
+                    RecordState::EndNotConfirmed {
+                        short_id: id.clone()
+                    }
+                );
+                let kept = f.record(&id).await.expect("kept");
+                assert!(kept.holds_name);
+                assert_eq!(kept.state, AgentState::Starting);
+                assert!(folder.exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn child_capture_requires_a_process_and_keeps_the_exact_stamp() {
+        for stamp in [None, Some(123)] {
+            let f = fixture().await;
+            let id = f.save("builder", "builder9").await;
+            let mut child = StandInChild::new(Answer::Exits);
+            child.stamp = Ok(stamp);
+            let result = bind_owned_child(&f.settings, &id, None, &mut child).await;
+            if stamp.is_some() {
+                result.expect("bound");
+                assert_eq!(
+                    f.settings
+                        .agent_child_identity(&id)
+                        .await
+                        .expect("identity"),
+                    Some((42, 123))
+                );
+                assert_eq!(
+                    f.record(&id).await.expect("living").state,
+                    AgentState::Living
+                );
+            } else {
+                assert!(result.expect_err("gone").to_string().contains("no process"));
+                assert!(f.record(&id).await.is_none());
+            }
+        }
+    }
+
     /// A failed bind whose stop could not confirm the program's end keeps the starting record,
     /// its name and the run folder, and says so with the short id.
     ///
@@ -6117,7 +6535,10 @@ mod tests {
             &short_id,
             Some(folder.as_path()),
             &mut child,
-            cause,
+            |stop| LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            },
         )
         .await;
         let kept = RecordState::EndNotConfirmed {
@@ -6149,7 +6570,10 @@ mod tests {
             &short_id,
             Some(folder.as_path()),
             &mut child,
-            cause,
+            |stop| LaunchFault::Bind {
+                cause: Box::new(cause),
+                stop,
+            },
         )
         .await;
         assert_eq!(
@@ -8422,8 +8846,8 @@ mod tests {
     /// any state that holds a name. It then ends that record and starts a new agent under the
     /// name with a new short id, of the record's type, in its start folder and with the call
     /// it keeps, and tells the caller of the take-over; the program gets the kept model and
-    /// starts in the kept folder. Every other holder is left as found: one that is starting
-    /// starts under its own short id, and one that is not starting is refused as not starting.
+    /// starts in the kept folder. Only an unclaimed start can use its own short id;
+    /// a bound one is refused even after its host lets go.
     ///
     /// Red: in `saved_found`, change
     /// `if earlier.as_ref() == Some(&record.agent.short_id) {` to `if false {` (every case
@@ -8443,12 +8867,14 @@ mod tests {
             EarlierBootLockUnreadable,
             ThisBootLiving,
             ThisBootStarting,
+            Unclaimed,
             NoStoredBoot,
         }
         #[derive(Debug, PartialEq, Eq)]
         enum Want {
             TakenOver,
             AsSaved,
+            AlreadyBound,
             NotStarting,
         }
         for (holder, want) in [
@@ -8460,7 +8886,8 @@ mod tests {
             (Holder::EarlierBootLockFileReplaced, Want::NotStarting),
             (Holder::EarlierBootLockUnreadable, Want::NotStarting),
             (Holder::ThisBootLiving, Want::NotStarting),
-            (Holder::ThisBootStarting, Want::AsSaved),
+            (Holder::ThisBootStarting, Want::AlreadyBound),
+            (Holder::Unclaimed, Want::AsSaved),
             (Holder::NoStoredBoot, Want::NotStarting),
         ] {
             let f = fixture().await;
@@ -8471,13 +8898,15 @@ mod tests {
             std::fs::create_dir_all(&work).expect("the kept start folder");
             let hosts = f.dirs.agent_hosts().path.into_std_path_buf();
             let claimed = match holder {
-                Holder::EarlierBootLivingNoHostFolder
+                Holder::Unclaimed
+                | Holder::EarlierBootLivingNoHostFolder
                 | Holder::EarlierBootStarting
                 | Holder::EarlierBootMarkedLost
                 | Holder::NoStoredBoot => None,
                 _ => Some(AgentHost::claim(&hosts).expect("a host claim")),
             };
             let mark = match (holder, claimed.as_ref()) {
+                (Holder::Unclaimed, _) => None,
                 (Holder::NoStoredBoot, _) => Some(AgentHostMark {
                     boot: None,
                     ..unclaimed_earlier_host()
@@ -8504,7 +8933,7 @@ mod tests {
                 .expect("a kept call");
             if !matches!(
                 holder,
-                Holder::EarlierBootStarting | Holder::ThisBootStarting
+                Holder::EarlierBootStarting | Holder::ThisBootStarting | Holder::Unclaimed
             ) {
                 f.settings
                     .agent_record_mark_living(&old)
@@ -8577,7 +9006,7 @@ mod tests {
             let launched = launch_agent(f.ask(who, None), calls).await;
             let why = format!("{holder:?}: {launched:?}");
             match want {
-                Want::NotStarting => {
+                Want::AlreadyBound | Want::NotStarting => {
                     let err = launched.expect_err(&why);
                     assert_eq!(
                         (err.step, &err.record),
@@ -8585,7 +9014,12 @@ mod tests {
                         "{why}"
                     );
                     assert!(
-                        matches!(&err.source, LaunchFault::NotStarting { name, .. } if name == "ana"),
+                        match want {
+                            Want::AlreadyBound =>
+                                matches!(&err.source, LaunchFault::AlreadyBound { name } if name == "ana"),
+                            _ =>
+                                matches!(&err.source, LaunchFault::NotStarting { name, .. } if name == "ana"),
+                        },
                         "{why}"
                     );
                     assert_eq!(err.took_over, None, "{why}");
@@ -8661,6 +9095,111 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_saved_loser_cannot_adopt_the_new_starts_replacement() {
+        for state in ["starting", "host gone", "living"] {
+            let f = fixture().await;
+            let old = f.save_of_an_earlier_boot("builder", "ana").await;
+            let host =
+                Arc::new(AgentHost::claim(f.dirs.agent_hosts().path.as_std_path()).expect("claim"));
+            let winner = draw_agent(DrawAgent {
+                settings: f.settings.clone(),
+                admission: test_board::admit_all(),
+                type_id: f.type_id("builder").await,
+                name: Some("ana".into()),
+                terminal: None,
+                start_folder: f.temp.path().to_str().expect("folder").into(),
+                hylla_made_start_folder: false,
+                working_folder: None,
+                started_at: SystemTime::now(),
+                host: Some(Arc::clone(&host)),
+                take_over: Some(f.dirs.clone()),
+            })
+            .await
+            .expect("winner");
+            assert_eq!(winner.took_over_from, Some(old.clone()));
+            assert_eq!(f.record(&old).await.expect("kept").state, AgentState::Ended);
+            if state == "living" {
+                f.settings
+                    .agent_record_bind_child(&winner.short_id, Some((42, 123)))
+                    .await
+                    .expect("living");
+            }
+            if state == "host gone" {
+                drop(host);
+            }
+            let before = records_seen(&f).await;
+            // A missing prompt deliberately stops before spawn even with the guard removed.
+            let mut ask = f.ask(
+                saved_ana(),
+                Some(PromptFrom::File(f.temp.path().join("missing"))),
+            );
+            ask.call.model = Some("loser-model".into());
+            let mut started = false;
+            let err = launch_agent(ask, noting(&mut started))
+                .await
+                .expect_err("held");
+            assert_eq!(
+                (err.step, &err.record),
+                (LaunchStep::Record, &RecordState::LeftAsFound),
+                "{state}: {err}"
+            );
+            assert!(!started && err.took_over.is_none());
+            if state != "living" {
+                assert!(
+                    err.to_string()
+                        .contains("bound its host and stored no program identity"),
+                    "{err}"
+                );
+            }
+            assert_eq!(records_seen(&f).await, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_saved_losers_pre_bind_stop_never_removes_the_winner() {
+        struct Winner<'a>(&'a SettingsDb, &'a ShortId, &'a AgentHost);
+        impl TerminalIdentity for Winner<'_> {
+            async fn exported(&self) -> Option<String> {
+                self.0
+                    .agent_record_bind_host(self.1, self.2)
+                    .await
+                    .expect("winner binds");
+                None
+            }
+        }
+        for after in [Some(LaunchStep::Record), Some(LaunchStep::Program), None] {
+            let f = fixture().await;
+            let id = f.save("builder", "ana").await;
+            let host = AgentHost::claim(f.dirs.agent_hosts().path.as_std_path()).expect("claim");
+            let signals = StandInSignals {
+                after,
+                during: None,
+                count: 0,
+            };
+            let prompt = if after.is_none() {
+                PromptFrom::Text("-x".into())
+            } else {
+                PromptFrom::File(f.temp.path().join("missing"))
+            };
+            let mut started = false;
+            let err = launch_in_terminal(
+                f.ask(saved_ana(), Some(prompt)),
+                noting(&mut started),
+                signals,
+                Winner(&f.settings, &id, &host),
+            )
+            .await
+            .expect_err("loser stops");
+            assert!(!started && err.took_over.is_none());
+            assert_eq!(err.step, after.unwrap_or(LaunchStep::Line), "{err}");
+            assert_eq!(err.record, RecordState::LeftAsFound, "{after:?}: {err}");
+            let held = f.record(&id).await.expect("winner");
+            assert!(held.holds_name);
+            assert_eq!(held.agent.host, host.mark());
+        }
+    }
+
     /// A saved start and a new start that give one name at once, while a record of an earlier
     /// boot holds it, take it over once: one ends that record and starts, and the other does
     /// not take it over. The program of the one that starts waits until the other has stopped,
@@ -8721,12 +9260,16 @@ mod tests {
         .await
         .expect("one launch stopped and the other ended");
         let answers = [saved, named];
-        // The one that lost is refused at its save, or, as a saved start that read the
-        // winner's living record, as not starting.
+        assert_eq!(
+            answers.iter().filter(|answer| answer.is_ok()).count(),
+            1,
+            "{answers:?}"
+        );
+        // A late saved read can see the winner either before or after it marks Living.
         for err in answers.iter().filter_map(|answer| answer.as_ref().err()) {
             let lost = match &err.source {
                 LaunchFault::Draw(draw) => matches!(**draw, AgentStartError::NameTaken { .. }),
-                LaunchFault::NotStarting { .. } => true,
+                LaunchFault::NotStarting { .. } | LaunchFault::AlreadyBound { .. } => true,
                 _ => false,
             };
             assert!(lost && err.took_over.is_none(), "{answers:?}");

@@ -55,7 +55,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const OPEN_WITHIN: Duration = Duration::from_secs(10);
 
 /// After typing, wait briefly for visibility. A broken watch allows one fresh listing.
-const READY_WITHIN: Duration = Duration::from_secs(2);
+pub(crate) const READY_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long the read of the settings database may take.
 const SETTINGS_WAIT: Duration = Duration::from_secs(5);
@@ -96,12 +96,15 @@ const OPEN_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(3) {
 };
 
 /// The waits of a launch's bounded steps, added up: the settings read, the login shell, the id
-/// file's lock, the open and the four record calls. It is not the launch's elapsed time: the
+/// file's lock, watch, open, visibility, fallback list and four record calls. It is not the launch's elapsed time: the
 /// wait for the daemon's fork lock before the login shell has no bound, and the work between
 /// the waits is not counted.
 const LONGEST: Duration = SETTINGS_WAIT
     .saturating_add(CAPTURE_TIMEOUT)
     .saturating_add(ID_LOCK)
+    .saturating_add(READY_WITHIN)
+    .saturating_add(READY_WITHIN)
+    .saturating_add(READY_WITHIN)
     .saturating_add(OPEN_WITHIN)
     .saturating_add(WAIT)
     .saturating_add(WAIT)
@@ -486,13 +489,7 @@ impl Asks {
         let outcome = open_and_type(&self.socket, open, &line, OPEN_WITHIN);
         Ok(match outcome {
             Outcome::Typed => {
-                let deadline = std::time::Instant::now() + READY_WITHIN;
-                let visible = match watch.wait_for_session(&session, deadline) {
-                    Ok(()) => true,
-                    Err(hylla_sessions::ClientError::NoReply { .. }) => false,
-                    Err(_) => hylla_sessions::list(&self.socket, READY_WITHIN)
-                        .is_ok_and(|tabs| tabs.iter().any(|tab| tab.session == session)),
-                };
+                let visible = crate::launch_in_tab::visible(&self.socket, &session, Some(watch));
                 if visible {
                     TerminalStartAnswer::Opened {
                         terminal,
