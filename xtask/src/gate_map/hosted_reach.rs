@@ -848,10 +848,12 @@ fn every_xtask_module_has_one_class() {
 #[test]
 fn the_plan_guard_names_both_ci_directories() {
     let workflow = std::fs::read_to_string(root().join(super::HOSTED_GATE_WORKFLOW)).unwrap();
-    assert_eq!(
-        super::merged::plan_code(&workflow).unwrap(),
-        [".github/", "scripts/ci/"]
-    );
+    let guard: Vec<_> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("plan_code"))
+        .collect();
+    assert_eq!(guard, [r"plan_code='^(\.github/|scripts/ci/)'"]);
 }
 
 /// What the hosted plan selects for a change, against what the local plan selects.
