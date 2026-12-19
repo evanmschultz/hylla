@@ -310,52 +310,6 @@ fn missing_keys(err: &ProfileResolveError) -> BTreeSet<String> {
     }
 }
 
-/// A Markdown + PDF corpus ingests under a profile holding markdown bodies,
-/// paper bodies and the artifact node's body — and no code body at all.
-///
-/// The control is an EMPTY profile over the same corpus, whose refusal lists
-/// exactly what the walk needs: without it a gate that demanded nothing would
-/// pass the accept half too.
-#[tokio::test]
-async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
-    let Some(fx) =
-        Fixture::new("a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile").await
-    else {
-        return;
-    };
-    fx.profile("empty", &[]).await;
-    fx.profile("docs", &DOCS_KEYS).await;
-
-    let need = missing_keys(&refusal(
-        fx.ingest("empty", 1).await,
-        "an empty profile cannot serve this corpus",
-    ));
-    assert_eq!(
-        need,
-        DOCS_KEYS.iter().map(|k| (*k).to_owned()).collect(),
-        "the walk's needs are not exactly the docs coordinates"
-    );
-
-    let report = fx.ingest("docs", 1).await.expect("the docs profile serves");
-    assert_eq!(report.files_ingested, 2, "{report:?}");
-    let kinds: BTreeSet<String> = fx
-        .graph_state()
-        .await
-        .nodes
-        .iter()
-        .map(|n| n.core.kind.to_string())
-        .collect();
-    for minted in [
-        "doc.File",
-        "doc.Section",
-        "doc.Doc",
-        "doc.Page",
-        "doc.Chunk",
-    ] {
-        assert!(kinds.contains(minted), "{minted} not built: {kinds:?}");
-    }
-}
-
 /// With no document loader the PDF cannot be parsed, so the whole ingest
 /// refuses naming the reader setting — before the prompt gate, which would
 /// otherwise have asked for paper bodies. The control is the same corpus WITH a
@@ -396,45 +350,97 @@ async fn a_pdf_no_loader_will_read_refuses_before_the_prompt_gate() {
     assert_eq!(fx.graph_state().await, before, "the refused ingest wrote");
 }
 
-/// Adding ONE Rust file to that corpus refuses, naming `code.function` and
-/// the rust files that brought it in — and the graph is exactly as it was.
-#[tokio::test]
-async fn one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched() {
-    let Some(fx) =
-        Fixture::new("one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched")
+mod real_program {
+    use super::{BTreeSet, DOCS_KEYS, Fixture, assert_eq, missing_keys, refusal};
+
+    /// A Markdown + PDF corpus ingests under a profile holding markdown bodies,
+    /// paper bodies and the artifact node's body — and no code body at all.
+    ///
+    /// The control is an EMPTY profile over the same corpus, whose refusal lists
+    /// exactly what the walk needs: without it a gate that demanded nothing would
+    /// pass the accept half too.
+    #[tokio::test]
+    async fn a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile() {
+        let Some(fx) = Fixture::new(
+            "real_program::a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile",
+        )
+        .await
+        else {
+            return;
+        };
+        fx.profile("empty", &[]).await;
+        fx.profile("docs", &DOCS_KEYS).await;
+
+        let need = missing_keys(&refusal(
+            fx.ingest("empty", 1).await,
+            "an empty profile cannot serve this corpus",
+        ));
+        assert_eq!(
+            need,
+            DOCS_KEYS.iter().map(|k| (*k).to_owned()).collect(),
+            "the walk's needs are not exactly the docs coordinates"
+        );
+
+        let report = fx.ingest("docs", 1).await.expect("the docs profile serves");
+        assert_eq!(report.files_ingested, 2, "{report:?}");
+        let kinds: BTreeSet<String> = fx
+            .graph_state()
             .await
-    else {
-        return;
-    };
-    fx.profile("docs", &DOCS_KEYS).await;
-    fx.ingest("docs", 1).await.expect("the docs corpus ingests");
-    let before = fx.graph_state().await;
-    // Each half must hold rows, or an equal empty half proves nothing.
-    assert!(
-        !before.nodes.is_empty() && !before.edges.is_empty() && !before.embeddings.is_empty(),
-        "nothing published, so no write can be seen: {before:?}"
-    );
-
-    std::fs::write(
-        fx.repo.path().join("lib.rs"),
-        "fn answer() -> i32 {\n    42\n}\n",
-    )
-    .expect("write rust");
-    let err = refusal(
-        fx.ingest("docs", 2).await,
-        "a rust file needs code bodies the profile lacks",
-    );
-
-    let rendered = err.to_string();
-    for part in ["docs", "code.function", "code.function_item", "rust files"] {
-        assert!(rendered.contains(part), "{part:?} unnamed in: {rendered}");
-    }
-    assert!(missing_keys(&err).contains("code.function"), "{rendered}");
-    assert!(
-        !missing_keys(&err)
+            .nodes
             .iter()
-            .any(|k| k.starts_with("markdown.") || k.starts_with("paper.")),
-        "the refusal asked again for bodies the profile holds: {rendered}"
-    );
-    assert_eq!(fx.graph_state().await, before, "the refused ingest wrote");
+            .map(|n| n.core.kind.to_string())
+            .collect();
+        for minted in [
+            "doc.File",
+            "doc.Section",
+            "doc.Doc",
+            "doc.Page",
+            "doc.Chunk",
+        ] {
+            assert!(kinds.contains(minted), "{minted} not built: {kinds:?}");
+        }
+    }
+
+    /// Adding ONE Rust file to that corpus refuses, naming `code.function` and
+    /// the rust files that brought it in — and the graph is exactly as it was.
+    #[tokio::test]
+    async fn one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched() {
+        let Some(fx) =
+            Fixture::new("real_program::one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched")
+                .await
+        else {
+            return;
+        };
+        fx.profile("docs", &DOCS_KEYS).await;
+        fx.ingest("docs", 1).await.expect("the docs corpus ingests");
+        let before = fx.graph_state().await;
+        // Each half must hold rows, or an equal empty half proves nothing.
+        assert!(
+            !before.nodes.is_empty() && !before.edges.is_empty() && !before.embeddings.is_empty(),
+            "nothing published, so no write can be seen: {before:?}"
+        );
+
+        std::fs::write(
+            fx.repo.path().join("lib.rs"),
+            "fn answer() -> i32 {\n    42\n}\n",
+        )
+        .expect("write rust");
+        let err = refusal(
+            fx.ingest("docs", 2).await,
+            "a rust file needs code bodies the profile lacks",
+        );
+
+        let rendered = err.to_string();
+        for part in ["docs", "code.function", "code.function_item", "rust files"] {
+            assert!(rendered.contains(part), "{part:?} unnamed in: {rendered}");
+        }
+        assert!(missing_keys(&err).contains("code.function"), "{rendered}");
+        assert!(
+            !missing_keys(&err)
+                .iter()
+                .any(|k| k.starts_with("markdown.") || k.starts_with("paper.")),
+            "the refusal asked again for bodies the profile holds: {rendered}"
+        );
+        assert_eq!(fx.graph_state().await, before, "the refused ingest wrote");
+    }
 }
