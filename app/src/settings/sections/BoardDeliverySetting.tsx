@@ -1,10 +1,10 @@
 import { Button } from "@/components/ui/button";
-import { createHyllaClient } from "@/lib/hylla";
 import type {
   BoardDeliverySettings,
   HyllaClient,
   KanbanColumn,
 } from "@/lib/hylla";
+import { createHyllaClient } from "@/lib/hylla";
 import { useEffect, useId, useMemo, useState } from "react";
 import { SettingRow } from "../components/SettingRow";
 import { SETTING_LABELS } from "../labels";

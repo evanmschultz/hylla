@@ -1,8 +1,8 @@
-import { listen } from "@tauri-apps/api/event";
 import {
   ListenRefused,
   sayListenRefused,
 } from "@/modules/notices/listenRefused";
+import { listen } from "@tauri-apps/api/event";
 
 type AgentSignal = { id: number; kind: string };
 

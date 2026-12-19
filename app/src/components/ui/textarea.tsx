@@ -1,6 +1,5 @@
-import * as React from "react";
-
 import { cn } from "@/lib/utils";
+import * as React from "react";
 
 /**
  * The share of the screen a box may grow to before its text scrolls inside

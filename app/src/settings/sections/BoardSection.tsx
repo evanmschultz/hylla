@@ -1,8 +1,8 @@
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { SectionHeader } from "../components/SectionHeader";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
-import { BoardSearchSetting } from "./BoardSearchSetting";
 import { BoardDeliverySetting } from "./BoardDeliverySetting";
+import { BoardSearchSetting } from "./BoardSearchSetting";
 import { BoardSessionsSetting } from "./BoardSessionsSetting";
 import { GroupLabel, OwnSizeSetting } from "./fontRows";
 

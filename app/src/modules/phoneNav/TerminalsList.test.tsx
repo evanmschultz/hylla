@@ -7,12 +7,12 @@ import {
 } from "@/lib/remote/linkStatus";
 import { RemoteError } from "@/lib/remote/rpcClient";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
-import type { Tab } from "@/modules/tabs/lib/useTabs";
 import {
   forgetDesktopListing,
   heldDesktopListing,
   listDesktopSessions,
 } from "@/modules/sidebar/lib/desktopSession";
+import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { forgetDesktopName } from "@/modules/terminal/lib/desktopName";
 import { SESSIONS_EVENT } from "@/modules/terminal/lib/terminalNames";
 import { rememberMyConnection } from "@/modules/terminal/lib/terminalOwner";

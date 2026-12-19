@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { listBuiltinThemes } from "@/modules/theme/themes";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -8,9 +10,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listBuiltinThemes } from "@/modules/theme/themes";
 import committedTexts from "../licence-texts.json";
 import committed from "../licences.json";
 import { AboutSection } from "./AboutSection";

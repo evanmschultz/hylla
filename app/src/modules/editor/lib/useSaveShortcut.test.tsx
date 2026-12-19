@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { MOD_PROP } from "@/lib/platform";
 import {
   type SaveTarget,
   useSaveShortcut,
 } from "@/modules/editor/lib/saveShortcut";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 function Host({ editor, isMac }: { editor: SaveTarget; isMac: boolean }) {
   useSaveShortcut(() => editor, isMac);

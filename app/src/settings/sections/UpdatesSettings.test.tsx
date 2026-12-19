@@ -3,6 +3,7 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { loadPreferences } from "@/modules/settings/store";
 import { UPDATE_KEYS } from "@/modules/settings/updates";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,7 +12,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeAll,
