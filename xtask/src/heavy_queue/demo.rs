@@ -193,7 +193,7 @@ pub struct DemoConfig {
     pub floor_gib: u64,
     /// The gate's end-to-end marker; no run starts while it exists.
     pub gate_marker: PathBuf,
-    /// The pinned 1.99.0 rustc, as the service config's `fixture_rustc` takes it.
+    /// The pinned 1.100.1 rustc, as the service config's `fixture_rustc` takes it.
     pub fixture_rustc: PathBuf,
     pub fixture_rustc_sha256: String,
     pub fixture_cargo_sha256: String,

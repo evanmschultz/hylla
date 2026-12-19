@@ -185,7 +185,7 @@ The config takes exactly these keys, each required; any other key is refused by 
   floor_gib             free space on disk below which nothing is admitted
   gate_marker           the gate's marker; nothing is admitted while it exists, until it is
                         older than its time limit
-  fixture_rustc         the pinned 1.99.0 toolchain's own bin/rustc
+  fixture_rustc         the pinned 1.100.1 toolchain's own bin/rustc
   fixture_rustc_sha256  the reviewed SHA-256 of that rustc
   fixture_cargo_sha256  the reviewed SHA-256 of the cargo beside it
   receipt_dir           an existing folder; each child's start record and reap record go to it,
