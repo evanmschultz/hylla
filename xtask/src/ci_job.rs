@@ -4930,7 +4930,7 @@ pub(crate) mod tests {
             "CI_JOB_RESULT: PASS (1 RERUN PASS x2, named above)"
         );
         let Verdict::Reused(from) = &verdicts[0].1 else {
-            panic!("{} was not reused", TEST);
+            panic!("{TEST} was not reused");
         };
         assert!(
             from.ends_with(", with 1 RERUN PASS x2: hylla-ingest::reingest_parity slow"),

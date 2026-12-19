@@ -5,13 +5,13 @@
 //! - a backslash;
 //! - a control character, so a line break and a tab too;
 //! - the line separator U+2028 or the paragraph separator U+2029;
-//! - any other character that `str::escape_debug` does not write as itself after a letter. Those
-//!   are the format characters such as U+202E and U+200B, the private-use characters such as
-//!   U+E000, the unassigned characters and every space but the ASCII one.
+//! - any other character that `char::escape_debug` escapes, except for the two quote marks
+//!   and readable combining marks. Format characters, private-use and unassigned characters,
+//!   and every space but the ASCII one stay escaped.
 //!
-//! Every other character is written as itself. The two quote marks are never escaped. A combining
-//! mark is judged after a letter, whatever stands before it, so the accent of a decomposed name
-//! stays as written.
+//! String debug escaping hides even the accent in a decomposed name behind an escape.
+//! We write marks from the Unicode category table as themselves wherever they occur, except
+//! for invisible marks such as variation selectors, which must be visible in the log.
 //!
 //! An escaped character is written in its `char::escape_default` form: `\\` for a backslash,
 //! `\n`, `\r` and `\t` for those three, and a form such as `\u{1b}` for any other. A line break is
@@ -42,9 +42,20 @@ pub fn is_escaped(c: char) -> bool {
     if matches!(c, '\'' | '"') {
         return false;
     }
-    let mut after = [b'a'; 5];
-    let len = 1 + c.encode_utf8(&mut after[1..]).len();
-    !std::str::from_utf8(&after[..len]).is_ok_and(|s| s.escape_debug().count() == 2)
+    c.escape_debug().len() != 1 && !readable_mark(c)
+}
+
+fn readable_mark(c: char) -> bool {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    // The grapheme joiner, Khmer inherent vowels and variation selectors are marks too,
+    // but leaving them raw would hide differences between names in the log.
+    let invisible = matches!(
+        c,
+        '\u{34f}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{180f}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+    );
+    !invisible && c.general_category_group() == GeneralCategoryGroup::Mark
 }
 
 /// A text that displays as one line by the module's rule.
@@ -221,6 +232,23 @@ mod tests {
     #[test]
     fn a_combining_mark_after_its_letter_is_written_as_itself() {
         assert_eq!(whole("cafe\u{301}"), "cafe\u{301}");
+    }
+
+    #[test]
+    fn invisible_marks_stay_visible_as_escapes_beside_readable_marks() {
+        for (text, expected) in [
+            ("a\u{34e}\u{34f}\u{350}", "a\u{34e}\\u{34f}\u{350}"),
+            ("ក\u{17b4}\u{17b5}\u{17b6}", "ក\\u{17b4}\\u{17b5}\u{17b6}"),
+            (
+                "a\u{180b}\u{180c}\u{180d}\u{180f}",
+                "a\\u{180b}\\u{180c}\\u{180d}\\u{180f}",
+            ),
+            ("a\u{fe00}\u{fe0f}", "a\\u{fe00}\\u{fe0f}"),
+            ("a\u{e0100}\u{e01ef}", "a\\u{e0100}\\u{e01ef}"),
+            ("a\u{20dd}\u{200c}", "a\u{20dd}\\u{200c}"),
+        ] {
+            assert_eq!(whole(text), expected, "{text:?}");
+        }
     }
 
     #[test]
