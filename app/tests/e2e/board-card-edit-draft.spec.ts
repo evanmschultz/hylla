@@ -45,6 +45,7 @@ interface Stored {
   title: string;
   body: string;
   comments: { id: string }[];
+  links?: { key: string }[];
 }
 
 async function post(
@@ -402,6 +403,37 @@ test.describe("the card editor keeps what is typed (live devserver)", () => {
       stored.title,
       "the title is the card's own: the save sent only the text",
     ).toBe(made.title);
+    await removeCard(page, made);
+  });
+
+  test("a keyboard save names each removed link in the card status", async ({
+    page,
+  }, info) => {
+    const made = await makeCard(page, info, "links");
+    const original = await readCard(page, made.id);
+    await post(page, "/card_edit", {
+      card_id: made.id,
+      card_version: original.version,
+      body: "[Plan](./ref/plan) [Notes](./ref/notes)",
+      links: ["plan", "notes"].map((key) => ({
+        key,
+        target: { kind: "person", name: "developer" },
+      })),
+    });
+    await openBoard(page);
+    const dialog = await openEditor(page, made);
+    await boxes(dialog).text.fill("Plain text");
+    await dialog.getByRole("button", { name: "Save" }).press("Enter");
+    await expect(dialog).toBeHidden();
+    const status = page.getByTestId("kanban-answer-status");
+    await expect(status).toHaveRole("status");
+    await expect(status).toContainText("Removed links: plan, notes.");
+    await expect(status).toBeVisible();
+    await page
+      .getByRole("button", { name: "Change who gets this card" })
+      .press("Tab");
+    await expect(status).toBeFocused();
+    expect((await readCard(page, made.id)).links ?? []).toEqual([]);
     await removeCard(page, made);
   });
 

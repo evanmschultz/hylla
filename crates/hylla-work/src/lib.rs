@@ -482,8 +482,8 @@ impl Author {
         self.name == hylla_config::BOARD_SYSTEM
     }
 
-    /// Apply the text/link rule to the writer, not the card's maker. Until
-    /// the page can drop a link with its words, keep the person's old behavior.
+    /// Full agreement applies to agent writers, not card makers. The board
+    /// handles the person's text-only edit by comparing old and new references.
     /// Look up aliases only on a mismatch; this never creates an identity.
     ///
     /// # Errors
