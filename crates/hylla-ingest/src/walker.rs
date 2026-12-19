@@ -748,13 +748,32 @@ mod tests {
         assert_eq!(found.ignored_by_call, 0);
     }
 
+    fn write_tree(root: &Utf8Path, files: &[(&str, &str)]) {
+        for (path, body) in files {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
+            std::fs::write(full, body).expect("write");
+        }
+    }
+
+    // Commit only after walking the plain directory, including ignored paths.
+    fn commit_tree(root: &Utf8Path, files: &[(&str, &str)]) {
+        let repo = crate::testing::git_repo::GitRepo::init(root.as_std_path());
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(path, body)| (path, body.as_bytes()))
+            .collect();
+        repo.commit("main", None, &files);
+        repo.stage(&files);
+    }
+
     /// Every file Hylla leaves out before routing is named, on a directory
     /// source and a git source alike: none is dropped silently.
     #[test]
     fn files_left_out_before_routing_are_named_not_dropped() {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
-        for (path, body) in [
+        let files = [
             ("lib.rs", "fn f() {}\n"),
             ("vendor/solver.jl", "f(x) = x\n"),
             ("dist/app.jl", "g() = 1\n"),
@@ -768,12 +787,8 @@ mod tests {
             (".devcontainer/Dockerfile", "FROM scratch\n"),
             (".cargo/Cargo.lock", "version = 3\n"),
             (".github/workflows/ci.yml", "on: push\n"),
-        ] {
-            let full = root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
-            std::fs::write(full, body).expect("write");
-        }
-
+        ];
+        write_tree(&root, &files);
         let on_disk = walk(&root).expect("walk");
         assert_eq!(on_disk.files.len(), 2, "{on_disk:?}");
         assert!(on_disk.unsupported.is_empty(), "{on_disk:?}");
@@ -800,25 +815,7 @@ mod tests {
             ]
         );
 
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["add", "-f", "."]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "init",
-        ]);
+        commit_tree(&root, &files);
         let source = SourceTree::open(&root, "main").expect("git source");
         assert_eq!(walk_source(&source).expect("walk"), on_disk);
         // The repository store is no file of the artifact: walking the same
@@ -835,7 +832,7 @@ mod tests {
     fn a_branch_and_its_directory_honour_the_same_ignore_files() {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
-        for (path, body) in [
+        let files = [
             (
                 ".hylla/ingest-ignore",
                 "evidence/\n*.json\n!app/keep.json\napp/local.rs\n",
@@ -851,34 +848,13 @@ mod tests {
             ("app/local.rs", "fn l() {}\n"),
             ("app/main.rs", "fn m() {}\n"),
             ("local.rs", "fn top() {}\n"),
-        ] {
-            let full = root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("dir");
-            std::fs::write(full, body).expect("write");
-        }
+        ];
+        write_tree(&root, &files);
         let on_disk = walk(&root).expect("walk");
         let kept: Vec<&str> = on_disk.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(kept, ["app/keep.json", "app/main.rs", "lib.rs", "local.rs"]);
 
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["add", "-f", "."]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "init",
-        ]);
+        commit_tree(&root, &files);
         // On disk only: the branch still holds the committed rules.
         std::fs::write(root.join(".hylla/ingest-ignore"), "").expect("edit");
         let source = SourceTree::open(&root, "main").expect("git source");
@@ -930,10 +906,12 @@ mod tests {
     fn call_ignore_applies_to_directory_and_git_tree_sources() {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8");
-        std::fs::create_dir_all(root.join("scripts")).expect("dir");
-        std::fs::write(root.join("lib.rs"), "fn f() {}\n").expect("rs");
-        std::fs::write(root.join("solver.jl"), "f(x) = x\n").expect("jl");
-        std::fs::write(root.join("scripts/run.jl"), "run()\n").expect("jl");
+        let files = [
+            ("lib.rs", "fn f() {}\n"),
+            ("solver.jl", "f(x) = x\n"),
+            ("scripts/run.jl", "run()\n"),
+        ];
+        write_tree(&root, &files);
         let ignore = CallIgnore::new(&["*.jl"]).expect("pattern");
 
         let on_disk = walk_declared(&root, &SkipList::shipped(), &ignore).expect("walk");
@@ -941,25 +919,7 @@ mod tests {
         assert_eq!(on_disk.ignored_by_call, 2);
         assert_eq!(on_disk.files.len(), 1);
 
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["add", "."]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "init",
-        ]);
+        commit_tree(&root, &files);
         let source = SourceTree::open(&root, "main").expect("git source");
         assert!(source.is_committed_tree());
         let from_git = walk_source_declared(&source, &SkipList::shipped(), &ignore).expect("walk");

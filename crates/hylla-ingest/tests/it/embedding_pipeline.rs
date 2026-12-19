@@ -62,9 +62,7 @@ where
 
 /// A provider answering one constant vector per input.
 fn tiny_provider() -> (BoundedEmbedder, Arc<AtomicUsize>) {
-    provider(|call| {
-        EmbeddingsReply::Vectors(call.inputs.iter().map(|_| vec![0.25, 0.75]).collect())
-    })
+    hylla_ingest::testing::counting_fixed_embedder(MODEL, vec![0.25, 0.75])
 }
 
 /// The body this test's failing provider answers with.

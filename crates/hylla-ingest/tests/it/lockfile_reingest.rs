@@ -6,9 +6,8 @@
 //! packages and `depends_on` edges are open at HEAD and at the first snapshot.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::process::Command;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_deps::{
@@ -32,31 +31,20 @@ use tempfile::TempDir;
 struct Repo {
     _dir: TempDir,
     root: Utf8PathBuf,
+    git: testing::git_repo::GitRepo,
+    files: BTreeMap<&'static str, &'static str>,
     _blobs: TempDir,
     storage: SqliteStorage,
     pipeline: IngestPipeline<SqliteStorage, PdfiumDocLoader, FsBlobStore>,
     artifact: ArtifactRef,
 }
 
-fn git(dir: &Utf8Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 impl Repo {
     async fn new(name: &str) -> Self {
         let dir = TempDir::new().expect("repo tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 repo");
-        git(&root, &["init", "-q", "-b", "main"]);
-        std::fs::write(root.join("lib.rs"), "pub fn answer() -> u32 { 42 }\n").expect("lib.rs");
+        let git = testing::git_repo::GitRepo::init(dir.path());
+        let files = BTreeMap::from([("lib.rs", "pub fn answer() -> u32 { 42 }\n")]);
         let blobs = TempDir::new().expect("blob tempdir");
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
@@ -75,6 +63,8 @@ impl Repo {
         .with_embedding_units(testing::shipped_embedding_units());
         Self {
             _dir: dir,
+            git,
+            files,
             root,
             _blobs: blobs,
             storage,
@@ -83,35 +73,24 @@ impl Repo {
         }
     }
 
-    fn write(&self, path: &str, text: &str) {
-        let path = self.root.join(path);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        std::fs::write(path, text).expect("write");
+    fn write(&mut self, path: &'static str, text: &'static str) {
+        self.files.insert(path, text);
     }
 
-    fn remove(&self, path: &str) {
+    fn remove(&mut self, path: &str) {
+        self.files.remove(path).expect("tracked file");
         std::fs::remove_file(self.root.join(path)).expect("remove");
     }
 
-    /// Commits the tree and ingests it at snapshot `n`.
+    /// Commit the complete snapshot, including deletions, before each ingest.
     async fn commit_and_ingest(&self, n: i64) -> IngestReport {
-        git(&self.root, &["add", "-A"]);
-        git(
-            &self.root,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                &format!("snapshot {n}"),
-            ],
-        );
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .map(|(&path, text)| (path, text.as_bytes()))
+            .collect();
+        self.git.commit("main", None, &files);
+        self.git.checkout("main", &files);
         self.pipeline
             .ingest(
                 &self.root,
@@ -276,7 +255,7 @@ version = "1.0.2"
 
 #[tokio::test]
 async fn a_package_the_lock_file_no_longer_states_is_closed_and_history_keeps_it() {
-    let repo = Repo::new("lock-update").await;
+    let mut repo = Repo::new("lock-update").await;
     repo.write("Cargo.lock", LOCK_V1);
     repo.commit_and_ingest(1).await;
     repo.write("Cargo.lock", LOCK_V2);
@@ -308,7 +287,7 @@ async fn a_package_the_lock_file_no_longer_states_is_closed_and_history_keeps_it
 
 #[tokio::test]
 async fn a_deleted_lock_file_closes_every_package_it_stated() {
-    let repo = Repo::new("lock-delete").await;
+    let mut repo = Repo::new("lock-delete").await;
     repo.write("Cargo.lock", LOCK_V1);
     repo.commit_and_ingest(1).await;
     repo.remove("Cargo.lock");
@@ -331,7 +310,7 @@ async fn a_deleted_lock_file_closes_every_package_it_stated() {
 
 #[tokio::test]
 async fn a_finding_that_flags_a_closed_package_loses_its_edge_at_head() {
-    let repo = Repo::new("lock-finding").await;
+    let mut repo = Repo::new("lock-finding").await;
     repo.write("Cargo.lock", LOCK_V1);
     repo.commit_and_ingest(1).await;
     // `LOCK_V1` writes no source, so `itoa` is a path pin.
@@ -421,7 +400,7 @@ version = "1.1.0"
 
 #[tokio::test]
 async fn two_lock_files_never_close_each_others_packages_and_an_unchanged_package_keeps_its_row() {
-    let repo = Repo::new("two-locks").await;
+    let mut repo = Repo::new("two-locks").await;
     repo.write("Cargo.lock", ROOT_LOCK);
     repo.write("app/src-tauri/Cargo.lock", NESTED_LOCK_V1);
     repo.commit_and_ingest(1).await;
@@ -493,7 +472,7 @@ version = "1.0.1"
 
 #[tokio::test]
 async fn a_lock_file_the_reader_refuses_closes_none_of_its_packages() {
-    let repo = Repo::new("lock-refused").await;
+    let mut repo = Repo::new("lock-refused").await;
     repo.write("Cargo.lock", LOCK_V1);
     repo.commit_and_ingest(1).await;
     let stated = (
@@ -561,7 +540,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 /// holds one form and the first snapshot keeps the old one.
 #[tokio::test]
 async fn a_re_ingest_replaces_ecosystem_form_package_ids_with_registry_identities() {
-    let repo = Repo::new("id-forms").await;
+    let mut repo = Repo::new("id-forms").await;
     let first = Snapshot::committed(1).expect("first");
     let ecosystem_form = |name: &str, version: &str| {
         NodeIdBuilder::new(&repo.artifact)
