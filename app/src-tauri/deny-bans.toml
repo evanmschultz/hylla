@@ -68,6 +68,9 @@ skip = [
     { crate = "redox_users@0.4.6", reason = "Redox target only; follows dirs-sys 0.3; held here by dirs-sys 0.3.7" },
     { crate = "schemars@0.8.22", reason = "Tauri's build and plugin crates are on schemars 0.8; hylla-workflow on 1; held here by tauri-build 2.6.3, tauri-plugin 2.6.3, tauri-plugin-fs 2.5.2, tauri-plugin-opener 2.5.4 and 1 more" },
     { crate = "schemars_derive@0.8.22", reason = "follows schemars 0.8 (Tauri); held here by schemars 0.8.22" },
+    # WHY: Tauri's schemars 0.8 derive needs 0.29.1; rmcp and our schemars 1.2.3 derive need 0.30.0.
+    # This build-only helper goes when Tauri's crates move to schemars 1.
+    { crate = "serde_derive_internals@0.29.1", reason = "build time only; held here by schemars_derive 0.8.22" },
     { crate = "serde_spanned@0.6.9", reason = "build time only: toml 0.8 / toml_edit 0.20; held here by toml 0.8.2, toml_edit 0.20.2" },
     { crate = "sha2@0.10.9", reason = "RustCrypto digest 0.10 generation; held here by tauri-codegen 2.6.3, wry 0.55.1" },
     { crate = "strum@0.27.2", reason = "strum has two live generations; the ratatui parts are on 0.28; held here by serde-sarif 0.8.0" },
