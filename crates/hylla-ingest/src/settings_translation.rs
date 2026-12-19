@@ -22,7 +22,7 @@ pub fn server_candidate(declared: &hylla_settings::LspCandidate) -> ServerCandid
         query_bounds,
     } = declared;
     ServerCandidate {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-doubles"))]
         peer: None,
         command: command.clone(),
         args: args.clone(),

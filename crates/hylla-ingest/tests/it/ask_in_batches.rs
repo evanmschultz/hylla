@@ -301,7 +301,7 @@ fn cases() -> Vec<Case> {
 /// The scripted server answering as `answers` and `extra` declare, logging
 /// every message it reads to `log`.
 fn scripted(answers: &[String], extra: &[String], log: &camino::Utf8Path) -> LanguageServers {
-    testing::scripted_server_as("rust", &[answers, extra, &testing::request_log(log)])
+    testing::named_server("rust", &[answers, extra, &testing::request_log(log)])
 }
 
 fn log_path(dir: &TempDir) -> Utf8PathBuf {

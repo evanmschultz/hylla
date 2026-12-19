@@ -2,7 +2,9 @@
 use super::detect::{LanguageServers, ServerCandidate};
 use crate::testing::{quiescent_signal, shipped_requirements};
 use bage::lsp::Client;
+#[cfg(test)]
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::sync::mpsc;
@@ -28,7 +30,8 @@ pub(crate) fn named_candidate(answers: &[&[String]]) -> ServerCandidate {
     candidate
 }
 
-pub(crate) fn named_server(language: &str, answers: &[&[String]]) -> LanguageServers {
+#[must_use]
+pub fn named_server(language: &str, answers: &[&[String]]) -> LanguageServers {
     LanguageServers::new([(language.to_owned(), vec![named_candidate(answers)])])
         .with_language_requirements(shipped_requirements())
 }
@@ -36,14 +39,21 @@ pub(crate) fn named_server(language: &str, answers: &[&[String]]) -> LanguageSer
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Script {
     Named,
+    #[cfg(test)]
     Ready,
+    #[cfg(test)]
     Warm,
+    #[cfg(test)]
     Imports(ImportAnswer),
+    #[cfg(test)]
     Loading,
+    #[cfg(test)]
     Calls(&'static [(&'static str, &'static str)]),
+    #[cfg(test)]
     Missing(&'static str, &'static str),
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportAnswer {
     Found,
@@ -53,6 +63,7 @@ pub(crate) enum ImportAnswer {
 
 // Deadlines come from the client, not a JSON-RPC response. Feed its typed
 // reply to the import batch instead of leaving an unanswered request on a timer.
+#[cfg(test)]
 impl ImportAnswer {
     pub(super) fn definition(
         self,
@@ -105,6 +116,7 @@ impl Script {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn servers(self, language: &str) -> LanguageServers {
         let candidate = if self == Self::Loading {
             self.candidate()
@@ -115,6 +127,7 @@ impl Script {
             .with_language_requirements(shipped_requirements())
     }
 
+    #[cfg(test)]
     pub(crate) fn rust(self) -> LanguageServers {
         self.servers("rust")
     }
@@ -124,11 +137,12 @@ impl Script {
     }
 }
 
+#[cfg(test)]
 pub(super) fn captured_shutdown(captured: mpsc::Receiver<()>) -> Client {
     connect(Script::Ready, &[], Some(captured))
 }
 
-fn connect(script: Script, args: &[String], captured: Option<mpsc::Receiver<()>>) -> Client {
+fn connect(script: Script, args: &[String], _captured: Option<mpsc::Receiver<()>>) -> Client {
     let (frames, replies) = mpsc::channel();
     let named = (script == Script::Named).then(|| {
         let replies = named::parse(args).expect("valid scripted replies");
@@ -144,8 +158,11 @@ fn connect(script: Script, args: &[String], captured: Option<mpsc::Receiver<()>>
             named,
             frames,
             pending: Vec::new(),
-            captured,
+            #[cfg(test)]
+            captured: _captured,
+            #[cfg(test)]
             script,
+            #[cfg(test)]
             documents: BTreeMap::new(),
         },
     )
@@ -192,8 +209,11 @@ struct PeerWriter {
     named: Option<std::sync::Arc<named::Server>>,
     frames: mpsc::Sender<Option<Vec<u8>>>,
     pending: Vec<u8>,
+    #[cfg(test)]
     captured: Option<mpsc::Receiver<()>>,
+    #[cfg(test)]
     script: Script,
+    #[cfg(test)]
     documents: BTreeMap<String, String>,
 }
 impl Write for PeerWriter {
@@ -217,9 +237,10 @@ impl Write for PeerWriter {
                 if !server.handle(&request)? {
                     self.frames.send(None).expect("reader EOF");
                 }
-            } else {
-                self.answer(&request);
+                continue;
             }
+            #[cfg(test)]
+            self.answer(&request);
         }
         Ok(bytes.len())
     }
@@ -229,6 +250,7 @@ impl Write for PeerWriter {
     }
 }
 
+#[cfg(test)]
 impl PeerWriter {
     fn send(&self, message: &Value) {
         let body = message.to_string();
@@ -360,10 +382,12 @@ impl PeerWriter {
     }
 }
 
+#[cfg(test)]
 fn span(line: u64, start: usize, end: usize) -> Value {
     json!({"start":{"line":line, "character":start}, "end":{"line":line, "character":end}})
 }
 
+#[cfg(test)]
 fn item(uri: &str, name: &str, line: u64, column: usize) -> Value {
     let range = span(line, column, column + name.len());
     json!({"name":name,"kind":12,"uri":uri,"range":range,"selectionRange":range})

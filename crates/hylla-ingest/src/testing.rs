@@ -20,6 +20,7 @@ use hylla_llm::{
     BatchLimits, BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, TokenCounter,
 };
 
+#[cfg(test)]
 use crate::LanguageServers;
 use crate::embedding::{ContentEmbeddingRuntime, EmbeddingUnits};
 use crate::lsp::detect::ServerCandidate;
@@ -373,7 +374,7 @@ pub fn rust_analyzer() -> crate::LanguageServers {
         rust.candidates()
             .iter()
             .map(|candidate| crate::lsp::detect::ServerCandidate {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-doubles"))]
                 peer: None,
                 command: candidate.command.clone(),
                 args: candidate.args.clone(),
@@ -600,23 +601,9 @@ pub fn quiescent_signal(candidate: ServerCandidate) -> ServerCandidate {
     }
 }
 
-/// The [scripted server](scripted_server_program), loaded at once and
-/// answering as `answers` declare ([`calls`], [`implementations`],
-/// [`resolves`], [`request_log`]), declared as `language`'s server with
-/// [`quiescent_signal`], so nothing is asked of it before its load ends.
-/// Only `hylla-ingest`'s own test targets can start it, as
-/// [`scripted_server_program`] says.
-#[must_use]
-pub fn scripted_server_as(language: &str, answers: &[&[String]]) -> LanguageServers {
-    let args: Vec<String> = std::iter::once("0".to_owned())
-        .chain(answers.iter().flat_map(|answer| answer.iter().cloned()))
-        .collect();
-    LanguageServers::new([(
-        language.to_owned(),
-        vec![quiescent_signal(loading_server_candidate(&args))],
-    )])
-    .with_language_requirements(shipped_requirements())
-}
+/// In-memory server using the scripted server's name tables, request log and
+/// held replies. It reports readiness immediately and never starts a child.
+pub use crate::lsp::peer::named_server;
 
 /// The arguments that declare what the scripted server answers for
 /// `callHierarchy/outgoingCalls`: one (caller, callee) pair per call. A name

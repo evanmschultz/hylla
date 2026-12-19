@@ -38,7 +38,7 @@ use crate::lsp::session::SessionBounds;
 /// extensions, and only one of them might run in a container.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerCandidate {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-doubles"))]
     pub(crate) peer: Option<super::peer::Script>,
     /// Executable, bare name or path, exactly as declared.
     pub command: String,
@@ -125,7 +125,7 @@ impl ServerCandidate {
     /// status notifications, and Hylla's own home.
     pub fn new(command: impl Into<String>, args: Vec<String>) -> Self {
         Self {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-doubles"))]
             peer: None,
             command: command.into(),
             args,
@@ -606,7 +606,7 @@ struct ProcessProbe;
 
 impl CandidateProbe for ProcessProbe {
     fn probe(&self, candidate: &ServerCandidate) -> Result<(), String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-doubles"))]
         if candidate.peer.is_some() {
             return Ok(());
         }
