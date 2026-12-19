@@ -84,7 +84,7 @@ pub struct Config {
     /// The board card every lane's run notices are written on. A request never names one, so a
     /// submit cannot send a notice anywhere else.
     pub lane_notice_card: String,
-    /// The pinned 1.99.0 rustc the fixture runner builds with. Optional, since only a fixture
+    /// The pinned 1.100.1 rustc the fixture runner builds with. Optional, since only a fixture
     /// runner reads it, and the fixture job is never made without it; never looked up through
     /// `PATH`.
     #[serde(default)]

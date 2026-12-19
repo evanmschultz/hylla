@@ -171,7 +171,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             # No `version:` input: the hash-pinned `packageManager` field is the pin. pnpm comes first:
             # setup-node's pnpm cache asks pnpm where its store is.
@@ -246,9 +246,9 @@ jobs:
                       ~/.cargo/git/db/
                       target/
                       app/src-tauri/target/
-                  key: rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
+                  key: rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
                   restore-keys: |
-                      rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-app-update-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # See "Source times" in hosted-gate.yml's header.
             - name: Source times

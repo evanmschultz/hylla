@@ -11,6 +11,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 # One connection, one operation at a time: the seam every Hylla database opens through.
 hylla-sqlite = { path = "../hylla-sqlite" }

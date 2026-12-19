@@ -17,7 +17,7 @@
 //! descriptors 0, 1 and 2. `TC` is the canonical sysroot of the pinned rustc; its `bin/rustc`
 //! and `bin/cargo` must be regular files at exactly those canonical paths, give the SHA-256
 //! digests a person reviewed,
-//! and report release 1.99.0. Neither the pinned rustc nor `TC` may lie in a Cargo home or in any
+//! and report release 1.100.1. Neither the pinned rustc nor `TC` may lie in a Cargo home or in any
 //! part of a rustup home but one installed toolchain, `.rustup/toolchains/<name>`: that compiler
 //! distribution is a read-only tool input, used only at its exact configured path, while rustup's
 //! proxies, settings and every Cargo home are personal state the fixture never runs or reads. The
@@ -200,7 +200,7 @@ pub(crate) use hylla_harness::proc_probe::{ProcInfo, read_proc_info};
 mod spawn;
 
 /// The only toolchain release the fixture runs.
-pub const PINNED_RELEASE: &str = "1.99.0";
+pub const PINNED_RELEASE: &str = "1.100.1";
 /// How long the output pipe may stay open after the leader is reaped.
 pub const EOF_BOUND: Duration = Duration::from_secs(5);
 /// How long `cargo generate-lockfile` may run: an offline lock of a dependency-free package takes

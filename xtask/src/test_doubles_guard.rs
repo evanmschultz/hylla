@@ -10,12 +10,11 @@
 //! another feature (`default = ["test-doubles"]` ships the double in every
 //! build without touching a dependency table at all).
 //!
-//! The GRAMMAR is Cargo's, never this file's: every manifest is read with
-//! [`DeTable::parse`] from `toml` 1.1.2 — the version cargo 1.99 resolves and
-//! parses manifests with — so a spelling Cargo BUILDS is a spelling this reads,
-//! by construction rather than by chasing one escape at a time. A manifest that
-//! fails to parse is REPORTED, never skipped: a gate silent over bytes it could
-//! not read has proved nothing about them
+//! [`DeTable::parse`] reads TOML so quoted keys and escapes reach the same
+//! policy as plain keys. The workspace and Cargo can use different parser
+//! releases. A parse error fails the check; if both parsers accept a manifest,
+//! this guard assumes they agree on its keys and values. It does not compare
+//! their results. An unreadable manifest is never skipped
 //! (`reports_a_parse_failure_rather_than_skipping_the_manifest`).
 //!
 //! What is DECLARED is therefore the POLICY over the parsed document and the
@@ -256,7 +255,7 @@ struct Key {
     span: std::ops::Range<usize>,
 }
 
-/// Scans one manifest: parses it with Cargo's reader, then walks the document.
+/// Scans one manifest with the workspace's TOML parser.
 /// Violations come back sorted by SOURCE offset — the parsed map is key-ordered,
 /// so a report in map order would name whichever arm sorts first rather than the
 /// one a reader meets first, and the per-line limit below would keep the wrong
