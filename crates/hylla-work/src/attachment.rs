@@ -1416,6 +1416,7 @@ mod tests {
         assert!(AttachmentFile::probe(&public, None, &policy).is_ok());
     }
 
+    #[cfg(unix)]
     mod real_program {
         use super::*;
 
@@ -1423,7 +1424,6 @@ mod tests {
         /// whatever it says. Run in a child process whose `$HOME` is a scratch
         /// folder, since a test may not change this process's environment. The
         /// name probed exists nowhere, so nothing in the real `~/.ssh` is opened.
-        #[cfg(unix)]
         #[test]
         fn the_accounts_ssh_folder_is_refused_whatever_home_says() {
             const CHILD: &str = "HYLLA_TEST_ATTACH_HOME_CHILD";

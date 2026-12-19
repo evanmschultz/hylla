@@ -303,13 +303,13 @@ fn mkfifo(path: &Path) {
     assert!(made.success(), "mkfifo {}", path.display());
 }
 
+#[cfg(unix)]
 mod real_program {
     use super::*;
 
     /// A path that is a named pipe is refused at attach time, never waited on.
     /// Opening a FIFO for reading blocks until a writer appears, so an unguarded
     /// open hangs the call forever.
-    #[cfg(unix)]
     #[test]
     fn attaching_a_named_pipe_is_refused_rather_than_waited_on() {
         let outside = tempfile::tempdir().expect("desktop dir");
@@ -326,7 +326,6 @@ mod real_program {
 
     /// An attached file swapped for a named pipe afterwards is refused, never
     /// waited on: the phone's call must answer.
-    #[cfg(unix)]
     #[test]
     fn an_attachment_swapped_for_a_named_pipe_is_refused_rather_than_waited_on() {
         let limit = std::time::Duration::from_secs(5);

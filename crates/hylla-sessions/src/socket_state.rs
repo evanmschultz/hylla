@@ -184,6 +184,7 @@ mod tests {
         assert_eq!(offset_of!(SocketFdinfo, soi_state), 192);
     }
 
+    #[cfg(target_os = "macos")]
     mod real_wait {
         use super::*;
 
@@ -191,7 +192,6 @@ mod tests {
         /// connection are not marked, and the accepted end reads "cannot receive
         /// more" once its peer shuts its write side. Catches: a probe that reads
         /// the wrong field or a stale value, so a marked listener could not be seen.
-        #[cfg(target_os = "macos")]
         #[test]
         fn real_sockets_report_their_kernel_state() {
             use std::net::Shutdown;
@@ -235,7 +235,6 @@ mod tests {
         /// until it reads marked. Catches: a macOS that no longer does this, when
         /// the hand-over's choice to never send its listener in a message could be
         /// looked at again.
-        #[cfg(target_os = "macos")]
         #[test]
         fn the_collector_marks_a_listener_whose_only_reference_is_in_flight() {
             use std::os::fd::{AsRawFd, OwnedFd};

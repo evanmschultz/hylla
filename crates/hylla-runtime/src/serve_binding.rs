@@ -332,10 +332,10 @@ mod tests {
         assert!(serve.server_secrets().await.is_empty());
     }
 
+    #[cfg(unix)]
     mod real_program {
         use super::*;
 
-        #[cfg(unix)]
         #[tokio::test]
         async fn child_servers_join_the_pending_parent_key_read() {
             use futures::FutureExt;
