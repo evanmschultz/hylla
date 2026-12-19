@@ -46,7 +46,7 @@ const EXIT_MARGIN: Duration = Duration::from_secs(5);
 /// may come before the hook returns.
 const UNANSWERED: Duration = Duration::from_millis(300);
 /// The test that a copy of this binary runs to be a daemon.
-const DAEMON_TEST: &str = "serve_hook::real_wait::a_copy_of_this_binary_runs_a_daemon_here";
+const DAEMON_TEST: &str = "serve_hook::real_program::a_copy_of_this_binary_runs_a_daemon_here";
 /// Marks a copy of this binary as a daemon; the entry and the socket follow.
 const ROLE: &str = "hylla-sessions-hook-daemon";
 /// The start of the line the reporting hook writes through its sink.
@@ -79,48 +79,6 @@ const STILL_DROPPING_LINE: &str =
 const TAKEN: &str = "taken";
 /// The start of the line the old daemon writes once it is bound.
 const OLD_LINE: &str = "old daemon bound:";
-
-mod real_wait {
-    use super::*;
-
-    /// Not a check of its own: a copy of this binary that a check below starts,
-    /// with [`ROLE`] among its arguments, runs a daemon here. Run plainly, it
-    /// returns at once.
-    #[test]
-    fn a_copy_of_this_binary_runs_a_daemon_here() {
-        let args: Vec<String> = std::env::args().collect();
-        let Some(at) = args.iter().position(|a| a == ROLE) else {
-            return;
-        };
-        let entry = args[at + 1].as_str();
-        match entry {
-            OLD => old_daemon(Path::new(&args[at + 2]), None),
-            OLD_KEPT => old_daemon(Path::new(&args[at + 2]), Some(false)),
-            OLD_STUCK => old_daemon(Path::new(&args[at + 2]), Some(true)),
-            TAKEN => {
-                let line: Vec<OsString> = std::iter::once(OsString::from("hylla-sessions"))
-                    .chain(args[at + 2..].iter().map(OsString::from))
-                    .collect();
-                let _ = main_from_with(line, Some(reporting()));
-                std::process::exit(3);
-            }
-            _ => {}
-        }
-        let line = command_line(entry, Path::new(&args[at + 2]));
-        let hook = if entry == "panic" {
-            ServeHook::new(|_| panic!("the hook's own panic"))
-        } else {
-            reporting()
-        };
-        if line.get(1).is_some_and(|a| a == APP_ARG) {
-            let _ = app_entry_with(&line, Some(hook)).expect("started behind the app's argument");
-        } else {
-            let _ = main_from_with(line, Some(hook));
-        }
-        // An entry that returns did not serve.
-        std::process::exit(3);
-    }
-}
 
 /// The test harness's arguments that make a copy of this binary run
 /// [`DAEMON_TEST`] alone as `entry`. The harness takes whatever follows them
@@ -504,6 +462,44 @@ fn take_over(old: &Started, socket: &Path, log: &mut Vec<String>) -> (u32, Succe
 
 mod real_program {
     use super::*;
+
+    /// Not a check of its own: a copy of this binary that a check below starts,
+    /// with [`ROLE`] among its arguments, runs a daemon here. Run plainly, it
+    /// returns at once.
+    #[test]
+    fn a_copy_of_this_binary_runs_a_daemon_here() {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(at) = args.iter().position(|a| a == ROLE) else {
+            return;
+        };
+        let entry = args[at + 1].as_str();
+        match entry {
+            OLD => old_daemon(Path::new(&args[at + 2]), None),
+            OLD_KEPT => old_daemon(Path::new(&args[at + 2]), Some(false)),
+            OLD_STUCK => old_daemon(Path::new(&args[at + 2]), Some(true)),
+            TAKEN => {
+                let line: Vec<OsString> = std::iter::once(OsString::from("hylla-sessions"))
+                    .chain(args[at + 2..].iter().map(OsString::from))
+                    .collect();
+                let _ = main_from_with(line, Some(reporting()));
+                std::process::exit(3);
+            }
+            _ => {}
+        }
+        let line = command_line(entry, Path::new(&args[at + 2]));
+        let hook = if entry == "panic" {
+            ServeHook::new(|_| panic!("the hook's own panic"))
+        } else {
+            reporting()
+        };
+        if line.get(1).is_some_and(|a| a == APP_ARG) {
+            let _ = app_entry_with(&line, Some(hook)).expect("started behind the app's argument");
+        } else {
+            let _ = main_from_with(line, Some(hook));
+        }
+        // An entry that returns did not serve.
+        std::process::exit(3);
+    }
 
     /// Through this crate's own entry and through the app's: the hook runs once,
     /// inside the daemon, once the socket is bound and before any client is
