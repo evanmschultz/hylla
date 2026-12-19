@@ -141,7 +141,7 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     let workspace_dir = TempDir::new().expect("workspace tempdir");
     let workspace = utf8_root(&workspace_dir);
     // The call rust-analyzer finds: `foo` calls `bar`, in another file.
-    let server = testing::scripted_server_as("rust", &[&testing::calls(&[("foo", "bar")])]);
+    let server = testing::named_server("rust", &[&testing::calls(&[("foo", "bar")])]);
     let pipeline = embedding_pipeline(storage.clone(), blobs).with_language_servers(
         server
             .clone()

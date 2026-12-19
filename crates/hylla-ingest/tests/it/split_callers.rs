@@ -79,7 +79,7 @@ async fn a_call_into_a_split_function_reaches_every_piece_and_a_change_in_one_re
     let workspace = TempDir::new().expect("workspace tempdir");
     let blobs = TempDir::new().expect("blob tempdir");
     let storage = store().await;
-    let servers = testing::scripted_server_as(
+    let servers = testing::named_server(
         "rust",
         &[&testing::calls(&[("caller", "src/wide.rs#wide")])],
     )
