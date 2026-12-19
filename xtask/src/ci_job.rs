@@ -1835,7 +1835,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // biome exit 1 on "No files were processed". `.` is the only
                 // spelling that means "whatever the config admits", so a file
                 // added to `includes` is checked rather than silently skipped.
-                // `lint` and `format` alone miss assists such as organizeImports.
+                // Match the `check` script in `app/package.json`: `lint` and
+                // `format` alone miss assists such as organizeImports.
                 in_dir(cmd(root, bin.join("biome"), &["check", "."]), app),
                 // Here because this job is Always and has pnpm and node_modules: a lockfile bump
                 // that leaves the About page's licence lists behind fails the push.
