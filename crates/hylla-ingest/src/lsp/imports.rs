@@ -1,7 +1,8 @@
 //! `imports` edges from each language server's go-to-definition.
 //!
 //! The server decides the target of each imported name, module binding or
-//! undecided use. Only definite imports need a target to count as resolved.
+//! undecided use and Rust field type. Definite imports and field types need
+//! a target to count as resolved.
 //! A definition in the file holding the use (`use super::Foo;` in an inline
 //! `mod tests`) gives a `references` edge from the using unit to the declared
 //! unit or an exact TypeScript module binding without a summary, under
@@ -350,7 +351,7 @@ struct Query {
     character: u32,
     /// Other uses sharing this lookup still own their edges and gaps.
     others: Vec<(NodeId, u32, u32)>,
-    imported: bool,
+    report_missing: bool,
     name: String,
     /// The macro call whose arguments hold the use, unique across the plan.
     group: Option<usize>,
@@ -571,7 +572,40 @@ pub(crate) fn plan(
                 }
             }
         }
-        let mut seen: HashMap<_, usize> = HashMap::new();
+        let mut add = |index: &mut Option<usize>,
+                       start: usize,
+                       name: &str,
+                       report_missing,
+                       call: Option<usize>| {
+            let Ok((line, character)) = entry.document.position_at(start) else {
+                return;
+            };
+            let from = innermost(&entry.units, start as u64)
+                .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
+            if let Some(i) = *index {
+                plan.queries[i].others.push((from, line, character));
+                return;
+            }
+            *index = Some(plan.queries.len());
+            plan.queries.push(Query {
+                from,
+                others: Vec::new(),
+                report_missing,
+                from_file: entry.file_id.clone(),
+                path: path.clone(),
+                document: Arc::clone(&entry.document),
+                line,
+                character,
+                name: name.to_owned(),
+                group: call.map(|call| {
+                    *calls.entry(call).or_insert_with(|| {
+                        groups += 1;
+                        groups
+                    })
+                }),
+            });
+        };
+        let mut seen = HashMap::new();
         for occurrence in &scopes.occurrences {
             let byte = occurrence.start_byte as u64;
             let call = in_macro_call(&file.macro_calls, occurrence.start_byte);
@@ -602,11 +636,6 @@ pub(crate) fn plan(
                 }
                 Resolution::Undecidable => None,
             };
-            let Ok((line, character)) = entry.document.position_at(occurrence.start_byte) else {
-                continue;
-            };
-            let from = innermost(&entry.units, byte)
-                .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
             // Only a resolved binding can share its answer across use scopes.
             let key = (
                 binding,
@@ -615,28 +644,26 @@ pub(crate) fn plan(
                 &occurrence.name,
                 call,
             );
-            if let Some(&index) = seen.get(&key) {
-                plan.queries[index].others.push((from, line, character));
-                continue;
-            }
-            seen.insert(key, plan.queries.len());
-            plan.queries.push(Query {
-                from,
-                others: Vec::new(),
+            add(
+                seen.entry(key).or_default(),
+                occurrence.start_byte,
+                &occurrence.name,
                 imported,
-                from_file: entry.file_id.clone(),
-                path: path.clone(),
-                document: Arc::clone(&entry.document),
-                line,
-                character,
-                name: occurrence.name.clone(),
-                group: call.map(|call| {
-                    *calls.entry(call).or_insert_with(|| {
-                        groups += 1;
-                        groups
-                    })
-                }),
-            });
+                call,
+            );
+        }
+        // A type cannot borrow a value's answer or a differently qualified
+        // type's answer. Keep existing path-head lookups and ask at the tail.
+        let mut types = HashMap::new();
+        for site in &file.field_types {
+            let key = (site.scope, &site.qualifier, &site.name);
+            add(
+                types.entry(key).or_default(),
+                site.start_byte,
+                &site.name,
+                true,
+                None,
+            );
         }
     }
 
@@ -944,8 +971,7 @@ impl Plan {
                 )
             };
             let mut reason = None;
-            // A completed lookup with no answer is a diagnostic only for an import.
-            let mut resolved = !query.imported;
+            let mut resolved = !query.report_missing;
             for answer in answers {
                 let at = match answer {
                     Reached::Location(at) => at,
@@ -1382,7 +1408,7 @@ mod tests {
             .map(|n| Query {
                 from: unit(&format!("u{n}"), 0, 1, 1).id,
                 others: Vec::new(),
-                imported: true,
+                report_missing: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -1645,7 +1671,7 @@ mod tests {
             .map(|line| Query {
                 from: unit(&format!("u{line}"), 0, 1, 1).id,
                 others: Vec::new(),
-                imported: true,
+                report_missing: true,
                 from_file: file.clone(),
                 path: "src/lib.rs".into(),
                 document: Arc::clone(&document),
@@ -2065,6 +2091,158 @@ mod tests {
             ],
             "the parser read these occurrences: {occurrences:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn rust_field_types_reach_the_declaring_unit() {
+        check_value_links([
+            (
+                "named, repeated and generic",
+                "struct Item;\nstruct Pair<T> { first: Item, second: Item, extra: T }\n",
+                "Item",
+                7,
+                &["Pair"][..],
+            ),
+            (
+                "unit struct as both type and value",
+                "struct Item;\nstruct Pair { item: Item, bytes: [u8; size_of_val(&Item)] }\n",
+                "Item",
+                7,
+                &["Pair"],
+            ),
+            (
+                "tuple and both variant forms through a glob",
+                "struct Item;\nmod child { use super::*; struct Wrap(Item); enum Choice { A(Item), B { item: Item } } }\n",
+                "Item",
+                7,
+                &["Wrap", "Choice"],
+            ),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rust_field_types_add_tails_keep_value_heads_and_report_missing_sites() {
+        let src = "struct Packet<G> {\n    a: a::b::T,\n    b: a::b::T,\n    c: other::T,\n    d: G,\n    e: Missing,\n    f: Late,\n}\n";
+        let (dir, documents, mut built) = symbols::built_one("lib.rs", src).await;
+        let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
+        let parser = crate::testing::shipped_parser();
+        let (_, facts) = parser
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .unwrap();
+        let target = "pub struct T;";
+        std::fs::write(dir.path().join("b.rs"), target).unwrap();
+        let parsed = parser
+            .parse_bytes(Utf8Path::new("b.rs"), target.as_bytes())
+            .unwrap();
+        let other = crate::builder::CodeBuilder::new()
+            .build_file(&artifact, Snapshot::new(1), &parsed)
+            .unwrap();
+        built.nodes.extend(other.nodes);
+        built.name_starts.extend(other.name_starts);
+        built.edges.extend(other.edges);
+        let plan = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &built.name_starts.iter().cloned().collect(),
+            &[facts.unwrap()],
+            &artifact,
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .unwrap();
+        let root = Utf8Path::new("/root");
+        let session = &plan.plans["rust"];
+        let mut asked = Vec::new();
+        let output = session.lookup(
+            root,
+            "rust",
+            FOUR,
+            &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
+            &mut Deadlines::default(),
+            |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        asked.push((ask.line, ask.character));
+                        match (ask.line, ask.character) {
+                            // Both the existing value head and the new type tail
+                            // resolve to the same file. Store the file pair once.
+                            (1, 7) => Ok(vec![SymbolLocation {
+                                end_char: 0,
+                                ..at("/root/b.rs", 0)
+                            }]),
+                            (1, 13) => Ok(vec![SymbolLocation {
+                                start_char: 11,
+                                end_char: 12,
+                                ..at("/root/b.rs", 0)
+                            }]),
+                            (3, 14) => Ok(vec![at("/dependency/lib.rs", 5)]),
+                            (6, 7) => Err(LspError::QueryDeadline {
+                                method: "textDocument/definition".into(),
+                                path: "/root/lib.rs".into(),
+                                after: std::time::Duration::from_secs(1),
+                                last: "no response".into(),
+                            }),
+                            _ => Ok(vec![]),
+                        }
+                    })
+                    .collect()
+            },
+        );
+        asked.sort_unstable();
+        assert_eq!(asked, [(1, 7), (1, 13), (3, 7), (3, 14), (5, 7), (6, 7)]);
+        let result = fold(
+            &plan,
+            &HashMap::new(),
+            vec![SessionOutput {
+                language: "rust".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap();
+        let mut links: Vec<_> = result
+            .edges
+            .iter()
+            .map(|edge| {
+                assert_eq!(edge.relation_kind.as_deref(), Some("imports"));
+                (edge.from.to_string(), edge.to.to_string())
+            })
+            .collect();
+        links.sort();
+        assert_eq!(
+            links,
+            [
+                (
+                    "example/symbols@main/lib.rs".to_owned(),
+                    "example/symbols@main/b.rs".to_owned()
+                ),
+                (
+                    "example/symbols@main/lib.rs/Packet".to_owned(),
+                    "example/symbols@main/b.rs".to_owned()
+                ),
+                (
+                    "example/symbols@main/lib.rs/Packet".to_owned(),
+                    "example/symbols@main/b.rs/T".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            result.external,
+            BTreeMap::from([("/dependency/lib.rs".into(), 1)])
+        );
+        let misses: Vec<_> = result
+            .unresolved
+            .iter()
+            .map(|u| (u.line, u.name.as_str(), u.reason.as_deref()))
+            .collect();
+        assert_eq!(misses, [(6, "Missing", None), (7, "Late", Some(SILENT))]);
     }
 
     #[tokio::test]
