@@ -391,41 +391,6 @@ mod tests {
     };
     use tokio::sync::Barrier;
 
-    /// A reader meets a rival's EXCLUSIVE lock that clears inside the
-    /// per-statement budget: the read succeeds rather than surfacing the lock.
-    #[tokio::test]
-    async fn a_read_waits_out_a_brief_exclusive_lock() {
-        use crate::retry::contention::{
-            hold_exclusive_lock_forever, open_rollback_journal_pair, release_write_lock,
-        };
-        let (_dir, holder, reader) = open_rollback_journal_pair().await;
-        holder.setting_set("k", &json!(1)).await.expect("seed");
-        hold_exclusive_lock_forever(&holder).await;
-
-        let (read, ()) = tokio::join!(reader.setting_get("k"), async {
-            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-            release_write_lock(&holder).await;
-        });
-
-        assert_eq!(read.expect("read").map(|e| e.value), Some(json!(1)));
-    }
-
-    /// A lock held past the budget is the typed exhaustion, never a backend
-    /// fault a caller would read as a broken file.
-    #[tokio::test]
-    async fn a_read_under_a_held_exclusive_lock_exhausts_the_budget() {
-        use crate::retry::contention::{hold_exclusive_lock_forever, open_rollback_journal_pair};
-        let (_dir, holder, reader) = open_rollback_journal_pair().await;
-        hold_exclusive_lock_forever(&holder).await;
-
-        let read = reader.setting_get("k").await;
-
-        assert!(
-            matches!(read, Err(SettingsError::LockRetryExhausted { .. })),
-            "{read:?}"
-        );
-    }
-
     fn settings_path(dir: &tempfile::TempDir) -> camino::Utf8PathBuf {
         camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path")
     }
@@ -499,30 +464,6 @@ mod tests {
         one_creator_wins(&path, ended).await;
     }
 
-    /// The race's verdict holds when the losing creator runs out of lock
-    /// budget, made certain by a rival handle holding the write lock after
-    /// the winner landed.
-    #[tokio::test]
-    async fn a_creator_out_of_lock_budget_is_a_loud_non_winner() {
-        use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = settings_path(&dir);
-        let first = SettingsDb::open(&path).await.expect("open first");
-        let second = SettingsDb::open(&path).await.expect("open second");
-        let holder = SettingsDb::open(&path).await.expect("open holder");
-        let won = create_shared(&first, "first").await;
-        hold_write_lock_forever(&holder).await;
-        let exhausted = create_shared(&second, "second").await;
-        release_write_lock(&holder).await;
-        assert_eq!(exhausted, None, "the create under the held lock exhausts");
-        one_creator_wins(
-            &path,
-            vec![("first", first, won), ("second", second, exhausted)],
-        )
-        .await;
-    }
-
     /// Exactly one creator inserted and the row kept is its own. A creator
     /// that ran out of lock budget sends its create again once nothing
     /// contends, and must meet the winner's row as a collision.
@@ -565,88 +506,212 @@ mod tests {
         );
     }
 
-    /// The retry is proven causally, not by hoping two autocommits overlap:
-    /// an independent file-backed handle holds SQLite's write lock until the
-    /// contender reports that its first real execute returned `SQLITE_BUSY`.
-    /// Only then do we commit the holder's row; the contender's fresh execute
-    /// must observe that winner and return the `ON CONFLICT` no-op.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn setting_create_retries_a_real_locked_winner_as_a_collision() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = settings_path(&dir);
-        let holder = SettingsDb::open(&path).await.expect("open lock holder");
-        let contender = SettingsDb::open(&path).await.expect("open contender");
-        holder
-            .conn()
-            .raw_execute_batch("BEGIN IMMEDIATE")
-            .await
-            .expect("hold independent file write lock");
-        let inserted = holder
-            .conn()
-            .raw_query(
-                SETTING_CREATE_SQL,
-                [
-                    Value::Text("locked".to_owned()),
-                    Value::Text(r#"{"owner":"holder"}"#.to_owned()),
-                    Value::Text(util::now_rfc3339().expect("holder timestamp")),
-                ],
+    mod real_wait {
+        use super::*;
+
+        /// A reader meets a rival's EXCLUSIVE lock that clears inside the
+        /// per-statement budget: the read succeeds rather than surfacing the lock.
+        #[tokio::test]
+        async fn a_read_waits_out_a_brief_exclusive_lock() {
+            use crate::retry::contention::{
+                hold_exclusive_lock_forever, open_rollback_journal_pair, release_write_lock,
+            };
+            let (_dir, holder, reader) = open_rollback_journal_pair().await;
+            holder.setting_set("k", &json!(1)).await.expect("seed");
+            hold_exclusive_lock_forever(&holder).await;
+
+            let (read, ()) = tokio::join!(reader.setting_get("k"), async {
+                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+                release_write_lock(&holder).await;
+            });
+
+            assert_eq!(read.expect("read").map(|e| e.value), Some(json!(1)));
+        }
+
+        /// A lock held past the budget is the typed exhaustion, never a backend
+        /// fault a caller would read as a broken file.
+        #[tokio::test]
+        async fn a_read_under_a_held_exclusive_lock_exhausts_the_budget() {
+            use crate::retry::contention::{
+                hold_exclusive_lock_forever, open_rollback_journal_pair,
+            };
+            let (_dir, holder, reader) = open_rollback_journal_pair().await;
+            hold_exclusive_lock_forever(&holder).await;
+
+            let read = reader.setting_get("k").await;
+
+            assert!(
+                matches!(read, Err(SettingsError::LockRetryExhausted { .. })),
+                "{read:?}"
+            );
+        }
+
+        /// The race's verdict holds when the losing creator runs out of lock
+        /// budget, made certain by a rival handle holding the write lock after
+        /// the winner landed.
+        #[tokio::test]
+        async fn a_creator_out_of_lock_budget_is_a_loud_non_winner() {
+            use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = settings_path(&dir);
+            let first = SettingsDb::open(&path).await.expect("open first");
+            let second = SettingsDb::open(&path).await.expect("open second");
+            let holder = SettingsDb::open(&path).await.expect("open holder");
+            let won = create_shared(&first, "first").await;
+            hold_write_lock_forever(&holder).await;
+            let exhausted = create_shared(&second, "second").await;
+            release_write_lock(&holder).await;
+            assert_eq!(exhausted, None, "the create under the held lock exhausts");
+            one_creator_wins(
+                &path,
+                vec![("first", first, won), ("second", second, exhausted)],
             )
-            .await
-            .expect("insert uncommitted winner");
-        assert_eq!(inserted.len(), 1, "the winner's row is written");
+            .await;
+        }
 
-        let retry_observed = Arc::new(Barrier::new(2));
-        let retry_released = Arc::new(Barrier::new(2));
-        let retry_count = Arc::new(AtomicUsize::new(0));
-        let task_observed = Arc::clone(&retry_observed);
-        let task_released = Arc::clone(&retry_released);
-        let task_retry_count = Arc::clone(&retry_count);
+        /// The retry is proven causally, not by hoping two autocommits overlap:
+        /// an independent file-backed handle holds SQLite's write lock until the
+        /// contender reports that its first real execute returned `SQLITE_BUSY`.
+        /// Only then do we commit the holder's row; the contender's fresh execute
+        /// must observe that winner and return the `ON CONFLICT` no-op.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn setting_create_retries_a_real_locked_winner_as_a_collision() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = settings_path(&dir);
+            let holder = SettingsDb::open(&path).await.expect("open lock holder");
+            let contender = SettingsDb::open(&path).await.expect("open contender");
+            holder
+                .conn()
+                .raw_execute_batch("BEGIN IMMEDIATE")
+                .await
+                .expect("hold independent file write lock");
+            let inserted = holder
+                .conn()
+                .raw_query(
+                    SETTING_CREATE_SQL,
+                    [
+                        Value::Text("locked".to_owned()),
+                        Value::Text(r#"{"owner":"holder"}"#.to_owned()),
+                        Value::Text(util::now_rfc3339().expect("holder timestamp")),
+                    ],
+                )
+                .await
+                .expect("insert uncommitted winner");
+            assert_eq!(inserted.len(), 1, "the winner's row is written");
 
-        let contender_task = tokio::spawn(async move {
-            contender
-                .setting_create_with_retry_observer(
-                    "locked",
-                    &json!({"owner": "contender"}),
-                    move |_| {
-                        let observed = Arc::clone(&task_observed);
-                        let released = Arc::clone(&task_released);
-                        let retry_count = Arc::clone(&task_retry_count);
-                        async move {
-                            assert_eq!(
-                                retry_count.fetch_add(1, Ordering::SeqCst),
-                                0,
-                                "the released lock must let the first fresh execute finish"
-                            );
-                            observed.wait().await;
-                            released.wait().await;
-                        }
+            let retry_observed = Arc::new(Barrier::new(2));
+            let retry_released = Arc::new(Barrier::new(2));
+            let retry_count = Arc::new(AtomicUsize::new(0));
+            let task_observed = Arc::clone(&retry_observed);
+            let task_released = Arc::clone(&retry_released);
+            let task_retry_count = Arc::clone(&retry_count);
+
+            let contender_task = tokio::spawn(async move {
+                contender
+                    .setting_create_with_retry_observer(
+                        "locked",
+                        &json!({"owner": "contender"}),
+                        move |_| {
+                            let observed = Arc::clone(&task_observed);
+                            let released = Arc::clone(&task_released);
+                            let retry_count = Arc::clone(&task_retry_count);
+                            async move {
+                                assert_eq!(
+                                    retry_count.fetch_add(1, Ordering::SeqCst),
+                                    0,
+                                    "the released lock must let the first fresh execute finish"
+                                );
+                                observed.wait().await;
+                                released.wait().await;
+                            }
+                        },
+                    )
+                    .await
+            });
+
+            retry_observed.wait().await;
+            holder
+                .conn()
+                .raw_execute_batch("COMMIT")
+                .await
+                .expect("commit independent file winner");
+            retry_released.wait().await;
+
+            assert!(
+                !contender_task
+                    .await
+                    .expect("join contender")
+                    .expect("retry collision")
+            );
+            assert_eq!(retry_count.load(Ordering::SeqCst), 1);
+
+            let stored = holder
+                .setting_get("locked")
+                .await
+                .expect("read winner")
+                .expect("winner row");
+            assert_eq!(stored.value, json!({"owner": "holder"}));
+        }
+
+        #[tokio::test]
+        async fn setting_create_base_and_extended_locks_retry_once_then_succeed() {
+            for code in [5, 6, 261, 262] {
+                let mut execute_count = 0;
+                let mut retry_count = 0;
+                let affected = execute_with_lock_retry(
+                    || {
+                        execute_count += 1;
+                        std::future::ready(if execute_count == 1 {
+                            Err(failure(code))
+                        } else {
+                            Ok(0)
+                        })
+                    },
+                    |_| {
+                        retry_count += 1;
+                        std::future::ready(())
                     },
                 )
                 .await
-        });
+                .unwrap_or_else(|error| panic!("code {code} did not retry: {error:?}"));
 
-        retry_observed.wait().await;
-        holder
-            .conn()
-            .raw_execute_batch("COMMIT")
+                assert_eq!(affected, 0);
+                assert_eq!(execute_count, 2, "code {code}");
+                assert_eq!(retry_count, 1, "code {code}");
+            }
+        }
+
+        #[tokio::test]
+        async fn setting_create_persistent_lock_exhausts_the_exact_bound() {
+            let mut execute_count = 0;
+            let mut retry_count = 0;
+            let error = execute_with_lock_retry(
+                || {
+                    execute_count += 1;
+                    std::future::ready(Err(failure(5)))
+                },
+                |_| {
+                    retry_count += 1;
+                    std::future::ready(())
+                },
+            )
             .await
-            .expect("commit independent file winner");
-        retry_released.wait().await;
+            .expect_err("a persistent lock must fail loud at the retry bound");
 
-        assert!(
-            !contender_task
-                .await
-                .expect("join contender")
-                .expect("retry collision")
-        );
-        assert_eq!(retry_count.load(Ordering::SeqCst), 1);
-
-        let stored = holder
-            .setting_get("locked")
-            .await
-            .expect("read winner")
-            .expect("winner row");
-        assert_eq!(stored.value, json!({"owner": "holder"}));
+            assert!(
+                matches!(
+                    error,
+                    SettingsError::LockRetryExhausted {
+                        attempts,
+                        primary_code: 5,
+                    } if attempts == SETTING_CREATE_LOCK_MAX_ATTEMPTS
+                ),
+                "got {error:?}"
+            );
+            assert_eq!(execute_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS);
+            assert_eq!(retry_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS - 1);
+        }
     }
 
     /// A driver failure carrying `code`, as SQLite's own refusal arrives.
@@ -678,34 +743,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setting_create_base_and_extended_locks_retry_once_then_succeed() {
-        for code in [5, 6, 261, 262] {
-            let mut execute_count = 0;
-            let mut retry_count = 0;
-            let affected = execute_with_lock_retry(
-                || {
-                    execute_count += 1;
-                    std::future::ready(if execute_count == 1 {
-                        Err(failure(code))
-                    } else {
-                        Ok(0)
-                    })
-                },
-                |_| {
-                    retry_count += 1;
-                    std::future::ready(())
-                },
-            )
-            .await
-            .unwrap_or_else(|error| panic!("code {code} did not retry: {error:?}"));
-
-            assert_eq!(affected, 0);
-            assert_eq!(execute_count, 2, "code {code}");
-            assert_eq!(retry_count, 1, "code {code}");
-        }
-    }
-
-    #[tokio::test]
     async fn setting_create_does_not_retry_a_non_lock_failure() {
         let mut execute_count = 0;
         let mut retry_count = 0;
@@ -732,37 +769,6 @@ mod tests {
         );
         assert_eq!(execute_count, 1);
         assert_eq!(retry_count, 0);
-    }
-
-    #[tokio::test]
-    async fn setting_create_persistent_lock_exhausts_the_exact_bound() {
-        let mut execute_count = 0;
-        let mut retry_count = 0;
-        let error = execute_with_lock_retry(
-            || {
-                execute_count += 1;
-                std::future::ready(Err(failure(5)))
-            },
-            |_| {
-                retry_count += 1;
-                std::future::ready(())
-            },
-        )
-        .await
-        .expect_err("a persistent lock must fail loud at the retry bound");
-
-        assert!(
-            matches!(
-                error,
-                SettingsError::LockRetryExhausted {
-                    attempts,
-                    primary_code: 5,
-                } if attempts == SETTING_CREATE_LOCK_MAX_ATTEMPTS
-            ),
-            "got {error:?}"
-        );
-        assert_eq!(execute_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS);
-        assert_eq!(retry_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS - 1);
     }
 
     #[tokio::test]

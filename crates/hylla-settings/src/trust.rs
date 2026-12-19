@@ -916,106 +916,110 @@ mod tests {
         hold_write_lock_forever, open_contending_pair, release_write_lock,
     };
 
-    /// A contended `trust_set` lands its row only BECAUSE it retried.
-    ///
-    /// The holder is released from INSIDE `on_retry`, so the observed count is
-    /// the oracle: a landed row alone is satisfied by an uncontended first try,
-    /// which is what an unbudgeted path would also produce whenever the race is
-    /// lost. Ordering the release by the budget removes the race entirely.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trust_set_retries_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
+    mod real_wait {
+        use super::*;
 
-        let retries = std::cell::Cell::new(0_u32);
-        contender
-            .trust_set_with_retry_observer(
-                "/tmp/contended-trust",
-                TrustKind::Dir,
-                TrustDecision::Trusted,
-                |attempt| {
-                    retries.set(retries.get() + 1);
-                    let holder = &holder;
-                    // Only the FIRST: a second COMMIT on a connection whose
-                    // transaction already closed is not a lock error, so it
-                    // would panic in the helper and hide the asserted count.
-                    async move {
-                        if attempt == 1 {
-                            release_write_lock(holder).await;
+        /// A contended `trust_set` lands its row only BECAUSE it retried.
+        ///
+        /// The holder is released from INSIDE `on_retry`, so the observed count is
+        /// the oracle: a landed row alone is satisfied by an uncontended first try,
+        /// which is what an unbudgeted path would also produce whenever the race is
+        /// lost. Ordering the release by the budget removes the race entirely.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn trust_set_retries_a_real_second_connection_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::cell::Cell::new(0_u32);
+            contender
+                .trust_set_with_retry_observer(
+                    "/tmp/contended-trust",
+                    TrustKind::Dir,
+                    TrustDecision::Trusted,
+                    |attempt| {
+                        retries.set(retries.get() + 1);
+                        let holder = &holder;
+                        // Only the FIRST: a second COMMIT on a connection whose
+                        // transaction already closed is not a lock error, so it
+                        // would panic in the helper and hide the asserted count.
+                        async move {
+                            if attempt == 1 {
+                                release_write_lock(holder).await;
+                            }
                         }
-                    }
-                },
-            )
-            .await
-            .expect("a lock clearing inside the budget must land the decision");
-
-        assert_eq!(retries.get(), 1, "the write must really have met the lock");
-        assert_eq!(
-            holder
-                .trust_check("/tmp/contended-trust")
+                    },
+                )
                 .await
-                .expect("read back"),
-            TrustDecision::Trusted
-        );
-    }
+                .expect("a lock clearing inside the budget must land the decision");
 
-    /// A contended `trust_acquire_first_write` takes the TOFU bind only BECAUSE
-    /// it retried — the arm a classifier that never recovered would still fail.
-    ///
-    /// The FIRST budgeted statement is the CAS, so that is where the holder is
-    /// released and where the single observed retry is spent; the bump and the
-    /// classify never run on this path.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trust_acquire_first_write_retries_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        holder
-            .trust_set(
-                "/tmp/clearing-acquire",
-                TrustKind::Dir,
-                TrustDecision::Trusted,
-            )
-            .await
-            .expect("seed the trusted root");
-        hold_write_lock_forever(&holder).await;
+            assert_eq!(retries.get(), 1, "the write must really have met the lock");
+            assert_eq!(
+                holder
+                    .trust_check("/tmp/contended-trust")
+                    .await
+                    .expect("read back"),
+                TrustDecision::Trusted
+            );
+        }
 
-        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let observed = std::sync::Arc::clone(&retries);
-        let rival = holder.clone();
-        let acquired = contender
-            .trust_acquire_first_write_with_retry_observer(
-                "/tmp/clearing-acquire",
-                "art",
-                move |attempt| {
-                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // Only the FIRST: a second COMMIT on a connection whose
-                    // transaction already closed is not a lock error, so it
-                    // would panic in the helper and hide the asserted count.
-                    if attempt == 1 {
-                        // The acquire waits on its turn's own thread, so the
-                        // rival is released from it.
-                        tokio::runtime::Handle::current().block_on(release_write_lock(&rival));
-                    }
-                },
-            )
-            .await
-            .expect("a lock clearing inside the budget must bind the root");
-
-        assert_eq!(
-            retries.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the CAS must really have met the lock"
-        );
-        assert!(acquired.first, "the winner takes the TOFU bind");
-        assert_eq!(
+        /// A contended `trust_acquire_first_write` takes the TOFU bind only BECAUSE
+        /// it retried — the arm a classifier that never recovered would still fail.
+        ///
+        /// The FIRST budgeted statement is the CAS, so that is where the holder is
+        /// released and where the single observed retry is spent; the bump and the
+        /// classify never run on this path.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn trust_acquire_first_write_retries_a_real_second_connection_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
             holder
-                .trust_binding("/tmp/clearing-acquire")
+                .trust_set(
+                    "/tmp/clearing-acquire",
+                    TrustKind::Dir,
+                    TrustDecision::Trusted,
+                )
                 .await
-                .expect("read back"),
-            TrustBinding::Trusted {
-                root: "/tmp/clearing-acquire".into(),
-                bound_artifact: Some("art".into()),
-            }
-        );
+                .expect("seed the trusted root");
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let observed = std::sync::Arc::clone(&retries);
+            let rival = holder.clone();
+            let acquired = contender
+                .trust_acquire_first_write_with_retry_observer(
+                    "/tmp/clearing-acquire",
+                    "art",
+                    move |attempt| {
+                        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // Only the FIRST: a second COMMIT on a connection whose
+                        // transaction already closed is not a lock error, so it
+                        // would panic in the helper and hide the asserted count.
+                        if attempt == 1 {
+                            // The acquire waits on its turn's own thread, so the
+                            // rival is released from it.
+                            tokio::runtime::Handle::current().block_on(release_write_lock(&rival));
+                        }
+                    },
+                )
+                .await
+                .expect("a lock clearing inside the budget must bind the root");
+
+            assert_eq!(
+                retries.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the CAS must really have met the lock"
+            );
+            assert!(acquired.first, "the winner takes the TOFU bind");
+            assert_eq!(
+                holder
+                    .trust_binding("/tmp/clearing-acquire")
+                    .await
+                    .expect("read back"),
+                TrustBinding::Trusted {
+                    root: "/tmp/clearing-acquire".into(),
+                    bound_artifact: Some("art".into()),
+                }
+            );
+        }
     }
 
     /// Descendant of a trusted `dir` resolves `Trusted`; a bare sibling is
