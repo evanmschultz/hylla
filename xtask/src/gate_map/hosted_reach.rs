@@ -1,84 +1,31 @@
-//! Holds the xtask files [`super::RULES`] narrows to xtask alone, or marks local tools, to the code
+//! Holds the xtask files [`super::rules`] narrows to xtask alone, or marks local tools, to the code
 //! the hosted jobs run. Workflows use `cargo xtask <command>` except the archive trim below. Each
 //! command's module, and every module its code names through `crate::`, `xtask::` or a top-level
 //! `super::`, is the gate's own code: none of its files may be narrowed or local. Test code is left
 //! out, since it runs only in xtask's own suite, which a narrowed change still runs. The run service
-//! is the one module the gate's code names by item: [`RUN_SERVICE_ITEMS`] lists what it takes.
-//! Every other top-level module is a local tool ([`LOCAL_TOOL_MODULES`]) or test code, and the
+//! is the one module the gate's code names by item: `run_service_items` lists what it takes.
+//! Every other top-level module is a local tool (`local_tool_modules`) or test code, and the
 //! hosted gate's Plan step names every file the gate's code is built from.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use super::data::map;
 use super::{
-    Effect, Packages, Pat, READS, RULES, RootDelta, Target, github_output, is_local_tool,
-    job_selection, plan, plan_with, rule_for, test_packages,
+    Effect, Packages, Pat, RootDelta, Target, github_output, is_local_tool, job_selection, plan,
+    plan_with, reads, rule_for, rules, test_packages,
 };
 
-/// Each `cargo xtask` command a hosted workflow starts, and the module `main.rs` hands it to.
-const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
-    ("build-trim", "build_trim", "run"),
-    ("ci-job", "ci_job", "run"),
-    ("doctests", "doctests", "run"),
-    ("gate-plan", "gate_map", "run"),
-    ("size", "size", "size"),
-    ("stand-ins", "stand_ins", "run"),
-];
-
-/// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
-/// their files is a local tool in [`RULES`], but the run service's files the gate takes items
-/// from ([`RUN_SERVICE_ITEMS`]). `bin` is the folder of xtask's other programs.
-const LOCAL_TOOL_MODULES: [&str; 18] = [
-    "bin",
-    "board_db_report",
-    "build_empty",
-    "check_mine",
-    "coverage",
-    "doctor",
-    "feature_checks",
-    "gate_overlap",
-    "gate_proof",
-    "heavy_queue",
-    "heavy_run",
-    "lane_cleanup",
-    "mutant_watch",
-    "nightly_timer",
-    "nightly_verdict",
-    "reclaim",
-    "scratch",
-    "version_set",
-];
-
-/// The run service's module. The gate's code names a few of its items, never the module whole.
 const RUN_SERVICE: &str = "heavy_queue";
-
-/// The run service's items the gate's code names, each with the file under
-/// `xtask/src/heavy_queue/` that defines it. Those files run every job. The items take nothing
-/// else of the run service: each is a literal constant.
-const RUN_SERVICE_ITEMS: [(&str, &str); 4] = [
-    (
-        "heavy_queue::config::DEFAULT_GATE_MARKER_LIMIT_SECS",
-        "config.rs",
-    ),
-    (
-        "heavy_queue::operator_job::HELD_LIMIT_SECS_MAX",
-        "operator_job.rs",
-    ),
-    (
-        "heavy_queue::operator_job::JOB_MARKER_ENV",
-        "operator_job.rs",
-    ),
-    ("heavy_queue::operator_job::MAX_SECS_MAX", "operator_job.rs"),
-];
 
 fn root() -> PathBuf {
     crate::workspace_root().expect("the test binary runs inside the workspace")
 }
 
-/// The path patterns of [`RULES`]: [`gate_map.rs`](super) names them to route a change, never to
+/// The path patterns of [`rules`]: [`gate_map.rs`](super) names them to route a change, never to
 /// read them.
 fn rule_patterns() -> BTreeSet<&'static str> {
-    RULES
+    rules()
         .iter()
         .map(|r| match r.pat {
             Pat::Under(p)
@@ -338,7 +285,8 @@ fn reach(root: &Path) -> Reach {
             || root.join(format!("xtask/src/{m}/mod.rs")).is_file()
     };
     let mut modules: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = HOSTED_COMMANDS
+    let mut queue: Vec<String> = map()
+        .hosted_commands
         .iter()
         .map(|(_, module, _)| (*module).to_owned())
         .collect();
@@ -606,13 +554,14 @@ fn a_workflow_line_names_its_xtask_commands_in_any_spelling() {
     }
 }
 
-/// The hosted workflows start xtask only through the commands [`HOSTED_COMMANDS`] traces, and
+/// The hosted workflows start xtask only through the commands `hosted_commands` traces, and
 /// `main.rs` hands each to the module named there. A new command in a workflow fails here until
 /// its module is traced too.
 #[test]
 fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
     let root = root();
-    let traced: BTreeSet<String> = HOSTED_COMMANDS
+    let traced: BTreeSet<String> = map()
+        .hosted_commands
         .iter()
         .map(|(command, _, _)| (*command).to_owned())
         .collect();
@@ -622,7 +571,7 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
         "the hosted workflows' xtask commands"
     );
     let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
-    for (command, module, function) in HOSTED_COMMANDS {
+    for &(command, module, function) in &map().hosted_commands {
         let dispatch = format!("Some(\"{command}\") => {module}::{function}(");
         assert!(
             main.contains(&dispatch),
@@ -637,7 +586,7 @@ fn every_xtask_command_a_hosted_workflow_starts_is_traced() {
 fn no_hosted_job_reaches_a_narrowed_xtask_file() {
     let root = root();
     let reach = reach(&root);
-    for (command, module, _) in HOSTED_COMMANDS {
+    for &(command, module, _) in &map().hosted_commands {
         assert!(
             reach.modules.contains(module),
             "{command}: {module} was not read"
@@ -658,20 +607,21 @@ fn no_hosted_job_reaches_a_narrowed_xtask_file() {
     }
     assert!(
         narrowed.is_empty(),
-        "narrowed or a local tool in gate_map::RULES, yet a hosted job runs or reads it; give it \
+        "narrowed or a local tool in .github/gate-map.json, yet a hosted job runs or reads it; give it \
          every job:\n{}",
         narrowed.join("\n")
     );
 }
 
-/// The gate's code names exactly the run-service items [`RUN_SERVICE_ITEMS`] lists; the files
+/// The gate's code names exactly the run-service items `run_service_items` lists; the files
 /// defining them run every job; each is a literal constant; and the gate checkout reads a
 /// process's start time from xtask's process probe, not through the run service.
 #[test]
 fn the_gate_takes_only_the_named_run_service_items() {
     let root = root();
     let reach = reach(&root);
-    let listed: BTreeSet<String> = RUN_SERVICE_ITEMS
+    let listed: BTreeSet<String> = map()
+        .run_service_items
         .iter()
         .map(|(p, _)| (*p).to_owned())
         .collect();
@@ -679,7 +629,7 @@ fn the_gate_takes_only_the_named_run_service_items() {
         reach.run_service_paths, listed,
         "the run-service items the gate's code names; a new one needs its own reading"
     );
-    for (item, file) in RUN_SERVICE_ITEMS {
+    for &(item, file) in &map().run_service_items {
         let path = format!("xtask/src/heavy_queue/{file}");
         assert!(
             runs_everything(&path) && !is_local_tool(&path),
@@ -788,14 +738,18 @@ fn module_of(file: &str) -> &str {
 }
 
 /// Every top-level xtask module is the gate's own code (a hosted command reaches it), a local tool
-/// ([`LOCAL_TOOL_MODULES`]) or test code (`#[cfg(test)] mod` in `main.rs`), and only one of the
-/// three. [`RULES`] agrees: each file of a local module is a local tool, but the run service's
+/// (`local_tool_modules`) or test code (`#[cfg(test)] mod` in `main.rs`), and only one of the
+/// three. [`rules`] agrees: each file of a local module is a local tool, but the run service's
 /// files the gate takes items from, and no other xtask source file is one.
 #[test]
 fn every_xtask_module_has_one_class() {
     let root = root();
     let reach = reach(&root);
-    let local: BTreeSet<String> = LOCAL_TOOL_MODULES.iter().map(|m| (*m).to_owned()).collect();
+    let local: BTreeSet<String> = map()
+        .local_tool_modules
+        .iter()
+        .map(|m| (*m).to_owned())
+        .collect();
     let main = std::fs::read_to_string(root.join("xtask/src/main.rs")).unwrap();
     let test_only: BTreeSet<String> = test_module_files(&main).into_iter().collect();
     let modules = top_level_modules(&root);
@@ -817,11 +771,12 @@ fn every_xtask_module_has_one_class() {
     for m in &local {
         if !modules.contains(m) {
             wrong.push(format!(
-                "{m}: LOCAL_TOOL_MODULES names it, yet xtask/src has no such module"
+                "{m}: local_tool_modules names it, yet xtask/src has no such module"
             ));
         }
     }
-    let item_files: BTreeSet<String> = RUN_SERVICE_ITEMS
+    let item_files: BTreeSet<String> = map()
+        .run_service_items
         .iter()
         .map(|(_, f)| format!("xtask/src/{RUN_SERVICE}/{f}"))
         .collect();
@@ -882,7 +837,7 @@ fn the_hosted_plan_leaves_out_local_tools() {
         plan_with(
             &pkgs,
             &paths,
-            READS,
+            reads(),
             &RootDelta::unknown("no base"),
             None,
             target,

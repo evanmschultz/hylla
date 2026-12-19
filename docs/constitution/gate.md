@@ -191,7 +191,7 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
 
 **ONE MAP FOR THE RECIPE AND `ci-job changed`.**
 
-- Both commands select work from `xtask/src/gate_map.rs`. There is no second map.
+- Both commands select work from `.github/gate-map.json` through `xtask/src/gate_map.rs`. There is no second map.
 - The recipe runs format, clippy, reached Rust and front-end unit tests, typecheck and real-app,
   the last through `cargo xtask ci-job real-app`.
 - `ci-job changed` never runs `real-app` or `e2e`: those run by name and in `ci-job nightly`,
@@ -438,10 +438,10 @@ and runs only what it selects.
   the upstream, else `origin/main`: for a push, the pushed range. A lane sets `GATE_BASE=main`.
   An untracked file is never pushed, so it never widens the plan: each one is named as
   "untracked: … not pushed, not gated; commit it to gate it".
-- **How it selects:** `RULES` maps path shapes to tiers. A path inside a Rust package selects it
+- **How it selects:** `rules` in `.github/gate-map.json` maps path shapes to tiers. A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
-  (`cargo metadata`). `READS` adds the files a package's tests read from outside it, and
-  `VITEST_READS` the files an app test reads by path, in its own folder or another (a Rust file,
+  (`cargo metadata`). `reads` adds the files a package's tests read from outside it, and
+  `vitest_reads` the files an app test reads by path, in its own folder or another (a Rust file,
   a seed, a style sheet): a change to one runs that test, or every test that imports the
   test-support file that reads it. A phone source file (`mobile/src-tauri/src/*.rs`) also selects
   the desktop crate, whose shipped-command lock reads every one. A front-end
@@ -493,7 +493,7 @@ and runs only what it selects.
   `xtask/src/bin/`, the mutant watchdog, `gate-proof` and the other commands no hosted job
   starts, the coverage floor's judge, the
   scratch root's check, the test-program check that only xtask's own tests run, and
-  `xtask/tests/`. Each is a rule in `RULES`. `xtask/src/gate_map/hosted_reach.rs` fails when a
+  `xtask/tests/`. Each is a rule in `rules`. `xtask/src/gate_map/hosted_reach.rs` fails when a
   hosted job's code reaches a narrowed file or a workflow starts xtask in a form it cannot trace.
   A new xtask file runs every tier until a rule narrows it; a new file under the run service's
   folder, `xtask/src/heavy_run/` or `xtask/src/bin/` is a local tool (below), and one under
@@ -520,7 +520,7 @@ and runs only what it selects.
   so in this repository they reach no package and nothing here tests them. A
   change that touches other paths too keeps their whole plan. The agent launcher
   (`.hylla/launcher/`), `scripts/`, `AGENTS.md` and `.hylla/constitutions.json` are not local
-  tools. `LOCAL_TOOL_MODULES` in `xtask/src/gate_map/hosted_reach.rs` names each local xtask
+  tools. `local_tool_modules` in `.github/gate-map.json` names each local xtask
   module, and its tests fail when an xtask module has no class or two.
 - **It says why:** each changed path, what it selected, every tier as RUN or SKIP with a reason,
   and which jobs the distinct local checkpoint selects.

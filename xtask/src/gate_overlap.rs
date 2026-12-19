@@ -72,7 +72,7 @@ fn plan(pkgs: &Packages, changed: &[String]) -> Plan {
     gate_map::plan_with(
         pkgs,
         changed,
-        gate_map::READS,
+        gate_map::reads(),
         &RootDelta::unknown("gate-overlap compares paths only"),
         None,
         Target::Hosted,

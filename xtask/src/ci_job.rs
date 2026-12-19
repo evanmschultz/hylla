@@ -3913,7 +3913,9 @@ fn changed(root: &Path, args: &[String]) -> Result<()> {
         &base[..base.len().min(12)]
     );
     let merge_base = git(root, &["merge-base", "HEAD", &base])?.context("no merge base")?;
-    let bump = version_bump_of(root, &merge_base, &files);
+    let bump = gate_map::map_valid()
+        .then(|| version_bump_of(root, &merge_base, &files))
+        .flatten();
     if bump.is_some() {
         plan = gate_map::plan(&pkgs, &version_readers(root)?);
     }
@@ -6844,14 +6846,14 @@ const UNIT_DATA = [
             "no/rule/names/this.txt",
         ];
         let mut read = 0;
-        for &(reader, file) in gate_map::READS {
+        for &(reader, file) in gate_map::reads() {
             if in_workspace(reader) {
                 paths.push(file);
                 read += 1;
             }
         }
         let mut compiled = 0;
-        for rule in gate_map::RULES {
+        for rule in gate_map::rules() {
             if let gate_map::Pat::File(file) = rule.pat
                 && rule
                     .effects
@@ -6893,12 +6895,12 @@ const UNIT_DATA = [
                 .is_some_and(|i| pkgs.0[i].graph != gate_map::Graph::Workspace)
         };
         let mut paths: BTreeSet<&str> = BTreeSet::new();
-        for &(reader, file) in gate_map::READS {
+        for &(reader, file) in gate_map::reads() {
             if in_tauri(reader) {
                 paths.insert(file);
             }
         }
-        for rule in gate_map::RULES {
+        for rule in gate_map::rules() {
             if let gate_map::Pat::File(file) = rule.pat
                 && rule
                     .effects
@@ -10335,7 +10337,7 @@ const UNIT_DATA = [
             let plan = gate_map::plan_with(
                 &pkgs,
                 &changed,
-                gate_map::READS,
+                gate_map::reads(),
                 &gate_map::RootDelta::unknown("no base"),
                 None,
                 gate_map::Target::Hosted,

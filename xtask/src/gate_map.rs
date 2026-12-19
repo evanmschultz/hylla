@@ -1,7 +1,7 @@
 //! `cargo xtask gate-plan`: which tiers a change set can affect, for both local checkpoints: the
 //! gate recipe and `ci-job changed`. This is the one change map.
 //!
-//! The map is declared here and nowhere else: [`RULES`], an ordered path table, plus [`READS`],
+//! `.github/gate-map.json` holds the ordered rules (first match wins) and `reads`,
 //! the files a package's tests read from outside its own directory. The Cargo half comes from
 //! `cargo metadata`: a changed path inside a Rust package selects that package and every package
 //! that depends on it through a path dependency, across all three Cargo graphs. A root
@@ -26,10 +26,14 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+mod data;
+use data::vitest_reads;
+pub(crate) use data::{map_valid, reads, rules};
+
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 pub enum Tier {
     OwnedPins,
     Lint,
@@ -134,7 +138,7 @@ impl Tier {
 }
 
 /// The two vitest projects (`ci_job::VITEST_PROJECTS`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Project {
     App,
     Mobile,
@@ -168,17 +172,18 @@ pub fn vitest_real_programs_args() -> Vec<String> {
 }
 
 /// A path shape. Every directory ends in `/`.
-pub enum Pat {
-    Under(&'static str),
-    UnderExt(&'static str, &'static str),
+#[derive(serde::Deserialize)]
+pub enum Pat<'a> {
+    Under(&'a str),
+    UnderExt(&'a str, &'a str),
     /// Under the directory, and NOT with this extension.
-    UnderNotExt(&'static str, &'static str),
+    UnderNotExt(&'a str, &'a str),
     /// Directly in the directory, never in a folder below it, with this extension.
-    InExt(&'static str, &'static str),
-    File(&'static str),
+    InExt(&'a str, &'a str),
+    File(&'a str),
 }
 
-impl Pat {
+impl Pat<'_> {
     pub fn matches(&self, path: &str) -> bool {
         match self {
             Pat::Under(d) => path.starts_with(d),
@@ -193,19 +198,20 @@ impl Pat {
 }
 
 /// What a changed path selects.
-pub enum Effect {
+#[derive(serde::Deserialize)]
+pub enum Effect<'a> {
     /// Prose no build compiles and no test reads. Selects nothing.
     Prose,
     /// The Rust package owning the path, and everything that depends on it.
     Owner,
     /// The package at this directory, and everything that depends on it.
-    PackageAt(&'static str),
+    PackageAt(&'a str),
     Tier(Tier),
     /// Only the vitest tests whose import graph holds this path (`vitest related`).
     VitestRelated(Project),
     /// These app tests, which start the path by its file name: `vitest related` follows imports
     /// only, so it would select none of them.
-    VitestTests(&'static [&'static str]),
+    VitestTests(#[serde(deserialize_with = "data::tests_for")] &'static [&'static str]),
     /// The project's whole suite.
     VitestFull(Project),
     /// The app's real-programs run ([`REAL_PROGRAMS_PROJECT`]): its specs start the programs
@@ -284,1054 +290,31 @@ fn module_case_reader(path: &str) -> Option<&'static str> {
     .then_some(MODULE_CASE_TEST)
 }
 
-pub struct Rule {
-    pub pat: Pat,
-    pub effects: &'static [Effect],
-    pub why: &'static str,
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule<'a> {
+    #[serde(borrow)]
+    pub pat: Pat<'a>,
+    pub effects: Vec<Effect<'a>>,
+    pub why: String,
+    #[serde(default)]
+    pr: PrScope,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PrScope {
+    #[default]
+    #[serde(skip)]
+    Default,
+    Rust,
+    Both,
 }
 
 use Effect::{
     E2eSpec, Everything, LocalTool, Owner, PackageAt, Prose, RealAppIfNative, RootLock,
     RootManifest, Tier as T, VitestFull, VitestRealPrograms, VitestRelated, VitestTests,
 };
-
-/// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
-pub const RULES: &[Rule] = &[
-    // Files under prose-shaped paths that a suite reads as data come before the prose rules.
-    // xtask's own tests parse the gate recipe out of gate.md and run its bash, so a recipe edit
-    // must run them; as prose it would select nothing.
-    Rule {
-        pat: Pat::File("docs/constitution/gate.md"),
-        effects: &[T(Tier::GateTests)],
-        why: "xtask's tests read and run the gate recipe out of it",
-    },
-    // Lint's doc-foundation and doc-counts checks, and xtask's tests of them, read these and hold
-    // them to the code. A rule that is not prose selects lint, so these need no lint effect.
-    Rule {
-        pat: Pat::File("docs/constitution/architecture.md"),
-        effects: &[T(Tier::GateTests)],
-        why: "lint's doc-foundation check and its test hold its clauses",
-    },
-    Rule {
-        pat: Pat::File("docs/constitution/preamble.md"),
-        effects: &[T(Tier::GateTests)],
-        why: "lint's doc-foundation check and its test hold its clauses",
-    },
-    Rule {
-        pat: Pat::File("docs/constitution/crates.md"),
-        effects: &[T(Tier::GateTests)],
-        why: "lint's doc-foundation and doc-counts checks and their tests hold its clauses and \
-              crate table",
-    },
-    Rule {
-        pat: Pat::File("docs/MVP_EXECUTION_PLAN.md"),
-        effects: &[T(Tier::GateTests)],
-        why: "lint's doc-foundation check and its test hold its clauses",
-    },
-    // The scanners' configuration: lint's advisory-ignores check reads both, and the
-    // deps-security job selects itself by path (`PATH_JOBS`).
-    Rule {
-        pat: Pat::File("deny.toml"),
-        effects: &[T(Tier::Lint)],
-        why: "cargo-deny's configuration, read by lint's advisory-ignores check",
-    },
-    Rule {
-        pat: Pat::File("osv-scanner.toml"),
-        effects: &[T(Tier::Lint)],
-        why: "osv-scanner's configuration, read by lint's advisory-ignores check",
-    },
-    Rule {
-        pat: Pat::File(".hylla/constitutions.json"),
-        effects: &[T(Tier::Lint)],
-        why: "the contributor constitutions, which lint's constitution check validates",
-    },
-    Rule {
-        pat: Pat::Under("docs/evidence/"),
-        effects: &[Prose],
-        why: "captured evidence",
-    },
-    Rule {
-        pat: Pat::UnderExt("fixtures/keys/", ".md"),
-        effects: &[Prose],
-        why: "the fixture repos' answer keys, prose no test reads",
-    },
-    Rule {
-        pat: Pat::UnderExt("docs/", ".md"),
-        effects: &[Prose],
-        why: "Markdown prose under docs/",
-    },
-    Rule {
-        pat: Pat::Under("graphify-out/"),
-        effects: &[Prose],
-        why: "the code-graph index, regenerated from the tree",
-    },
-    Rule {
-        pat: Pat::File("CLAUDE.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("AGENTS.md"),
-        effects: &[T(Tier::Lint)],
-        why: "it holds the shared rules between its marker lines, which lint's constitution check \
-              compares with the rules file",
-    },
-    Rule {
-        pat: Pat::File("CONTRIBUTING.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("CODE_OF_CONDUCT.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("PLANNING.md"),
-        effects: &[Prose],
-        why: "planning prose",
-    },
-    Rule {
-        pat: Pat::File("README.md"),
-        effects: &[Prose],
-        why: "project prose; READS routes the tests that read it",
-    },
-    Rule {
-        pat: Pat::File("SECURITY.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("CONNECTIONS_PARADOX_KICKOFF.md"),
-        effects: &[Prose],
-        why: "planning prose",
-    },
-    // A test that depends on ignore rules writes its own `.gitignore` into a temp repository.
-    Rule {
-        pat: Pat::File(".gitignore"),
-        effects: &[Prose],
-        why: "the checkout's ignore rules; no build or test reads the root file",
-    },
-    Rule {
-        pat: Pat::File("rustfmt.toml"),
-        effects: &[T(Tier::Lint)],
-        why: "rustfmt's configuration, which lint's format checks read",
-    },
-    // The root lock and manifest reach what their resolve or inheritance reaches; what cannot be
-    // compared reaches everything. `rust-toolchain.toml` has no rule, so it reaches everything.
-    Rule {
-        pat: Pat::File("Cargo.lock"),
-        effects: &[RootLock],
-        why: "the workspace's resolve graph",
-    },
-    Rule {
-        pat: Pat::File("Cargo.toml"),
-        effects: &[RootManifest],
-        why: "the workspace manifest",
-    },
-    // xtask's code that no hosted job runs or plans with reaches xtask alone, as a leaf package's
-    // would, but check-mine and build-empty (below). The commands only a person or the run
-    // service starts are local tools as well (`LocalTool`): on GitHub they reach xtask alone too
-    // (`hosted_local_effects`). xtask's own tests reach xtask alone. Every other xtask file is the
-    // gate's own code and runs every job. The gate's code takes a few items from
-    // the run service, so the files that define them stay with the gate.
-    // `hosted_reach` (a test module of this file) fails when a hosted job's code reaches a
-    // narrowed or local file, or a hosted workflow starts an xtask command it does not trace.
-    Rule {
-        pat: Pat::File("xtask/src/heavy_queue/config.rs"),
-        effects: &[Everything],
-        why: "the run service's configuration; the gate checkout's marker limit is defined here",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/heavy_queue/operator_job.rs"),
-        effects: &[Everything],
-        why: "the run service's jobs; the gate checkout's marker variable and limits are defined \
-              here",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/heavy_queue/"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the local run service, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/heavy_run.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/heavy_run/"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask heavy-run`, the builders' turn locks on this Mac",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/bin/"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service's client and the mutant watchdog's programs, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/mutant_watch.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the mutant watchdog, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/nightly_verdict.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the local reader of hosted nightly results",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/nightly_timer.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the launchd timer that hands the nightly job to the run service, which no hosted job \
-              runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/gate_proof.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask gate-proof`, the landing check orch runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/gate_overlap.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask gate-overlap`, the landing check orch runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/board_db_report.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask board-db-report`, a report a person runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/coverage.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the coverage floor's judge, which only `cargo xtask coverage` runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/doctor.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask doctor`, this machine's tool check",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/feature_checks.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask feature-checks`, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/lane_cleanup.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the cleanup worker of a landed local lane",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/reclaim.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask reclaim`, a local disk report",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/scratch.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the local scratch root's check, which no hosted job runs",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/version_set.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "`cargo xtask version-set`, which orch runs by hand to bump versions",
-    },
-    // These two plan or run only here, so the local plan still judges a change to them by
-    // everything; the hosted plan gives them xtask alone.
-    Rule {
-        pat: Pat::File("xtask/src/check_mine.rs"),
-        effects: &[Everything, LocalTool],
-        why: "`cargo xtask check-mine`, a builder's local checks before a pull request",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/build_empty.rs"),
-        effects: &[Everything, LocalTool],
-        why: "`cargo xtask build-empty`, which empties build folders on this Mac",
-    },
-    Rule {
-        pat: Pat::Under("xtask/src/build_empty/"),
-        effects: &[Everything, LocalTool],
-        why: "`cargo xtask build-empty`, which empties build folders on this Mac",
-    },
-    Rule {
-        pat: Pat::File("xtask/src/test_programs.rs"),
-        effects: &[PackageAt("xtask/")],
-        why: "a check that only xtask's own tests run",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/heavy_queue_fixture.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service's live fixture test, a local tool",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/heavy_queue_restart.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service's restart test, a local tool",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/heavy_queue_service.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service's tests, a local tool",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/heavy_serve_fixture.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service's operator fixture test, a local tool",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/support/heavy_issuer.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the run service tests' helper, a local tool",
-    },
-    Rule {
-        pat: Pat::File("xtask/tests/it/mutant_watch.rs"),
-        effects: &[PackageAt("xtask/"), LocalTool],
-        why: "the mutant watchdog's tests, a local tool",
-    },
-    Rule {
-        pat: Pat::Under("xtask/tests/"),
-        effects: &[PackageAt("xtask/")],
-        why: "xtask's integration tests, which run only in xtask's own suite",
-    },
-    // The rest of xtask is the gate's own code, and hosted CI is defined under .github/; a change
-    // to either is judged by everything.
-    Rule {
-        pat: Pat::Under("xtask/"),
-        effects: &[Everything],
-        why: "xtask defines the gate itself",
-    },
-    Rule {
-        pat: Pat::Under(".github/"),
-        effects: &[Everything],
-        why: "hosted CI's definition",
-    },
-    Rule {
-        pat: Pat::Under(".githooks/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
-        why: "git hooks reach the native gate's checks",
-    },
-    Rule {
-        pat: Pat::Under("scripts/"),
-        effects: &[T(Tier::GateTests)],
-        why: "the install, signing and update scripts; their `.test.sh` suites run by hand, and \
-              xtask's tests hold the map to the tree",
-    },
-    Rule {
-        pat: Pat::Under(".claude/"),
-        effects: &[T(Tier::Lint), T(Tier::GateTests), LocalTool],
-        why: "contributor configuration reaches the native gate's checks",
-    },
-    // The agent launcher is a workspace member: a change reaches it and its dependents.
-    Rule {
-        pat: Pat::Under(".hylla/launcher/"),
-        effects: &[Owner],
-        why: "the agent launcher, a workspace package",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/explain-kit/"),
-        effects: &[LocalTool],
-        why: "the explainer kit, which only an agent building a page runs",
-    },
-    Rule {
-        pat: Pat::Under(".hylla/explain/"),
-        effects: &[Prose],
-        why: "the explainer pages, content and sources, which no build, test or installed part reads",
-    },
-    // Worktrunk's hooks run the build-folder cleaner, which lives in the local tools' own
-    // repository (`tools/build-clean`, outside this one); no build or test here reads either file.
-    Rule {
-        pat: Pat::File(".config/wt.toml"),
-        effects: &[LocalTool],
-        why: "worktrunk's hooks, which run the build-folder cleaner",
-    },
-    Rule {
-        pat: Pat::File(".worktreeinclude"),
-        effects: &[LocalTool],
-        why: "which ignored files a new worktree copies",
-    },
-    // `licence lists current` (frontend-static) reads both Tauri graphs through cargo metadata;
-    // the root lock feeds neither, so it does not select frontend-static.
-    Rule {
-        pat: Pat::File("app/src-tauri/Cargo.lock"),
-        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
-        why: "the desktop's resolve; the About page's licence lists are checked against it",
-    },
-    Rule {
-        pat: Pat::File("app/src-tauri/Cargo.toml"),
-        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
-        why: "the desktop's manifest; the About page's licence lists are checked against it",
-    },
-    Rule {
-        pat: Pat::File("mobile/src-tauri/Cargo.lock"),
-        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
-        why: "the phone's resolve; the About page's licence lists are checked against it",
-    },
-    Rule {
-        pat: Pat::File("mobile/src-tauri/Cargo.toml"),
-        effects: &[Owner, VitestFull(Project::App), T(Tier::FrontendStatic)],
-        why: "the phone's manifest; the About page's licence lists are checked against it",
-    },
-    // The Tauri crates' configs and assets are read by front-end tests as well.
-    Rule {
-        pat: Pat::UnderNotExt("app/src-tauri/", ".rs"),
-        effects: &[Owner, VitestFull(Project::App)],
-        why: "desktop app config or asset; app tests read the Tauri configs",
-    },
-    Rule {
-        pat: Pat::UnderNotExt("mobile/src-tauri/", ".rs"),
-        effects: &[Owner, VitestFull(Project::App)],
-        why: "phone app config or asset; app tests read the Tauri configs",
-    },
-    Rule {
-        pat: Pat::Under("app/src-tauri/"),
-        effects: &[Owner],
-        why: "desktop app Rust",
-    },
-    // The desktop crate's shipped-command lock reads every phone source file for the commands the
-    // phone defines and registers; nothing depends on the desktop crate.
-    Rule {
-        pat: Pat::UnderExt("mobile/src-tauri/src/", ".rs"),
-        effects: &[Owner, PackageAt("app/src-tauri/")],
-        why: "phone app Rust, which the desktop's shipped-command lock reads",
-    },
-    Rule {
-        pat: Pat::Under("mobile/src-tauri/"),
-        effects: &[Owner],
-        why: "phone app Rust",
-    },
-    Rule {
-        pat: Pat::Under("crates/hylla-llm/tests/fixtures/"),
-        effects: &[Owner, PackageAt("crates/hylla-test-support/")],
-        why: "provider fixtures the shared fixture server compiles in",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-cli/tests/policy_mint_board.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "board mint acceptance runs the app host's gate and channel",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-cli/src/cmd/serve.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "board serving owns the app host's channel identity",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-cli/src/cmd/common.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "the mint resolves the canonical app executable here",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-cli/src/cmd/policy.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "policy mint records the app host and board identity",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-harness/src/gate.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "the app host serves the compiled board gate",
-    },
-    Rule {
-        pat: Pat::File("crates/hylla-harness/src/lagom_gate.rs"),
-        effects: &[Owner, T(Tier::RealApp)],
-        why: "the app host dispatches the persisted board gate",
-    },
-    // No package depends on the stand-ins: hylla-test-support builds them by their manifest for
-    // the tests that start them, so a change to one reaches every test that hylla-test-support
-    // reaches.
-    Rule {
-        pat: Pat::Under("crates/hylla-stand-ins/"),
-        effects: &[Owner, PackageAt("crates/hylla-test-support/")],
-        why: "the stand-in programs hylla-test-support builds for other crates' tests",
-    },
-    Rule {
-        pat: Pat::Under("crates/"),
-        effects: &[Owner],
-        why: "a workspace crate",
-    },
-    Rule {
-        pat: Pat::File("app/src/lib/remote/rpc-vectors.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::E2e),
-            T(Tier::RealApp),
-            PackageAt("app/src-tauri/"),
-        ],
-        why: "app source the desktop app compiles in as its RPC test vectors",
-    },
-    Rule {
-        pat: Pat::File("app/src/lib/board-sync-vectors.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            PackageAt("crates/hylla-fe-api/"),
-        ],
-        why: "the fe-api board-sync tests hold the app's test desktop to these vectors",
-    },
-    Rule {
-        pat: Pat::File("app/src/lib/recovery-purge-vectors.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            PackageAt("crates/hylla-recovery/"),
-        ],
-        why: "the recovery store's test holds the app's purge answer type to these vectors",
-    },
-    Rule {
-        pat: Pat::File("app/src/modules/notices/private-words.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::E2e),
-            T(Tier::RealApp),
-            PackageAt("app/src-tauri/"),
-        ],
-        why: "app source the desktop app compiles in as the words its notices keep private",
-    },
-    Rule {
-        pat: Pat::File("app/src/settings/settingLabels.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::E2e),
-            T(Tier::RealApp),
-            PackageAt("crates/hylla-settings/"),
-        ],
-        why: "the setting names hylla-settings writes; its test holds the file equal to its table",
-    },
-    // The real app runs only where a change reaches native code: the browser tier and vitest
-    // judge the rest.
-    Rule {
-        pat: Pat::Under("app/src/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::E2e),
-            RealAppIfNative,
-            VitestTests(APP_SRC_WALKERS),
-        ],
-        why: "app front-end source, which the desktop app embeds and the browser tier serves",
-    },
-    // No spec imports a top-level spec, so a change to one can break only itself and the ledger
-    // spec that lists it. A file in a folder below is a shared helper or a mount harness,
-    // whatever its name, so it stays with the rule after this one and runs the whole tier.
-    Rule {
-        pat: Pat::InExt("app/tests/e2e/", ".spec.ts"),
-        effects: &[T(Tier::FrontendStatic), E2eSpec, VitestTests(E2E_WALKERS)],
-        why: "one Playwright spec",
-    },
-    // The real-app specs import some of the e2e helpers.
-    Rule {
-        pat: Pat::File("app/tests/e2e/serve-session.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            RealAppIfNative,
-            VitestTests(&[WORK_WRITES_TEST]),
-            VitestTests(E2E_WALKERS),
-        ],
-        why: "the MCP session runner the work-writes test starts by path",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/e2e/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            RealAppIfNative,
-            VitestTests(E2E_WALKERS),
-        ],
-        why: "the Playwright specs",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/real-app/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::RealApp),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the real-app specs",
-    },
-    Rule {
-        pat: Pat::File("app/tests/global-setup.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the Playwright global setup",
-    },
-    Rule {
-        pat: Pat::File("app/tests/stale-setup.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the stale-list Playwright setup",
-    },
-    Rule {
-        pat: Pat::File("app/tests/vite-warm-entry.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the Playwright Vite entry warm-up",
-    },
-    Rule {
-        pat: Pat::File("app/tests/page-server.mjs"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the browser tier's page-server lifetime owner",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/fixtures/page-server-exit/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the page-server exit and normal-teardown controls",
-    },
-    Rule {
-        pat: Pat::File("app/tests/page-server-watch.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "how the browser tier's runner stops when its page server fails",
-    },
-    // The page-server suite starts real Playwright runs, so the real-programs run runs it, under
-    // its own Node config, from inside its leak check; neither is in the unit run.
-    Rule {
-        pat: Pat::File("app/tests/page-server.test.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRealPrograms,
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the page-server suite, which starts real Playwright runs",
-    },
-    Rule {
-        pat: Pat::File("app/tests/page-server-leaves-nothing.test.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRealPrograms,
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the page-server suite's leak check, which runs that suite",
-    },
-    Rule {
-        pat: Pat::File("app/tests/page-server.vitest.config.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRealPrograms,
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the Node config the page-server suite runs under",
-    },
-    Rule {
-        pat: Pat::File("app/tests/page-server-report.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "how the leak check reads the page-server suite's report",
-    },
-    Rule {
-        pat: Pat::File("app/tests/owned-process.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the Playwright setup process owner",
-    },
-    Rule {
-        pat: Pat::File("app/tests/owned-child.mjs"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST, PHONE_VITE_TEST]),
-            VitestTests(APP_TESTS_WALKERS),
-            T(Tier::E2e),
-        ],
-        why: "the wrapper that ends an owned process's group for the Playwright setup",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/fixtures/owned-child/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestTests(&[OWNED_PROCESS_TEST]),
-            VitestTests(APP_TESTS_WALKERS),
-            T(Tier::E2e),
-        ],
-        why: "the owned-child wrapper's controls",
-    },
-    Rule {
-        pat: Pat::File("app/tests/nested-runner.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "how a Playwright spec reads a nested runner's failure",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/fixtures/vite-warm-entry/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            T(Tier::E2e),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "the Playwright warm-entry controls and expiry probes",
-    },
-    Rule {
-        pat: Pat::File("app/tests/fixture-bound-protocol.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            PackageAt("xtask/"),
-            T(Tier::RealApp),
-            PackageAt("app/src-tauri/"),
-        ],
-        why: "the fixture timeout protocol shared by app tests, the real-app harness and the \
-              compiled gate classifier",
-    },
-    Rule {
-        pat: Pat::File("app/tests/fixture-bound.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            VitestRealPrograms,
-            T(Tier::E2e),
-            T(Tier::RealApp),
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "how the e2e setup and the real-app driver raise an owned deadline's expiry",
-    },
-    Rule {
-        pat: Pat::File("app/tests/unmount-timers.setup.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestFull(Project::App),
-            RealAppIfNative,
-        ],
-        why: "the app checkout's app and phone Vitest projects load this setup",
-    },
-    Rule {
-        pat: Pat::File("app/tests/serve-folder.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestFull(Project::App),
-            RealAppIfNative,
-            T(Tier::E2e),
-        ],
-        why: "the app Vitest setup releases serve folders and the board-link view spec takes \
-              one via work-writes",
-    },
-    Rule {
-        pat: Pat::File("app/tests/serve-folder.setup.ts"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestFull(Project::App),
-            RealAppIfNative,
-        ],
-        why: "the app Vitest project loads this setup",
-    },
-    Rule {
-        pat: Pat::Under("app/tests/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestRelated(Project::App),
-            RealAppIfNative,
-            VitestTests(APP_TESTS_WALKERS),
-        ],
-        why: "app tests run by vitest; the real-app specs import some of the helpers",
-    },
-    Rule {
-        pat: Pat::Under("app/"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestFull(Project::App),
-            T(Tier::E2e),
-            T(Tier::RealApp),
-        ],
-        why: "app build config, lockfile, page or asset",
-    },
-    Rule {
-        pat: Pat::File("mobile/package.json"),
-        effects: &[
-            T(Tier::FrontendStatic),
-            VitestFull(Project::Mobile),
-            VitestTests(&["app/src/packageManager.test.ts"]),
-        ],
-        why: "phone dependencies and the package-manager pin the desktop test compares",
-    },
-    Rule {
-        pat: Pat::Under("mobile/"),
-        effects: &[T(Tier::FrontendStatic), VitestFull(Project::Mobile)],
-        why: "phone scripts, config or lockfile",
-    },
-];
-
-/// `(reader package dir, file)`: files a package's TESTS read at run time from outside its own
-/// directory, which its dependency edges do not route to it. A change to one selects the reader
-/// alone, since nothing is compiled from it. A file compiled in (`include_str!` and kin) changes
-/// every dependent too, so it is a [`RULES`] entry instead. Both are held to the source by
-/// `every_read_out_of_a_package_is_routed_to_its_reader`.
-pub const READS: &[(&str, &str)] = &[
-    // The launcher's tests check each role's ceiling against the seeded lagom policies.
-    (
-        ".hylla/launcher/",
-        "crates/hylla-settings/seed/lagom_policies.json",
-    ),
-    // The sessions tests hold the client-write bound to the product's seeded value.
-    (
-        "crates/hylla-sessions/",
-        "crates/hylla-settings/seed/terminal_sessions.json",
-    ),
-    // The reasoning-effort domain test reads the surfaces that spell the domain out.
-    ("crates/hylla-config/", "README.md"),
-    (
-        "crates/hylla-config/",
-        "crates/hylla-mcp/src/tools/settings.rs",
-    ),
-    (
-        "crates/hylla-config/",
-        "app/src/settings/sections/AlgoModelsPanel.tsx",
-    ),
-    (
-        "crates/hylla-config/",
-        "app/tests/e2e/settings-algo-models.spec.ts",
-    ),
-    ("crates/hylla-config/", "app/src/lib/hylla/types.ts"),
-    // The e2e embedding declaration is the one the fixture tests check against.
-    (
-        "crates/hylla-test-support/",
-        "app/tests/e2e/fixtures/embedding-declaration.json",
-    ),
-    // The app and the desktop say an item's Markdown as the same plain words.
-    (
-        "crates/hylla-work/",
-        "app/src/modules/markdown/plain-words-vectors.json",
-    ),
-    // The desktop crate's tests hold its Rust to the front end's own copies. Nothing depends on
-    // the desktop crate, so a compiled-in read selects everything it reaches as well.
-    ("app/src-tauri/", "app/src/lib/appStore.ts"),
-    ("app/src-tauri/", "app/src/modules/terminal/lib/reattach.ts"),
-    (
-        "app/src-tauri/",
-        "app/src/modules/terminal/lib/openedElsewhere.ts",
-    ),
-    (
-        "app/src-tauri/",
-        "app/src/modules/terminal/lib/terminalNames.ts",
-    ),
-    (
-        "app/src-tauri/",
-        "app/src/modules/sidebar/lib/desktopSession.ts",
-    ),
-    (
-        "app/src-tauri/",
-        "app/src/modules/terminal/lib/useTerminalSession.ts",
-    ),
-    ("app/src-tauri/", "app/src/modules/settings/replayRing.ts"),
-    ("app/src-tauri/", "app/src/modules/theme/validateTheme.ts"),
-    (
-        "app/src-tauri/",
-        "app/src/modules/terminal/lib/terminalOwner.ts",
-    ),
-];
-
-/// `(reader, file)`: files an app vitest file reads by path, which no import makes
-/// `vitest related` see. A change to one runs the reader: a test file runs alone,
-/// a test-support file runs every test that imports it. A folder an app test walks is a
-/// [`RULES`] entry instead. [`app_test_problems`] holds this to the source.
-pub const VITEST_READS: &[(&str, &str)] = &[
-    // The React Compiler is run on the card detail's source, read as text.
-    (
-        "app/src/features/kanban/KanbanCardDetail.compiled.test.ts",
-        "app/src/features/kanban/KanbanCardDetail.tsx",
-    ),
-    // The seeded workflow event names, byte-equal to the Rust golden.
-    (
-        "app/src/lib/hylla/client.test.ts",
-        "crates/hylla-workflow/src/event.rs",
-    ),
-    // The question poller's fallback cadence and the settings host's shipped notices.
-    (
-        "app/src/modules/notices/notices.test.ts",
-        "crates/hylla-settings/seed/notices.json",
-    ),
-    (
-        "app/src/settings/sections/settingsHost.test-support.ts",
-        "crates/hylla-settings/seed/notices.json",
-    ),
-    (
-        "app/src/settings/sections/settingsHost.test-support.ts",
-        "crates/hylla-settings/seed/notice_read_sync.json",
-    ),
-    // The phone lock's store name and shipped state.
-    (
-        "app/src/mobile/UnlockWithSetting.test.tsx",
-        "mobile/src-tauri/src/phone_lock.rs",
-    ),
-    (
-        "app/src/mobile/phoneStore.test.ts",
-        "mobile/src-tauri/src/phone_lock.rs",
-    ),
-    // The shared style sheet's tokens and the phone's select rule.
-    (
-        "app/src/features/flow/flowColors.test.ts",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/lib/useZoom.phone.test.ts",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/modules/theme/themes/contrast.test.ts",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/styles/readable.test.ts",
-        "app/src/mobile/phoneSelect.css",
-    ),
-    // Files a test reads by path from its own folder: a style sheet, or source it holds to a rule.
-    (
-        "app/src/features/flow/FlowSurface.test.tsx",
-        "app/src/features/flow/flow.css",
-    ),
-    (
-        "app/src/features/flow/FlowSurface.test.tsx",
-        "app/src/features/flow/FlowSurface.tsx",
-    ),
-    (
-        "app/src/features/flow/FlowSurface.test.tsx",
-        "app/src/features/flow/flowDraw.ts",
-    ),
-    (
-        "app/src/features/flow/FlowSurface.test.tsx",
-        "app/src/features/flow/FlowStepList.tsx",
-    ),
-    (
-        "app/src/features/flow/flowColors.test.ts",
-        "app/src/features/flow/flow.css",
-    ),
-    // The phone bundle the bundle check builds starts at this entry, which the check imports
-    // nowhere: its page, `app/mobile.html`, and the Vite config are app files the whole suite
-    // runs for. The rows after it are what only the entry imports (`BUILT_FROM` holds them).
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/main.tsx",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/MobileShell.tsx",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/QuestionLinks.tsx",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/selectionDrag.ts",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/phoneInputs.css",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/phoneLayers.css",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/mobile/phoneSelect.css",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/styles/code-highlight.css",
-    ),
-    (
-        "app/src/mobile/MobileApp.test.tsx",
-        "app/src/styles/shadcn-tailwind.css",
-    ),
-    (
-        "app/src/mobile/phoneInputs.test.ts",
-        "app/src/mobile/phoneInputs.css",
-    ),
-    (
-        "app/src/mobile/phoneInputs.test.ts",
-        "app/src/mobile/main.tsx",
-    ),
-    (
-        "app/src/mobile/phoneInputs.test.ts",
-        "app/src/mobile/phoneLayers.css",
-    ),
-    (
-        "app/src/mobile/phoneSelect.test.ts",
-        "app/src/mobile/phoneSelect.css",
-    ),
-    (
-        "app/src/mobile/phoneSelect.test.ts",
-        "app/src/mobile/main.tsx",
-    ),
-    (
-        "app/src/modules/markdown/MarkdownPreviewPane.test.ts",
-        "app/src/modules/markdown/MarkdownPreviewPane.tsx",
-    ),
-    (
-        "app/src/modules/markdown/MarkdownPreviewPane.test.ts",
-        "app/src/modules/markdown/MarkdownText.tsx",
-    ),
-    (
-        "app/src/modules/preview/PreviewPane.test.ts",
-        "app/src/modules/preview/PreviewPane.tsx",
-    ),
-    (
-        "app/src/modules/terminal/block/blockFont.test.ts",
-        "app/src/modules/terminal/block/block.css",
-    ),
-    (
-        "app/src/styles/readable.test.ts",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/styles/shadcnVendored.test.ts",
-        "app/src/styles/globals.css",
-    ),
-    (
-        "app/src/styles/shadcnVendored.test.ts",
-        "app/src/styles/shadcn-tailwind.css",
-    ),
-    (
-        "app/src/styles/shadcnVendored.test.ts",
-        "app/src/styles/shadcn-tailwind.LICENSE.md",
-    ),
-    (
-        "app/tests/page-server-watch.test.ts",
-        "app/tests/page-server-watch.ts",
-    ),
-];
 
 /// Which Cargo graph a package belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1508,12 +491,12 @@ pub fn packages_from_metadata(
 }
 
 /// A rule that selects nothing.
-pub fn is_prose(rule: &Rule) -> bool {
+pub fn is_prose(rule: &Rule<'_>) -> bool {
     rule.effects.iter().all(|e| matches!(e, Prose))
 }
 
 /// A rule whose every effect is a front-end tier: no cargo test runs for it.
-pub fn is_front_end(rule: &Rule) -> bool {
+pub fn is_front_end(rule: &Rule<'_>) -> bool {
     !is_prose(rule)
         && rule.effects.iter().all(|e| {
             matches!(
@@ -1531,8 +514,8 @@ pub fn is_front_end(rule: &Rule) -> bool {
 }
 
 /// The rule deciding `path`, or `None` when the map does not know it.
-pub fn rule_for(path: &str) -> Option<&'static Rule> {
-    RULES.iter().find(|r| r.pat.matches(path))
+pub fn rule_for(path: &str) -> Option<&'static Rule<'static>> {
+    rules().iter().find(|r| r.pat.matches(path))
 }
 
 /// Which plan a caller makes: the local gate's (`ci-job changed`, `check-mine`, the recipe), or
@@ -1550,7 +533,7 @@ pub enum Target {
 /// those checks: as a path that is neither prose nor
 /// front end it selects lint, xtask's tests and the phone suite's team-id search, and an xtask
 /// file reaches xtask. It reaches no other package and never every job.
-pub fn hosted_local_effects(path: &str) -> &'static [Effect] {
+pub fn hosted_local_effects(path: &str) -> &'static [Effect<'static>] {
     if path.starts_with("xtask/") {
         &[PackageAt("xtask/")]
     } else {
@@ -1572,7 +555,7 @@ pub fn is_local_tool(path: &str) -> bool {
 /// binary.
 pub fn prebuilt_backend(changed: &[String]) -> Result<String, String> {
     for path in changed {
-        if let Some((reader, _)) = READS.iter().find(|(reader, file)| {
+        if let Some((reader, _)) = reads().iter().find(|(reader, file)| {
             file == path
                 && GRAPHS.iter().any(|(g, m)| {
                     *g != Graph::Workspace && m.strip_suffix("Cargo.toml") == Some(*reader)
@@ -2742,7 +1725,7 @@ pub fn plan(pkgs: &Packages, changed: &[String]) -> Plan {
     plan_with(
         pkgs,
         changed,
-        READS,
+        reads(),
         &RootDelta::unknown("no base to compare it against"),
         None,
         Target::Local,
@@ -2772,7 +1755,8 @@ pub fn plan_with(
     forced: Option<String>,
     target: Target,
 ) -> Plan {
-    let mut everything: Option<String> = forced;
+    let mut everything =
+        forced.or_else(|| (!map_valid()).then(|| "gate map unavailable".to_owned()));
     let mut roots: BTreeSet<usize> = BTreeSet::new();
     let mut direct: BTreeSet<usize> = BTreeSet::new();
     let mut hit: BTreeMap<Tier, String> = BTreeMap::new();
@@ -2798,7 +1782,7 @@ pub fn plan_with(
             .filter(|(_, f)| f == path)
             .map(|(r, _)| *r)
             .collect();
-        let vitest_readers: Vec<&str> = VITEST_READS
+        let vitest_readers: Vec<&str> = vitest_reads()
             .iter()
             .filter(|(_, f)| f == path)
             .map(|(r, _)| *r)
@@ -2818,7 +1802,7 @@ pub fn plan_with(
                 said.push("a local tool: only the hosted checks that still read it".to_owned());
                 hosted_local_effects(path)
             }
-            _ => rule.effects,
+            _ => rule.effects.as_slice(),
         };
         for e in effects {
             match e {
@@ -3468,7 +2452,7 @@ pub fn plan_since(
         let p = plan_with(
             pkgs,
             &[],
-            READS,
+            reads(),
             &RootDelta::unknown("no base"),
             Some("no upstream and no origin/main to compare against".to_owned()),
             target,
@@ -3479,7 +2463,7 @@ pub fn plan_since(
         .with_context(|| format!("gate-plan: no merge-base between HEAD and {rev}"))?;
     let changed = changed_paths(root, &mb)?;
     let delta = delta_for(root, &mb, pkgs, &changed);
-    let p = plan_with(pkgs, &changed, READS, &delta, None, target);
+    let p = plan_with(pkgs, &changed, reads(), &delta, None, target);
     Ok((format!("{rev} (merge-base {})", short(&mb)), changed, p))
 }
 
@@ -3692,7 +2676,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 Some(rev) => delta_for(root, rev, &pkgs, &paths),
                 None => RootDelta::unknown("no --base to compare it against"),
             };
-            let p = plan_with(&pkgs, &paths, READS, &delta, None, target);
+            let p = plan_with(&pkgs, &paths, reads(), &delta, None, target);
             ("the paths named by --path".to_owned(), paths.clone(), p)
         }
         (Some(_), None) => bail!("gate-plan: a pull_request event needs --base <base sha>"),
@@ -3805,7 +2789,7 @@ fn every_job_plan(pkgs: &Packages, event: &str) -> Plan {
     plan_with(
         pkgs,
         &[],
-        READS,
+        reads(),
         &RootDelta::unknown("not compared"),
         Some(format!("event {event} runs every job")),
         Target::Hosted,
@@ -4277,7 +3261,7 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
     }
     let mut built: BTreeSet<(String, String)> = BTreeSet::new();
     for (r, t, page) in BUILT_FROM {
-        if !VITEST_READS.contains(&(*r, *t)) {
+        if !vitest_reads().contains(&(*r, *t)) {
             out.push(format!("({r}, {t}) is no VITEST_READS row"));
         }
         let own = import_closure(root, r, tracked);
@@ -4288,7 +3272,7 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
             if f != *t && !runs_app_test(&plan(pkgs, std::slice::from_ref(&f)), r) {
                 out.push(format!(
                     "{f}: the build {r} runs from {t} imports it, and a change to it does not \
-                     run {r}: add a VITEST_READS row (xtask/src/gate_map.rs)"
+                     run {r}: add a vitest_reads row (.github/gate-map.json)"
                 ));
             }
             built.insert(((*r).to_owned(), f));
@@ -4301,7 +3285,7 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
             out.push(format!("{page} loads no {loads}"));
         }
     }
-    for (r, t) in VITEST_READS
+    for (r, t) in vitest_reads()
         .iter()
         .copied()
         .filter(|(r, t)| !built.contains(&((*r).to_owned(), (*t).to_owned())))
@@ -6361,7 +5345,7 @@ GATE_FLAKES=/owned/flakes
     #[test]
     fn every_read_out_of_a_package_is_routed_to_its_reader() {
         let pkgs = real();
-        let (seen, problems) = unrouted(&pkgs, READS);
+        let (seen, problems) = unrouted(&pkgs, reads());
         assert!(
             seen >= 3,
             "the scan found only {seen} reads out of a package"
@@ -6389,7 +5373,7 @@ GATE_FLAKES=/owned/flakes
             .into_iter()
             .map(|r| (pkgs.0[r.reader].dir.clone(), r.target))
             .collect();
-        let stale: Vec<&(&str, &str)> = READS
+        let stale: Vec<&(&str, &str)> = reads()
             .iter()
             .filter(|(dir, target)| !seen.contains(&((*dir).to_owned(), (*target).to_owned())))
             .filter(|row| !FROM_THE_WORKSPACE_ROOT.contains(row))
@@ -6399,7 +5383,7 @@ GATE_FLAKES=/owned/flakes
         // reader's sources name.
         for row in FROM_THE_WORKSPACE_ROOT {
             let (dir, target) = row;
-            assert!(READS.contains(row), "{row:?} is no READS row");
+            assert!(reads().contains(row), "{row:?} is no READS row");
             let name = target.rsplit('/').next().unwrap();
             let mut sources = Vec::new();
             rs_files(&root().join(dir), &mut sources);
@@ -6445,7 +5429,7 @@ GATE_FLAKES=/owned/flakes
             .expect("a read the map routes");
         let file = r.at.rsplit_once(':').unwrap().0;
         let declared = [(file, r.target.as_str(), "the control's scratch row")];
-        let (_, problems) = unrouted_with(&pkgs, READS, &declared);
+        let (_, problems) = unrouted_with(&pkgs, reads(), &declared);
         assert!(
             problems.iter().any(|p| {
                 p.contains(&format!("reads {},", r.target))
@@ -6519,7 +5503,7 @@ GATE_FLAKES=/owned/flakes
     fn a_path_a_tauri_crate_reads_refuses_the_prebuilt_backend() {
         let tauri = tauri_dirs();
         let mut n = 0;
-        for (reader, file) in READS {
+        for (reader, file) in reads() {
             if tauri.contains(*reader) {
                 n += 1;
                 let got = prebuilt_backend(&[(*file).to_owned()]);
@@ -7030,7 +6014,7 @@ GATE_FLAKES=/owned/flakes
             plan_with(
                 pkgs,
                 &files,
-                READS,
+                reads(),
                 &RootDelta::unknown("no base"),
                 None,
                 Target::Hosted,
@@ -7635,6 +6619,7 @@ GATE_FLAKES=/owned/flakes
             ("docs/notes.md", false),
             ("xtask/src/ci_job.rs", true),
             (HOSTED_GATE_WORKFLOW, true),
+            (".github/gate-map.json", true),
             (".github/workflows/nightly.yml", true),
         ] {
             let change = plan(&pkgs, &[path.to_owned()]);
@@ -7648,6 +6633,11 @@ GATE_FLAKES=/owned/flakes
             }
         }
         let every = outputs(&pkgs, &every_job_plan(&pkgs, "push"));
+        assert!(map_valid());
+        assert_eq!(
+            outputs(&pkgs, &of(&pkgs, &[".github/gate-map.json"])),
+            every
+        );
         for job in jobs {
             assert_eq!(every[job], "true", "push: {job}: {every:?}");
         }
@@ -8037,7 +7027,7 @@ GATE_FLAKES=/owned/flakes
     fn pull_request_scope_covers_non_rust_and_vitest_inputs() {
         let paths: Vec<_> = tracked()
             .into_iter()
-            .filter(|p| !p.ends_with(".rs") || VITEST_READS.iter().any(|(_, file)| p == file))
+            .filter(|p| !p.ends_with(".rs") || vitest_reads().iter().any(|(_, file)| p == file))
             .collect();
         assert!(!paths.is_empty());
         for batch in paths.chunks(256) {
@@ -8080,16 +7070,17 @@ GATE_FLAKES=/owned/flakes
                                     | VitestRealPrograms
                             )
                         })
-                        || matches!(rule.effects, [Everything]) && !path.starts_with("xtask/")
+                        || matches!(rule.effects.as_slice(), [Everything])
+                            && !path.starts_with("xtask/")
                     {
                         require("frontend_static=true");
                         require("frontend_unit=true");
                     }
                 }
-                if READS.iter().any(|(_, file)| path == file) {
+                if reads().iter().any(|(_, file)| path == file) {
                     require("test=true");
                 }
-                if VITEST_READS.iter().any(|(_, file)| path == file) {
+                if vitest_reads().iter().any(|(_, file)| path == file) {
                     require("frontend_unit=true");
                 }
                 if PATH_JOBS.iter().any(|job| job.selects(path)) {
@@ -8100,7 +7091,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// Whether `pat` can match a file under `dir` whose name ends in one of `exts`.
-    fn may_match(pat: &Pat, dir: &str, exts: &[&str]) -> bool {
+    fn may_match(pat: &Pat<'_>, dir: &str, exts: &[&str]) -> bool {
         let near = |d: &str| d.starts_with(dir) || dir.starts_with(d);
         match pat {
             Pat::Under(d) => near(d),
@@ -8117,7 +7108,7 @@ GATE_FLAKES=/owned/flakes
     /// is on disk, and a real file it walks runs it.
     #[test]
     fn every_rule_a_walker_reads_names_it() {
-        for (i, rule) in RULES.iter().enumerate() {
+        for (i, rule) in rules().iter().enumerate() {
             if rule
                 .effects
                 .iter()
@@ -8127,7 +7118,7 @@ GATE_FLAKES=/owned/flakes
             }
             for (test, dir, exts) in WALKS {
                 // An earlier rule over a folder that holds `dir` decides every file there.
-                let shadowed = RULES[..i]
+                let shadowed = rules()[..i]
                     .iter()
                     .any(|r| matches!(r.pat, Pat::Under(d) if dir.starts_with(d)));
                 if !shadowed && may_match(&rule.pat, dir, exts) {
@@ -8581,7 +7572,7 @@ GATE_FLAKES=/owned/flakes
         let daily = plan_with(
             &pkgs,
             &[],
-            READS,
+            reads(),
             &RootDelta::unknown("not compared"),
             Some("event schedule runs every job".to_owned()),
             Target::Local,
@@ -8736,7 +7727,7 @@ GATE_FLAKES=/owned/flakes
         let p = plan_with(
             &pkgs,
             &lock,
-            READS,
+            reads(),
             &delta(&["mapeq"], Ok(&[])),
             None,
             Target::Local,
@@ -8752,7 +7743,7 @@ GATE_FLAKES=/owned/flakes
         let p = plan_with(
             &pkgs,
             &man,
-            READS,
+            reads(),
             &delta(&[], Ok(&["hylla-remote-link"])),
             None,
             Target::Local,
@@ -8765,7 +7756,7 @@ GATE_FLAKES=/owned/flakes
         let p = plan_with(
             &pkgs,
             &man,
-            READS,
+            reads(),
             &delta(&[], Err("[profile] changed")),
             None,
             Target::Local,
@@ -8778,7 +7769,7 @@ GATE_FLAKES=/owned/flakes
         let p = plan_with(
             &pkgs,
             &lock,
-            READS,
+            reads(),
             &RootDelta::unknown("no base"),
             None,
             Target::Local,
@@ -8788,7 +7779,7 @@ GATE_FLAKES=/owned/flakes
         let p = plan_with(
             &pkgs,
             &lock,
-            READS,
+            reads(),
             &delta(&["no-such-member"], Ok(&[])),
             None,
             Target::Local,
@@ -8818,7 +7809,7 @@ GATE_FLAKES=/owned/flakes
             let p = plan_with(
                 &pkgs,
                 &[(*path).to_owned()],
-                READS,
+                reads(),
                 &delta(&["mapeq"], Ok(&[])),
                 None,
                 Target::Hosted,
