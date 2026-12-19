@@ -188,115 +188,119 @@ mod tests {
             .len()
     }
 
-    /// A rival's EXCLUSIVE lock outlasting the budget must reach a list caller
-    /// as the typed exhausted budget.
-    ///
-    /// [`SettingsError::Backend`] is reserved for server faults, and the
-    /// transports above this crate map it that way — the devserver answers 500
-    /// — so a lock that merely clears would be reported as a broken settings
-    /// database.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn list_reads_exhaust_the_shared_cap_under_a_held_exclusive_lock() {
-        for limit in LIMITS {
-            let (_dir, holder, contender) = open_rollback_journal_pair().await;
-            seed_profiles(&holder).await;
-            hold_exclusive_lock_forever(&holder).await;
+    mod real_wait {
+        use super::*;
 
-            let outcome =
-                tokio::time::timeout(Duration::from_secs(5), contender.harness_list(limit))
-                    .await
-                    .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"));
+        /// A rival's EXCLUSIVE lock outlasting the budget must reach a list caller
+        /// as the typed exhausted budget.
+        ///
+        /// [`SettingsError::Backend`] is reserved for server faults, and the
+        /// transports above this crate map it that way — the devserver answers 500
+        /// — so a lock that merely clears would be reported as a broken settings
+        /// database.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn list_reads_exhaust_the_shared_cap_under_a_held_exclusive_lock() {
+            for limit in LIMITS {
+                let (_dir, holder, contender) = open_rollback_journal_pair().await;
+                seed_profiles(&holder).await;
+                hold_exclusive_lock_forever(&holder).await;
 
-            match outcome {
-                Err(SettingsError::LockRetryExhausted {
-                    attempts,
-                    primary_code,
-                }) => {
-                    assert_eq!(
-                        attempts, LOCK_RETRY_MAX_ATTEMPTS,
-                        "{limit:?}: the shared cap"
-                    );
-                    assert!(
-                        matches!(primary_code, 5 | 6),
-                        "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
-                    );
+                let outcome =
+                    tokio::time::timeout(Duration::from_secs(5), contender.harness_list(limit))
+                        .await
+                        .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"));
+
+                match outcome {
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts,
+                        primary_code,
+                    }) => {
+                        assert_eq!(
+                            attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                            "{limit:?}: the shared cap"
+                        );
+                        assert!(
+                            matches!(primary_code, 5 | 6),
+                            "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
+                        );
+                    }
+                    Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
+                    Ok(listing) => panic!(
+                        "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
+                    ),
                 }
-                Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
-                Ok(listing) => panic!(
-                    "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
-                ),
             }
         }
-    }
 
-    /// A REAL lock clearing INSIDE the budget yields the rows — the arm a
-    /// classifier that never recovered would still fail, and the one the 500 in
-    /// the gate's settings-harness run actually took.
-    ///
-    /// The rival is released from INSIDE `on_retry`, so the observed retry count
-    /// is the oracle: rows alone are satisfied by a read that answered before the
-    /// lock ever landed, which is exactly what an unbudgeted read would also
-    /// produce whenever it won that race. Ordering the release by the budget
-    /// removes the race instead of hoping to lose it.
-    ///
-    /// Driven at [`super::list_drained_with_retry_observer`] directly, because
-    /// the observer stops at that crate-private seam and no public list surface
-    /// can carry it. So nothing named below has executed clears-inside
-    /// coverage: the sibling exhaustion test above holds `harness_list` alone
-    /// to the budget, and the other seven callers — `lsp_list`, `prompt_list`,
-    /// `routes_list`, `setting_list`, `skills_list`, `trust_list`,
-    /// `workflow_list` — reach this budget only through the shared helper.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
-        for limit in LIMITS {
-            let (_dir, holder, contender) = open_rollback_journal_pair().await;
-            let seeded = seed_profiles(&holder).await;
-            assert!(seeded > 1, "the truncation arm needs more than one row");
-            hold_exclusive_lock_forever(&holder).await;
+        /// A REAL lock clearing INSIDE the budget yields the rows — the arm a
+        /// classifier that never recovered would still fail, and the one the 500 in
+        /// the gate's settings-harness run actually took.
+        ///
+        /// The rival is released from INSIDE `on_retry`, so the observed retry count
+        /// is the oracle: rows alone are satisfied by a read that answered before the
+        /// lock ever landed, which is exactly what an unbudgeted read would also
+        /// produce whenever it won that race. Ordering the release by the budget
+        /// removes the race instead of hoping to lose it.
+        ///
+        /// Driven at [`super::super::list_drained_with_retry_observer`] directly, because
+        /// the observer stops at that crate-private seam and no public list surface
+        /// can carry it. So nothing named below has executed clears-inside
+        /// coverage: the sibling exhaustion test above holds `harness_list` alone
+        /// to the budget, and the other seven callers — `lsp_list`, `prompt_list`,
+        /// `routes_list`, `setting_list`, `skills_list`, `trust_list`,
+        /// `workflow_list` — reach this budget only through the shared helper.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
+            for limit in LIMITS {
+                let (_dir, holder, contender) = open_rollback_journal_pair().await;
+                let seeded = seed_profiles(&holder).await;
+                assert!(seeded > 1, "the truncation arm needs more than one row");
+                hold_exclusive_lock_forever(&holder).await;
 
-            let retries = Cell::new(0_u32);
-            let listing = tokio::time::timeout(
-                Duration::from_secs(5),
-                super::list_drained_with_retry_observer(
-                    contender.conn(),
-                    // The shape `harness_list` issues, narrowed to the one column
-                    // this test reads back.
-                    "SELECT name FROM harness_profiles ORDER BY name",
-                    Vec::new(),
-                    limit,
-                    |row| Ok(row.get::<String>(0)?),
-                    |attempt| {
-                        retries.set(retries.get() + 1);
-                        let holder = &holder;
-                        // Only the FIRST: a second COMMIT on a connection whose
-                        // transaction already closed is not a lock error, so the
-                        // helper would panic and hide the count asserted below.
-                        async move {
-                            if attempt == 1 {
-                                release_write_lock(holder).await;
+                let retries = Cell::new(0_u32);
+                let listing = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    super::super::list_drained_with_retry_observer(
+                        contender.conn(),
+                        // The shape `harness_list` issues, narrowed to the one column
+                        // this test reads back.
+                        "SELECT name FROM harness_profiles ORDER BY name",
+                        Vec::new(),
+                        limit,
+                        |row| Ok(row.get::<String>(0)?),
+                        |attempt| {
+                            retries.set(retries.get() + 1);
+                            let holder = &holder;
+                            // Only the FIRST: a second COMMIT on a connection whose
+                            // transaction already closed is not a lock error, so the
+                            // helper would panic and hide the count asserted below.
+                            async move {
+                                if attempt == 1 {
+                                    release_write_lock(holder).await;
+                                }
                             }
-                        }
-                    },
-                ),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"))
-            .unwrap_or_else(|error| {
-                panic!("{limit:?}: a lock clearing inside the budget must list, got {error:?}")
-            });
+                        },
+                    ),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"))
+                .unwrap_or_else(|error| {
+                    panic!("{limit:?}: a lock clearing inside the budget must list, got {error:?}")
+                });
 
-            assert!(
-                retries.get() >= 1,
-                "{limit:?}: the list answered without ever meeting the lock"
-            );
-            match limit {
-                None => {
-                    assert_eq!(listing.items.len(), seeded, "{limit:?}: every seeded row");
-                    assert!(!listing.truncated);
-                }
-                Some(n) => {
-                    assert_eq!(listing.items.len(), n, "{limit:?}: the honored limit");
-                    assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+                assert!(
+                    retries.get() >= 1,
+                    "{limit:?}: the list answered without ever meeting the lock"
+                );
+                match limit {
+                    None => {
+                        assert_eq!(listing.items.len(), seeded, "{limit:?}: every seeded row");
+                        assert!(!listing.truncated);
+                    }
+                    Some(n) => {
+                        assert_eq!(listing.items.len(), n, "{limit:?}: the honored limit");
+                        assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+                    }
                 }
             }
         }

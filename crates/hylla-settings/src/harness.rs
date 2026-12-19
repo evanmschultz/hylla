@@ -1357,130 +1357,134 @@ mod tests {
         );
     }
 
-    /// Proven causally, not by hoping two writes overlap: an independent
-    /// file-backed handle holds SQLite's write lock until the contender reports
-    /// that its first real execute returned `SQLITE_BUSY`. Only then is the
-    /// holder released; the contender's fresh execute must land a durable row.
-    /// Without the retry the contender returns `database is locked`, which
-    /// reaches an HTTP caller as a 500.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn harness_upsert_retries_a_real_second_connection_lock() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        use tokio::sync::Barrier;
+    mod real_wait {
+        use super::*;
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let holder = SettingsDb::open(&path).await.expect("open holder");
-        let contender = SettingsDb::open(&path).await.expect("open contender");
-        holder
-            .conn()
-            .raw_execute_batch("BEGIN IMMEDIATE")
-            .await
-            .expect("hold independent file write lock");
-        holder
-            .conn()
-            .raw_execute("DELETE FROM harness_profiles WHERE name = 'nobody'", ())
-            .await
-            .expect("take the reserved lock");
+        /// Proven causally, not by hoping two writes overlap: an independent
+        /// file-backed handle holds SQLite's write lock until the contender reports
+        /// that its first real execute returned `SQLITE_BUSY`. Only then is the
+        /// holder released; the contender's fresh execute must land a durable row.
+        /// Without the retry the contender returns `database is locked`, which
+        /// reaches an HTTP caller as a 500.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn harness_upsert_retries_a_real_second_connection_lock() {
+            use std::sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            };
+            use tokio::sync::Barrier;
 
-        let retry_observed = Arc::new(Barrier::new(2));
-        let retry_released = Arc::new(Barrier::new(2));
-        let retry_count = Arc::new(AtomicUsize::new(0));
-        let task_observed = Arc::clone(&retry_observed);
-        let task_released = Arc::clone(&retry_released);
-        let task_retry_count = Arc::clone(&retry_count);
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            let holder = SettingsDb::open(&path).await.expect("open holder");
+            let contender = SettingsDb::open(&path).await.expect("open contender");
+            holder
+                .conn()
+                .raw_execute_batch("BEGIN IMMEDIATE")
+                .await
+                .expect("hold independent file write lock");
+            holder
+                .conn()
+                .raw_execute("DELETE FROM harness_profiles WHERE name = 'nobody'", ())
+                .await
+                .expect("take the reserved lock");
 
-        let contender_task = tokio::spawn(async move {
-            let mut p = sample("contended", 90_000);
-            p.env.clear();
-            contender
-                .harness_upsert_with_retry_observer(&p, move |_| {
-                    let observed = Arc::clone(&task_observed);
-                    let released = Arc::clone(&task_released);
-                    let retry_count = Arc::clone(&task_retry_count);
+            let retry_observed = Arc::new(Barrier::new(2));
+            let retry_released = Arc::new(Barrier::new(2));
+            let retry_count = Arc::new(AtomicUsize::new(0));
+            let task_observed = Arc::clone(&retry_observed);
+            let task_released = Arc::clone(&retry_released);
+            let task_retry_count = Arc::clone(&retry_count);
+
+            let contender_task = tokio::spawn(async move {
+                let mut p = sample("contended", 90_000);
+                p.env.clear();
+                contender
+                    .harness_upsert_with_retry_observer(&p, move |_| {
+                        let observed = Arc::clone(&task_observed);
+                        let released = Arc::clone(&task_released);
+                        let retry_count = Arc::clone(&task_retry_count);
+                        async move {
+                            assert_eq!(
+                                retry_count.fetch_add(1, Ordering::SeqCst),
+                                0,
+                                "the released lock must let the first fresh execute finish"
+                            );
+                            observed.wait().await;
+                            released.wait().await;
+                        }
+                    })
+                    .await
+            });
+
+            // Bounded: a path that never retries would otherwise leave this barrier
+            // unmet forever, turning the refutation into a hang instead of a failure.
+            tokio::time::timeout(std::time::Duration::from_secs(5), retry_observed.wait())
+                .await
+                .expect("the contended upsert must retry, not fail on the lock");
+            holder
+                .conn()
+                .raw_execute_batch("COMMIT")
+                .await
+                .expect("release the independent file write lock");
+            retry_released.wait().await;
+
+            contender_task
+                .await
+                .expect("join contender")
+                .expect("the contended upsert must succeed once the holder commits");
+            assert_eq!(retry_count.load(Ordering::SeqCst), 1);
+
+            let stored = holder
+                .harness_get("contended")
+                .await
+                .expect("read back")
+                .expect("durable row");
+            assert_eq!(stored.timeout_ms, 90_000);
+        }
+
+        /// A contended `harness_delete` removes its row only BECAUSE it retried.
+        ///
+        /// The holder is released from INSIDE `on_retry`, so the observed count is
+        /// the oracle: a removed row alone is satisfied by an uncontended first try,
+        /// which is what an unbudgeted path would also produce whenever the race is
+        /// lost. Ordering the release by the budget removes the race entirely.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn harness_delete_retries_a_real_second_connection_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            holder
+                .seed_default_harness_profiles()
+                .await
+                .expect("seed rows to delete");
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::cell::Cell::new(0_u32);
+            let removed = contender
+                .harness_delete_with_retry_observer("claude", |attempt| {
+                    retries.set(retries.get() + 1);
+                    let holder = &holder;
+                    // Only the FIRST: a second COMMIT on a connection whose
+                    // transaction already closed is not a lock error, so it would
+                    // panic in the helper and hide the count this test asserts.
                     async move {
-                        assert_eq!(
-                            retry_count.fetch_add(1, Ordering::SeqCst),
-                            0,
-                            "the released lock must let the first fresh execute finish"
-                        );
-                        observed.wait().await;
-                        released.wait().await;
+                        if attempt == 1 {
+                            release_write_lock(holder).await;
+                        }
                     }
                 })
                 .await
-        });
+                .expect("a lock clearing inside the budget must remove the row");
 
-        // Bounded: a path that never retries would otherwise leave this barrier
-        // unmet forever, turning the refutation into a hang instead of a failure.
-        tokio::time::timeout(std::time::Duration::from_secs(5), retry_observed.wait())
-            .await
-            .expect("the contended upsert must retry, not fail on the lock");
-        holder
-            .conn()
-            .raw_execute_batch("COMMIT")
-            .await
-            .expect("release the independent file write lock");
-        retry_released.wait().await;
-
-        contender_task
-            .await
-            .expect("join contender")
-            .expect("the contended upsert must succeed once the holder commits");
-        assert_eq!(retry_count.load(Ordering::SeqCst), 1);
-
-        let stored = holder
-            .harness_get("contended")
-            .await
-            .expect("read back")
-            .expect("durable row");
-        assert_eq!(stored.timeout_ms, 90_000);
-    }
-
-    /// A contended `harness_delete` removes its row only BECAUSE it retried.
-    ///
-    /// The holder is released from INSIDE `on_retry`, so the observed count is
-    /// the oracle: a removed row alone is satisfied by an uncontended first try,
-    /// which is what an unbudgeted path would also produce whenever the race is
-    /// lost. Ordering the release by the budget removes the race entirely.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn harness_delete_retries_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        holder
-            .seed_default_harness_profiles()
-            .await
-            .expect("seed rows to delete");
-        hold_write_lock_forever(&holder).await;
-
-        let retries = std::cell::Cell::new(0_u32);
-        let removed = contender
-            .harness_delete_with_retry_observer("claude", |attempt| {
-                retries.set(retries.get() + 1);
-                let holder = &holder;
-                // Only the FIRST: a second COMMIT on a connection whose
-                // transaction already closed is not a lock error, so it would
-                // panic in the helper and hide the count this test asserts.
-                async move {
-                    if attempt == 1 {
-                        release_write_lock(holder).await;
-                    }
-                }
-            })
-            .await
-            .expect("a lock clearing inside the budget must remove the row");
-
-        assert!(removed);
-        assert_eq!(retries.get(), 1, "the delete must really have met the lock");
-        assert!(
-            holder
-                .harness_get("claude")
-                .await
-                .expect("read back")
-                .is_none()
-        );
+            assert!(removed);
+            assert_eq!(retries.get(), 1, "the delete must really have met the lock");
+            assert!(
+                holder
+                    .harness_get("claude")
+                    .await
+                    .expect("read back")
+                    .is_none()
+            );
+        }
     }
 
     /// Zero timeout is rejected before any write (typed, fail-loud).

@@ -308,154 +308,162 @@ async fn changed_disabled_and_malformed_settings_leave_attempt_accepted() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn independent_settings_writer_is_excluded_until_work_publication_releases() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-    let db = SettingsDb::open_with_lock_budget(
-        &settings_path,
-        crate::OpenLockBudget::new(
-            std::num::NonZeroU32::new(1).unwrap(),
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .with_busy_timeout(std::time::Duration::from_secs(2)),
-    )
-    .await
-    .unwrap();
-    let writer = SettingsDb::open(&settings_path).await.unwrap();
-    declare(&db).await;
-    let captured = db.board_embedding_identity().await.unwrap();
-    let work_path = dir.path().join("work.db");
-    let (store, fence) = fixture_on(
-        SqliteStorage::open_local_as(&work_path, hylla_storage_sqlite::StoreRole::Work)
-            .await
-            .unwrap(),
-    )
-    .await;
-    store
-        .configure_write_contention(
-            hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0).unwrap(),
-        )
-        .await
-        .unwrap();
-    let work_lock = rusqlite::Connection::open(&work_path).unwrap();
-    work_lock.busy_timeout(std::time::Duration::ZERO).unwrap();
-    work_lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let settings_probe = rusqlite::Connection::open(settings_path.as_std_path()).unwrap();
-    settings_probe
-        .busy_timeout(std::time::Duration::ZERO)
-        .unwrap();
-    let db_task = db.clone();
-    let participant = publication(&store, &fence);
-    let task = tokio::spawn(async move {
-        db_task
-            .publish_board_embedding_attempt(captured, participant)
-            .await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            match settings_probe.execute_batch("BEGIN IMMEDIATE") {
-                Ok(()) => settings_probe.execute_batch("ROLLBACK").unwrap(),
-                Err(error) => {
-                    assert!(hylla_sqlite::contention::is_lock_refusal(&error));
-                    break;
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("publisher must acquire settings before waiting on work");
-    assert!(!task.is_finished());
-    let mut disabled = writer.board_search().await.unwrap().unwrap();
-    disabled.embeddings = false;
-    assert!(matches!(
-        writer.board_search_set(&disabled).await,
-        Err(SettingsError::LockRetryExhausted { .. })
-    ));
-    work_lock.execute_batch("ROLLBACK").unwrap();
-    let outcome = task.await.unwrap().unwrap();
-    assert_eq!(outcome.value.state, WorkEmbeddingResultState::Published);
-    writer
-        .board_search_set(&disabled)
-        .await
-        .expect("writer proceeds after publication");
-    assert_eq!(db.board_search().await.unwrap(), Some(disabled));
-}
+mod real_wait {
+    use super::*;
 
-#[tokio::test]
-async fn cancellation_after_turn_start_keeps_owned_publication_authoritative() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-    let db = SettingsDb::open_with_lock_budget(
-        &settings_path,
-        crate::OpenLockBudget::new(
-            std::num::NonZeroU32::new(1).unwrap(),
-            std::time::Duration::ZERO,
-            std::time::Duration::ZERO,
-        )
-        .with_busy_timeout(std::time::Duration::from_secs(2)),
-    )
-    .await
-    .unwrap();
-    declare(&db).await;
-    let captured = db.board_embedding_identity().await.unwrap();
-    let path = dir.path().join("work.db");
-    let (store, fence) = fixture_on(
-        SqliteStorage::open_local_as(&path, hylla_storage_sqlite::StoreRole::Work)
-            .await
-            .unwrap(),
-    )
-    .await;
-    store
-        .configure_write_contention(
-            hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0).unwrap(),
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn independent_settings_writer_is_excluded_until_work_publication_releases() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+        let db = SettingsDb::open_with_lock_budget(
+            &settings_path,
+            crate::OpenLockBudget::new(
+                std::num::NonZeroU32::new(1).unwrap(),
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+            )
+            .with_busy_timeout(std::time::Duration::from_secs(2)),
         )
         .await
         .unwrap();
-    let lock = rusqlite::Connection::open(path).unwrap();
-    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let participant = publication(&store, &fence);
-    let mut pending = Box::pin(db.publish_board_embedding_attempt(captured, participant));
-    let probe = rusqlite::Connection::open(settings_path.as_std_path()).unwrap();
-    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
-    let started = async {
-        loop {
-            match probe.execute_batch("BEGIN IMMEDIATE") {
-                Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
-                Err(error) => {
-                    assert!(hylla_sqlite::contention::is_lock_refusal(&error));
-                    break;
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::select! {
-        result = &mut pending => match result {
-            Ok(outcome) => panic!(
-                "work lock must hold publication; completed early: state={:?}, cleanup={:?}",
-                outcome.value.state, outcome.cleanup
-            ),
-            Err(error) => panic!("work lock must hold publication; completed early: {error:?}"),
-        },
-        result = tokio::time::timeout(std::time::Duration::from_secs(2), started) => {
-            result.expect("settings lock proves blocking turn started");
-        }
-    }
-    drop(pending);
-    lock.execute_batch("ROLLBACK").unwrap();
-    // The next work turn waits for the owned blocking completion, not caller cancellation.
-    assert_eq!(
+        let writer = SettingsDb::open(&settings_path).await.unwrap();
+        declare(&db).await;
+        let captured = db.board_embedding_identity().await.unwrap();
+        let work_path = dir.path().join("work.db");
+        let (store, fence) = fixture_on(
+            SqliteStorage::open_local_as(&work_path, hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .unwrap(),
+        )
+        .await;
         store
-            .work_embedding_result(&fence, ATTEMPT, 12)
+            .configure_write_contention(
+                hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0)
+                    .unwrap(),
+            )
             .await
-            .unwrap()
-            .unwrap()
-            .state,
-        WorkEmbeddingResultState::Published
-    );
+            .unwrap();
+        let work_lock = rusqlite::Connection::open(&work_path).unwrap();
+        work_lock.busy_timeout(std::time::Duration::ZERO).unwrap();
+        work_lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let settings_probe = rusqlite::Connection::open(settings_path.as_std_path()).unwrap();
+        settings_probe
+            .busy_timeout(std::time::Duration::ZERO)
+            .unwrap();
+        let db_task = db.clone();
+        let participant = publication(&store, &fence);
+        let task = tokio::spawn(async move {
+            db_task
+                .publish_board_embedding_attempt(captured, participant)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                match settings_probe.execute_batch("BEGIN IMMEDIATE") {
+                    Ok(()) => settings_probe.execute_batch("ROLLBACK").unwrap(),
+                    Err(error) => {
+                        assert!(hylla_sqlite::contention::is_lock_refusal(&error));
+                        break;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("publisher must acquire settings before waiting on work");
+        assert!(!task.is_finished());
+        let mut disabled = writer.board_search().await.unwrap().unwrap();
+        disabled.embeddings = false;
+        assert!(matches!(
+            writer.board_search_set(&disabled).await,
+            Err(SettingsError::LockRetryExhausted { .. })
+        ));
+        work_lock.execute_batch("ROLLBACK").unwrap();
+        let outcome = task.await.unwrap().unwrap();
+        assert_eq!(outcome.value.state, WorkEmbeddingResultState::Published);
+        writer
+            .board_search_set(&disabled)
+            .await
+            .expect("writer proceeds after publication");
+        assert_eq!(db.board_search().await.unwrap(), Some(disabled));
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_turn_start_keeps_owned_publication_authoritative() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+        let db = SettingsDb::open_with_lock_budget(
+            &settings_path,
+            crate::OpenLockBudget::new(
+                std::num::NonZeroU32::new(1).unwrap(),
+                std::time::Duration::ZERO,
+                std::time::Duration::ZERO,
+            )
+            .with_busy_timeout(std::time::Duration::from_secs(2)),
+        )
+        .await
+        .unwrap();
+        declare(&db).await;
+        let captured = db.board_embedding_identity().await.unwrap();
+        let path = dir.path().join("work.db");
+        let (store, fence) = fixture_on(
+            SqliteStorage::open_local_as(&path, hylla_storage_sqlite::StoreRole::Work)
+                .await
+                .unwrap(),
+        )
+        .await;
+        store
+            .configure_write_contention(
+                hylla_storage_sqlite::contention::WriteContention::from_millis(2000, 1, 0, 0)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let lock = rusqlite::Connection::open(path).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let participant = publication(&store, &fence);
+        let mut pending = Box::pin(db.publish_board_embedding_attempt(captured, participant));
+        let probe = rusqlite::Connection::open(settings_path.as_std_path()).unwrap();
+        probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let started = async {
+            loop {
+                match probe.execute_batch("BEGIN IMMEDIATE") {
+                    Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
+                    Err(error) => {
+                        assert!(hylla_sqlite::contention::is_lock_refusal(&error));
+                        break;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut pending => match result {
+                Ok(outcome) => panic!(
+                    "work lock must hold publication; completed early: state={:?}, cleanup={:?}",
+                    outcome.value.state, outcome.cleanup
+                ),
+                Err(error) => panic!("work lock must hold publication; completed early: {error:?}"),
+            },
+            result = tokio::time::timeout(std::time::Duration::from_secs(2), started) => {
+                result.expect("settings lock proves blocking turn started");
+            }
+        }
+        drop(pending);
+        lock.execute_batch("ROLLBACK").unwrap();
+        // The next work turn waits for the owned blocking completion, not caller cancellation.
+        assert_eq!(
+            store
+                .work_embedding_result(&fence, ATTEMPT, 12)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            WorkEmbeddingResultState::Published
+        );
+    }
 }
 
 #[tokio::test]

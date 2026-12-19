@@ -945,117 +945,121 @@ mod tests {
         );
     }
 
-    /// A token sample a rival's lock refuses for the whole budget is the typed
-    /// eight-attempt exhaustion, never a backend fault. Made real on a
-    /// rollback-journal file, where a rival's EXCLUSIVE refuses readers; the
-    /// control read on a third connection proves the refusal is the lock.
-    #[tokio::test]
-    async fn change_token_under_a_held_exclusive_lock_exhausts_the_shared_budget() {
-        use rusqlite::{ErrorCode, TransactionBehavior};
+    mod real_wait {
+        use super::*;
 
-        let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
-        db.conn()
-            .busy_timeout(std::time::Duration::ZERO)
-            .await
-            .expect("no driver lock wait");
-        db.change_token().await.expect("unlocked token control");
-        let path = dir.path().join("settings.db");
-        let mut holder = rusqlite::Connection::open(&path).expect("lock holder");
-        holder
-            .busy_timeout(std::time::Duration::ZERO)
-            .expect("no holder wait");
-        let control = rusqlite::Connection::open(&path).expect("reader control");
-        control
-            .busy_timeout(std::time::Duration::ZERO)
-            .expect("no control wait");
-        let count = |conn: &rusqlite::Connection| {
-            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        };
-        count(&control).expect("control reader succeeds before the lock");
+        /// A token sample a rival's lock refuses for the whole budget is the typed
+        /// eight-attempt exhaustion, never a backend fault. Made real on a
+        /// rollback-journal file, where a rival's EXCLUSIVE refuses readers; the
+        /// control read on a third connection proves the refusal is the lock.
+        #[tokio::test]
+        async fn change_token_under_a_held_exclusive_lock_exhausts_the_shared_budget() {
+            use rusqlite::{ErrorCode, TransactionBehavior};
 
-        let transaction = holder
-            .transaction_with_behavior(TransactionBehavior::Exclusive)
-            .expect("hold BEGIN EXCLUSIVE until the token sample completes");
-        let refusal = count(&control).expect_err("the held lock must refuse another reader");
-        assert!(
-            matches!(
-                &refusal,
-                rusqlite::Error::SqliteFailure(code, _)
-                    if matches!(code.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-            ),
-            "the control must fail from lock contention, got {refusal:?}"
-        );
-
-        let outcome = db.change_token().await;
-        transaction.rollback().expect("release the lock");
-        db.change_token()
-            .await
-            .expect("token works after lock release");
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::LockRetryExhausted {
-                    attempts: 8,
-                    primary_code: 5 | 6,
+            let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
+            db.conn()
+                .busy_timeout(std::time::Duration::ZERO)
+                .await
+                .expect("no driver lock wait");
+            db.change_token().await.expect("unlocked token control");
+            let path = dir.path().join("settings.db");
+            let mut holder = rusqlite::Connection::open(&path).expect("lock holder");
+            holder
+                .busy_timeout(std::time::Duration::ZERO)
+                .expect("no holder wait");
+            let control = rusqlite::Connection::open(&path).expect("reader control");
+            control
+                .busy_timeout(std::time::Duration::ZERO)
+                .expect("no control wait");
+            let count = |conn: &rusqlite::Connection| {
+                conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                    row.get::<_, i64>(0)
                 })
-            ),
-            "{outcome:?}"
-        );
-    }
+            };
+            count(&control).expect("control reader succeeds before the lock");
 
-    #[tokio::test]
-    async fn change_token_retries_after_an_actual_refusal_and_samples_the_released_commit() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
+            let transaction = holder
+                .transaction_with_behavior(TransactionBehavior::Exclusive)
+                .expect("hold BEGIN EXCLUSIVE until the token sample completes");
+            let refusal = count(&control).expect_err("the held lock must refuse another reader");
+            assert!(
+                matches!(
+                    &refusal,
+                    rusqlite::Error::SqliteFailure(code, _)
+                        if matches!(code.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                ),
+                "the control must fail from lock contention, got {refusal:?}"
+            );
 
-        // A rollback-journal file: in the WAL every open sets, a writer never
-        // refuses this read, so only this file makes the refusal real.
-        let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
-        db.conn()
-            .busy_timeout(std::time::Duration::ZERO)
-            .await
-            .expect("no driver lock wait");
-        let holder =
-            rusqlite::Connection::open(dir.path().join("settings.db")).expect("independent holder");
-        holder
-            .busy_timeout(std::time::Duration::ZERO)
-            .expect("no holder lock wait");
-        let mode: String = holder
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .expect("journal mode");
-        assert_eq!(mode, "delete", "the probe requires rollback journaling");
-        holder
-            .execute_batch("CREATE TABLE token_retry_control (value INTEGER NOT NULL)")
-            .expect("prepare committed-write control");
-        let before = db.change_token().await.expect("unlocked token");
-        let counts_before = db.lock_retry_snapshot();
-        let queries_before = db.connection_query_count();
-        holder
-            .execute_batch("BEGIN EXCLUSIVE; INSERT INTO token_retry_control VALUES (1)")
-            .expect("hold an exclusive write until the token read is refused");
+            let outcome = db.change_token().await;
+            transaction.rollback().expect("release the lock");
+            db.change_token()
+                .await
+                .expect("token works after lock release");
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts: 8,
+                        primary_code: 5 | 6,
+                    })
+                ),
+                "{outcome:?}"
+            );
+        }
 
-        let refusals = Arc::new(AtomicU32::new(0));
-        let observed = Arc::clone(&refusals);
-        let after = db
-            .change_token_observed(move |attempt| {
-                assert_eq!(attempt, 1, "release follows the first actual lock refusal");
-                observed.fetch_add(1, Ordering::Relaxed);
-                holder.execute_batch("COMMIT").expect("release and commit");
-            })
-            .await
-            .expect("the fresh sample succeeds after the rival commits");
+        #[tokio::test]
+        async fn change_token_retries_after_an_actual_refusal_and_samples_the_released_commit() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicU32, Ordering};
 
-        assert_eq!(refusals.load(Ordering::Relaxed), 1);
-        assert_ne!(after, before, "the retried sample sees the external commit");
-        assert_eq!(db.change_token().await.expect("stable token"), after);
-        assert_eq!(db.lock_retry_snapshot(), counts_before);
-        assert_eq!(db.connection_query_count(), queries_before);
-        db.setting_set("token-local-control", &serde_json::json!(1))
-            .await
-            .expect("write through the sampled handle");
-        assert_ne!(db.change_token().await.expect("local write token"), after);
+            // A rollback-journal file: in the WAL every open sets, a writer never
+            // refuses this read, so only this file makes the refusal real.
+            let (dir, db, _other) = crate::retry::contention::open_rollback_journal_pair().await;
+            db.conn()
+                .busy_timeout(std::time::Duration::ZERO)
+                .await
+                .expect("no driver lock wait");
+            let holder = rusqlite::Connection::open(dir.path().join("settings.db"))
+                .expect("independent holder");
+            holder
+                .busy_timeout(std::time::Duration::ZERO)
+                .expect("no holder lock wait");
+            let mode: String = holder
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .expect("journal mode");
+            assert_eq!(mode, "delete", "the probe requires rollback journaling");
+            holder
+                .execute_batch("CREATE TABLE token_retry_control (value INTEGER NOT NULL)")
+                .expect("prepare committed-write control");
+            let before = db.change_token().await.expect("unlocked token");
+            let counts_before = db.lock_retry_snapshot();
+            let queries_before = db.connection_query_count();
+            holder
+                .execute_batch("BEGIN EXCLUSIVE; INSERT INTO token_retry_control VALUES (1)")
+                .expect("hold an exclusive write until the token read is refused");
+
+            let refusals = Arc::new(AtomicU32::new(0));
+            let observed = Arc::clone(&refusals);
+            let after = db
+                .change_token_observed(move |attempt| {
+                    assert_eq!(attempt, 1, "release follows the first actual lock refusal");
+                    observed.fetch_add(1, Ordering::Relaxed);
+                    holder.execute_batch("COMMIT").expect("release and commit");
+                })
+                .await
+                .expect("the fresh sample succeeds after the rival commits");
+
+            assert_eq!(refusals.load(Ordering::Relaxed), 1);
+            assert_ne!(after, before, "the retried sample sees the external commit");
+            assert_eq!(db.change_token().await.expect("stable token"), after);
+            assert_eq!(db.lock_retry_snapshot(), counts_before);
+            assert_eq!(db.connection_query_count(), queries_before);
+            db.setting_set("token-local-control", &serde_json::json!(1))
+                .await
+                .expect("write through the sampled handle");
+            assert_ne!(db.change_token().await.expect("local write token"), after);
+        }
     }
 
     /// A fresh open migrates through every step to

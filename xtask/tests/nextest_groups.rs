@@ -174,13 +174,17 @@ fn nightly_runs_the_groups_outside_the_default_filter() {
     assert!(timing.contains("foundation_in_workspace"));
 }
 
+// A launch takes precedence when a test or its helpers both launch and wait.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Edge {
+    Wait,
+    Launch,
+}
+
 /// This catches direct calls and common process fixtures, not arbitrary call chains.
 /// Constructing a Command or calculating a Duration alone is not a real edge.
-fn real_edge(body: &str) -> bool {
-    [
-        "thread::sleep(",
-        "time::sleep(",
-        "thread::park_timeout(",
+fn real_edge(body: &str) -> Option<Edge> {
+    if [
         "warm_up::admit(",
         "build_recording_lsp_server(",
         "spawn_fixture_server(",
@@ -193,14 +197,21 @@ fn real_edge(body: &str) -> bool {
     ]
     .iter()
     .any(|call| body.contains(call))
-        || body.split("time::timeout(").skip(1).any(|tail| {
-            let expression = tail.split(';').next().unwrap_or_default();
-            expression.contains(".is_err()") || expression.contains(".expect_err(")
-        })
         || (body.contains("Command::new(")
             && [".spawn(", ".output(", ".status("]
                 .iter()
                 .any(|call| body.contains(call)))
+    {
+        return Some(Edge::Launch);
+    }
+    (["thread::sleep(", "time::sleep(", "thread::park_timeout("]
+        .iter()
+        .any(|call| body.contains(call))
+        || body.split("time::timeout(").skip(1).any(|tail| {
+            let expression = tail.split(';').next().unwrap_or_default();
+            expression.contains(".is_err()") || expression.contains(".expect_err(")
+        }))
+    .then_some(Edge::Wait)
 }
 
 #[test]
@@ -217,32 +228,60 @@ fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
         "fn start_child() {\n    Command::new(\"git\").status().unwrap();\n}\n",
     );
     assert_eq!(
-        direct_edges(source),
+        direct_edges(source)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>(),
         ["launch", "bounded", "served", "via_helper"]
     );
     let siblings = concat!(
         "mod real_program {\n    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n}\n",
         "mod not_real_program {\n    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n}\n",
     );
-    assert_eq!(unmarked_edges(siblings), ["not_real_program::launch"]);
+    assert_eq!(
+        unmarked_edges(direct_edges(siblings)),
+        ["not_real_program::launch"]
+    );
+    let waits = concat!(
+        "mod real_wait {\n",
+        "    #[test]\n    fn pause() { thread::sleep(delay); }\n",
+        "    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n",
+        "    #[test]\n    fn both() { thread::sleep(delay); arrange(); }\n",
+        "    fn arrange() { start_child(); }\n",
+        "    fn start_child() { Command::new(\"git\").status(); }\n",
+        "}\n",
+    );
+    assert_eq!(
+        unmarked_edges(direct_edges(waits)),
+        ["real_wait::launch", "real_wait::both"]
+    );
+}
+
+fn in_real_wait(path: &str) -> bool {
+    path.rsplit("::").skip(1).any(|m| m == "real_wait")
 }
 
 /// Only an enclosing module counts, not a test name or a sibling's mark.
-fn unmarked_edges(source: &str) -> Vec<String> {
-    direct_edges(source)
+fn unmarked_edges(edges: Vec<(String, Edge)>) -> Vec<String> {
+    edges
         .into_iter()
-        .filter(|path| {
-            !(path.starts_with("real_program::") || path.contains("::real_program::"))
-                || LANDING_MODULES
-                    .iter()
-                    .any(|m| path.starts_with(&format!("{m}::")))
+        .filter_map(|(path, edge)| {
+            let marked = if in_real_wait(&path) {
+                edge == Edge::Wait
+            } else {
+                path.rsplit("::").skip(1).any(|m| m == "real_program")
+            };
+            let landing = LANDING_MODULES
+                .iter()
+                .any(|m| path.starts_with(&format!("{m}::")));
+            (!marked || landing).then_some(path)
         })
         .collect()
 }
 
 /// Follow unqualified calls to same-file helpers, including helpers defined later.
 /// This is a source lint: it does not resolve trait dispatch or imports.
-fn direct_edges(source: &str) -> Vec<String> {
+fn direct_edges(source: &str) -> Vec<(String, Edge)> {
     let test_file = !source.contains("#[cfg(test)]");
     let mut functions = Vec::new();
     let mut modules = Vec::new();
@@ -311,25 +350,26 @@ fn direct_edges(source: &str) -> Vec<String> {
             functions.push((name, path, is_test, code));
         }
     }
-    let mut helpers = std::collections::BTreeSet::new();
+    let mut helpers = std::collections::BTreeMap::new();
     loop {
-        let before = helpers.len();
+        let mut changed = false;
         let mut found = Vec::new();
         for (name, path, test, body) in &functions {
-            if real_edge(body)
-                || body
-                    .split(|c: char| !c.is_ascii_alphanumeric() && !"_.:(".contains(c))
-                    .filter_map(|word| word.split_once('(').map(|(call, _)| call))
-                    .any(|call| helpers.contains(call))
-            {
+            let indirect = body
+                .split(|c: char| !c.is_ascii_alphanumeric() && !"_.:(".contains(c))
+                .filter_map(|word| word.split_once('(').map(|(call, _)| call))
+                .filter_map(|call| helpers.get(call).copied())
+                .max();
+            if let Some(edge) = real_edge(body).max(indirect) {
                 if *test {
-                    found.push(path.clone());
-                } else {
-                    helpers.insert(*name);
+                    found.push((path.clone(), edge));
+                } else if helpers.get(name).is_none_or(|previous| *previous < edge) {
+                    helpers.insert(*name, edge);
+                    changed = true;
                 }
             }
         }
-        if helpers.len() == before {
+        if !changed {
             return found;
         }
     }
@@ -415,6 +455,16 @@ fn direct_real_edges_have_a_nightly_mark() {
         }
         for path in files {
             let module = path.file_stem().unwrap().to_str().unwrap();
+            // A legacy package or binary mark cannot excuse a launch under real_wait.
+            let source = std::fs::read_to_string(&path).unwrap();
+            let edges = direct_edges(&source);
+            if let Some((name, _)) = edges
+                .iter()
+                .find(|(name, edge)| *edge == Edge::Launch && in_real_wait(name))
+            {
+                missing.push(format!("{}: launch in {name}", path.display()));
+                continue;
+            }
             if package == "xtask" {
                 let relative = path.strip_prefix(&dir).unwrap();
                 if matches!(
@@ -426,7 +476,7 @@ fn direct_real_edges_have_a_nightly_mark() {
                     continue;
                 }
                 let (binary, prefix) = xtask_scope(relative);
-                for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+                for (name, _) in edges {
                     let full = format!("{prefix}{name}");
                     if LANDING_MODULES.iter().any(|module| {
                         full.strip_prefix(module)
@@ -476,7 +526,7 @@ fn direct_real_edges_have_a_nightly_mark() {
             {
                 continue;
             }
-            for name in unmarked_edges(&std::fs::read_to_string(&path).unwrap()) {
+            for name in unmarked_edges(edges) {
                 let name = name.rsplit("::").next().unwrap();
                 if !filters.contains(&format!("::{name})"))
                     && !filters.contains(&format!("test(={name})"))
@@ -2398,12 +2448,12 @@ fn real_program_exact_names_exist() {
     let mut problems = Vec::new();
     let filters = members(&config, "real-program");
     let shared = format!(
-        "test(/(^|::)real_program::/) & not test(/^({})::/)",
+        "test(/(^|::)(real_program|real_wait)::/) & not test(/^({})::/)",
         LANDING_MODULES.join("|")
     );
     assert!(
         filters.contains(&shared),
-        "missing real_program module rule"
+        "missing shared real_program / real_wait module rule"
     );
     for filter in filters.into_iter().filter(|f| *f != shared) {
         let package = exact(&filter, "package(=")[0];
