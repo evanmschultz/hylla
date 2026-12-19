@@ -56,6 +56,8 @@ mod entry;
 mod ingest_ask;
 #[cfg(unix)]
 mod ingest_host;
+#[cfg(target_os = "macos")]
+pub mod keeper;
 #[cfg(unix)]
 mod launch_ask;
 #[cfg(unix)]

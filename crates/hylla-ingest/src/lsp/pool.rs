@@ -1159,22 +1159,25 @@ mod tests {
     async fn a_leased_session_is_refused_to_a_second_ingest() {
         let (_dir, _base_dir, root, base) = two_branch_repo();
         let pool = LspSessionPool::new();
-        let policy = keep(Duration::from_secs(60), 4);
-        let held = lease(&pool, &root, &base, "main", policy).await;
         let source = SourceTree::open(&root, "main").expect("open");
-        let err = pool
-            .acquire(
+        let detected = [DetectedServer {
+            language: "rust".to_owned(),
+            server: crate::lsp::peer::Script::Ready.candidate(),
+        }];
+        let projects = ProjectDirs::new();
+        let acquire = || {
+            pool.acquire(
                 key(&root, "main"),
                 &source,
                 &base,
-                &scripted(),
+                &detected,
                 bounds(),
-                policy,
-                &ProjectDirs::new(),
+                keep(Duration::ZERO, 0),
+                &projects,
             )
-            .await
-            .err()
-            .expect("in use");
+        };
+        let held = acquire().await.expect("session ready");
+        let err = acquire().await.err().expect("in use");
         assert!(
             matches!(&err, LanguageServerSessionError::SessionInUse { branch, .. } if branch == "main"),
             "{err:?}"
