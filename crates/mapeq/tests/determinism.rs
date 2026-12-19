@@ -1,7 +1,5 @@
 //! Byte-identical output across input order and across processes.
 
-use std::process::Command;
-
 use mapeq::{Graph, Module, ModuleTree, Weight, codelength, detect};
 
 const CHILD: &str = "MAPEQ_DETERMINISM_CHILD";
@@ -97,29 +95,34 @@ fn equal_gain_ties_go_to_the_smallest_key() {
     assert_eq!(detect(&g).expect("has flow"), low);
 }
 
-#[test]
-fn detect_bytes_identical_across_input_order_and_process() {
-    let forward = bytes(false);
-    if std::env::var_os(CHILD).is_some() {
-        println!("{BEGIN}{forward}{END}");
-        return;
-    }
-    assert_eq!(forward, EXPECTED);
-    assert_eq!(bytes(true), forward);
+mod real_program {
+    use super::{BEGIN, CHILD, END, EXPECTED, bytes};
+    use std::process::Command;
 
-    let exe = std::env::current_exe().expect("test binary path");
-    let out = Command::new(exe)
-        .args([
-            "--exact",
-            "detect_bytes_identical_across_input_order_and_process",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .expect("child test process runs");
-    assert!(out.status.success(), "child failed: {out:?}");
-    let stdout = String::from_utf8(out.stdout).expect("utf-8");
-    let start = stdout.find(BEGIN).expect("child printed its bytes") + BEGIN.len();
-    let end = stdout[start..].find(END).expect("child closed its bytes") + start;
-    assert_eq!(&stdout[start..end], forward);
+    #[test]
+    fn detect_bytes_identical_across_input_order_and_process() {
+        let forward = bytes(false);
+        if std::env::var_os(CHILD).is_some() {
+            println!("{BEGIN}{forward}{END}");
+            return;
+        }
+        assert_eq!(forward, EXPECTED);
+        assert_eq!(bytes(true), forward);
+
+        let exe = std::env::current_exe().expect("test binary path");
+        let out = Command::new(exe)
+            .args([
+                "--exact",
+                "real_program::detect_bytes_identical_across_input_order_and_process",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("child test process runs");
+        assert!(out.status.success(), "child failed: {out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf-8");
+        let start = stdout.find(BEGIN).expect("child printed its bytes") + BEGIN.len();
+        let end = stdout[start..].find(END).expect("child closed its bytes") + start;
+        assert_eq!(&stdout[start..end], forward);
+    }
 }

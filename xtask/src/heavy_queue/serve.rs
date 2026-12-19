@@ -888,10 +888,10 @@ mod tests {
         let mut config = Config::parse(crate::heavy_queue::config::tests::GOOD).unwrap();
         assert_eq!(beside_job_limit(&config), None, "no operator job");
         let job = |beside: bool| crate::heavy_queue::operator_job::OperatorJob {
-            cwd: PathBuf::from("/Volumes/HyllaGate/main"),
+            cwd: PathBuf::from("/Volumes/FixtureDisk/main"),
             argv: vec!["true".into()],
             env: std::collections::BTreeMap::new(),
-            marker: Some(PathBuf::from("/Volumes/HyllaGate/gate-e2e-running")),
+            marker: Some(PathBuf::from("/Volumes/FixtureDisk/gate-e2e-running")),
             marker_wait_secs: 1,
             max_secs: Some(600),
             max_wait_secs: operator_job::DEFAULT_MAX_WAIT_SECS,

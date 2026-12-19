@@ -497,9 +497,7 @@ package(hylla-foundation)
     | test(=logging_tests::the_tauri_seam_leaves_a_free_log_logger_unclaimed)
     | test(=logging_tests::the_tauri_seam_leaves_a_free_log_logger_unclaimed_under_a_declaration)
 )
-| package(=mapeq) & (
-    test(=detect_bytes_identical_across_input_order_and_process)
-)
+| test(/(^|::)real_program::/) & not test(/^(gate_map|gate_proof|gate_stamp::tests|ci_job::tests|gate_checkout::tests|gate_flakes::tests|gate_run::tests|gate_scope|fmt_gate::tests)::/)
 | package(=hylla-notify) & (
     (test(/^apns::tests::[^:]+$/) & not (
         test(=apns::tests::a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token)
@@ -2388,9 +2386,8 @@ filter = '''package(=hylla-log) & (
 test-group = 'real-program'
 
 [[profile.default.overrides]]
-filter = '''package(=mapeq) & (
-    test(=detect_bytes_identical_across_input_order_and_process)
-)'''
+# A real_program module marks its tests in any crate. Landing guards stay in the PR round.
+filter = 'test(/(^|::)real_program::/) & not test(/^(gate_map|gate_proof|gate_stamp::tests|ci_job::tests|gate_checkout::tests|gate_flakes::tests|gate_run::tests|gate_scope|fmt_gate::tests)::/)'
 test-group = 'real-program'
 
 [[profile.default.overrides]]
