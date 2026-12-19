@@ -22,33 +22,33 @@ name = "hylla_app_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.7.4", features = [] }
+tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.5", features = ["protocol-asset"] }
-tauri-plugin-opener = "=2.5.4"
+tauri = { version = "=2.12.7", features = ["protocol-asset"] }
+tauri-plugin-opener = "=2.5.5"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
-sha2 = "=0.11.0"
+sha2 = "=0.11.3"
 fs2 = "=0.4.3"
 portable-pty = "=0.9.0"
 dirs = "=7.0.0"
-log = "=0.4.33"
-ignore = "=0.4.28"
-grep-regex = "=0.1.14"
-grep-searcher = "=0.1.16"
-globset = "=0.4.18"
+log = "=0.4.35"
+ignore = "=0.4.35"
+grep-regex = "=0.1.15"
+grep-searcher = "=0.1.18"
+globset = "=0.4.22"
 nucleo-matcher = "=0.3.1"
-shared_child = "=1.1.1"
+shared_child = "=1.1.2"
 tauri-plugin-log = "=2.8.0"
 tauri-plugin-os = "=2.3.2"
-tauri-plugin-store = "=2.4.3"
+tauri-plugin-store = "=2.4.5"
 tauri-plugin-process = "=2.3.1"
 tauri-plugin-notification = "=2.3.3"
 futures-util = "=0.3.34"
 # rt-multi-thread + sync: `block_on` a real SQLite-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
-tokio = { version = "=1.53.3", default-features = false, features = [
+tokio = { version = "=1.53.4", default-features = false, features = [
 	"rt",
 	"rt-multi-thread",
 	"sync",
@@ -58,10 +58,10 @@ tokio = { version = "=1.53.3", default-features = false, features = [
 	"io-util",
 ] }
 tempfile = "=3.27.0"
-notify = "=8.2.0"
-which = "=8.0.4"
+notify = "=8.2.2"
+which = "=8.0.7"
 # Utf8PathBuf for the hylla-config-resolved on-disk data dir (src/hylla.rs).
-camino = "=1.2.4"
+camino = "=1.2.6"
 
 # Hylla graph backend, consumed as path deps from the workspace at ../../crates
 # (app/ is excluded from that workspace; own Cargo.lock).
@@ -92,7 +92,7 @@ hylla-cli = { path = "../../crates/hylla-cli" }
 # as board questions; already in this graph through hylla-cli.
 hylla-notify = { path = "../../crates/hylla-notify" }
 axum = { version = "=0.8.9", features = ["ws"] }
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 uuid = { version = "=1.26.1", features = ["v4"] }
 tauri-plugin-dialog = "=2.7.3"
 hylla-remote-link = { version = "=0.0.1", path = "../../crates/hylla-remote-link" }
@@ -133,7 +133,7 @@ tokio-tungstenite = "=0.29.0"
 reqwest = { version = "=0.12.28", default-features = false, features = [
 	"rustls-tls",
 ] }
-tauri = { version = "=2.12.5", features = ["test"] }
+tauri = { version = "=2.12.7", features = ["test"] }
 # The phone's own client, so desktop tests drive the handshake the phone ships.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 # WHY: the lock tests hold a database file from a second, raw connection, as a rival process
@@ -147,7 +147,7 @@ hylla-settings = { path = "../../crates/hylla-settings", features = ["test-suppo
 libc = "=0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "=0.6.4"
+objc2 = "=0.6.5"
 # WHY: a promised or temporary dropped file is copied inside AppKit's drop callback, before
 # macOS removes it; the callback takes a block. Already in the build through wry.
 block2 = "=0.6.2"
@@ -178,7 +178,7 @@ windows-sys = { version = "=0.61.2", features = [
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # The terminal's copy and paste: WKWebView refuses a page's clipboard read, and
 # WebKitGTK cannot see copies made in other apps.
-tauri-plugin-clipboard-manager = "=2.3.2"
+tauri-plugin-clipboard-manager = "=2.3.3"
 tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-window-state = "=2.4.1"
 

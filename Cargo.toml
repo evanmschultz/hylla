@@ -26,27 +26,27 @@ authors = ["Evan Schultz <evan@hylla.io>"]
 # async runtime
 # Both Tauri shells inherit these through path crates, so their own locks must resolve the same
 # version or the shell stops resolving.
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
+tokio = { version = "=1.53.4", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
 futures = "=0.3.34"
 async-trait = "=0.1.92"
 # serde / data
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
 # schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
-schemars = "=1.2.1"
+schemars = "=1.2.3"
 toml = "=1.1.6"
 # errors / logging
 thiserror = "=2.0.20"
-anyhow = "=1.0.103"
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+anyhow = "=1.0.105"
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 # time / hashing / ids / paths
-time = { version = "=0.3.53", features = ["serde", "formatting", "parsing", "macros"] }
+time = { version = "=0.3.55", features = ["serde", "formatting", "parsing", "macros"] }
 shlex = "=2.0.1"
-sha2 = "=0.11.0"
+sha2 = "=0.11.3"
 xxhash-rust = { version = "=0.8.18", features = ["xxh64", "xxh3"] }
-camino = { version = "=1.2.4", features = ["serde1"] }
-smol_str = { version = "=0.3.6", features = ["serde"] }
+camino = { version = "=1.2.6", features = ["serde1"] }
+smol_str = { version = "=0.3.7", features = ["serde"] }
 # storage (embedded, in-process, no Docker)
 # WHY these pins: stock SQLite is the only storage engine before MVP. `bundled` compiles
 # SQLite into the binary so every platform, the phone included, runs one known version; `functions`
@@ -63,26 +63,26 @@ uuid = { version = "=1.26.1", features = ["v4", "serde"] }
 # WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
 # which only type-checks where `c_char` is signed — the aarch64-linux CI tier
 # cannot compile them at all.
-pdfium-render = "=0.9.4"
+pdfium-render = "=0.9.7"
 image = "=0.25.10"
 # findings interchange (SARIF 2.1.0)
 serde-sarif = "=0.8.0"
 # fe dev server (Playwright target over the real core)
 axum = "=0.8.9"
 # fs walk (gitignore-aware)
-ignore = "=0.4.28"
+ignore = "=0.4.35"
 # pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
 # default-features off: the legs here need only commit_as (headless), write_blob, edit_tree and
 # index_from_tree, so the default feature set is surface we would carry without calling.
 gix = { version = "=0.91.0", default-features = false }
 # OpenAI BPE token pre-count (Em1 embed guard). cl100k only: naming o200k would link its vocab
 # asset (~+3.6MiB) for an encoding no consumer requests.
-tiktoken-rs = { version = "=0.12.0", default-features = false }
+tiktoken-rs = { version = "=0.12.1", default-features = false }
 # mcp
 rmcp = { version = "=3.9.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
-reqwest = { version = "=0.13.4", default-features = false, features = ["json", "rustls", "http2"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls", "http2"] }
 # Apple push provider token: ES256 over the team's .p8 key. The version the desktop app
 # already compiles through rustls, so the app builds one copy.
 ring = "=0.17.14"
@@ -91,7 +91,7 @@ clap = { version = "=4.6.7", features = ["derive"] }
 # platform data dirs; the version Tauri 2.12 uses, so the app builds one copy
 dirs = "=7.0.0"
 # harness runner (lane; verified crates.io 2026-07-12)
-tokio-util = "=0.7.18"
+tokio-util = "=0.7.20"
 url = { version = "=2.5.9", features = ["serde"] }
 # MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
 # ONE tag for both: lagom-proxy reaches lagom-core through lagom's own workspace, so two tags
@@ -108,9 +108,9 @@ tempfile = "=3.27.0"
 pretty_assertions = "=1.4.1"
 # The HTTPS + HTTP/2 server standing in for Apple's push service at the network boundary: the
 # versions reqwest already builds, so tests add no copy.
-h2 = "=0.4.19"
+h2 = "=0.4.21"
 http = "=1.4.2"
-tokio-rustls = { version = "=0.26.4", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
 
 [workspace.lints.rust]
 # cargo-llvm-cov sets `cfg(coverage)`; a test whose measured rows do not hold under coverage
