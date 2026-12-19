@@ -2,6 +2,7 @@
 //! Each module holds one area's tests.
 
 mod board_embed_support;
+mod initialize_support;
 
 mod apply_cas_mixed_band;
 mod apply_cas_multi_close;

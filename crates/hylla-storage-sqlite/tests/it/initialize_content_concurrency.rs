@@ -12,14 +12,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::initialize_support::*;
 use hylla_model::{
     ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
 };
-#[path = "initialize_support.rs"]
-mod initialize_support;
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use hylla_test_support::rows::end_from_stored;
-use initialize_support::*;
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
