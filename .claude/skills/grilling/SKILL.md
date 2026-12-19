@@ -12,6 +12,9 @@ constitution and your role's limits still apply.
 Interview the developer relentlessly until you share one understanding of the plan. Map it as a
 design tree: each decision branches into the decisions that hang off it.
 
+**grilling: clean first.**
+Before the first question: read the cards this covers against the whole board and the code. Settle from the developer's own answers what he already answered, link each answer, and do not ask it again. Ask what is left with the board's and the code's state said in the question.
+
 **grilling: one parent card, one sub-card per group.**
 One card is the parent of the whole grilling: the map card when the grilling belongs to a map,
 otherwise one `GRILLING: <the plan>` card in Discussions. Search the board first; use an existing
