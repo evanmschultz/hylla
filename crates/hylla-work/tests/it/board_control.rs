@@ -1110,6 +1110,46 @@ async fn living_writer(
 }
 
 #[tokio::test]
+async fn system_card_patch_accepts_the_developer_before_and_after_a_rename() {
+    let s = stores().await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let board = Board::new(&s.work, &s.settings);
+    let made = card_by(
+        &s,
+        "glossary",
+        "ready",
+        Author::new("system").expect("system"),
+    )
+    .await;
+    let patch = |body: &str| hylla_work::CardPatch {
+        body: Some(body.into()),
+        ..Default::default()
+    };
+    let edited = board
+        .patch(&made, &developer(), patch("First"), &limits)
+        .await
+        .expect("developer patch");
+    assert_eq!(edited.body, "First");
+    s.settings
+        .setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"developer": "person"}}),
+        )
+        .await
+        .expect("rename");
+    let person = Author::new("person").expect("current name");
+    let patched = board
+        .patch(&edited, &person, patch("Second"), &limits)
+        .await
+        .expect("current developer patch");
+    assert_eq!(patched.body, "Second");
+    board
+        .set_editors(&patched, &person, Vec::new())
+        .await
+        .expect("current developer can clear");
+}
+
+#[tokio::test]
 async fn system_card_text_and_links_need_the_developer_or_a_live_orch_claim() {
     let s = stores().await;
     s.settings.seed_default_agent_types().await.expect("types");

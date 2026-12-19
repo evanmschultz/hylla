@@ -650,8 +650,15 @@ impl<'a> Board<'a> {
             .is_some_and(|kind| kind.declaration.name == "orch"))
     }
 
-    async fn may_edit_system(&self, by: &Author) -> Result<bool, SettingsError> {
-        Ok(by.is_developer() || self.is_orch(by).await?)
+    async fn may_edit_system(
+        &self,
+        by: &Author,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<bool, SettingsError> {
+        Ok(
+            names.current(by.as_str()) == names.current(crate::DEVELOPER)
+                || self.is_orch(by).await?,
+        )
     }
 
     /// System cards never grant rights by name, even on a row listing editors.
@@ -659,7 +666,7 @@ impl<'a> Board<'a> {
         let names = self.settings.board_names().await?;
         let (maker, is_maker) = self.maker_of(card, by, &names).await?;
         if maker.is_system() {
-            return if self.may_edit_system(by).await? {
+            return if self.may_edit_system(by, &names).await? {
                 Ok(())
             } else {
                 Err(BoardControlError::NotTheAuthor {
@@ -1901,7 +1908,7 @@ impl<'a> Board<'a> {
             });
         }
         if maker.is_system() {
-            if !self.may_edit_system(by).await? {
+            if !self.may_edit_system(by, &names).await? {
                 return Err(BoardControlError::EditorsRefused {
                     reason: "Only the developer or an orch writing under its live name claim can clear a system card's editor list".to_owned(),
                 });

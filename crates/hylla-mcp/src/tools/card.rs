@@ -659,18 +659,6 @@ pub(crate) enum CardToolError {
     PurgeRefused { tool: &'static str, reason: String },
 }
 
-/// The writer a board call names, refused when it is the person: every MCP
-/// write is an agent's, so none is written as theirs. A name holding any
-/// character outside [`hylla_work::AUTHOR_NAME_CHARS`] is refused too, so no
-/// look-alike or invisible character passes one writer off as another.
-pub(crate) fn writer(tool: &'static str, name: impl Into<String>) -> Result<Author, CardToolError> {
-    let name = name.into();
-    if name.trim().eq_ignore_ascii_case(hylla_work::DEVELOPER) {
-        return Err(CardToolError::AsThePerson { tool, author: name });
-    }
-    Author::named(name).map_err(|source| CardToolError::refused_or_work(tool, source))
-}
-
 /// The sessions a write by `author` is addressed to. Each must be a name
 /// `hylla serve --board-channel` takes, so none names a channel that can
 /// never exist, and none may repeat. The writer's own name is refused too,
@@ -761,6 +749,35 @@ async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, Wo
 }
 
 impl HyllaServer {
+    /// MCP writes as an agent, never as the person, even after a rename.
+    /// Only the aliases row is needed, not every identity on the board.
+    async fn writer(
+        &self,
+        tool: &'static str,
+        name: impl Into<String>,
+    ) -> Result<Author, CardToolError> {
+        let name = name.into();
+        if name.trim().eq_ignore_ascii_case(hylla_work::DEVELOPER) {
+            return Err(CardToolError::AsThePerson { tool, author: name });
+        }
+        let author =
+            Author::named(name).map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        if let Some(settings) = &self.settings {
+            let aliases = settings
+                .board_aliases()
+                .await
+                .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
+            let names = hylla_settings::BoardNames::new(aliases, Vec::new());
+            if names.current(author.as_str()) == names.current(hylla_work::DEVELOPER) {
+                return Err(CardToolError::AsThePerson {
+                    tool,
+                    author: author.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(author)
+    }
+
     /// Who a write by `author` reaches: each of `to`, every one as the
     /// current name it means, as [`hylla_work::address_message`] rules it
     /// under `terms`, read through this serve's board-name locks. Nothing is
@@ -5716,7 +5733,7 @@ impl HyllaServer {
         }
         let card_key = reach(tool, caller, params.card_key.as_deref())?.to_owned();
         let author = match caller {
-            BoardCaller::Agent(pin) => writer(tool, pin.agent_id())?,
+            BoardCaller::Agent(pin) => self.writer(tool, pin.agent_id()).await?,
             BoardCaller::Orchestrator => {
                 for (arg, given) in [("card_id", &params.card_id), ("agent_id", &params.agent_id)] {
                     if given.is_some() {
@@ -5726,7 +5743,7 @@ impl HyllaServer {
                 let named = params
                     .author
                     .ok_or(CardToolError::AuthorNotNamed { tool })?;
-                writer(tool, named)?
+                self.writer(tool, named).await?
             }
         };
         let card = self.existing_card(work, tool, &card_key).await?;
@@ -5781,7 +5798,7 @@ impl HyllaServer {
                 WorkError::EmptyBody { field: "body" },
             ));
         }
-        let author = writer(tool, params.agent_id)?;
+        let author = self.writer(tool, params.agent_id).await?;
         let mut note = NoteStep {
             tool,
             kind,
@@ -6149,7 +6166,7 @@ impl HyllaServer {
             Some(key) => Some(self.reached(TOOL, Some(&key))?.to_owned()),
             None => None,
         };
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let Reached { to, not_held } = self
             .addressed(TOOL, &author, to, None, SendTerms::default())
             .await?;
@@ -6253,7 +6270,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
         let asks = ask.unwrap_or(true) && columns.needs_human(&column);
@@ -6297,7 +6314,7 @@ impl HyllaServer {
         } = params;
         let refuse = |source| CardToolError::refused_or_work(tool, source);
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
-        let mut author = writer(tool, &author)?;
+        let mut author = self.writer(tool, &author).await?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         if archive_reach == Some(ArchiveReach::Own) {
             let Some(channel) = &self.board_channel else {
@@ -6359,7 +6376,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_question_ask";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
@@ -6412,7 +6429,7 @@ impl HyllaServer {
         to: Vec<String>,
     ) -> Result<NoteStep, CardToolError> {
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
-        let author = writer(tool, author)?;
+        let author = self.writer(tool, author).await?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         let Reached { to, not_held } = self
             .addressed(tool, &author, to, Some(&card.id), SendTerms::default())
@@ -6461,7 +6478,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_attach";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let target = match target_id {
             None => card.id,
@@ -7165,7 +7182,7 @@ impl HyllaServer {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
         let card_key = self.reached(tool, Some(card_key))?.to_owned();
-        let author = writer(tool, author)?;
+        let author = self.writer(tool, author).await?;
         let card = self.existing_card(work, tool, &card_key).await?;
         Ok((card_key, card, author))
     }
@@ -7202,7 +7219,7 @@ impl HyllaServer {
                 let Some(card) = self.card_a_duty_outlived(TOOL, &named, &params).await? else {
                     return Err(missing);
                 };
-                let author = writer(TOOL, params.author.clone())?;
+                let author = self.writer(TOOL, params.author.clone()).await?;
                 (named, card, author)
             }
             Err(other) => return Err(other),
@@ -7374,7 +7391,7 @@ impl HyllaServer {
         }
         let work = self.work_for(tool)?;
         let limits = self.limits_for(tool)?;
-        let author = writer(tool, params.author)?;
+        let author = self.writer(tool, params.author).await?;
         let declared = self.queue_declared(tool).await?;
         self.check_holder_writes(tool, &author, &declared)?;
         // No row's version is the nil id, so a handle that is no uuid names nothing too.
@@ -7413,7 +7430,7 @@ impl HyllaServer {
             ));
         }
         let work = self.work_for(tool)?;
-        let author = writer(tool, params.author)?;
+        let author = self.writer(tool, params.author).await?;
         let declared = self.queue_declared(tool).await?;
         self.check_holder_writes(tool, &author, &declared)?;
         let id = super::search::parse_node_id(row);
@@ -8513,7 +8530,7 @@ impl HyllaServer {
     ) -> Result<BoardColumnChangeOutput, CardToolError> {
         const TOOL: &str = "hylla_board_column_change";
         self.refuse_pinned(TOOL)?;
-        let author = writer(TOOL, params.author)?;
+        let author = self.writer(TOOL, params.author).await?;
         let approved_by = super::search::parse_node_id(params.approved_by);
         let columns = self
             .board_for(TOOL)?
@@ -8648,7 +8665,7 @@ impl HyllaServer {
                 WorkError::EmptyBody { field: "body" },
             ));
         }
-        let author = writer(tool, agent_id)?;
+        let author = self.writer(tool, agent_id).await?;
         let mut note = NoteStep {
             tool,
             kind,
@@ -9560,7 +9577,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let author = writer(TOOL, params.author)?;
+        let author = self.writer(TOOL, params.author).await?;
         let not_found = || CardToolError::QuestionNotFound {
             tool: TOOL,
             question_id: params.question_id.clone(),
@@ -17641,8 +17658,17 @@ mod tests {
             .expect("ask");
         let work = orch.work_graph().expect("work");
         let before = work.high_water().await.expect("high water");
+        orch.settings_db()
+            .expect("settings")
+            .setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": {"developer": "person"}}),
+            )
+            .await
+            .expect("rename");
         for (person, code) in [
             ("system", "author-is-system"),
+            ("person", "author-is-the-person"),
             ("developer", "author-is-the-person"),
             ("Developer", "author-is-the-person"),
             (" developer ", "author-is-the-person"),
@@ -17707,6 +17733,20 @@ mod tests {
                         card_key: "x".into(),
                         author: by(),
                         pinned: true,
+                    })
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+                ),
+                (
+                    "hylla_card_patch",
+                    orch.run_card_patch(CardPatchParams {
+                        card_key: "x".into(),
+                        author: by(),
+                        version: "unused".into(),
+                        title: Some("Patched".into()),
+                        ops: vec![],
+                        links_add: vec![],
+                        links_remove: vec![],
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
