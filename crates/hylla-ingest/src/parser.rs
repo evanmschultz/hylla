@@ -246,7 +246,7 @@ pub struct FileFacts {
     /// Lexical scope tree: per-scope bindings + resolved value-identifier
     /// occurrences (bage `extract_scopes`). `None` = unsupported language.
     pub scopes: Option<ScopeTree>,
-    /// Rust named and tuple field types, in the same scope arena as values.
+    /// Rust and TypeScript named and tuple field types, in the same scope arena as values.
     pub field_types: Vec<inspect::TypeOccurrence>,
     /// Every statement the language's declared rule reads as a re-export, in
     /// source order; empty when no rule is declared for the language.
@@ -1407,11 +1407,12 @@ fn facts_of<'r>(
         Facts::Supported { imports, exports } => {
             // A language with facts but no scope model yields `None`, never an
             // empty tree a pass would misread as "resolved, zero occurrences".
-            let (scopes, mut field_types) = if lang == Lang::Rust {
-                inspect::extract_scopes_with_types(opened)
-            } else {
-                (inspect::extract_scopes(opened), Vec::new())
-            };
+            let (scopes, mut field_types) =
+                if matches!(lang, Lang::Rust | Lang::TypeScript | Lang::Tsx) {
+                    inspect::extract_scopes_with_types(opened)
+                } else {
+                    (inspect::extract_scopes(opened), Vec::new())
+                };
             field_types.retain(|site| {
                 matches!(
                     site.position,

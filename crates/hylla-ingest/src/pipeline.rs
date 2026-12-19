@@ -10937,6 +10937,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn typescript_fields_link_their_owners_without_moving_value_edges() {
+        let src = "export const LIMIT = 1;\nexport function read() { return LIMIT; }\nclass Item {}\nfunction make() { return new Item(); }\ninterface Shape {}\ninterface Packet<T> { readonly item?: Item | T; other: Item; own: Packet<T>; }\nclass Tile { shape: Shape; }\ntype Options = { both: Shape & Item };\ntype Pair = [left: Item, right: Shape];\n";
+        for (lang, path) in [("typescript", "types.ts"), ("tsx", "types.tsx")] {
+            let artifact = ArtifactRef::new("fixture/type-fields", "main").unwrap();
+            let (storage, outcome) = ingest_files_with_server(
+                &[(path, src)],
+                crate::lsp::peer::named_server(lang, &[&calls(&[])]),
+                session_bounds(std::time::Duration::from_secs(5)),
+                &artifact,
+            )
+            .await;
+            let report = outcome.unwrap();
+            assert!(
+                report.unresolved_imports.is_empty(),
+                "{lang}: {:?}",
+                report.unresolved_imports
+            );
+            let mut edges = storage.edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            });
+            let mut references = Vec::new();
+            while let Some(edge) = edges.next().await {
+                let edge = edge.unwrap();
+                if edge.relation_kind.as_deref() == Some("references") {
+                    references.push(format!(
+                        "{} -> {}",
+                        edge.from.to_string().rsplit('/').next().unwrap(),
+                        edge.to.to_string().rsplit('/').next().unwrap()
+                    ));
+                }
+            }
+            references.sort();
+            assert_eq!(
+                references,
+                [
+                    "Options -> Item",
+                    "Options -> Shape",
+                    "Packet -> Item",
+                    "Pair -> Item",
+                    "Pair -> Shape",
+                    "Tile -> Shape",
+                    "read -> LIMIT"
+                ],
+                "{lang}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_field_definition_keeps_values_and_reaches_declared_bodies() {
         let logs = TempDir::new().unwrap();
         let log = utf8_root(&logs).join("requests.jsonl");

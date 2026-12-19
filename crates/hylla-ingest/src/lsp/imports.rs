@@ -1,7 +1,7 @@
 //! `imports` edges from each language server's go-to-definition.
 //!
 //! The server decides the target of each imported name, module binding or
-//! undecided use and Rust field type. Definite imports and field types need
+//! undecided use and Rust or TypeScript field type. Definite imports and field types need
 //! a target to count as resolved.
 //! A definition in the file holding the use (`use super::Foo;` in an inline
 //! `mod tests`) gives a `references` edge from the using unit to the declared
@@ -336,8 +336,21 @@ struct FileIndex {
     document: Arc<Document>,
     file_id: NodeId,
     units: Vec<Unit>,
+    /// Only TS field lookups include class and interface containers. Empty
+    /// where the ordinary unit index already covers every field owner.
+    field_units: Vec<Unit>,
     /// Exact name positions only. These declarations are targets, never source units.
     module_values: HashMap<u64, (NodeId, std::ops::Range<u64>)>,
+}
+
+impl FileIndex {
+    fn endpoints(&self, field: bool) -> &[Unit] {
+        if field && !self.field_units.is_empty() {
+            &self.field_units
+        } else {
+            &self.units
+        }
+    }
 }
 
 /// One position to put to a server, and the node the use sits in.
@@ -452,6 +465,7 @@ pub(crate) struct Definition {
     line: u32,
     character: u32,
     file_only: bool,
+    field: bool,
     /// A module prefix and a resolved call must agree at this exact use.
     path_end: Option<(Utf8PathBuf, u64)>,
 }
@@ -513,6 +527,7 @@ pub(crate) fn plan(
                     document,
                     file_id: crate::builder::code::file_node_id(artifact, path.as_str()),
                     units: Vec::new(),
+                    field_units: Vec::new(),
                     module_values: HashMap::new(),
                 },
             );
@@ -521,27 +536,41 @@ pub(crate) fn plan(
             .entry(language.to_owned())
             .or_default()
             .insert(path.clone());
-        if units
+        let is_unit = units
             .is_unit(&node.core)
-            .map_err(|e| ImportEdgeError::Units(Box::new(e)))?
-        {
-            index
-                .get_mut(path)
-                .expect("the file was just indexed")
-                .units
-                .push(Unit {
-                    id: node.core.id.clone(),
-                    start: locator.start_byte,
-                    end: locator.end_byte,
-                    binding: symbols::binding_of(names, &node.core.id, locator.start_byte),
-                    depth: depth.of_node(&node.core.id),
-                    named: names.contains_key(&node.core.id),
-                });
+            .map_err(|e| ImportEdgeError::Units(Box::new(e)))?;
+        let field_container = matches!(language, "typescript" | "tsx")
+            && matches!(
+                node.core.kind.as_str(),
+                "code.class_declaration"
+                    | "code.abstract_class_declaration"
+                    | "code.class"
+                    | "code.interface_declaration"
+            );
+        if is_unit || field_container {
+            let file = index.get_mut(path).expect("the file was just indexed");
+            let entries = if is_unit {
+                &mut file.units
+            } else {
+                &mut file.field_units
+            };
+            entries.push(Unit {
+                id: node.core.id.clone(),
+                start: locator.start_byte,
+                end: locator.end_byte,
+                binding: symbols::binding_of(names, &node.core.id, locator.start_byte),
+                depth: depth.of_node(&node.core.id),
+                named: names.contains_key(&node.core.id),
+            });
         }
     }
     for file in index.values_mut() {
-        file.units
-            .sort_by_key(|u| (u.start, std::cmp::Reverse(u.end)));
+        let order = |u: &Unit| (u.start, std::cmp::Reverse(u.end));
+        file.units.sort_by_key(order);
+        if !file.field_units.is_empty() {
+            file.field_units.extend_from_slice(&file.units);
+            file.field_units.sort_by_key(order);
+        }
     }
 
     // Only a file served by this session can supply a lookup position.
@@ -606,6 +635,7 @@ pub(crate) fn plan(
         }
         let mut add = |queries: &mut Vec<Query>,
                        index: &mut Option<usize>,
+                       endpoints: &[Unit],
                        start: usize,
                        name: &str,
                        report_missing,
@@ -613,7 +643,7 @@ pub(crate) fn plan(
             let Ok((line, character)) = entry.document.position_at(start) else {
                 return;
             };
-            let from = innermost(&entry.units, start as u64)
+            let from = innermost(endpoints, start as u64)
                 .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
             if let Some(i) = *index {
                 queries[i].others.push((from, line, character));
@@ -680,6 +710,7 @@ pub(crate) fn plan(
             add(
                 &mut plan.queries,
                 seen.entry(key).or_default(),
+                &entry.units,
                 occurrence.start_byte,
                 &occurrence.name,
                 imported,
@@ -694,6 +725,7 @@ pub(crate) fn plan(
             add(
                 &mut plan.field_types,
                 types.entry(key).or_default(),
+                entry.endpoints(true),
                 site.start_byte,
                 &site.name,
                 true,
@@ -834,20 +866,21 @@ pub(crate) fn fold(
                 })? as u64;
             // A definition in the file that asked is no `imports` edge: the
             // file holds what it names. A unit it names is a `references` edge.
+            let endpoints = target.endpoints(definition.field);
             if target.file_id == definition.from_file {
                 let declared = plan
                     .plans
                     .get(&answer.language)
                     .and_then(|language| language.declared.get(path));
-                for to in same_file_target(target, declared, &definition.from, byte) {
+                for to in same_file_target(target, endpoints, declared, &definition.from, byte) {
                     same_file.insert((definition.from.clone(), to));
                 }
                 continue;
             }
             pairs.insert((definition.from_file.clone(), target.file_id.clone()));
-            match bound_or_innermost(&target.units, byte) {
+            match bound_or_innermost(endpoints, byte) {
                 Some(to) => pairs.extend(
-                    pieces(&target.units, &to.id)
+                    pieces(endpoints, &to.id)
                         .into_iter()
                         .map(|to| (definition.from.clone(), to)),
                 ),
@@ -887,6 +920,7 @@ pub(crate) fn fold(
 /// no declaration's name is the import itself: no edge.
 fn same_file_target(
     file: &FileIndex,
+    units: &[Unit],
     declared: Option<&HashSet<u64>>,
     from: &NodeId,
     byte: u64,
@@ -894,11 +928,11 @@ fn same_file_target(
     if !declared.is_some_and(|names| names.contains(&byte)) {
         return Vec::new();
     }
-    let Some(from) = file.units.iter().find(|u| &u.id == from) else {
+    let Some(from) = units.iter().find(|u| &u.id == from) else {
         return Vec::new();
     };
     // A bound function owns its binding before the surrounding declaration does.
-    let Some(to) = bound_or_innermost(&file.units, byte) else {
+    let Some(to) = bound_or_innermost(units, byte) else {
         return file
             .module_values
             .get(&byte)
@@ -910,7 +944,7 @@ fn same_file_target(
     if to.id == from.id {
         return Vec::new();
     }
-    let pieces = pieces(&file.units, &to.id);
+    let pieces = pieces(units, &to.id);
     // A later piece naming its own unit depends on the piece the name stands
     // on, so that piece is re-summarised when the named one changes.
     if pieces.contains(&from.id) {
@@ -921,7 +955,7 @@ fn same_file_target(
     let holds_from = |u: &Unit| u.depth < from.depth && u.start <= from.start && from.start < u.end;
     pieces
         .into_iter()
-        .filter(|piece| !file.units.iter().any(|u| &u.id == piece && holds_from(u)))
+        .filter(|piece| !units.iter().any(|u| &u.id == piece && holds_from(u)))
         .collect()
 }
 
@@ -1079,11 +1113,17 @@ impl Plan {
         };
         let mut found = Vec::new();
         let mut stayed = Vec::new();
-        for (query, answers) in self
+        for (field, (query, answers)) in self
             .queries
             .iter()
             .zip(values)
-            .chain(self.field_types.iter().zip(fields))
+            .map(|answer| (false, answer))
+            .chain(
+                self.field_types
+                    .iter()
+                    .zip(fields)
+                    .map(|answer| (true, answer)),
+            )
         {
             let absolute = root.join(&query.path);
             let mut reason = None;
@@ -1119,6 +1159,7 @@ impl Plan {
                     line: at.start_line,
                     character: at.start_char,
                     file_only,
+                    field,
                     path_end: if file_only && language == "rust" {
                         query
                             .path_end(line, column)
@@ -2454,15 +2495,25 @@ mod tests {
     }
 
     async fn rust_plan(src: &str, target: &str) -> (ArtifactRef, ImportsPlan) {
-        let (dir, documents, mut built) = symbols::built_one("lib.rs", src).await;
+        two_file_plan("rust", "lib.rs", src, "b.rs", target).await
+    }
+
+    async fn two_file_plan(
+        language: &str,
+        source: &str,
+        src: &str,
+        other_path: &str,
+        target: &str,
+    ) -> (ArtifactRef, ImportsPlan) {
+        let (dir, documents, mut built) = symbols::built_one(source, src).await;
         let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
         let parser = crate::testing::shipped_parser();
         let (_, facts) = parser
-            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .parse_with_facts(Utf8Path::new(source), src.as_bytes(), |_| None)
             .unwrap();
-        std::fs::write(dir.path().join("b.rs"), target).unwrap();
+        std::fs::write(dir.path().join(other_path), target).unwrap();
         let (parsed, other_facts) = parser
-            .parse_with_facts(Utf8Path::new("b.rs"), target.as_bytes(), |_| None)
+            .parse_with_facts(Utf8Path::new(other_path), target.as_bytes(), |_| None)
             .unwrap();
         let other = crate::builder::CodeBuilder::new()
             .build_file(&artifact, Snapshot::new(1), &parsed)
@@ -2471,7 +2522,7 @@ mod tests {
         built.name_starts.extend(other.name_starts);
         built.edges.extend(other.edges);
         let plan = plan(
-            &HashSet::from(["rust".to_owned()]),
+            &HashSet::from([language.to_owned()]),
             &crate::testing::shipped_embedding_units(),
             &documents,
             &built.name_starts.iter().cloned().collect(),
@@ -2482,6 +2533,115 @@ mod tests {
         )
         .unwrap();
         (artifact, plan)
+    }
+
+    #[tokio::test]
+    async fn typescript_field_imports_follow_one_hop_and_only_link_confirmed_targets() {
+        use crate::lsp::peer::Script;
+        let src = "import type { A, B } from './index';
+import { C } from './index';
+import * as ns from './index';
+interface Request<T> {
+ a: A;
+ b: B;
+ c: C;
+ d: ns.A;
+ e: Array<Promise<Record<string, T>>>;
+ f: typeof x;
+ g: number;
+ h: Missing;
+ i: (x: A) => B;
+ j: Forwarded;
+}
+enum State { Ready }
+function ignore(x: Param): Result { throw 0; }
+";
+        const LOCAL: &str = "file:///root/lib.ts";
+        const TYPES: &str = "file:///root/index.d.ts";
+        const LIB: &str = "file:///lib/lib.es.d.ts";
+        let (artifact, plan) = two_file_plan(
+            "typescript",
+            "lib.ts",
+            src,
+            "index.d.ts",
+            "export interface A {}\nexport class C {}\nexport interface Other {}\nexport { Forwarded } from './other';\n",
+        )
+        .await;
+        let mut client = Script::Definitions(&[
+            ((4, 4), (LOCAL, 0, 14)),
+            ((0, 14), (TYPES, 0, 17)),
+            ((5, 4), (LOCAL, 0, 17)),
+            ((0, 17), (LOCAL, 0, 17)),
+            ((6, 4), (TYPES, 1, 13)),
+            // The old namespace head is an undecided value, separate from the type tail.
+            ((7, 4), ("file:///lib/namespace.ts", 1, 0)),
+            ((7, 7), (TYPES, 2, 17)),
+            ((8, 4), (LIB, 1, 0)),
+            ((8, 10), (LIB, 2, 0)),
+            ((8, 18), (LIB, 3, 0)),
+            // An answer on a re-export names the file, not the forwarded declaration.
+            ((13, 4), (TYPES, 3, 9)),
+        ])
+        .client(&[]);
+        client.initialize("file:///root").unwrap();
+        let root = Utf8Path::new("/root");
+        let output = plan.ask_session(
+            &SessionScope::language_wide("typescript"),
+            &mut client,
+            root,
+            &ReadyGates::default(),
+            FOUR,
+            &mut Deadlines::default(),
+        );
+        let result = fold(
+            &plan,
+            &HashMap::new(),
+            vec![SessionOutput {
+                language: "typescript".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap();
+        assert_eq!(
+            result.external,
+            BTreeMap::from([
+                ("/lib/lib.es.d.ts".into(), 3),
+                ("/lib/namespace.ts".into(), 1)
+            ])
+        );
+        let links: BTreeSet<_> = result
+            .edges
+            .iter()
+            .map(|e| {
+                assert_eq!(e.relation_kind.as_deref(), Some("imports"));
+                format!("{} -> {}", e.from, e.to)
+            })
+            .collect();
+        assert_eq!(
+            links,
+            BTreeSet::from([
+                "example/symbols@main/lib.ts -> example/symbols@main/index.d.ts".to_owned(),
+                "example/symbols@main/lib.ts/Request -> example/symbols@main/index.d.ts".to_owned(),
+                "example/symbols@main/lib.ts/Request -> example/symbols@main/index.d.ts/A"
+                    .to_owned(),
+                "example/symbols@main/lib.ts/Request -> example/symbols@main/index.d.ts/C"
+                    .to_owned(),
+                "example/symbols@main/lib.ts/Request -> example/symbols@main/index.d.ts/Other"
+                    .to_owned(),
+            ])
+        );
+        let misses: Vec<_> = result
+            .unresolved
+            .iter()
+            .map(|g| (g.line, g.name.as_str()))
+            .collect();
+        assert_eq!(misses, [(6, "B"), (12, "Missing"), (13, "B")]);
     }
 
     async fn deadline_fixture(fields: bool, silent_values: u32) -> ImportEdges {
@@ -2638,6 +2798,11 @@ mod tests {
                                 method: "textDocument/definition".into(),
                                 after: std::time::Duration::ZERO,
                                 request: None,
+                            }),
+                            23 => Err(LspError::Refused {
+                                method: "textDocument/definition".into(),
+                                code: None,
+                                message: "no target".into(),
                             }),
                             _ => Ok(vec![]),
                         })
@@ -3276,6 +3441,7 @@ mod tests {
                 FileIndex {
                     document: Arc::clone(&line),
                     file_id: unit("src/lib.rs", 0, 400, 0).id,
+                    field_units: Vec::new(),
                     module_values: HashMap::new(),
                     units,
                 },
@@ -3286,6 +3452,7 @@ mod tests {
                     document: line,
                     file_id: unit("src/b.rs", 0, 400, 0).id,
                     units: b_units,
+                    field_units: Vec::new(),
                     module_values: HashMap::new(),
                 },
             ),
@@ -3324,6 +3491,7 @@ mod tests {
             line,
             character,
             file_only: false,
+            field: false,
             path_end: None,
         }
     }
@@ -3436,6 +3604,7 @@ mod tests {
         let file = FileIndex {
             document: Arc::new(Document::new("x".repeat(400))),
             file_id: id_of("lib.rs"),
+            field_units: Vec::new(),
             module_values: HashMap::new(),
             units,
         };
@@ -3456,7 +3625,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                same_file_target(&file, Some(&declared), &id_of(from), 3),
+                same_file_target(&file, &file.units, Some(&declared), &id_of(from), 3),
                 expected,
                 "{case}"
             );
@@ -3495,6 +3664,7 @@ mod tests {
                 document: Arc::new(Document::new("pub fn unrelated() {}".into())),
                 file_id: file.clone(),
                 units: vec![unit("wide.rs/unrelated", 0, 21, 1)],
+                field_units: Vec::new(),
                 module_values: HashMap::new(),
             },
         );

@@ -39,10 +39,14 @@ pub(crate) enum Script {
     Ready,
     Warm,
     Imports(ImportAnswer),
+    /// One document's zero-based positions. Unlisted sites have no definition.
+    Definitions(&'static [DefinitionAt]),
     Loading,
     Calls(&'static [(&'static str, &'static str)]),
     Missing(&'static str, &'static str),
 }
+
+pub(crate) type DefinitionAt = ((u64, u64), (&'static str, u64, usize));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportAnswer {
@@ -283,6 +287,12 @@ impl PeerWriter {
         let result = match method {
             "initialize" => {
                 json!({"capabilities":{"definitionProvider":true,"callHierarchyProvider":true,"implementationProvider":true,"hoverProvider":true}})
+            }
+            "textDocument/definition" if let Script::Definitions(sites) = self.script => {
+                let column = params["position"]["character"].as_u64().unwrap();
+                Value::Array(sites.iter().filter(|(at, _)| *at == (line, column))
+                    .map(|(_, (uri, row, col))| json!({"uri":uri, "range":span(*row, *col, *col)}))
+                    .collect())
             }
             "textDocument/definition" => {
                 json!([{"uri":uri, "range":{"start":params["position"], "end":params["position"]}}])
