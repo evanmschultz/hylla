@@ -500,33 +500,35 @@ package(hylla-foundation)
 | package(=mapeq) & (
     test(=detect_bytes_identical_across_input_order_and_process)
 )
-| package(=hylla-mcp) & (
-    (test(/^notify::apns::tests::[^:]+$/) & not (
-        test(=notify::apns::tests::a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token)
-        | test(=notify::apns::tests::base64_matches_rfc_4648_vectors_in_both_directions)
-        | test(=notify::apns::tests::every_named_reason_round_trips_and_anything_else_is_kept_only_if_name_shaped)
-        | test(=notify::apns::tests::no_debug_form_shows_the_team_the_key_id_the_key_path_or_the_token)
-        | test(=notify::apns::tests::the_apple_endpoints_are_apples_own_hosts)
-        | test(=notify::apns::tests::the_held_token_is_reused_inside_the_refresh_age_and_reminted_at_it)
+| package(=hylla-notify) & (
+    (test(/^apns::tests::[^:]+$/) & not (
+        test(=apns::tests::a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token)
+        | test(=apns::tests::base64_matches_rfc_4648_vectors_in_both_directions)
+        | test(=apns::tests::every_named_reason_round_trips_and_anything_else_is_kept_only_if_name_shaped)
+        | test(=apns::tests::no_debug_form_shows_the_team_the_key_id_the_key_path_or_the_token)
+        | test(=apns::tests::the_apple_endpoints_are_apples_own_hosts)
+        | test(=apns::tests::the_held_token_is_reused_inside_the_refresh_age_and_reminted_at_it)
     ))
-    | (test(/^tools::terminal::tests::launch::[^:]+$/) & not (
+    | test(=question_notify::a_hung_sink_fires_the_declared_timeout_and_escalates)
+    | test(=question_notify::a_non_2xx_answer_is_a_loud_rejection)
+    | test(=question_notify::a_terminal_notice_carries_its_heading_and_session_link)
+    | test(=question_notify::an_unset_token_var_is_loud_and_sends_nothing)
+    | test(=question_notify::disabled_makes_no_request)
+    | test(=question_notify::no_link_sends_no_click_header)
+    | test(=question_notify::posts_the_title_as_body_with_ntfy_headers_and_no_token)
+    | test(=question_notify::the_bearer_token_is_read_from_the_named_env_var)
+    | test(=question_notify::the_stable_link_round_trips_and_rides_the_click_header)
+)
+| package(=hylla-mcp) & (
+    (test(/^tools::terminal::tests::launch::[^:]+$/) & not (
         test(=tools::terminal::tests::launch::only_a_name_held_by_a_record_of_a_type_that_keeps_the_tool_reaches_it)
     ))
-    | test(=a_hung_sink_fires_the_declared_timeout_and_escalates)
-    | test(=a_non_2xx_answer_is_a_loud_rejection)
-    | test(=a_terminal_notice_carries_its_heading_and_session_link)
-    | test(=an_unset_token_var_is_loud_and_sends_nothing)
     | test(=board_channel::tests::delete_mid_send::served::a_card_deleted_while_the_loop_sends_leaves_the_loop_running)
     | test(=board_channel::tests::live_items_precede_delivered_only_replay)
-    | test(=disabled_makes_no_request)
-    | test(=no_link_sends_no_click_header)
-    | test(=posts_the_title_as_body_with_ntfy_headers_and_no_token)
     | test(=testing::tests::content_embedding_runtime_embeds_over_the_wire_at_the_declared_width)
     | test(=testing::tests::the_loopback_runtime_embeds_over_the_wire)
     | test(=testing::tests::the_splitting_runtime_holds_the_callers_cap_and_splits)
     | test(=tests::with_gdd_wal_holds_the_live_runtime_it_was_given)
-    | test(=the_bearer_token_is_read_from_the_named_env_var)
-    | test(=the_stable_link_round_trips_and_rides_the_click_header)
     | test(=tests_session_end::a_client_that_leaves_ends_the_serve_cleanly_whoever_sees_it_first)
     | test(=tools::board_search::tests::a_search_deadline_names_the_held_embedding_step_in_the_refusal)
     | test(=tools::board_search::tests::turning_embeddings_on_offers_and_serves_vector_and_mixed)
@@ -2434,33 +2436,38 @@ filter = '''package(=mapeq) & (
 test-group = 'real-program'
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-mcp) & (
-    (test(/^notify::apns::tests::[^:]+$/) & not (
-        test(=notify::apns::tests::a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token)
-        | test(=notify::apns::tests::base64_matches_rfc_4648_vectors_in_both_directions)
-        | test(=notify::apns::tests::every_named_reason_round_trips_and_anything_else_is_kept_only_if_name_shaped)
-        | test(=notify::apns::tests::no_debug_form_shows_the_team_the_key_id_the_key_path_or_the_token)
-        | test(=notify::apns::tests::the_apple_endpoints_are_apples_own_hosts)
-        | test(=notify::apns::tests::the_held_token_is_reused_inside_the_refresh_age_and_reminted_at_it)
+filter = '''package(=hylla-notify) & (
+    (test(/^apns::tests::[^:]+$/) & not (
+        test(=apns::tests::a_pkcs8_key_as_openssl_writes_it_signs_a_verifiable_token)
+        | test(=apns::tests::base64_matches_rfc_4648_vectors_in_both_directions)
+        | test(=apns::tests::every_named_reason_round_trips_and_anything_else_is_kept_only_if_name_shaped)
+        | test(=apns::tests::no_debug_form_shows_the_team_the_key_id_the_key_path_or_the_token)
+        | test(=apns::tests::the_apple_endpoints_are_apples_own_hosts)
+        | test(=apns::tests::the_held_token_is_reused_inside_the_refresh_age_and_reminted_at_it)
     ))
-    | (test(/^tools::terminal::tests::launch::[^:]+$/) & not (
+    | test(=question_notify::a_hung_sink_fires_the_declared_timeout_and_escalates)
+    | test(=question_notify::a_non_2xx_answer_is_a_loud_rejection)
+    | test(=question_notify::a_terminal_notice_carries_its_heading_and_session_link)
+    | test(=question_notify::an_unset_token_var_is_loud_and_sends_nothing)
+    | test(=question_notify::disabled_makes_no_request)
+    | test(=question_notify::no_link_sends_no_click_header)
+    | test(=question_notify::posts_the_title_as_body_with_ntfy_headers_and_no_token)
+    | test(=question_notify::the_bearer_token_is_read_from_the_named_env_var)
+    | test(=question_notify::the_stable_link_round_trips_and_rides_the_click_header)
+)'''
+test-group = 'real-program'
+
+[[profile.default.overrides]]
+filter = '''package(=hylla-mcp) & (
+    (test(/^tools::terminal::tests::launch::[^:]+$/) & not (
         test(=tools::terminal::tests::launch::only_a_name_held_by_a_record_of_a_type_that_keeps_the_tool_reaches_it)
     ))
-    | test(=a_hung_sink_fires_the_declared_timeout_and_escalates)
-    | test(=a_non_2xx_answer_is_a_loud_rejection)
-    | test(=a_terminal_notice_carries_its_heading_and_session_link)
-    | test(=an_unset_token_var_is_loud_and_sends_nothing)
     | test(=board_channel::tests::delete_mid_send::served::a_card_deleted_while_the_loop_sends_leaves_the_loop_running)
     | test(=board_channel::tests::live_items_precede_delivered_only_replay)
-    | test(=disabled_makes_no_request)
-    | test(=no_link_sends_no_click_header)
-    | test(=posts_the_title_as_body_with_ntfy_headers_and_no_token)
     | test(=testing::tests::content_embedding_runtime_embeds_over_the_wire_at_the_declared_width)
     | test(=testing::tests::the_loopback_runtime_embeds_over_the_wire)
     | test(=testing::tests::the_splitting_runtime_holds_the_callers_cap_and_splits)
     | test(=tests::with_gdd_wal_holds_the_live_runtime_it_was_given)
-    | test(=the_bearer_token_is_read_from_the_named_env_var)
-    | test(=the_stable_link_round_trips_and_rides_the_click_header)
     | test(=tests_session_end::a_client_that_leaves_ends_the_serve_cleanly_whoever_sees_it_first)
     | test(=tools::board_search::tests::a_search_deadline_names_the_held_embedding_step_in_the_refusal)
     | test(=tools::board_search::tests::turning_embeddings_on_offers_and_serves_vector_and_mixed)

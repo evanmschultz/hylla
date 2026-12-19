@@ -659,18 +659,6 @@ pub(crate) enum CardToolError {
     PurgeRefused { tool: &'static str, reason: String },
 }
 
-/// The writer a board call names, refused when it is the person: every MCP
-/// write is an agent's, so none is written as theirs. A name holding any
-/// character outside [`hylla_work::AUTHOR_NAME_CHARS`] is refused too, so no
-/// look-alike or invisible character passes one writer off as another.
-pub(crate) fn writer(tool: &'static str, name: impl Into<String>) -> Result<Author, CardToolError> {
-    let name = name.into();
-    if name.trim().eq_ignore_ascii_case(hylla_work::DEVELOPER) {
-        return Err(CardToolError::AsThePerson { tool, author: name });
-    }
-    Author::named(name).map_err(|source| CardToolError::refused_or_work(tool, source))
-}
-
 /// The sessions a write by `author` is addressed to. Each must be a name
 /// `hylla serve --board-channel` takes, so none names a channel that can
 /// never exist, and none may repeat. The writer's own name is refused too,
@@ -706,12 +694,12 @@ fn recipients(
 /// Refuses a name `hylla serve --board-channel` could never take, so no write
 /// waits on a session that can never exist.
 fn channel_name(tool: &'static str, name: &str) -> Result<(), CardToolError> {
-    if Author::named(name).is_err() {
+    if let Some(reason) = hylla_config::board_name_refusal(name) {
         return Err(CardToolError::refused_or_work(
             tool,
             WorkError::BadRecipient {
                 name: name.to_owned(),
-                reason: "a --board-channel name holds only lowercase ASCII letters, digits, '-', '_' and '.'",
+                reason,
             },
         ));
     }
@@ -761,6 +749,35 @@ async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, Wo
 }
 
 impl HyllaServer {
+    /// MCP writes as an agent, never as the person, even after a rename.
+    /// Only the aliases row is needed, not every identity on the board.
+    async fn writer(
+        &self,
+        tool: &'static str,
+        name: impl Into<String>,
+    ) -> Result<Author, CardToolError> {
+        let name = name.into();
+        if name.trim().eq_ignore_ascii_case(hylla_work::DEVELOPER) {
+            return Err(CardToolError::AsThePerson { tool, author: name });
+        }
+        let author =
+            Author::named(name).map_err(|source| CardToolError::refused_or_work(tool, source))?;
+        if let Some(settings) = &self.settings {
+            let aliases = settings
+                .board_aliases()
+                .await
+                .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
+            let names = hylla_settings::BoardNames::new(aliases, Vec::new());
+            if names.current(author.as_str()) == names.current(hylla_work::DEVELOPER) {
+                return Err(CardToolError::AsThePerson {
+                    tool,
+                    author: author.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(author)
+    }
+
     /// Who a write by `author` reaches: each of `to`, every one as the
     /// current name it means, as [`hylla_work::address_message`] rules it
     /// under `terms`, read through this serve's board-name locks. Nothing is
@@ -1053,6 +1070,7 @@ impl CardToolError {
             WorkError::RepeatedThreadEntry => "thread-entry-repeated",
             WorkError::ThreadNotAsRead => "thread-not-as-read",
             WorkError::StillReferenced { .. } => "still-referenced",
+            WorkError::SystemAuthor => "author-is-system",
             WorkError::EmptyAuthor
             | WorkError::AuthorCharset { .. }
             | WorkError::InvalidKey { .. }
@@ -1787,7 +1805,8 @@ pub struct CardEditParams {
     /// ["librarian"], replacing who could; `[]` names no one. Omitted:
     /// unchanged. Given on its own. Only the card's author names editors;
     /// an editor cannot name more, and the person's own cards name none. A
-    /// line in the thread says who changed what.
+    /// line in the thread says who changed what. On system cards only the
+    /// developer or a live orch can clear old names; none can be added.
     #[serde(default)]
     pub editors: Option<Vec<String>>,
 }
@@ -3974,7 +3993,7 @@ pub enum NotifyStatus {
 /// What one board push says and opens: a question to the developer, or a
 /// comment someone else wrote.
 struct BoardPush<'a> {
-    heading: crate::notify::NotifyHeading,
+    heading: hylla_notify::NotifyHeading,
     /// The one line under the heading.
     title: std::borrow::Cow<'a, str>,
     /// The node a tap opens on the phone's board.
@@ -3986,7 +4005,7 @@ impl<'a> BoardPush<'a> {
     /// words: a link in it by its label.
     fn question(question: &'a WorkNode) -> Self {
         Self {
-            heading: crate::notify::NotifyHeading::Question,
+            heading: hylla_notify::NotifyHeading::Question,
             title: hylla_work::plain_words(question.title.as_deref().unwrap_or_default()).into(),
             opens: &question.id,
         }
@@ -3998,37 +4017,37 @@ impl<'a> BoardPush<'a> {
 /// this root declares a phone app. `devices` holds the phones' Apple push
 /// tokens, and `apns` sends to them.
 async fn push_board(
-    apns: &crate::notify::apns::ApnsSender,
+    apns: &hylla_notify::apns::ApnsSender,
     config: &hylla_config::NotifyConfig,
     devices: Option<&hylla_settings::SettingsDb>,
     link: Option<&hylla_settings::QuestionLink>,
     push: BoardPush<'_>,
 ) -> NotifyOutcome {
-    let failed = |e: crate::notify::NotifyError| NotifyOutcome {
+    let failed = |e: hylla_notify::NotifyError| NotifyOutcome {
         status: NotifyStatus::Failed,
         error: Some(e.to_string()),
     };
     let url = match link
-        .map(|link| crate::notify::question_url(link, push.opens.as_str()))
+        .map(|link| hylla_notify::question_url(link, push.opens.as_str()))
         .transpose()
     {
         Ok(url) => url,
         Err(e) => return failed(e),
     };
-    let summary = match crate::notify::QuestionSummary::new(push.title.into_owned(), url) {
+    let summary = match hylla_notify::QuestionSummary::new(push.title.into_owned(), url) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
-    let sent = crate::notify::notify_push_via(apns, config, devices, push.heading, &summary).await;
+    let sent = hylla_notify::notify_push_via(apns, config, devices, push.heading, &summary).await;
     if let Err(err) = &sent {
         tracing::warn!(error = %err, "board push failed; the write is still on the board");
     }
     match sent {
-        Ok(crate::notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
+        Ok(hylla_notify::NotifyReceipt::Sent { .. }) => NotifyOutcome {
             status: NotifyStatus::Sent,
             error: None,
         },
-        Ok(crate::notify::NotifyReceipt::Disabled) => NotifyOutcome {
+        Ok(hylla_notify::NotifyReceipt::Disabled) => NotifyOutcome {
             status: NotifyStatus::Disabled,
             error: None,
         },
@@ -5714,7 +5733,7 @@ impl HyllaServer {
         }
         let card_key = reach(tool, caller, params.card_key.as_deref())?.to_owned();
         let author = match caller {
-            BoardCaller::Agent(pin) => writer(tool, pin.agent_id())?,
+            BoardCaller::Agent(pin) => self.writer(tool, pin.agent_id()).await?,
             BoardCaller::Orchestrator => {
                 for (arg, given) in [("card_id", &params.card_id), ("agent_id", &params.agent_id)] {
                     if given.is_some() {
@@ -5724,7 +5743,7 @@ impl HyllaServer {
                 let named = params
                     .author
                     .ok_or(CardToolError::AuthorNotNamed { tool })?;
-                writer(tool, named)?
+                self.writer(tool, named).await?
             }
         };
         let card = self.existing_card(work, tool, &card_key).await?;
@@ -5779,7 +5798,7 @@ impl HyllaServer {
                 WorkError::EmptyBody { field: "body" },
             ));
         }
-        let author = writer(tool, params.agent_id)?;
+        let author = self.writer(tool, params.agent_id).await?;
         let mut note = NoteStep {
             tool,
             kind,
@@ -6147,7 +6166,7 @@ impl HyllaServer {
             Some(key) => Some(self.reached(TOOL, Some(&key))?.to_owned()),
             None => None,
         };
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let Reached { to, not_held } = self
             .addressed(TOOL, &author, to, None, SendTerms::default())
             .await?;
@@ -6251,7 +6270,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
         let asks = ask.unwrap_or(true) && columns.needs_human(&column);
@@ -6295,7 +6314,7 @@ impl HyllaServer {
         } = params;
         let refuse = |source| CardToolError::refused_or_work(tool, source);
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
-        let mut author = writer(tool, &author)?;
+        let mut author = self.writer(tool, &author).await?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         if archive_reach == Some(ArchiveReach::Own) {
             let Some(channel) = &self.board_channel else {
@@ -6357,7 +6376,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_question_ask";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
@@ -6410,7 +6429,7 @@ impl HyllaServer {
         to: Vec<String>,
     ) -> Result<NoteStep, CardToolError> {
         let card_key = self.reached(tool, Some(&card_key))?.to_owned();
-        let author = writer(tool, author)?;
+        let author = self.writer(tool, author).await?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         let Reached { to, not_held } = self
             .addressed(tool, &author, to, Some(&card.id), SendTerms::default())
@@ -6459,7 +6478,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_attach";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
-        let author = writer(TOOL, author)?;
+        let author = self.writer(TOOL, author).await?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let target = match target_id {
             None => card.id,
@@ -7163,7 +7182,7 @@ impl HyllaServer {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
         let card_key = self.reached(tool, Some(card_key))?.to_owned();
-        let author = writer(tool, author)?;
+        let author = self.writer(tool, author).await?;
         let card = self.existing_card(work, tool, &card_key).await?;
         Ok((card_key, card, author))
     }
@@ -7200,7 +7219,7 @@ impl HyllaServer {
                 let Some(card) = self.card_a_duty_outlived(TOOL, &named, &params).await? else {
                     return Err(missing);
                 };
-                let author = writer(TOOL, params.author.clone())?;
+                let author = self.writer(TOOL, params.author.clone()).await?;
                 (named, card, author)
             }
             Err(other) => return Err(other),
@@ -7372,7 +7391,7 @@ impl HyllaServer {
         }
         let work = self.work_for(tool)?;
         let limits = self.limits_for(tool)?;
-        let author = writer(tool, params.author)?;
+        let author = self.writer(tool, params.author).await?;
         let declared = self.queue_declared(tool).await?;
         self.check_holder_writes(tool, &author, &declared)?;
         // No row's version is the nil id, so a handle that is no uuid names nothing too.
@@ -7411,7 +7430,7 @@ impl HyllaServer {
             ));
         }
         let work = self.work_for(tool)?;
-        let author = writer(tool, params.author)?;
+        let author = self.writer(tool, params.author).await?;
         let declared = self.queue_declared(tool).await?;
         self.check_holder_writes(tool, &author, &declared)?;
         let id = super::search::parse_node_id(row);
@@ -8511,7 +8530,7 @@ impl HyllaServer {
     ) -> Result<BoardColumnChangeOutput, CardToolError> {
         const TOOL: &str = "hylla_board_column_change";
         self.refuse_pinned(TOOL)?;
-        let author = writer(TOOL, params.author)?;
+        let author = self.writer(TOOL, params.author).await?;
         let approved_by = super::search::parse_node_id(params.approved_by);
         let columns = self
             .board_for(TOOL)?
@@ -8646,7 +8665,7 @@ impl HyllaServer {
                 WorkError::EmptyBody { field: "body" },
             ));
         }
-        let author = writer(tool, agent_id)?;
+        let author = self.writer(tool, agent_id).await?;
         let mut note = NoteStep {
             tool,
             kind,
@@ -8843,7 +8862,7 @@ impl HyllaServer {
                 self.push_if_wanted(
                     notify,
                     BoardPush {
-                        heading: crate::notify::NotifyHeading::Comment,
+                        heading: hylla_notify::NotifyHeading::Comment,
                         title: push_title.as_str().into(),
                         opens: &node.id,
                     },
@@ -9558,7 +9577,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let author = writer(TOOL, params.author)?;
+        let author = self.writer(TOOL, params.author).await?;
         let not_found = || CardToolError::QuestionNotFound {
             tool: TOOL,
             question_id: params.question_id.clone(),
@@ -10932,7 +10951,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -10962,7 +10981,7 @@ impl HyllaServer {
     /// Changes a board card's text by unit and its links by key.
     #[tool(
         name = "hylla_card_patch",
-        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Any refusal writes nothing."
+        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Any refusal writes nothing."
     )]
     async fn hylla_card_patch_tool(
         &self,
@@ -14738,8 +14757,8 @@ mod tests {
             .expect("register");
         let (base, log) = apns_server::spawn_apns(apns_server::accept_all());
         let base = url::Url::parse(&base).expect("base");
-        let sender = crate::notify::apns::ApnsSender::new(
-            crate::notify::apns::ApnsEndpoints::trusting(base.clone(), base, apns_server::CA_PEM)
+        let sender = hylla_notify::apns::ApnsSender::new(
+            hylla_notify::apns::ApnsEndpoints::trusting(base.clone(), base, apns_server::CA_PEM)
                 .expect("roots"),
         );
         let orch = server(Some(work_graph(dir).await), None)
@@ -17613,7 +17632,7 @@ mod tests {
         );
     }
 
-    /// No board tool writes as the person, however the name is spelled: the
+    /// No board tool writes as the system or the person. The
     /// person writes only in the app, on the phone or with the command line,
     /// so an agent's write never passes for theirs. Each call is refused
     /// with nothing written.
@@ -17639,7 +17658,21 @@ mod tests {
             .expect("ask");
         let work = orch.work_graph().expect("work");
         let before = work.high_water().await.expect("high water");
-        for person in ["developer", "Developer", " developer "] {
+        orch.settings_db()
+            .expect("settings")
+            .setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": {"developer": "person"}}),
+            )
+            .await
+            .expect("rename");
+        for (person, code) in [
+            ("system", "author-is-system"),
+            ("person", "author-is-the-person"),
+            ("developer", "author-is-the-person"),
+            ("Developer", "author-is-the-person"),
+            (" developer ", "author-is-the-person"),
+        ] {
             let by = || person.to_owned();
             let note = || CardNoteParams {
                 card_key: Some("x".into()),
@@ -17700,6 +17733,20 @@ mod tests {
                         card_key: "x".into(),
                         author: by(),
                         pinned: true,
+                    })
+                    .map(|r| r.map(drop))
+                    .boxed_local(),
+                ),
+                (
+                    "hylla_card_patch",
+                    orch.run_card_patch(CardPatchParams {
+                        card_key: "x".into(),
+                        author: by(),
+                        version: "unused".into(),
+                        title: Some("Patched".into()),
+                        ops: vec![],
+                        links_add: vec![],
+                        links_remove: vec![],
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -17814,7 +17861,7 @@ mod tests {
                 let err = call
                     .await
                     .expect_err(&format!("{tool} as {person:?} is refused"));
-                assert_eq!(err.code(), "author-is-the-person", "{tool}: {err}");
+                assert_eq!(err.code(), code, "{tool}: {err}");
             }
         }
         assert_eq!(

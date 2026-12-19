@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use hylla_config::{Cascade, Layer, NotifyConfig, resolve_notify_config};
-use hylla_mcp::notify::apns::ApnsSender;
-use hylla_mcp::notify::{
+use hylla_notify::apns::ApnsSender;
+use hylla_notify::{
     NotifyError, NotifyReceipt, QuestionSummary, SinkReceipt, notify_question, question_url,
 };
 use hylla_test_support::fixture_server::{spawn_recording_fixture_server, spawn_silent_server};
@@ -242,7 +242,7 @@ async fn the_stable_link_round_trips_and_rides_the_click_header() {
 #[tokio::test]
 async fn a_terminal_notice_carries_its_heading_and_session_link() {
     use hylla_config::DataFlavor;
-    use hylla_mcp::notify::{NotifyHeading, notify_push_via, terminal_url};
+    use hylla_notify::{NotifyHeading, notify_push_via, terminal_url};
     use hylla_settings::shipped_question_link;
 
     let link = shipped_question_link(DataFlavor::Stable).expect("a stable link");

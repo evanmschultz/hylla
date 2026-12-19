@@ -70,6 +70,7 @@ ratatui-widgets = "=0.3.2"
 ratatui-crossterm = "=0.1.2"
 
 [dev-dependencies]
+hylla-notify = { path = "../hylla-notify" }
 # Production installs the subscriber through hylla-log; only a test that captures
 # records off one still builds a subscriber of its own.
 tracing-subscriber = { workspace = true }

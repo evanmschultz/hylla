@@ -2825,7 +2825,7 @@ F foundation · P projects · L levels · I identities · B board · U audit · 
 - **Ruled since:** DL-595 item 5 (a card Info fold: created, changed, archived, column since, key and uuid, history); DL-582 item 2 (thread-entry labels are yours, declared and colour-coded).
 - **Code:**
   - Card kinds are declared rows in settings.db (`board_card_kinds`, seeded question, note, command, attention; no decision). `WorkNodeKind` lists internal node kinds ([lib.rs](crates/hylla-work/src/lib.rs)).
-  - Phone alert headings are compiled per `NotifyHeading`: Question = `NTFY_TITLE` ("Hylla has a question"), Attention ("A terminal needs you"), LongCommand ("A command finished") ([notify.rs](crates/hylla-mcp/src/notify.rs)). Choice by kind exists; the wording is compiled.
+  - Phone alert headings are compiled per `NotifyHeading`: Question = `NTFY_TITLE` ("Hylla has a question"), Attention ("A terminal needs you"), LongCommand ("A command finished") ([lib.rs](crates/hylla-notify/src/lib.rs)). Choice by kind exists; the wording is compiled.
 - **Options:** **a** one list of card kinds and columns, the same for every project · **b** default kinds and columns for every project; a project's .hylla/ settings folder may change them for itself ([P7](#p7)).
   - *Means (a):* Every project uses the same kinds and columns.
   - *Costs (a):* A project that needs another kind changes it for all.
