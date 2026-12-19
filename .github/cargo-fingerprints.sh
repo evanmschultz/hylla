@@ -15,9 +15,14 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     }
     unless (/cargo::(?:core::)?compiler::fingerprint/) { print; next }
     next unless $active;
-    if (/fingerprint at: /) {
+    if (/fingerprint at: (.*)/) {
+        my $path = $1;
         ++$units;
-        push @names, $1 if $ENV{ARCHIVE_UNITS} && m{/\.fingerprint/([^/]+-[0-9a-f]{16})/};
+        if ($ENV{ARCHIVE_UNITS}) {
+            if ($path =~ m{/build/([^/]+)/([0-9a-f]{16})/fingerprint/}) { push @names, "$1-$2" }
+            elsif ($path =~ m{/\.fingerprint/([^/]+-[0-9a-f]{16})/}) { push @names, $1 }
+            elsif (@misses < 3) { push @misses, $path }
+        }
     }
     elsif (/fingerprint (dirty|error) for ([A-Za-z0-9_.-]+) v/) {
         if ($1 eq "dirty") { ++$dirty; $first_dirty //= $2 }
@@ -40,6 +45,9 @@ export CARGO_LOG=cargo::compiler::fingerprint=debug,cargo::core::compiler::finge
     checkpoint("counts", counts());
     END {
         if ($ENV{PHASE} eq "archive" && $ENV{ARCHIVE_UNITS}) {
+            if (@names < 0.8 * $units) {
+                print "Unmatched fingerprint at: $_\n" for @misses;
+            }
             my $out;
             open($out, ">", "$ENV{ARCHIVE_UNITS}.tmp") && print($out map { "$_\n" } @names, "count=$units") && close($out)
                 or warn "Cannot record archive units: $!\n";

@@ -64,7 +64,7 @@ libc = "=0.2.191"
 hylla-sessions = { path = "../hylla-sessions" }
 # which characters are combining marks, for the one-line log rule; the standard library does not
 # expose it. Same pin as hylla-sessions, so the locks gain no package.
-unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
 
 [features]
 # A board with duties on it (`agent_end::test_board`), for the tests of crates that call the
