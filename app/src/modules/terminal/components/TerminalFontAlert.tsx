@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from "react";
 import { terminalFontField } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useSyncExternalStore } from "react";
 import {
   dismissTerminalFontRefusal,
   subscribeTerminalFontRefusal,

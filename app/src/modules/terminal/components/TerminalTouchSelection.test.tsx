@@ -9,13 +9,8 @@ import {
 } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  drawnWithWebgl,
-  installTerminalHost,
-  layOutCells,
-  parsed,
-} from "../terminalBoundary.test-support";
 import { selectedText, wordCellsAt } from "../lib/textLayer";
+import { trackTouchScroll } from "../lib/touchScroll";
 import {
   activeTouchSelection,
   EDGE_STEP_MS,
@@ -23,7 +18,12 @@ import {
   touchSelectionFor,
   trackTerminalPress,
 } from "../lib/touchSelection";
-import { trackTouchScroll } from "../lib/touchScroll";
+import {
+  drawnWithWebgl,
+  installTerminalHost,
+  layOutCells,
+  parsed,
+} from "../terminalBoundary.test-support";
 import {
   END_HANDLE_NAME,
   START_HANDLE_NAME,

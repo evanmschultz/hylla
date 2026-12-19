@@ -410,6 +410,7 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         },
         evan(),
     )

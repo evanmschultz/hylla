@@ -1,9 +1,9 @@
-import type { StreamParser } from "@codemirror/language";
-import type { Extension } from "@codemirror/state";
 import {
   LEGACY_THEME_FILE_EXT,
   THEME_FILE_EXT,
 } from "@/modules/theme/themeFileExt";
+import type { StreamParser } from "@codemirror/language";
+import type { Extension } from "@codemirror/state";
 
 type LanguageLoader = () => Promise<Extension>;
 

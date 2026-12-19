@@ -796,6 +796,38 @@ impl SettingsDb {
         Ok(Listing { items, truncated })
     }
 
+    /// Living agents with a terminal in this boot, keyed by the record, not the reusable name.
+    /// `None` means the current boot could not be read.
+    ///
+    /// # Errors
+    /// Contention, an invalid short id or a driver failure.
+    pub async fn living_terminals(&self) -> Result<Option<Vec<(ShortId, String)>>, SettingsError> {
+        use crate::agent_hosts::{SystemBoot, boot_now};
+        match boot_now(&SystemBoot) {
+            Some(boot) => self.living_terminals_in_boot(&boot).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn living_terminals_in_boot(
+        &self,
+        boot: &str,
+    ) -> Result<Vec<(ShortId, String)>, SettingsError> {
+        let listing = util::list_drained_params(
+            self.conn(),
+            "SELECT short_id, name FROM agent_records WHERE state = 'living' \
+             AND terminal IS NOT NULL AND host_boot = ?1 ORDER BY name",
+            vec![Value::Text(boot.to_owned())],
+            None,
+            |row| {
+                let id: String = row.get(0).seal()?;
+                Ok((parse_short_id(&id, "agent_records")?, row.get(1).seal()?))
+            },
+        )
+        .await?;
+        Ok(listing.items)
+    }
+
     /// The spawned program's PID and kernel start time, if captured for this record.
     ///
     /// # Errors
@@ -1303,6 +1335,44 @@ mod tests {
             "{err:?}"
         );
         assert!(!err.is_declaration_refusal(), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn board_watch_reads_only_living_terminals_in_the_given_boot() {
+        let (db, type_id) = db_with_type().await;
+        for (id, boot, terminal, living) in [
+            ("aaaaaa", "now", true, true),
+            ("bbbbbb", "old", true, true),
+            ("cccccc", "now", false, true),
+            ("dddddd", "now", true, false),
+        ] {
+            let mut agent = new_agent(id, id, &type_id, id);
+            agent.terminal = terminal.then(|| id.to_owned());
+            agent.host = Some(AgentHostMark {
+                id: "123-456-0".to_owned(),
+                lock: HostLockIdentity { dev: 7, ino: 42 },
+                boot: Some(boot.to_owned()),
+            });
+            db.agent_record_save(&agent).await.expect("save");
+            if living {
+                db.agent_record_mark_living(&agent.short_id)
+                    .await
+                    .expect("living");
+            }
+        }
+        assert_eq!(
+            db.living_terminals_in_boot("now").await.expect("read"),
+            [(id("aaaaaa"), "aaaaaa".to_owned())]
+        );
+        db.agent_record_mark_ended(&id("aaaaaa"), at(1_800_000_010))
+            .await
+            .expect("end");
+        assert!(
+            db.living_terminals_in_boot("now")
+                .await
+                .expect("read")
+                .is_empty()
+        );
     }
 
     /// A saved agent reads back with every field, starting and holding its

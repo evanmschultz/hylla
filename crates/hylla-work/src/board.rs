@@ -591,7 +591,7 @@ impl<'a> Board<'a> {
             let mut own: Vec<String> = Vec::new();
             for name in &card.to {
                 let name = names.current(name).to_owned();
-                if !own.contains(&name) {
+                if name != hylla_config::BOARD_SYSTEM && !own.contains(&name) {
                     own.push(name);
                 }
             }
@@ -606,7 +606,9 @@ impl<'a> Board<'a> {
         let off = self.work.taken_off(card, &names).await?;
         Ok(defaults
             .into_iter()
-            .filter(|n| !off.iter().any(|o| o == names.current(n)))
+            .filter(|n| {
+                n != hylla_config::BOARD_SYSTEM && !off.iter().any(|o| o == names.current(n))
+            })
             .collect())
     }
 
@@ -1806,6 +1808,13 @@ impl<'a> Board<'a> {
         let current = |name: &String| names.current(name).to_owned();
         let mut next: Vec<String> = Vec::new();
         for name in to.iter().map(current) {
+            if name == hylla_config::BOARD_SYSTEM {
+                return Err(WorkError::BadRecipient {
+                    name,
+                    reason: "system is not a recipient",
+                }
+                .into());
+            }
             if !next.contains(&name) {
                 next.push(name);
             }
@@ -1877,6 +1886,57 @@ impl<'a> Board<'a> {
         };
         let card = self.write(card, change, Vec::new(), line, &columns).await?;
         Ok(RecipientsSet { card, added })
+    }
+
+    /// Permanently give an agent card to the project, clearing its grants.
+    /// Only this act sets the mark; ordinary card changes have no ownership field.
+    ///
+    /// # Errors
+    /// Refuses a stale version, a non-agent card or a writer without system rights.
+    pub async fn make_project_owned(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+    ) -> Result<WorkNode, BoardControlError> {
+        let current = self.work.current(card).await?;
+        let column = Self::column_of(&current)?;
+        let names = self.settings.board_names().await?;
+        if !self.may_edit_system(by, &names).await? {
+            return Err(BoardControlError::EditorsRefused { reason: "Only the developer or an orch writing under its live name claim can give a card to the project".into() });
+        }
+        let maker = self.work.maker(&current.id).await?;
+        if maker.is_system() || names.current(maker.as_str()) == names.current(crate::DEVELOPER) {
+            return Err(BoardControlError::EditorsRefused {
+                reason: "Only an agent's card can be given to the project".into(),
+            });
+        }
+        let columns = board_columns(self.settings).await?;
+        let mut next = current.clone();
+        next.author = self.work.identified(by.clone()).await?;
+        next.uuid = uuid::Uuid::new_v4();
+        next.project_owned = true;
+        next.editors.clear();
+        let line = ChangeLine {
+            author: next.author.clone(),
+            body: "Made this card the project's. Its maker is now system.".into(),
+            change: BoardChange::Editors {
+                added: Vec::new(),
+                removed: current
+                    .editors
+                    .iter()
+                    .map(|name| names.current(name).to_owned())
+                    .collect(),
+            },
+            to: self
+                .recipients(by, !columns.is_private(column), &current)
+                .await?,
+        };
+        crate::check_recipients(&line.to)?;
+        let rider = self.work.change_rider(&current.id, line)?;
+        self.work
+            .land_revisions(vec![(current, next.clone())], vec![rider], None, None)
+            .await?;
+        Ok(next)
     }
 
     /// Changes who besides its author may edit `card`'s title and text, to
@@ -2558,6 +2618,93 @@ mod tests {
             .await
             .expect("add spare");
         (work, settings)
+    }
+
+    // Frozen subset of f95751166's payload and strict action reader. Do not use
+    // Payload or BoardChange here: a new action must fail this old reader.
+    #[derive(serde::Deserialize, serde::Serialize, PartialEq, Debug)]
+    struct OldPayload {
+        uuid: uuid::Uuid,
+        author: String,
+        body: String,
+        title: Option<String>,
+        column: Option<String>,
+        #[serde(default)]
+        editors: Vec<String>,
+        change: Option<OldChange>,
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize, PartialEq, Debug)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    enum OldChange {
+        Editors {
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            added: Vec<String>,
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            removed: Vec<String>,
+        },
+    }
+
+    #[tokio::test]
+    async fn project_owned_bytes_read_with_the_pre_adoption_shape() {
+        const CARD: &[u8] = br#"{"uuid":"00000000-0000-4000-8000-000000000001","author":"developer","body":"Terms","title":"Glossary","column":"spare","project_owned":true}"#;
+        const LINE: &[u8] = br#"{"uuid":"00000000-0000-4000-8000-000000000002","author":"developer","body":"Made this card the project's. Its maker is now system.","change":{"action":"editors","removed":["scribe"]}}"#;
+        let (work, settings) = stores().await;
+        let board = Board::new(&work, &settings);
+        let made = work
+            .create_card(
+                NewCard {
+                    key: "terms".into(),
+                    author: orchestrator(),
+                    title: "Glossary".into(),
+                    column: "spare".into(),
+                    body: "Terms".into(),
+                    to: vec![],
+                },
+                &board_columns(&settings).await.unwrap().declared().unwrap(),
+            )
+            .await
+            .unwrap();
+        let named = board
+            .set_editors(&made, &orchestrator(), vec!["scribe".into()])
+            .await
+            .unwrap();
+        let adopted = board
+            .make_project_owned(&named, &Author::new("developer").unwrap())
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        let line = head
+            .sources_into(&made.id, crate::WorkEdgeKind::On)
+            .into_iter()
+            .map(|id| head.node(&id).unwrap())
+            .find(|node| node.author.is_developer())
+            .unwrap();
+        for (node, fixture) in [(&adopted, CARD), (&line, LINE)] {
+            let bytes = work
+                .storage()
+                .get_node(&work.scope, &node.id)
+                .await
+                .unwrap()
+                .core
+                .content
+                .unwrap();
+            let actual: OldPayload =
+                serde_json::from_str(&bytes).expect("old reader accepts stored bytes");
+            let mut expected: OldPayload = serde_json::from_slice(fixture).unwrap();
+            expected.uuid = node.uuid;
+            assert_eq!(actual, expected);
+            if node.id == made.id {
+                assert!(bytes.contains(r#""project_owned":true"#));
+                let rewritten = serde_json::to_string(&actual).unwrap();
+                assert!(!rewritten.contains("project_owned"));
+                assert!(
+                    !serde_json::from_str::<crate::Payload>(&rewritten)
+                        .unwrap()
+                        .project_owned
+                );
+            }
+        }
     }
 
     fn orchestrator() -> Author {

@@ -3222,18 +3222,9 @@ mod tests {
             heavy: &[("vitest-app", &["vitest", "app", "run", "src/"])],
             light: &[
                 (
-                    "biome-lint",
+                    "biome-check",
                     &[
-                        "lint",
-                        "--no-errors-on-unmatched",
-                        "--files-ignore-unknown=true",
-                        "src/main.tsx",
-                    ],
-                ),
-                (
-                    "biome-format",
-                    &[
-                        "format",
+                        "check",
                         "--no-errors-on-unmatched",
                         "--files-ignore-unknown=true",
                         "src/main.tsx",
@@ -3255,7 +3246,7 @@ mod tests {
                 "typecheck-tsconfig",
                 "licences",
             ],
-            lacks: &["vitest-app", "vitest-mobile", "biome-lint"],
+            lacks: &["vitest-app", "vitest-mobile", "biome-check"],
             heavy: &[
                 (
                     "clippy",
@@ -3388,10 +3379,7 @@ mod tests {
             has: &["typecheck-tsconfig"],
             lacks: &[],
             heavy: &[],
-            light: &[
-                ("biome-lint", &["lint", "."]),
-                ("biome-format", &["format", "."]),
-            ],
+            light: &[("biome-check", &["check", "."])],
             left: &["lint", "frontend-static", "frontend-unit", "e2e"],
         },
     ];

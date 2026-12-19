@@ -2,6 +2,7 @@
 
 import { desktop } from "@/features/kanban/desktop.test-support";
 import type { BoardSearchSettings, ModelSettingWire } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,7 +12,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BoardSearchSetting } from "./BoardSearchSetting";
 
