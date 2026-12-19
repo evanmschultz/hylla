@@ -586,12 +586,51 @@ pub(crate) fn returned_node_ids<P: rusqlite::Params>(
     Ok(ids)
 }
 
+/// A watchdog only: expiry never counts as seeing a lock.
+#[cfg(test)]
+pub(crate) const TEST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// What this crate's tests arrange and inspect a store with: single raw
 /// statements on the store's own connection, each waiting for the connection
 /// like any operation. They run on the calling thread, so their parameters may
 /// borrow from the test.
 #[cfg(test)]
 impl Conn {
+    /// SQLite calls the handler only after a real refusal. Return the key
+    /// to resume that very attempt, never a replay of the whole operation.
+    pub(crate) async fn pause_busy_writer(
+        &self,
+    ) -> tokio::sync::oneshot::Receiver<std::sync::mpsc::Sender<()>> {
+        let (blocked, waiting) = tokio::sync::oneshot::channel();
+        let mut blocked = Some(blocked);
+        self.fake_backoff();
+        self.with_conn_once(move |conn| {
+            conn.busy_handler(Some(move |_: i32| {
+                let Some(signal) = blocked.take() else {
+                    return false;
+                };
+                let (resume, paused) = std::sync::mpsc::channel();
+                signal.send(resume).is_ok() && paused.recv_timeout(TEST_PATIENCE).is_ok()
+            }))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        waiting
+    }
+
+    pub(crate) async fn restore_writer_wait(&self) {
+        let wait = self.contention().unwrap().busy_timeout();
+        self.with_conn_once(move |conn| Ok(conn.busy_timeout(wait)?))
+            .await
+            .unwrap();
+        assert_eq!(
+            self.lock_retry_snapshot(),
+            RetrySnapshot::default(),
+            "the same attempt must resume"
+        );
+    }
+
     pub(crate) fn fake_backoff(&self) -> &crate::contention::FakeBackoff {
         self.backoff.get_or_init(Default::default)
     }
@@ -769,9 +808,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-
-    /// Long enough that only a broken test reaches it, so a hang fails loudly.
-    const TEST_PATIENCE: Duration = Duration::from_secs(60);
 
     async fn store_with_table() -> Conn {
         let store = Conn::open_in_memory().await.unwrap();
@@ -1466,11 +1502,6 @@ mod tests {
         assert_eq!(stored, vec!["ours".to_string(), "rival".to_string()]);
     }
 
-    /// How long the read in the one-state test holds its transaction open
-    /// after its first count: ample for the store's own write to commit if
-    /// nothing held it off.
-    const READ_HELD_OPEN: Duration = Duration::from_millis(300);
-
     /// A read's statements see one committed state: the store's own write,
     /// asked for between the read's two counts, waits for the read and lands
     /// after it, so both counts agree.
@@ -1511,13 +1542,17 @@ mod tests {
         };
         counted_rx.await.expect("the read counted once");
 
+        let blocked = store.pause_busy_writer().await;
         let tries = Arc::new(AtomicU32::new(0));
         let writer = {
             let store = store.clone();
             let insert = counted_insert(&tries);
             tokio::spawn(async move { store.with_conn(insert).await })
         };
-        tokio::time::sleep(READ_HELD_OPEN).await;
+        let resume = tokio::time::timeout(TEST_PATIENCE, blocked)
+            .await
+            .expect("writer stalled")
+            .expect("the writer met the open read");
         let writer_waited = !writer.is_finished();
         release_tx.send(()).unwrap();
 
@@ -1526,9 +1561,11 @@ mod tests {
             first, second,
             "the store's own write landed between one read's statements"
         );
-        assert!(tries.load(Ordering::SeqCst) >= 1, "the write was asked for");
+        resume.send(()).unwrap();
         assert!(writer_waited, "the write did not wait for the open read");
         writer.await.unwrap().unwrap();
+        store.restore_writer_wait().await;
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
         let after = store
             .with_read(|conn| integer(conn, "SELECT count(k) FROM t"))
             .await

@@ -10,6 +10,12 @@
 //! vector index only once an embedding width is configured, and `dep_drift`
 //! returns an empty list because this adapter tracks no dependency drift.
 
+// The shared board fixtures import this crate by its integration-test name.
+#[cfg(test)]
+extern crate self as hylla_storage_sqlite;
+#[cfg(test)]
+mod fence_tests;
+
 pub mod activation;
 pub mod advance;
 pub mod apply;

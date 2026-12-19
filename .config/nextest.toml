@@ -788,9 +788,7 @@ package(hylla-foundation)
     test(=recording_lsp_server::servers_sharing_one_dump_each_record_one_whole_line)
 )
 | package(=hylla-storage-sqlite) & (
-    test(=board_embed_fence::a_lease_that_ends_while_a_write_waits_for_the_lock_is_refused)
-    | test(=conn::tests::a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock)
-    | test(=conn::tests::a_read_sees_one_committed_state_while_the_stores_own_write_waits_for_it)
+    test(=conn::tests::a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock)
     | test(=conn::tests::publication_and_normal_turn_share_declared_contention_values)
     | test(=conn::tests::the_declared_busy_wait_waits_out_a_rivals_lock_inside_one_attempt)
     | test(=corpus_file_open::a_rival_holding_a_lock_leaves_the_old_mode_and_the_next_open_switches)
@@ -2751,9 +2749,7 @@ test-group = 'real-program'
 
 [[profile.default.overrides]]
 filter = '''package(=hylla-storage-sqlite) & (
-    test(=board_embed_fence::a_lease_that_ends_while_a_write_waits_for_the_lock_is_refused)
-    | test(=conn::tests::a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock)
-    | test(=conn::tests::a_read_sees_one_committed_state_while_the_stores_own_write_waits_for_it)
+    test(=conn::tests::a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock)
     | test(=conn::tests::publication_and_normal_turn_share_declared_contention_values)
     | test(=conn::tests::the_declared_busy_wait_waits_out_a_rivals_lock_inside_one_attempt)
     | test(=corpus_file_open::a_rival_holding_a_lock_leaves_the_old_mode_and_the_next_open_switches)
