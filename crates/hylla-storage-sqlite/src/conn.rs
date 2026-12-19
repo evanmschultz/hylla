@@ -283,19 +283,13 @@ impl Conn {
         let (Some(reader), Some(())) = (&self.reader, self.reads_apart.get()) else {
             return Ok(None);
         };
-        Self::run_on(
-            reader,
-            self.contention.get(),
-            &self.database,
-            &self.retry_counters,
-            |conn| {
-                Ok(Some(conn.pragma_query_value(
-                    None,
-                    "data_version",
-                    |row| row.get(0),
-                )?))
-            },
-        )
+        self.run_on(reader, self.contention.get(), |conn| {
+            Ok(Some(conn.pragma_query_value(
+                None,
+                "data_version",
+                |row| row.get(0),
+            )?))
+        })
         .await
     }
 
@@ -323,14 +317,8 @@ impl Conn {
         F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
-        Self::run_on(
-            &self.seam,
-            self.contention.get(),
-            &self.database,
-            &self.retry_counters,
-            operation,
-        )
-        .await
+        self.run_on(&self.seam, self.contention.get(), operation)
+            .await
     }
 
     /// [`with_conn`](Self::with_conn) for an operation that only reads: it
@@ -363,21 +351,13 @@ impl Conn {
             conn.execute_batch("COMMIT")?;
             Ok(value)
         };
-        Self::run_on(
-            self.read_seam(),
-            policy,
-            &self.database,
-            &self.retry_counters,
-            snapshot,
-        )
-        .await
+        self.run_on(self.read_seam(), policy, snapshot).await
     }
 
     async fn run_on<T, F>(
+        &self,
         seam: &hylla_sqlite::Conn,
         policy: Option<&WriteContention>,
-        database: &str,
-        counters: &RetryCounters,
         operation: F,
     ) -> Result<T, SqliteError>
     where
@@ -385,7 +365,7 @@ impl Conn {
         T: Send + 'static,
     {
         let operation = Arc::new(operation);
-        with_lock_retry(policy, database, Some(counters), || {
+        with_lock_retry(policy, &self.database, Some(&self.retry_counters), || {
             let operation = Arc::clone(&operation);
             seam.with_conn(move |conn| operation(conn))
         })
@@ -486,14 +466,8 @@ impl Conn {
         };
         self.with_conn(configure).await?;
         if let Some(reader) = &self.reader {
-            Self::run_on(
-                reader,
-                self.contention.get(),
-                &self.database,
-                &self.retry_counters,
-                configure,
-            )
-            .await?;
+            self.run_on(reader, self.contention.get(), configure)
+                .await?;
         }
         Ok(())
     }
