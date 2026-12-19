@@ -16,6 +16,10 @@ left to decide before someone goes and does the work. The pull to just do the wo
 the map's edge is reached: hand off. A map's Notes may say that execution is part of it; without
 that, produce decisions, not deliverables.
 
+## Clean first
+
+Before the first question: read the cards this covers against the whole board and the code. Settle from the developer's own answers what he already answered, link each answer, and do not ask it again. Ask what is left with the board's and the code's state said in the question.
+
 ## Words
 
 - A **card** is the thing on the board.
