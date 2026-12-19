@@ -37,7 +37,7 @@ holds `git status --short` and `git log --oneline -1`; after EVERY delegated res
 reconciles each change against the report and the dispatch's declared write scope. An unexplained
 change to tracked state, to the index, or to `HEAD` is a forbidden successful call — immediate stop
 and a security finding — whatever the command string looked like. **(3) The independent check
-stage**: a separate agent re-derives the result instead of trusting the report.
+stage** ([How work is run](preamble.md#4-how-work-is-run)): a separate agent re-derives the result instead of trusting the report.
 Claude Code keeps each subagent's own transcript; the repo writes no per-tool-call record of its own. The two known bypasses are kept as dogfood
 exhibits, not patched — a grammar is not closed one spelling at a
 time. The gate's `step fmt` remains the authority for formatting.
