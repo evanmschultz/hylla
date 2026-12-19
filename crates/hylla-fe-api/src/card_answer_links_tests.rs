@@ -1240,19 +1240,18 @@ async fn names_held_an_answer_names_an_asker_nobody_holds() {
 }
 
 #[tokio::test]
-async fn a_denial_with_a_dangling_reference_leaves_the_decision_open() {
+async fn the_persons_denial_with_a_dangling_reference_reaches_the_board() {
     let s = scene().await;
     let (card, question) = s.settings_question("denied").await;
     let mut request = Scene::answer(&card, &question, Vec::new());
     request.decision = Some(CardDecision::Deny);
     request.text = "[missing](./ref/no)".into();
-    let err = s
-        .runner
-        .answer_request(request.clone())
+    s.runner
+        .answer_request(request)
         .await
-        .expect_err("unmatched key");
-    assert!(err.to_string().contains("Missing from links: no."), "{err}");
-    request.text = "No".into();
-    s.runner.answer_request(request).await.expect("still open");
+        .expect("the person's denial");
     s.runner.caught_up().await;
+    let answers = s.answers(&card).await;
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].body.contains("[missing](./ref/no)"));
 }

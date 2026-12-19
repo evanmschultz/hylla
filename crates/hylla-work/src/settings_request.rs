@@ -535,11 +535,18 @@ pub async fn record(
     // The decision commits before the board catches up. Neither the answer nor
     // the fixed outcome (which replaces the card body) can carry references.
     let answer = answer_words(asked_approval, asked_comment.as_deref(), shown);
-    crate::check_link_text(None, &answer, [])?;
+    developer
+        .enforce_link_text(Some(settings), crate::check_link_text(None, &answer, []))
+        .await?;
     for edge in work.edges_from(question).await? {
         if edge.kind == WorkEdgeKind::On {
             let card = work.node(&edge.to).await?;
-            crate::check_link_text(None, "", card.links.iter().map(|l| l.key.as_str()))?;
+            developer
+                .enforce_link_text(
+                    Some(settings),
+                    crate::check_link_text(None, "", card.links.iter().map(|l| l.key.as_str())),
+                )
+                .await?;
         }
     }
     let (recorded, own) = match settings

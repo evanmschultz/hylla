@@ -170,11 +170,12 @@ impl World {
         for link in &links {
             text.push_str(&format!(" [the lines](./ref/{})", link.key));
         }
-        self.comment_text(key, to, links, text).await
+        self.comment_text(&person(), key, to, links, text).await
     }
 
     async fn comment_text(
         &self,
+        author: &Author,
         key: &str,
         to: &[&str],
         links: Vec<LinkRequest>,
@@ -183,7 +184,7 @@ impl World {
         card_comment(
             &self.work,
             &self.settings,
-            &person(),
+            author,
             CardCommentRequest {
                 card_id: self.card_id.clone(),
                 key: key.to_owned(),
@@ -1948,6 +1949,7 @@ async fn mismatched_keys_are_a_plain_refusal_not_a_file_error() {
         .unwrap();
     let err = w
         .comment_text(
+            &Author::new("builder").unwrap(),
             "missing",
             &["valv"],
             vec![LinkRequest {

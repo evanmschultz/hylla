@@ -1257,7 +1257,7 @@ async fn every_entry_requires_matching_keys_and_can_link_its_own_card() {
             let before = w.work.high_water().await.unwrap();
             let err = w
                 .work
-                .answer(&made, by("developer"), "[card](./ref/here)")
+                .answer(&made, by("reader"), "[card](./ref/here)")
                 .await
                 .expect_err("missing link");
             assert!(

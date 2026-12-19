@@ -482,6 +482,37 @@ impl Author {
         self.name == hylla_config::BOARD_SYSTEM
     }
 
+    /// Apply the text/link rule to the writer, not the card's maker. Until
+    /// the page can drop a link with its words, keep the person's old behavior.
+    /// Look up aliases only on a mismatch; this never creates an identity.
+    ///
+    /// # Errors
+    /// The mismatch for an agent, or a failure reading board aliases.
+    pub async fn enforce_link_text(
+        &self,
+        settings: Option<&hylla_settings::SettingsDb>,
+        result: Result<(), LinkError>,
+    ) -> Result<(), WorkError> {
+        let Err(error) = result else { return Ok(()) };
+        if self.is_developer() {
+            return Ok(());
+        }
+        if let Some(settings) = settings {
+            let aliases = settings
+                .board_aliases()
+                .await
+                .map_err(|source| WorkError::AuthorId {
+                    name: self.name.clone(),
+                    source: Box::new(source),
+                })?;
+            let names = hylla_settings::BoardNames::new(aliases, Vec::new());
+            if names.current(self.as_str()) == names.current(DEVELOPER) {
+                return Ok(());
+            }
+        }
+        Err(error.into())
+    }
+
     /// Whether this is the person the board notifies, who never needs telling
     /// about what he wrote himself.
     #[must_use]
@@ -4916,12 +4947,24 @@ impl WorkGraph {
             links: answer_links,
         } = answer;
         settle.columns.admit(settle.column)?;
-        check_link_text(
-            None,
-            &answer.body,
-            answer.links.iter().map(|l| l.key.as_str()),
-        )?;
-        card.check_changed_text(&settle.body, &card.links)?;
+        answer
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                check_link_text(
+                    None,
+                    &answer.body,
+                    answer.links.iter().map(|l| l.key.as_str()),
+                ),
+            )
+            .await?;
+        answer
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                card.check_changed_text(&settle.body, &card.links),
+            )
+            .await?;
         let from = card
             .column
             .clone()
@@ -5212,11 +5255,17 @@ impl WorkGraph {
                 *kind == WorkEdgeKind::On && links.contains(&(WorkEdgeKind::CausedBy, card.clone()))
             });
         if carries_links(fresh.kind) && !mirror {
-            check_link_text(
-                fresh.title.as_deref().filter(|_| question),
-                &fresh.body,
-                fresh.links.iter().map(|l| l.key.as_str()),
-            )?;
+            fresh
+                .author
+                .enforce_link_text(
+                    self.author_ids.as_ref(),
+                    check_link_text(
+                        fresh.title.as_deref().filter(|_| question),
+                        &fresh.body,
+                        fresh.links.iter().map(|l| l.key.as_str()),
+                    ),
+                )
+                .await?;
         }
         // Each writer's id is looked up, and a new one kept, only once every
         // check above has passed, so a refused write leaves settings.db as it
@@ -6126,7 +6175,13 @@ impl WorkGraph {
 
         let mut updated = read.clone();
         change(&mut updated);
-        read.check_changed_text(&updated.body, &updated.links)?;
+        updated
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                read.check_changed_text(&updated.body, &updated.links),
+            )
+            .await?;
         updated.uuid = Uuid::new_v4();
         self.identify(&mut updated).await?;
         let mut mint = mint;
@@ -6578,7 +6633,12 @@ impl WorkGraph {
             None => None,
         };
         let final_links = resolved.as_ref().map_or(&now.links, |r| &r.links);
-        now.check_changed_text(change.body.as_deref().unwrap_or(&now.body), final_links)?;
+        line.author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                now.check_changed_text(change.body.as_deref().unwrap_or(&now.body), final_links),
+            )
+            .await?;
         // Links that resolve to what the card holds, with nothing else
         // changed, are no edit: no version, no thread line.
         if let Some(resolved) = &resolved

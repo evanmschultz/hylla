@@ -331,9 +331,18 @@ fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
             line = rest.strip_prefix(' ').unwrap_or(rest);
         }
         let mut trimmed = line.trim_start();
-        if let Some((ch, width)) = fence {
+        let indent = line[..line.len() - trimmed.len()]
+            .bytes()
+            .fold(0, |col, b| {
+                if b == b'\t' {
+                    col + 4 - col % 4
+                } else {
+                    col + 1
+                }
+            });
+        if let Some((ch, width, base)) = fence {
             let tail = trimmed.trim_start_matches(ch);
-            if trimmed.len() - tail.len() >= width && tail.trim().is_empty() {
+            if indent < base + 4 && trimmed.len() - tail.len() >= width && tail.trim().is_empty() {
                 fence = None;
             }
             continue;
@@ -344,15 +353,6 @@ fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
         }
         // Indented code cannot interrupt prose. In a list its four columns
         // start at the item's content, not at the left margin.
-        let indent = line[..line.len() - trimmed.len()]
-            .bytes()
-            .fold(0, |col, b| {
-                if b == b'\t' {
-                    col + 4 - col % 4
-                } else {
-                    col + 1
-                }
-            });
         while list_columns.last().is_some_and(|&col| col > indent) {
             list_columns.pop();
         }
@@ -360,6 +360,7 @@ fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
             continue;
         }
         if let Some(content) = list_content(trimmed) {
+            prose.push('\n');
             list_columns.push(indent + trimmed.len() - content.len());
             trimmed = content;
         }
@@ -368,7 +369,7 @@ fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
             let tail = trimmed.trim_start_matches(ch);
             let width = trimmed.len() - tail.len();
             if width >= 3 && (ch != '`' || !tail.contains('`')) {
-                fence = Some((ch, width));
+                fence = Some((ch, width, list_columns.last().copied().unwrap_or(0)));
                 continue;
             }
         }
@@ -381,8 +382,19 @@ fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
                 .or_insert(unbracket(address));
             continue;
         }
-        paragraph = true;
+        // Headings and table rows are separate inline contexts, even with
+        // no intervening blank line. List markers above start a fresh one too.
+        let hashes = trimmed.len() - trimmed.trim_start_matches('#').len();
+        let separate = ((1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' '))
+            || trimmed.starts_with('|');
+        if separate {
+            prose.push('\n');
+        }
         prose.push_str(line);
+        if separate {
+            prose.push('\n');
+        }
+        paragraph = !separate;
     }
     (prose, definitions)
 }
@@ -406,8 +418,8 @@ fn anchor_href(tag: &str) -> Option<&str> {
     let mut rest = tag.strip_prefix(['a', 'A'])?;
     while rest.starts_with(char::is_whitespace) {
         let name = rest.trim_start().split(['=', ' ', '\t', '\n']).next()?;
-        rest = rest.trim_start()[name.len()..].trim_start();
-        let Some(value) = rest.strip_prefix('=') else {
+        rest = &rest.trim_start()[name.len()..];
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
             continue;
         };
         let value = value.trim_start();
@@ -422,6 +434,20 @@ fn anchor_href(tag: &str) -> Option<&str> {
         rest = tail;
     }
     None
+}
+
+/// A quoted title may itself contain a closing parenthesis.
+fn link_end(text: &str, rendered: bool) -> Option<(&str, &str)> {
+    let (inside, rest) = text.split_once(')')?;
+    if rendered && let Some(space) = inside.trim_start().find(char::is_whitespace) {
+        let title = text.trim_start()[space..].trim_start();
+        if let Some(quote @ ('\'' | '"')) = title.chars().next() {
+            let (_, tail) = title[1..].split_once(quote)?;
+            let tail = tail.trim_start().strip_prefix(')')?;
+            return Some((&text[..text.len() - tail.len() - 1], tail));
+        }
+    }
+    Some((inside, rest))
 }
 
 /// The same label/address reader serves plain notices and rendered references. Notices
@@ -451,12 +477,13 @@ fn read_links<'a>(
             '`' if rendered => {
                 let width = rest.len() - rest.trim_start_matches('`').len();
                 at = start + width;
-                let mut tail = &text[at..];
+                let block = text[at..].split("\n\n").next().unwrap_or_default();
+                let mut tail = block;
                 while let Some(pos) = tail.find('`') {
                     let run = &tail[pos..];
                     tail = run.trim_start_matches('`');
                     if run.len() - tail.len() == width {
-                        at = text.len() - tail.len();
+                        at += block.len() - tail.len();
                         break;
                     }
                 }
@@ -476,7 +503,7 @@ fn read_links<'a>(
                 let label = &text[open + 1..start];
                 let after = &text[at..];
                 let address = if let Some((inside, _)) =
-                    after.strip_prefix('(').and_then(|t| t.split_once(')'))
+                    after.strip_prefix('(').and_then(|t| link_end(t, rendered))
                 {
                     if !rendered && inside.contains('\n') {
                         continue;
@@ -1539,6 +1566,10 @@ mod tests {
             keys: Vec<String>,
             #[serde(rename = "knownDifference")]
             difference: Option<String>,
+            #[serde(default, rename = "rustKeys")]
+            rust_keys: Vec<String>,
+            #[serde(default)]
+            inline: bool,
         }
         let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert!(!cases.is_empty());
@@ -1546,16 +1577,19 @@ mod tests {
             markdown,
             keys,
             difference,
+            rust_keys,
+            inline,
         } in cases
         {
-            if let Some(reason) = difference {
-                // These anchors open on the page, but the small reader misses them.
-                // When one starts matching, retire its exception in the shared table.
-                assert!(!keys.is_empty());
-                check_link_text(None, &markdown, []).unwrap_or_else(|e| panic!("{reason}: {e}"));
-                continue;
-            }
-            check_link_text(None, &markdown, keys.iter().map(String::as_str))
+            let expected = if let Some(reason) = difference {
+                assert_ne!(keys, rust_keys, "retire the exception: {reason}");
+                rust_keys
+            } else {
+                keys
+            };
+            let headline = inline.then_some(markdown.as_str());
+            let body = if inline { "" } else { &markdown };
+            check_link_text(headline, body, expected.iter().map(String::as_str))
                 .unwrap_or_else(|e| panic!("{markdown:?}: {e}"));
         }
     }

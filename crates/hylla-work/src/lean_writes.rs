@@ -339,7 +339,12 @@ impl WorkGraph {
         let place = state
             .place
             .ok_or_else(|| WorkError::NotABoardCard { id: card.clone() })?;
-        now.check_changed_text(body.as_deref().unwrap_or(&now.body), &now.links)?;
+        line.author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                now.check_changed_text(body.as_deref().unwrap_or(&now.body), &now.links),
+            )
+            .await?;
         let author = self.identified(line.author).await?;
         let stamp = ChangeStamp::new(card, author, &line.to, expected)?;
 
@@ -679,7 +684,12 @@ impl WorkGraph {
                 id: question.clone(),
                 reason: format!("the stored name makes no answer id: {error}"),
             })?;
-        crate::check_link_text(None, &body, [])?;
+        author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                crate::check_link_text(None, &body, []),
+            )
+            .await?;
         let author = self.identified(author).await?;
         let stamp = ChangeStamp::new(question, author.clone(), &to, state.changed_seq)?;
         let mut fresh = WorkNode::fresh(id.clone(), WorkNodeKind::Answer, author, body);

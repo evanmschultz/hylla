@@ -1564,3 +1564,34 @@ async fn a_patch_checks_the_final_keys_before_a_batch_can_mint_a_person() {
     assert_eq!(wire.version("linked").await, version);
     assert_eq!(wire.stored_links("linked").await, stored);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_question_with_a_missing_link_leaves_no_request_card() {
+    let w = World::new().await;
+    let mut wire = w.wire().await;
+    let before = wire.work().high_water().await.unwrap();
+    let err = wire.refused("hylla_settings_request", json!({"calls":[{"tool":"hylla_settings_board_sessions_set", "arguments":{"shown_days":17}}],"reason":"[why](./ref/k)"})).await;
+    assert_eq!(wire.work().high_water().await.unwrap(), before, "{err}");
+    assert!(err.to_string().contains("Missing from links: k."), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_edit_can_resend_an_unchanged_mention_on_an_old_card() {
+    let w = World::new().await;
+    let mut wire = w.wire().await;
+    let card = w.card("plan", "backlog", "plain").await;
+    let mention = json!([{"key":"p","target":{"kind":"person","name":"builder"}}]);
+    let version = wire.version("plan").await;
+    wire.ok("hylla_card_edit", json!({"card_key":"plan","author":ORCH,"version":version,"body":"[builder](./ref/p)","links":mention})).await;
+    let card = wire.work().node(&card.id).await.unwrap();
+    let old = wire
+        .work()
+        .revise(&card, Author::new("developer").unwrap(), "plain")
+        .await
+        .unwrap();
+    let version = wire.version("plan").await;
+    wire.ok("hylla_card_edit", json!({"card_key":"plan","author":ORCH,"version":version,"title":"Renamed","links":mention})).await;
+    let read = wire.work().node(&old.id).await.unwrap();
+    assert_eq!(read.title.as_deref(), Some("Renamed"));
+    assert_eq!(read.links, old.links);
+}

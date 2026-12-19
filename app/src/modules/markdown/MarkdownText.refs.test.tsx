@@ -19,6 +19,7 @@ const links: KanbanLink[] = [
 it.each(vectors)("draws the keys checked on write: $markdown", async ({
   markdown,
   keys,
+  inline,
 }) => {
   const opened = new Set<string>();
   const { container } = render(
@@ -30,7 +31,11 @@ it.each(vectors)("draws the keys checked on write: $markdown", async ({
         },
       }}
     >
-      <MarkdownText untrusted text={`Start.\n\n${markdown}`} />
+      <MarkdownText
+        untrusted
+        inline={inline ?? false}
+        text={`Start.\n\n${markdown}`}
+      />
     </LinksContext.Provider>,
   );
   await screen.findByText("Start.");

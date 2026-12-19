@@ -410,12 +410,38 @@ fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentS
 }
 
 /// Person resolution can mint a board identity. Ask the writer before that happens.
-pub(crate) fn check_mentions(text: &str, links: &[LinkRequest]) -> Result<(), WorkError> {
-    if links
+pub(crate) async fn check_mentions(
+    settings: &SettingsDb,
+    author: &Author,
+    text: &str,
+    links: &[LinkRequest],
+) -> Result<(), WorkError> {
+    let mut people = links
         .iter()
-        .any(|l| matches!(l.target, LinkRequestTarget::Person { .. }))
-    {
-        hylla_work::check_link_text(None, text, links.iter().map(|l| l.key.as_str()))?;
+        .filter_map(|l| match &l.target {
+            LinkRequestTarget::Person { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .peekable();
+    if people.peek().is_none() {
+        return Ok(());
+    }
+    let names = settings
+        .board_names()
+        .await
+        .map_err(|source| WorkError::AuthorId {
+            name: author.as_str().into(),
+            source: Box::new(source),
+        })?;
+    // A known id cannot be minted. Let the core compare the fully resolved
+    // list so resending unchanged links does not force a repair.
+    if people.any(|name| names.id_of(name).is_none()) {
+        author
+            .enforce_link_text(
+                Some(settings),
+                hylla_work::check_link_text(None, text, links.iter().map(|l| l.key.as_str())),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -744,7 +770,7 @@ pub async fn card_create_with_locks(
         addressed::<CardWriteError>(work, settings, sessions, author, None, &picked, terms).await?
     };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
-    check_mentions(&request.body, &request.links)?;
+    check_mentions(settings, author, &request.body, &request.links).await?;
     let (links, copies) = item_links(work, settings, None, request.links).await?;
     let key = request.key;
     let written = work
@@ -888,7 +914,7 @@ pub(crate) async fn card_comment_at(
         notify: Some(!to.is_empty()),
     };
     let key = request.key;
-    check_mentions(&request.text, &request.links)?;
+    check_mentions(settings, author, &request.text, &request.links).await?;
     // Never this send, wherever the sweep runs: a refused write is tried again
     // from the open sheet with the copy it already uploaded, so that copy must
     // outlive the refusal, and the skip is what keeps it. Before the files are

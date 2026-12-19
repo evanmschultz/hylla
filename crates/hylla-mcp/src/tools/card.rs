@@ -5794,7 +5794,9 @@ impl HyllaServer {
         };
         note.check_escalation()?;
         // Last, so a refusal above never leaves a copy made for a link.
-        check_wire_text(tool, None, &note.body, &links)?;
+        if links.iter().any(is_mention) {
+            check_wire_text(tool, None, &note.body, &links)?;
+        }
         note.links = self.wire_links(tool, work, Some(&note.card), links).await?;
         self.write_note(work, note).await
     }
@@ -5834,7 +5836,9 @@ impl HyllaServer {
             links: WireLinks::default(),
         };
         // Last, so a refusal above never leaves a copy made for a link.
-        check_wire_text(tool, None, &note.body, &params.links)?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(tool, None, &note.body, &params.links)?;
+        }
         note.links = self
             .wire_links(tool, work, Some(&note.card), params.links)
             .await?;
@@ -7184,7 +7188,9 @@ impl HyllaServer {
             .await?;
         // Probed before any write, so a bad path refuses with nothing written.
         step.files = self.probe_files(TOOL, params.attachments).await?;
-        check_wire_text(TOOL, None, &step.new.body, &params.links)?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(TOOL, None, &step.new.body, &params.links)?;
+        }
         step.links = self.wire_links(TOOL, work, None, params.links).await?;
         self.apply_create(work, &mut plan, step).await
     }
@@ -8172,16 +8178,19 @@ impl HyllaServer {
             });
         }
         if let Some(wire) = &params.links
-            && wire
-                .iter()
-                .any(|l| matches!(l.target, LinkTargetWire::Person { .. }))
+            && wire.iter().any(is_mention)
         {
-            check_wire_text(
-                TOOL,
-                None,
-                params.body.as_deref().unwrap_or(&card.body),
-                wire,
-            )?;
+            let names = self
+                .settings_db()
+                .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?
+                .board_names()
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?;
+            // Resolving known people is read-only. Let the writer compare the
+            // resolved list, including a title edit that resends old links.
+            if wire.iter().any(|l| matches!(&l.target, LinkTargetWire::Person { name } if names.id_of(name).is_none())) {
+                check_wire_text(TOOL, None, params.body.as_deref().unwrap_or(&card.body), wire)?;
+            }
         }
         let links = match params.links {
             Some(wire) => Some(
@@ -8665,6 +8674,16 @@ impl HyllaServer {
         // Only an earlier person link could mint an id before an edit's normal planning.
         let mut may_mint = false;
         // Check the whole batch before resolving even the first person link.
+        let has_mentions = params.items.iter().any(|item| match item {
+            BoardBatchItem::Create { links, .. }
+            | BoardBatchItem::Comment { links, .. }
+            | BoardBatchItem::Outcome { links, .. }
+            | BoardBatchItem::Ask { links, .. }
+            | BoardBatchItem::Edit {
+                links_add: links, ..
+            } => links.iter().any(is_mention),
+            _ => false,
+        });
         for (index, item) in params.items.iter().enumerate() {
             let (headline, body, links) = match item {
                 BoardBatchItem::Create { body, links, .. }
@@ -8699,16 +8718,15 @@ impl HyllaServer {
                             source: Box::new(source),
                         })?;
                     }
-                    may_mint |= links_add
-                        .iter()
-                        .any(|l| matches!(l.target, LinkTargetWire::Person { .. }));
+                    may_mint |= links_add.iter().any(is_mention);
                     continue;
                 }
                 _ => continue,
             };
-            may_mint |= links
-                .iter()
-                .any(|l| matches!(l.target, LinkTargetWire::Person { .. }));
+            may_mint |= links.iter().any(is_mention);
+            if !has_mentions {
+                continue;
+            }
             check_wire_text(item.tool(), headline, body, links).map_err(|source| {
                 CardToolError::BatchItem {
                     batch: BOARD_BATCH,
@@ -8860,6 +8878,30 @@ impl HyllaServer {
         plan: &mut BoardPlan,
         steps: Vec<(&'static str, serde_json::Value, Planned)>,
     ) -> Result<BatchOutput, CardToolError> {
+        // Non-mention targets have now passed their own checks. Keep their
+        // typed refusals, but refuse mismatches before the first audit/write.
+        for (index, (tool, _, step)) in steps.iter().enumerate() {
+            let (headline, body, links) = match step {
+                Planned::Board(BoardStep::Create(s)) => (None, &s.new.body, &s.links),
+                Planned::Board(BoardStep::Ask(s)) => {
+                    (Some(s.question.title.as_str()), &s.question.body, &s.links)
+                }
+                Planned::Board(BoardStep::Note(s)) | Planned::Note(s) => (None, &s.body, &s.links),
+                _ => continue,
+            };
+            if let Err(error) = hylla_work::check_link_text(
+                headline,
+                body,
+                links.links.links.iter().map(|l| l.key.as_str()),
+            ) {
+                discard_planned(steps.iter().map(|(_, _, step)| step));
+                return Err(CardToolError::BatchItem {
+                    batch,
+                    index,
+                    source: Box::new(CardToolError::refused_or_work(tool, WorkError::Link(error))),
+                });
+            }
+        }
         let audit = self.item_audit(batch)?;
         let mut items = Vec::with_capacity(steps.len());
         let mut stopped: Option<String> = None;
@@ -9698,12 +9740,14 @@ impl HyllaServer {
         let card = work
             .id_for(WorkNodeKind::Card, &step.card_key)
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        check_wire_text(
-            TOOL,
-            Some(&step.question.title),
-            &step.question.body,
-            &params.links,
-        )?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(
+                TOOL,
+                Some(&step.question.title),
+                &step.question.body,
+                &params.links,
+            )?;
+        }
         step.links = self
             .wire_links(TOOL, work, Some(&card), params.links)
             .await?;
@@ -9770,12 +9814,14 @@ impl HyllaServer {
             to: asker,
             not_held,
         } = self.reply_to(TOOL, question.author.as_str()).await;
-        check_wire_text(
-            TOOL,
-            params.follow_up.as_ref().map(|q| q.title.as_str()),
-            &params.body,
-            &params.links,
-        )?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(
+                TOOL,
+                params.follow_up.as_ref().map(|q| q.title.as_str()),
+                &params.body,
+                &params.links,
+            )?;
+        }
         let (reply, pushed, queue_push_failed) = match params.follow_up {
             None => {
                 limits.check_body("answer", &params.body).map_err(refuse)?;
@@ -10002,6 +10048,10 @@ impl LandedFiles {
             }
         }
     }
+}
+
+fn is_mention(link: &LinkWire) -> bool {
+    matches!(link.target, LinkTargetWire::Person { .. })
 }
 
 /// Ask the core before a batch can land an earlier item, or a mention can mint an id.
@@ -11137,7 +11187,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. make_project_owned: true on its own permanently gives an agent's card to the project, clears editors and shows system as maker. Only an orch writing under its live name claim can do this here. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. make_project_owned: true on its own permanently gives an agent's card to the project, clears editors and shows system as maker. Only an orch writing under its live name claim can do this here. hylla_card_history keeps earlier text and who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. For partial edits use hylla_card_outline and hylla_card_patch. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_edit_tool(
         &self,

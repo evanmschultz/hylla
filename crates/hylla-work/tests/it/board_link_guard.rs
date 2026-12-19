@@ -478,3 +478,69 @@ async fn mismatched_link_keys_refuse_the_whole_edit() {
     assert_eq!(s.work.high_water().await.expect("mark"), before);
     assert_eq!(now(&s, &source).await.uuid, source.uuid);
 }
+
+#[tokio::test]
+async fn the_writer_not_the_maker_determines_whether_an_edit_must_match() {
+    let s = stores().await;
+    s.settings
+        .setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases":{"developer":"owner"}}),
+        )
+        .await
+        .unwrap();
+    let target = card(&s, "target", "done").await;
+    let mut s = s;
+    s.work = s.work.with_author_ids(s.settings.clone());
+    let work = &s.work;
+    let columns = board_columns(&s.settings)
+        .await
+        .unwrap()
+        .declared()
+        .unwrap();
+    for maker in ["developer", "builder"] {
+        for writer in ["builder", "developer", "owner"] {
+            let (made, _) = work
+                .create_card_with_links(
+                    NewCard {
+                        key: format!("{maker}-{writer}"),
+                        title: "Linked".into(),
+                        author: Author::new(maker).unwrap(),
+                        column: "backlog".into(),
+                        body: "[target](./ref/k)".into(),
+                        to: vec![],
+                    },
+                    &columns,
+                    vec![],
+                    links(&s, vec![to("k", &target)]).await,
+                )
+                .await
+                .unwrap();
+            let by = Author::new(writer).unwrap();
+            let result = if maker == writer {
+                Board::new(work, &s.settings)
+                    .edit(
+                        &made,
+                        &by,
+                        None,
+                        Some("plain".into()),
+                        &WorkLimits::resolve(&cascade()).unwrap(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                work.revise(&made, by, "plain")
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            if writer == "builder" {
+                assert!(result.unwrap_err().contains("Missing from text: k."));
+                assert_eq!(work.node(&made.id).await.unwrap().uuid, made.uuid);
+            } else {
+                let edited = result.expect("the person's text-only edit");
+                assert_eq!(edited.body, "plain");
+                assert_eq!(edited.links, made.links);
+            }
+        }
+    }
+}
