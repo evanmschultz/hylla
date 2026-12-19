@@ -41,7 +41,10 @@ hylla-settings = { path = "../hylla-settings", optional = true }
 hylla-test-support = { path = "../hylla-test-support", optional = true }
 # WHY: a plain-text split must never cut inside a grapheme cluster; UAX #29
 # boundaries are not something to hand-roll.
-unicode-segmentation = "=1.14.0"
+# WHY held at 1.13.3: 1.14.0 moves to Unicode 18 and changes where a grapheme cluster ends
+# (U+05C8 becomes Extend), so a re-ingest would cut the same text differently under the same
+# splitter version. It moves together with a splitter version bump (board card 91b2789f).
+unicode-segmentation = "=1.13.3"
 
 # WHY: the locate command's group is signalled by one direct, synchronous
 # `kill`, made while its leader is held; an external utility can signal late.
