@@ -2,7 +2,7 @@
 #
 # This workflow builds every package of `gate_map::MAC_PACKAGES` on main's new head.
 # The nightly mac-crates job saves the same cache once a night. The two build and save it
-# with the same steps; a test in xtask/src/gate_map/push_base.rs holds them equal.
+# with the same steps; a test in xtask/src/gate_map/workflows.rs holds them equal.
 #
 # Its job builds and runs no test: the nightly runs the tests. It builds the same set in every
 # run, the tests of every macOS package with `--all-features` and the stand-in programs, since a
