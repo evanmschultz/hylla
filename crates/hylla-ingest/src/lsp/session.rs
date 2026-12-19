@@ -1651,9 +1651,8 @@ fn private_home_env(home: &std::path::Path) -> [(&'static str, std::path::PathBu
     ]
 }
 
-/// Sessions whose servers are `sleep`: each starts and never answers, so a
-/// request to it runs out `call_timeout`. For tests of how work is scheduled
-/// over sessions.
+/// In-memory sessions for the pass scheduler. The script gates each pass;
+/// the peer answers hover requests so the real client records their phases.
 #[cfg(test)]
 pub(crate) struct IdleSessions {
     pub(crate) sessions: LspSessions,
@@ -1677,7 +1676,7 @@ impl IdleSessions {
             .iter()
             .map(|language| DetectedServer {
                 language: (*language).to_owned(),
-                server: ServerCandidate::new("sleep", vec!["3600".to_owned()]),
+                server: crate::lsp::peer::Script::Ready.candidate(),
             })
             .collect();
         let sessions = LspSessions::start(
@@ -1698,7 +1697,7 @@ impl IdleSessions {
             &ProjectDirs::new(),
         )
         .await
-        .expect("sleep spawns");
+        .expect("in-memory sessions start");
         Self {
             sessions,
             _dirs: dirs,
