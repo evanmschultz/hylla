@@ -490,6 +490,11 @@ pub const RULES: &[Rule] = &[
         why: "`cargo xtask gate-proof`, the landing check orch runs",
     },
     Rule {
+        pat: Pat::File("xtask/src/gate_run.rs"),
+        effects: &[PackageAt("xtask/"), LocalTool],
+        why: "`cargo xtask gate-run prune`, a cleanup a person runs",
+    },
+    Rule {
         pat: Pat::File("xtask/src/gate_overlap.rs"),
         effects: &[PackageAt("xtask/"), LocalTool],
         why: "`cargo xtask gate-overlap`, the landing check orch runs",
