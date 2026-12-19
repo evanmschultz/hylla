@@ -8486,7 +8486,8 @@ mod tests {
     async fn a_plan_refusal_is_reported_after_the_parse_and_the_gate() {
         for kind in AFTER_START {
             let (_ws, workspace) = workspace_base();
-            let unbounded = Script::Ready.rust()
+            let unbounded = Script::Ready
+                .rust()
                 .in_workspace_root(workspace)
                 .with_session_pool_policy(warm(std::time::Duration::ZERO));
             let (error, pool) = refused_after_start(kind, unbounded, false).await;
@@ -8502,7 +8503,11 @@ mod tests {
                 assert!(kind.reported(&error), "{kind:?}: {error:?}");
             }
             // A peer has no PID. The pool counts attempts before it picks a transport.
-            assert_eq!(pool.starts(), 0, "{kind:?}: a refused plan attempted a start");
+            assert_eq!(
+                pool.starts(),
+                0,
+                "{kind:?}: a refused plan attempted a start"
+            );
             assert!(
                 pool.spawned().is_empty(),
                 "{kind:?}: a refused plan started a server"
