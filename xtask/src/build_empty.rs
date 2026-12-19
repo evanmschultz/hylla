@@ -10,8 +10,8 @@
 //!   `.hylla-build-owner`, or it is the main checkout's or the gate's, or a `-tauri`/`-mobile`
 //!   sibling of one) is EMPTIED: the marker and `CACHEDIR.TAG` stay, so the lane keeps its claim.
 //!   A child with no such claim is a stray and is REMOVED whole, but only when it looks like cargo
-//!   build output: it holds `CACHEDIR.TAG`, or a `debug/` or `release/` with `.fingerprint` or
-//!   `deps` inside.
+//!   build output: it holds `CACHEDIR.TAG`, or a `debug/` or `release/` with `.fingerprint`,
+//!   `deps`, or `build` alongside `.cargo-build-lock`.
 //! - A folder directly inside such a child that cargo itself makes at a build folder's top level:
 //!   `debug`, `release`, `doc`, `package`, `tmp`, `nextest` (cargo-nextest's) or a target triple.
 //!   It is emptied. Cargo's other top-level entries are files (`.rustc_info.json`,
@@ -48,8 +48,8 @@
 //!
 //! Known limits, kept on purpose:
 //! - "Looks like build output" is a guess by shape: a stray folder that holds `CACHEDIR.TAG`, or a
-//!   `debug/` or `release/` with `.fingerprint` or `deps`, is removed whole, with whatever else
-//!   it holds.
+//!   `debug/` or `release/` with `.fingerprint`, `deps`, or `build` alongside `.cargo-build-lock`,
+//!   is removed whole, with whatever else it holds.
 //! - A build can start in a folder while it is emptied. Cargo's locks are held only in the profile
 //!   folders that exist when the folder is judged, and cargo's lock files are opened by path, so a
 //!   build that makes a new profile or target-triple folder, or a tool that takes no cargo lock,
@@ -412,13 +412,16 @@ fn is_claimed(disk: &dyn Disk, root: &Path, name: &str) -> bool {
 }
 
 /// Whether `folder` looks like a cargo build folder: it holds `CACHEDIR.TAG`, or a `debug/` or
-/// `release/` with `.fingerprint` or `deps` inside.
+/// `release/` with `.fingerprint`, `deps`, or `build` alongside `.cargo-build-lock`.
 fn looks_like_build_output(disk: &dyn Disk, folder: &Path) -> bool {
     is_kind(disk, &folder.join(CACHEDIR_TAG), Kind::File)
         || ["debug", "release"].iter().any(|p| {
-            [".fingerprint", "deps"]
-                .iter()
-                .any(|s| is_kind(disk, &folder.join(p).join(s), Kind::Dir))
+            let profile = folder.join(p);
+            is_kind(disk, &profile, Kind::Dir)
+                && (is_kind(disk, &profile.join(".fingerprint"), Kind::Dir)
+                    || is_kind(disk, &profile.join("deps"), Kind::Dir)
+                    || (is_kind(disk, &profile.join("build"), Kind::Dir)
+                        && is_kind(disk, &profile.join(".cargo-build-lock"), Kind::File)))
         })
 }
 
@@ -498,7 +501,7 @@ pub fn judge(
     }
     let claimed = is_claimed(disk, root, child_name);
     if !claimed && !looks_like_build_output(disk, &child) {
-        return Err("it does not look like build output (no CACHEDIR.TAG, and no debug/ or release/ with .fingerprint or deps)".into());
+        return Err("it does not look like build output (no CACHEDIR.TAG, and no debug/ or release/ with .fingerprint, deps, or build alongside .cargo-build-lock)".into());
     }
     let action = match inner {
         None if claimed => Action::Empty { whole: true },
