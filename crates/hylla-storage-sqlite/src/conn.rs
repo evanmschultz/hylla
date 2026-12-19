@@ -25,10 +25,10 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use hylla_sqlite::Fault;
-use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
+use hylla_sqlite::contention::RetrySnapshot;
 use rusqlite::Connection;
 
-use crate::contention::with_lock_retry;
+use crate::contention::{RetryContext, with_lock_retry};
 use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
 
 /// What an in-memory store names itself in a contention error.
@@ -115,9 +115,7 @@ pub(crate) struct Conn {
     /// write connection.
     reads_apart: Arc<OnceLock<()>>,
     /// Whole-operation retry observations shared by this handle's clones.
-    retry_counters: RetryCounters,
-    #[cfg(test)]
-    backoff: Arc<OnceLock<crate::contention::FakeBackoff>>,
+    retry: RetryContext,
     /// VM steps the counted read statements ran, shared by this handle's clones.
     read_steps: ReadSteps,
     /// The apply's cache when one is set in place of this machine's, as a
@@ -210,9 +208,7 @@ impl Conn {
             database,
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
-            retry_counters: RetryCounters::default(),
-            #[cfg(test)]
-            backoff: Arc::default(),
+            retry: RetryContext::default(),
             read_steps: ReadSteps::default(),
             apply_cache_kib: None,
         }
@@ -262,7 +258,7 @@ impl Conn {
             conn,
             self.contention.get().map(WriteContention::policy),
             &self.database,
-            Some(&self.retry_counters),
+            Some(&self.retry.counters),
         )?;
         crate::schema::refuse_lean(
             crate::schema::read_board_format(conn, role)?,
@@ -369,17 +365,10 @@ impl Conn {
         T: Send + 'static,
     {
         let operation = Arc::new(operation);
-        with_lock_retry(
-            policy,
-            &self.database,
-            Some(&self.retry_counters),
-            #[cfg(test)]
-            self.backoff.get(),
-            || {
-                let operation = Arc::clone(&operation);
-                seam.with_conn(move |conn| operation(conn))
-            },
-        )
+        with_lock_retry(policy, &self.database, Some(&self.retry), || {
+            let operation = Arc::clone(&operation);
+            seam.with_conn(move |conn| operation(conn))
+        })
         .await
     }
 
@@ -400,7 +389,7 @@ impl Conn {
 
     /// Cumulative observations at this handle's read and write retry boundaries.
     pub(crate) fn lock_retry_snapshot(&self) -> RetrySnapshot {
-        self.retry_counters.snapshot()
+        self.retry.counters.snapshot()
     }
 
     /// The declared policy, or `None` when undeclared.
@@ -632,7 +621,7 @@ impl Conn {
     }
 
     pub(crate) fn fake_backoff(&self) -> &crate::contention::FakeBackoff {
-        self.backoff.get_or_init(Default::default)
+        self.retry.backoff.get_or_init(Default::default)
     }
 
     /// One turn and no retry, for a test whose operation holds a one-shot
