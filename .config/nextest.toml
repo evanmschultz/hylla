@@ -309,10 +309,6 @@ package(hylla-foundation)
         test(=evict_inventory::tests::file_roots_in_counts_open_roots_and_skips_closed_ones)
         | test(=evict_inventory::tests::located_paths_in_returns_open_rows_paths_and_skips_closed_ones)
     ))
-    | (test(/^lsp::passes::tests::[^:]+$/) & not (
-        test(=lsp::passes::tests::a_pass_a_session_was_not_asked_is_an_error_not_a_panic)
-        | test(=lsp::passes::tests::no_pass_makes_a_contains_edge)
-    ))
     | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
     | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_message)
     | test(=pipeline::tests::a_plan_refusal_is_reported_after_the_parse_and_the_gate)
@@ -2171,10 +2167,6 @@ filter = '''package(=hylla-ingest) & (
     | (test(/^evict_inventory::tests::[^:]+$/) & not (
         test(=evict_inventory::tests::file_roots_in_counts_open_roots_and_skips_closed_ones)
         | test(=evict_inventory::tests::located_paths_in_returns_open_rows_paths_and_skips_closed_ones)
-    ))
-    | (test(/^lsp::passes::tests::[^:]+$/) & not (
-        test(=lsp::passes::tests::a_pass_a_session_was_not_asked_is_an_error_not_a_panic)
-        | test(=lsp::passes::tests::no_pass_makes_a_contains_edge)
     ))
     | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
     | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_message)
