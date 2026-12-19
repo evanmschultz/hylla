@@ -40,6 +40,8 @@ use hylla_storage::{
     NodeLabelRow, WorkReceiptRow, WorkingBandState,
 };
 
+mod thread_edges;
+
 use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
@@ -1028,72 +1030,6 @@ impl SqliteStorage {
                 drop(rows);
                 steps.add(&statement);
                 Ok(places)
-            })
-            .await
-    }
-
-    /// The `(to, from)` ends of the `kind` edges into `ids` open at `at`, in no
-    /// order. Each window of identities is one statement that maps these two
-    /// columns and sorts nothing, so an edge costs its index entry and its own
-    /// row's window check. [`edges_by_ids_at`](Self::edges_by_ids_at) maps
-    /// every column and sorts each target's edges to page them, which costs
-    /// several times as much per edge.
-    ///
-    /// # Errors
-    /// An end that is not a node id; storage failure.
-    pub async fn edge_ends_into_at(
-        &self,
-        scope: &Scope,
-        ids: &[NodeId],
-        kind: &str,
-        at: Snapshot,
-    ) -> Result<Vec<(NodeId, NodeId)>, SqliteError> {
-        let layout = self.layout();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let (mut clauses, params) = edge_predicates(
-            layout,
-            &EdgeQuery {
-                scope: Some(scope.clone()),
-                kinds: vec![kind.into()],
-                snapshot: Some(SnapshotPredicate::At(at)),
-                ..Default::default()
-            },
-        );
-        // A window, never the whole list: SQLite holds the list in a temporary
-        // B-tree, which spills to a file once it outgrows the temp cache.
-        clauses.push("to_id IN (SELECT value FROM json_each(?))".to_owned());
-        let sql = format!(
-            "SELECT from_id, to_id FROM edges INDEXED BY idx_edges_into {}",
-            where_clause(&clauses)
-        );
-        let mut keys: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let width = usize::try_from(STREAM_CHUNK_ROWS.get()).unwrap_or(usize::MAX);
-        let windows = keys
-            .chunks(width)
-            .map(|window| serde_json::to_string(window).map(Value::Text))
-            .collect::<Result<Vec<Value>, _>>()?;
-        let steps = self.conn.read_steps();
-        self.conn
-            .with_read(move |conn| {
-                let mut ends = Vec::new();
-                for window in &windows {
-                    let mut statement = conn.prepare(&sql)?;
-                    let mut bound = params.clone();
-                    bound.push(window.clone());
-                    let mut rows = statement.query(rusqlite::params_from_iter(bound.iter()))?;
-                    while let Some(row) = rows.next()? {
-                        let from = parse_node_id(&row.get::<_, String>(0)?)?;
-                        let to = parse_node_id(&row.get::<_, String>(1)?)?;
-                        ends.push((to, from));
-                    }
-                    drop(rows);
-                    steps.add(&statement);
-                }
-                Ok(ends)
             })
             .await
     }
@@ -3696,6 +3632,43 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[tokio::test]
+    async fn thread_change_flag_uses_the_same_pin_as_the_edge() {
+        let storage = work_store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = Snapshot::committed(1).expect("first");
+        let second = Snapshot::committed(2).expect("second");
+        let card = make_node(&artifact, "card", first.value());
+        let target = card.core.id.clone();
+        let comment = |at: Snapshot, body: &str| {
+            let mut node = make_node(&artifact, "comment", at.value());
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(body.into());
+            node
+        };
+        let line = comment(first, r#"{"change":{"action":"pinned"}}"#);
+        let source = line.core.id.clone();
+        let mut changes = make_changeset(scope.clone(), vec![card, line]);
+        let mut edge = edge_between(&artifact, "comment", "card", first.value());
+        edge.relation_kind = Some("on".into());
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![comment(second, r#"{"change":null}"#)]),
+        )
+        .await;
+        for (at, expected) in [(first, true), (second, false)] {
+            let (ends, lines) = storage
+                .work_thread_ends_at(&scope, std::slice::from_ref(&target), at)
+                .await
+                .expect("pinned thread");
+            assert_eq!(ends, vec![(target.clone(), source.clone())]);
+            assert_eq!(lines.contains(&source), expected);
+        }
+    }
 
     async fn store() -> SqliteStorage {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

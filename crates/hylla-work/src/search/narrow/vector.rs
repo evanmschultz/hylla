@@ -7,9 +7,8 @@
 //! the kept pieces that hold no vector. Such a piece is counted, never
 //! embedded: the search embeds its query alone.
 //!
-//! With `embed_comments` on, the row of every comment on a kept card is read
-//! as well, since only the row says whether a comment is a board-change line,
-//! which is never embedded nor scored.
+//! With comments on, Compact files project the change flag during the thread
+//! walk. Other stores read each kept comment's payload to exclude those lines.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -67,6 +66,7 @@ pub(super) struct MeaningRead {
 struct Pieces {
     meant: HashMap<NodeId, Meant>,
     known: HashSet<NodeId>,
+    check_comment_rows: bool,
 }
 
 impl WorkGraph {
@@ -130,7 +130,7 @@ impl WorkGraph {
                 let mut comment_ids = Vec::new();
                 for (id, piece) in pieces.meant {
                     if sight.kept[piece.card] {
-                        if piece.field == MatchField::Comment {
+                        if pieces.check_comment_rows && piece.field == MatchField::Comment {
                             comment_ids.push(id);
                         } else {
                             report.not_embedded_yet += 1;
@@ -153,19 +153,20 @@ impl WorkGraph {
         };
 
         let comments = vectors.embeds_comments();
-        let Pieces { mut meant, known } =
-            self.meant_pieces(sight, comments, rows_read, steps).await?;
-        let is_comment = |id: &NodeId| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Comment);
-        // The board's own record is never embedded, nor scored through a vector
-        // stored for it. With comments off no comment is a piece to ask about.
-        // With comments on, every comment's row is read to learn whether it is a
-        // board-change line. Only pieces on kept cards are read: a piece on a
-        // dropped card neither ranks nor counts, whatever its row says.
+        let Pieces {
+            mut meant,
+            known,
+            check_comment_rows,
+        } = self.meant_pieces(sight, comments, rows_read, steps).await?;
+        // Unscored pieces still need their rejection status. Only stores without
+        // projected flags need to check comments that already have a vector.
         let have: HashSet<NodeId> = hits.iter().map(|h| h.id.clone()).collect();
         let mut wanted: Vec<NodeId> = meant
             .iter()
             .filter(|(id, piece)| {
-                sight.kept[piece.card] && (!have.contains(*id) || (comments && is_comment(id)))
+                sight.kept[piece.card]
+                    && (!have.contains(*id)
+                        || (check_comment_rows && piece.field == MatchField::Comment))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -271,7 +272,34 @@ impl WorkGraph {
     ) -> Result<Pieces, WorkError> {
         let started = steps.start(SearchStep::ThreadWalk);
         let at = sight.at;
-        let on = self.edges_into_at(&sight.ids, WorkEdgeKind::On, at).await?;
+        // Keep dropped cards in the walk for hit accounting, but never read
+        // their comment content. The last card in id order still wins below.
+        let (on, lines, check_comment_rows) = if comments
+            && self.format == crate::BoardFormat::Compact
+            && let Some(file) = &self.file
+        {
+            let mut kept = Vec::new();
+            let mut dropped = Vec::new();
+            for (id, &keep) in sight.ids.iter().zip(&sight.kept) {
+                if keep {
+                    kept.push(id.clone());
+                } else {
+                    dropped.push(id.clone());
+                }
+            }
+            let (mut on, lines) = file
+                .work_thread_ends_at(&self.scope, &kept, at)
+                .await
+                .map_err(StorageError::from)?;
+            on.extend(self.edges_into_at(&dropped, WorkEdgeKind::On, at).await?);
+            (on, lines, false)
+        } else {
+            (
+                self.edges_into_at(&sight.ids, WorkEdgeKind::On, at).await?,
+                HashSet::new(),
+                comments,
+            )
+        };
         *rows_read += on.len();
         let mut questions: Vec<NodeId> = on
             .iter()
@@ -331,7 +359,7 @@ impl WorkGraph {
                         );
                     }
                 }
-                if field == MatchField::Comment && !comments {
+                if field == MatchField::Comment && (!comments || lines.contains(entry)) {
                     // Never embedded: the piece is there, and no vector ranks it.
                     meant.remove(entry);
                 } else {
@@ -340,7 +368,11 @@ impl WorkGraph {
             }
         }
         steps.ended(SearchStep::ThreadWalk, started);
-        Ok(Pieces { meant, known })
+        Ok(Pieces {
+            meant,
+            known,
+            check_comment_rows,
+        })
     }
 
     /// The `(to, from)` ends of the `kind` edges into `ids` open at `at`,

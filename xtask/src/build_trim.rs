@@ -19,12 +19,16 @@
 //! built on it, as those records name, found by the fingerprint hash cargo stored for it, in the
 //! same profile folder or, for a cross build's `<target>/<profile>`, in the host's `<profile>`.
 //! Never by read time, never by age alone: a file's read time on the build volume moves only once
-//! after a write. A group of K units or fewer loses nothing. A unit with only a fingerprint (a doc
+//! after a write. K applies to the current layout. A unit with only a fingerprint (a doc
 //! build) is ranked in its own group like any other.
 //!
+//! Once a complete nested unit proves this profile has switched layouts, retire recognized
+//! legacy units outside K. Keep later legacy writes, fresh units and dependencies. No evidence
+//! crosses profile boundaries. Cargo 1.100 changed intermediate output (Cargo Book, Build Cache).
+//!
 //! A unit is removed whole or kept whole. An entry with no unit hash, a unit of a shape this does
-//! not know, a unit built from an example (its output is in `<profile>/examples`, which this does
-//! not read), and a unit whose records or stored hashes cannot be read are kept, never ranked. Such
+//! not know, an example before the switch, and a unit whose records or stored hashes cannot be
+//! read are kept, never ranked. Hashed example files join only a proven retiring legacy unit. Such
 //! a unit whose records can be read still keeps what it was built on; the others keep nothing, and
 //! what they were built on stays only by its own rank. An empty or missing stored hash is no
 //! unreadable one: cargo empties it before it rebuilds the unit and reads a missing one as dirty,
@@ -137,8 +141,7 @@ fn shape(unit: &Unit) -> (Option<PathBuf>, Option<String>) {
     (fingerprint, unknown)
 }
 
-/// Whether the record `stem` is of an example, built or tested: cargo puts its output in
-/// `<profile>/examples`.
+/// Only legacy examples lack their output inside the unit. Nested units include it in `out/`.
 fn names_example(stem: &str) -> bool {
     stem.strip_prefix("test-")
         .unwrap_or(stem)
@@ -301,6 +304,7 @@ pub struct Removal {
 /// One profile folder's units, sorted into what the build-output limit keeps and removes.
 #[derive(Debug)]
 pub struct OutputPlan {
+    migration: Migration,
     pub keep: usize,
     pub scan: object_prune::Plan,
     /// The units to remove, oldest write first within each group. The name is read before a
@@ -312,7 +316,7 @@ pub struct OutputPlan {
     pub needed: usize,
     /// Older units kept because they were written at or after the run's start.
     pub fresh: usize,
-    /// Why each unit of unknown shape, of an example or of unreadable records is so: kept and
+    /// Why each unit of unknown shape, of a legacy example or of unreadable records is so: kept and
     /// never ranked. One whose records can be read keeps what it was built on.
     pub unknown: Vec<String>,
     /// Units an entry of which could not be read: kept, never ranked, and keeping nothing they
@@ -334,6 +338,7 @@ impl OutputPlan {
 /// One profile folder's units, ranked in their groups, before the walk over what the kept units
 /// were built on.
 struct Ranked {
+    migration: Migration,
     scan: object_prune::Plan,
     /// The records of each ranked unit, and of each kept unranked one whose records can be read,
     /// by unit hash.
@@ -351,53 +356,180 @@ struct Ranked {
     unreadable: usize,
 }
 
+#[derive(Debug, Default)]
+struct Migration {
+    candidates: HashSet<String>,
+    later: usize,
+}
+
+/// The scan groups by hash alone. A matching hash cannot authorize a different package's
+/// script directory, a suffixed fingerprint, or a mixture of nested and flat entries.
+fn proven_legacy(profile: &Path, unit: &Unit, id: &Identity) -> bool {
+    let name = format!("{}-{}", id.package, unit.hash);
+    let fingerprint = profile.join(".fingerprint").join(&name);
+    let script = profile.join("build").join(name);
+    let deps = profile.join("deps");
+    !id.own.is_empty()
+        && unit.entries.contains(&fingerprint)
+        && unit.entries.iter().all(|entry| {
+            entry == &fingerprint || entry == &script || entry.parent() == Some(deps.as_path())
+        })
+}
+
+/// Only for an identified legacy example. Include its hashed files in the same timestamp,
+/// size and removal decision. Never descend into `examples` through a link or remove a folder.
+fn include_example_outputs(profile: &Path, unit: &mut Unit, id: &Identity) -> std::io::Result<()> {
+    let dir = profile.join("examples");
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(std::io::Error::other("examples is not a real directory")),
+        Err(e) => return Err(e),
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(file) = path.file_name().and_then(OsStr::to_str) else {
+            continue;
+        };
+        let Some((name, hash)) = unit_of(file) else {
+            continue;
+        };
+        if hash != unit.hash
+            || !id.label.split('+').any(|record| {
+                let stem = record.strip_prefix("test-").unwrap_or(record);
+                stem.strip_prefix("example-").is_some_and(|target| {
+                    name == target || name.strip_prefix("lib") == Some(target)
+                })
+            })
+        {
+            continue;
+        }
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || !known_deps_entry(file, false) {
+            return Err(std::io::Error::other(format!(
+                "unexpected example output {}",
+                path.display()
+            )));
+        }
+        unit.written = unit.written.max(meta.modified()?);
+        unit.bytes += meta.len();
+        unit.entries.push(path);
+    }
+    Ok(())
+}
+
+/// A skipped link can be an entry itself (absent from `unit.entries`) or inside one.
+/// Only the first component below a legacy folder, or the nested hash, identifies a unit.
+fn linked_hash<'a>(profile: &Path, link: &'a Path) -> Option<&'a str> {
+    let mut parts = link.strip_prefix(profile).ok()?.iter();
+    let folder = parts.next()?;
+    let entry = parts.next()?.to_str()?;
+    if folder == "build"
+        && let Some(hash) = parts
+            .next()
+            .and_then(OsStr::to_str)
+            .filter(|h| object_prune::unit_hash(h))
+    {
+        return Some(hash);
+    }
+    unit_of(entry).map(|(_, hash)| hash)
+}
+
 /// Ranks the units of `profile` in their groups: keeps the `keep` units of each written last and
-/// every unit written at or after `fresh_since`. A unit of unknown shape, of an example or of
+/// every unit written at or after `fresh_since`. A unit of unknown shape, of a pre-switch example or of
 /// unreadable records is kept, unranked; one whose records can be read is still walked from.
 /// Nothing is changed.
 fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked {
     // The age is unused here; only the grouping and the times of the scan are.
-    let scan = object_prune::plan(profile, Duration::MAX, SystemTime::now());
+    let mut scan = object_prune::plan(profile, Duration::MAX, SystemTime::now());
     let mut ids = HashMap::new();
     let mut kept = HashSet::new();
     let mut groups: BTreeMap<(String, String), Vec<&Unit>> = BTreeMap::new();
     let (mut unknown, mut unreadable) = (Vec::new(), 0);
-    for unit in &scan.units {
+    let linked: HashSet<_> = scan
+        .skipped
+        .iter()
+        .filter_map(|link| linked_hash(profile, link))
+        .collect();
+    let mut first_nested = None;
+    let mut legacy = Vec::new();
+    let mut migration = Migration::default();
+    let (mut fresh, mut older) = (0, Vec::new());
+    for unit in &mut scan.units {
         if unit.unreadable {
             unreadable += 1;
             kept.insert(unit.hash.clone());
             continue;
         }
         let (fingerprint, odd) = shape(unit);
-        let read = match &fingerprint {
-            Some(fp) => identity(fp),
-            None => Err(String::new()),
+        let Some(fp) = fingerprint else {
+            unknown.push(odd.unwrap_or_default());
+            kept.insert(unit.hash.clone());
+            continue;
         };
-        match read {
+        let id = match identity(&fp) {
+            Ok(id) => id,
             Err(why) => {
                 unknown.push(odd.unwrap_or(why));
                 kept.insert(unit.hash.clone());
+                continue;
             }
-            Ok(id) if odd.is_some() || id.label.split('+').any(names_example) => {
-                let why = odd.unwrap_or_else(|| {
-                    let fp = fingerprint.as_deref().unwrap_or(Path::new("")).display();
-                    format!("{fp} is of an example, whose output in examples/ this does not read")
-                });
-                unknown.push(why);
-                kept.insert(unit.hash.clone());
-                // Unranked, it still keeps what it was built on.
-                ids.insert(unit.hash.clone(), id);
+        };
+        let hash = unit.hash.clone();
+        let nested = fp.ends_with("fingerprint");
+        if let Some(why) = odd {
+            unknown.push(why);
+            kept.insert(unit.hash.clone());
+        } else if nested && (linked.contains(unit.hash.as_str()) || unit.entries.len() != 1) {
+            unknown.push(format!("{} has linked or mixed output", fp.display()));
+            kept.insert(unit.hash.clone());
+        } else if nested {
+            if scan.errors.is_empty() && !id.own.is_empty() {
+                first_nested =
+                    Some(first_nested.map_or(unit.written, |t: SystemTime| t.min(unit.written)));
             }
-            Ok(id) => {
-                groups
-                    .entry((id.package.clone(), id.group.clone()))
-                    .or_default()
-                    .push(unit);
-                ids.insert(unit.hash.clone(), id);
+            groups
+                .entry((id.package.clone(), id.group.clone()))
+                .or_default()
+                .push(unit);
+        } else {
+            legacy.push((unit, fp));
+        }
+        // Even an unranked unit keeps the dependencies named by its readable records.
+        ids.insert(hash, id);
+    }
+    for (unit, fp) in legacy {
+        let id = &ids[&unit.hash];
+        if let Some(first) = first_nested {
+            if linked.contains(unit.hash.as_str()) || !proven_legacy(profile, unit, id) {
+                unknown.push(format!("{} is not a complete legacy unit", fp.display()));
+            } else if id.label.split('+').any(names_example)
+                && let Err(e) = include_example_outputs(profile, unit, id)
+            {
+                unknown.push(format!("{}: {e}", fp.display()));
+            } else if unit.written > first {
+                migration.later += 1;
+            } else if fresh_since.is_some_and(|t| unit.written >= t) {
+                fresh += 1;
+            } else {
+                migration.candidates.insert(unit.hash.clone());
+                older.push(unit.hash.clone());
+                continue;
             }
+            kept.insert(unit.hash.clone());
+        } else if id.label.split('+').any(names_example) {
+            unknown.push(format!(
+                "{} is of an example, whose output in examples/ this does not read",
+                fp.display()
+            ));
+            kept.insert(unit.hash.clone());
+        } else {
+            groups
+                .entry((id.package.clone(), id.group.clone()))
+                .or_default()
+                .push(unit);
         }
     }
-    let (mut fresh, mut older) = (0, Vec::new());
     for units in groups.values_mut() {
         // Newest write first; a tie goes by hash, so the order never depends on the folder's.
         units.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| a.hash.cmp(&b.hash)));
@@ -420,6 +552,7 @@ fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked 
         }
     }
     Ranked {
+        migration,
         scan,
         ids,
         by_hash,
@@ -499,6 +632,7 @@ pub fn plan_outputs(
                 })
                 .collect();
             OutputPlan {
+                migration: r.migration,
                 keep,
                 scan: r.scan,
                 remove,
@@ -547,6 +681,29 @@ pub fn output_lines(
             gib(p.bytes)
         )),
     }
+    if !plan.migration.candidates.is_empty() {
+        let mut count = 0;
+        let mut size = 0;
+        for unit in &gone {
+            if plan.migration.candidates.contains(&unit.hash)
+                && !done.is_some_and(|p| p.failed.contains(&unit.hash))
+            {
+                count += 1;
+                size += unit.bytes;
+            }
+        }
+        let verb = if done.is_some() {
+            "removed"
+        } else {
+            "would remove"
+        };
+        if count > 0 {
+            out.push(format!(
+                "build output: {label}: {verb} old layout: {count} units, {} GiB",
+                gib(size)
+            ));
+        }
+    }
     gone.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.hash.cmp(&b.hash)));
     for u in gone.iter().take(LARGEST) {
         let Some(r) = plan.remove.iter().find(|r| r.hash == u.hash) else {
@@ -561,6 +718,10 @@ pub fn output_lines(
         ));
     }
     let counts = [
+        (
+            plan.migration.later,
+            "old-layout units written after the first new unit",
+        ),
         (plan.needed, "older units a unit that stays was built on"),
         (plan.fresh, "older units written during this run"),
         (plan.scan.no_hash, "entries with no unit hash"),

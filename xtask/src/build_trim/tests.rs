@@ -573,6 +573,19 @@ impl Spec {
         paths
     }
 
+    fn write_nested(&self, profile: &Path, now: SystemTime, age: Duration) -> PathBuf {
+        assert!(self.build.is_empty());
+        self.write(profile, now, age);
+        let dir = profile.join("build").join(&self.pkg).join(&self.hash);
+        let out = dir.join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::rename(self.fingerprint(profile), dir.join("fingerprint")).unwrap();
+        for name in &self.outputs {
+            fs::rename(profile.join("deps").join(name), out.join(name)).unwrap();
+        }
+        dir
+    }
+
     fn write(&self, profile: &Path, now: SystemTime, age: Duration) -> Vec<PathBuf> {
         self.write_at(profile, now, age, age)
     }
@@ -1202,6 +1215,32 @@ fn a_kept_unit_of_unknown_shape_keeps_what_it_was_built_on() {
 }
 
 #[test]
+fn nested_examples_rank_with_their_outputs_and_release_old_dependencies() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let nested = |spec: Spec, age| spec.write_nested(&debug, now, age * HOUR);
+    let mut old = vec![nested(Spec::lib("foo", 1), 5)];
+    let mut fresh = vec![nested(Spec::lib("foo", 2), 4)];
+    for (record, n) in [("example-demo", 10), ("test-example-demo", 20)] {
+        let example = |n, dep| {
+            let mut spec = Spec::new("app", record.into(), n).deps(&[dep]);
+            spec.outputs.push("demo".into());
+            spec
+        };
+        old.push(nested(example(n, 1), 3));
+        fresh.push(nested(example(n + 1, 2), 2));
+    }
+    let copy = debug.join("examples/demo");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "final").unwrap();
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(old.iter().all(|p| !p.exists()), "{lines:?}");
+    assert!(all_exist(&fresh));
+    assert_eq!(fs::read_to_string(copy).unwrap(), "final");
+}
+
+#[test]
 fn an_example_unit_is_kept_and_counted_and_keeps_what_it_was_built_on() {
     let t = build_folder();
     let debug = t.path().join("debug");
@@ -1294,28 +1333,212 @@ fn every_unit_that_stored_a_hash_a_kept_unit_was_built_on_stays() {
 }
 
 #[test]
-fn trim_ranks_nested_units_with_legacy_siblings_and_keeps_unreadable_records() {
+fn scan_error_prevents_legacy_retirement() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::doc("new", 1).write_nested(&p, now, HOUR);
+    let old = Spec::script_run("old", 2).write(&p, now, 4 * HOUR);
+    fs::write(p.join("deps"), b"not a directory").unwrap();
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(
+        lines.iter().any(|s| s.contains("deps is not a folder")),
+        "{lines:?}"
+    );
+    assert!(all_exist(&old));
+}
+
+#[test]
+fn no_migration_line_if_every_candidate_is_needed() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("new", 1).deps(&[2]).write_nested(&p, now, HOUR);
+    let old = Spec::lib("needed", 2).write(&p, now, 4 * HOUR);
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(all_exist(&old));
+    assert!(
+        !lines.iter().any(|s| s.contains("old layout:")),
+        "{lines:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_example_file_or_directory_keeps_the_legacy_unit() {
+    for directory in [true, false] {
+        let t = build_folder();
+        let p = t.path().join("debug");
+        let now = SystemTime::now();
+        Spec::lib("new", 1).write_nested(&p, now, HOUR);
+        let old = Spec::new("app", "example-demo".into(), 2).write(&p, now, 4 * HOUR);
+        let outside = tempfile::tempdir().unwrap();
+        let name = format!("demo-{}", h(2));
+        let precious = outside.path().join(&name);
+        file(&precious, 8, now, 3 * HOUR);
+        let examples = p.join("examples");
+        if directory {
+            std::os::unix::fs::symlink(outside.path(), &examples).unwrap();
+        } else {
+            fs::create_dir(&examples).unwrap();
+            std::os::unix::fs::symlink(&precious, examples.join(&name)).unwrap();
+        }
+        let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+        assert!(
+            all_exist(&old) && precious.exists() && examples.join(name).exists(),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn only_matching_regular_legacy_example_outputs_retire_with_their_unit() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("new", 1).write_nested(&p, now, 2 * HOUR);
+    let mut old = Spec::new("app", "example-demo".into(), 2).write(&p, now, 4 * HOUR);
+    let mut kept = Spec::new("app", "test-example-demo".into(), 3).write(&p, now, 4 * HOUR);
+    let examples = p.join("examples");
+    for name in [
+        format!("demo-{}", h(2)),
+        format!("libdemo-{}.rmeta", h(2)),
+        format!("demo-{}.a.rcgu.o", h(2)),
+    ] {
+        let path = examples.join(name);
+        file(&path, 4, now, 3 * HOUR);
+        old.push(path);
+    }
+    for name in [
+        "demo".into(),
+        format!("demo-{}.d", h(3)),
+        format!("other-{}", h(2)),
+        format!("demo-{}", h(9)),
+    ] {
+        let path = examples.join(name);
+        file(&path, 4, now, HOUR);
+        kept.push(path);
+    }
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(none_exist(&old) && all_exist(&kept), "{lines:?}");
+}
+
+#[test]
+fn confirmed_profile_retires_old_only_groups_and_counts_bytes_but_keeps_final_copies() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    let live = Spec::lib("live", 1).write_nested(&p, now, HOUR);
+    let mut old = Spec::lib("gone", 2).write(&p, now, 4 * HOUR);
+    let large = fs::File::options().write(true).open(&old[3]).unwrap();
+    large.set_len(1 << 30).unwrap();
+    large.set_modified(now - 4 * HOUR).unwrap();
+    drop(large);
+    old.extend(Spec::script_run("gen", 3).write(&p, now, 3 * HOUR));
+    old.extend(Spec::new("app", "example-demo".into(), 4).write(&p, now, 2 * HOUR));
+    let copies = [p.join("app"), p.join("examples/demo")];
+    for path in &copies {
+        file(path, 5, now, 2 * HOUR);
+    }
+    for (delete, verb) in [(false, "would remove"), (true, "removed")] {
+        let lines = trim_folder(t.path(), &output_only(3), now, delete, None);
+        assert!(
+            lines.contains(&format!(
+                "build output: debug: {verb} 3 older units, 1.0 GiB"
+            )),
+            "{lines:?}"
+        );
+        assert!(lines.contains(&format!(
+            "build output: debug: {verb} old layout: 3 units, 1.0 GiB"
+        )));
+        assert!(if delete {
+            none_exist(&old)
+        } else {
+            all_exist(&old)
+        });
+        assert!(live.exists() && all_exist(&copies));
+    }
+}
+
+#[test]
+fn legacy_write_after_oldest_complete_nested_unit_is_kept_and_counted() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("one", 1).write_nested(&p, now, 4 * HOUR);
+    Spec::lib("two", 2).write_nested(&p, now, HOUR);
+    let late = Spec::lib("foo", 3).write(&p, now, 6 * HOUR);
+    file(&late[3], 20, now, 2 * HOUR);
+    let old = Spec::lib("foo", 4).write(&p, now, 5 * HOUR);
+    let lines = trim_folder(t.path(), &output_only(3), now, true, None);
+    assert!(
+        lines.contains(
+            &"build output: debug: kept 1 old-layout units written after the first new unit".into()
+        ),
+        "{lines:?}"
+    );
+    assert!(all_exist(&late) && none_exist(&old));
+}
+
+#[cfg(unix)]
+#[test]
+fn migration_protects_linked_ambiguous_needed_and_fresh_units() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("new", 1).deps(&[2]).write_nested(&p, now, HOUR);
+    let mut kept = Spec::lib("needed", 2).write(&p, now, 8 * HOUR);
+    kept.extend(Spec::lib("fresh", 3).write(&p, now, 2 * HOUR));
+    kept.extend(Spec::lib("linked", 4).write(&p, now, 7 * HOUR));
+    let link = p.join(format!("deps/liblinked-{}.so", h(4)));
+    std::os::unix::fs::symlink(&kept[0], &link).unwrap();
+    kept.push(link);
+    kept.extend(Spec::lib("ambiguous", 5).write(&p, now, 6 * HOUR));
+    let other = p.join(format!("build/unrelated-{}/output", h(5)));
+    file(&other, 3, now, 6 * HOUR);
+    kept.push(other);
+    let gone = Spec::lib("gone", 6).write(&p, now, 5 * HOUR);
+    let lines = trim_folder(t.path(), &output_only(1), now, true, Some(now - 3 * HOUR));
+    assert!(all_exist(&kept), "{lines:?}");
+    assert!(none_exist(&gone));
+}
+
+#[test]
+fn never_built_under_new_layout_keeps_legacy_ranking_even_with_new_host() {
+    let t = build_folder();
+    let now = SystemTime::now();
+    Spec::lib("host", 1).write_nested(&t.path().join("debug"), now, HOUR);
+    for name in [
+        "release",
+        "aarch64-apple-ios/debug",
+        "llvm-cov-target/debug",
+    ] {
+        let p = t.path().join(name);
+        let old = Spec::lib("foo", 2).write(&p, now, 4 * HOUR);
+        let latest = Spec::lib("foo", 3).write(&p, now, 3 * HOUR);
+        let partial = Spec::lib("other", 4).write_nested(&p, now, HOUR);
+        fs::remove_file(partial.join("fingerprint/lib-other")).unwrap();
+        trim_folder(t.path(), &output_only(3), now, true, None);
+        assert!(all_exist(&old) && all_exist(&latest));
+        trim_folder(t.path(), &output_only(1), now, true, None);
+        assert!(none_exist(&old) && all_exist(&latest));
+    }
+}
+
+#[test]
+fn nested_ranking_keeps_the_latest_nested_unit_late_legacy_write_and_unreadable_record() {
     let t = build_folder();
     let profile = t.path().join("debug");
     let now = SystemTime::now();
     let fresh = Spec::lib("foo", 3).write(&profile, now, HOUR);
-    let nested = |n| {
-        let spec = Spec::lib("foo", n);
-        spec.write(&profile, now, 48 * HOUR);
-        let dir = profile.join("build/foo").join(&spec.hash);
-        fs::create_dir_all(dir.join("out")).unwrap();
-        fs::rename(spec.fingerprint(&profile), dir.join("fingerprint")).unwrap();
-        for name in &spec.outputs {
-            fs::rename(profile.join("deps").join(name), dir.join("out").join(name)).unwrap();
-        }
-        dir
-    };
-    let old = nested(1);
-    let unreadable = nested(2);
+    let old = Spec::lib("foo", 1).write_nested(&profile, now, 48 * HOUR);
+    let unreadable = Spec::lib("foo", 2).write_nested(&profile, now, 72 * HOUR);
+    let latest = Spec::lib("foo", 4).write_nested(&profile, now, 24 * HOUR);
     fs::write(unreadable.join("fingerprint/lib-foo.json"), b"not json").unwrap();
     let lines = trim_folder(t.path(), &output_only(1), now, true, None);
     assert!(!old.exists(), "{lines:?}");
     assert!(all_exist(&fresh));
+    assert!(latest.exists());
     assert!(unreadable.join("fingerprint/lib-foo.json").is_file());
     assert!(
         lines
