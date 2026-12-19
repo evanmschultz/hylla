@@ -52,6 +52,4 @@ test_filter=not group(=timing)
 frontend_static=$frontend
 frontend_unit=$frontend
 frontend_selection=$selection
-deps_security=$rust
-carried=
-push_base="
+deps_security=$rust"

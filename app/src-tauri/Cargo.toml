@@ -93,7 +93,7 @@ hylla-cli = { path = "../../crates/hylla-cli" }
 hylla-notify = { path = "../../crates/hylla-notify" }
 axum = { version = "=0.8.9", features = ["ws"] }
 getrandom = "=0.4.4"
-uuid = { version = "=1.26.1", features = ["v4"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
 tauri-plugin-dialog = "=2.7.3"
 hylla-remote-link = { version = "=0.0.1", path = "../../crates/hylla-remote-link" }
 # WHY: the pairing link rendered as an SVG QR next to where it is minted; svg only, no image stack.

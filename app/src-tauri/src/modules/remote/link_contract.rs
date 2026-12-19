@@ -123,10 +123,6 @@ fn said(value: serde_json::Value) -> Message {
 
 /// One webview link: RESUME the paired phone on the path the webview opened,
 /// then carry app frames both ways until either side ends it.
-#[expect(
-    clippy::result_large_err,
-    reason = "the handshake callback's error type is tungstenite's, not ours"
-)]
 async fn relay(tcp: TcpStream, desktop: PinnedDesktop, phone: Arc<StaticKeypair>) {
     let mut path = String::new();
     let accepted = tokio_tungstenite::accept_hdr_async(tcp, |req: &Request, resp: Response| {
