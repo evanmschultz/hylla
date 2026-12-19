@@ -10,7 +10,8 @@ constitution and your role's limits still apply.
 
 - A failing test, a re-run, where a test lives, fakes and `tests/it/`: the shared rule "tests".
 - What may run on this Mac: the shared rule "tests without the app". A test in doubt run here first: skill `heavy-runs`.
-- A test ends only a process it started and holds a handle to; never `pkill -f`.
+- Run Rust tests with `cargo nextest run --locked -p <crate>`, sent as a heavy run; never plain `cargo test`. Nextest gives each test its own process. Plain `cargo test` runs them as threads of one process, so an environment variable one test sets reaches the others and gives false reds. Doctests alone use `cargo test --doc --locked -p <crate>`.
+- A test ends only a process it started and holds a handle to.
 - A rare edge case set aside: the shared rule "standing orders". The skip forms: Rust `#[ignore = "…"]`, Playwright `test.fixme` or `test.skip`, vitest `it.skip`, each with the reason "turn back on and fix once the feature is built; card <key>". A declared skip counts as SKIP, never PASS. A job that fails every skip (the real-app suites, a tool suite under REQUIRE_REAL): stop and tell your orch.
 
 ## testing: red then green, at seams

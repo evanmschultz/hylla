@@ -15284,9 +15284,8 @@ mod tests {
     }
 
     /// Parses run on the blocking pool, never more at once than the declared
-    /// concurrency. Each parse is held long enough that an unbounded pool would
-    /// run them all together, and the peak must reach the bound, so the count
-    /// is seen to watch real overlap.
+    /// concurrency. Hold the first wave inside the parser to prove real overlap;
+    /// keep measuring the peak across every file.
     #[tokio::test]
     async fn parses_in_flight_never_exceed_the_declared_concurrency() {
         const BOUND: usize = 2;
@@ -15294,7 +15293,7 @@ mod tests {
         let cancel = CancelToken::new();
         let (blobs, _bd) = blob_store();
         let mut pl = embedding_pipeline(embedding_store().await, blobs);
-        pl.parser = Arc::new(FileParser::holding(std::time::Duration::from_millis(40)));
+        pl.parser = Arc::new(FileParser::gated(BOUND));
         let report = pl
             .ingest_inner(
                 &utf8_root(&repo),
@@ -15322,7 +15321,7 @@ mod tests {
     }
 
     /// No declaration can make an unparseable file parse, so that refusal comes
-    /// before the prompt gate and before any server is probed: the gate never
+    /// before the prompt gate and wins over a failed server probe: the gate never
     /// runs, and an absent declared server is never reported.
     #[tokio::test]
     async fn the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe() {
@@ -15340,7 +15339,7 @@ mod tests {
         )])
         .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
-            .with_language_servers(absent)
+            .with_language_servers(absent.with_failed_probes())
             .with_plan_gate(gate.clone());
         let err = pl
             .ingest(
@@ -15362,6 +15361,12 @@ mod tests {
             matches!(err, IngestError::LanguageServerMissing(_)),
             "{err:?}"
         );
+        if let IngestError::LanguageServerMissing(missing) = err {
+            assert_eq!(missing.language, "rust");
+            assert_eq!(missing.expected.len(), 1);
+            assert_eq!(missing.expected[0].command, "hylla-absent-rust-analyzer");
+            assert_eq!(missing.expected[0].cause, "executable not found");
+        }
         assert_eq!(gate.0.load(Ordering::Relaxed), 1);
     }
 

@@ -130,6 +130,8 @@ async fn open_on_a_board_of(cards: usize, others: &str) -> Opened {
         .await
         .unwrap(),
     );
+    // Match the on-disk board opened by hylla_work::open_sqlite_at.
+    store.use_write_ahead_log().await.expect("work.db WAL");
     Storage::ensure_schema(store.as_ref()).await.unwrap();
     // The spy does not pass the work schema call on.
     store.ensure_work_receipt_schema().await.unwrap();

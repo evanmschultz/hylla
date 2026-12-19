@@ -28,7 +28,7 @@ const HOSTED_COMMANDS: [(&str, &str, &str); 6] = [
 /// The top-level xtask modules that are local tools: no hosted command reaches them, and each of
 /// their files is a local tool in [`RULES`], but the run service's files the gate takes items
 /// from ([`RUN_SERVICE_ITEMS`]). `bin` is the folder of xtask's other programs.
-const LOCAL_TOOL_MODULES: [&str; 18] = [
+const LOCAL_TOOL_MODULES: [&str; 19] = [
     "bin",
     "board_db_report",
     "build_empty",
@@ -38,6 +38,7 @@ const LOCAL_TOOL_MODULES: [&str; 18] = [
     "feature_checks",
     "gate_overlap",
     "gate_proof",
+    "gate_run",
     "heavy_queue",
     "heavy_run",
     "lane_cleanup",
@@ -666,7 +667,7 @@ fn no_hosted_job_reaches_a_narrowed_xtask_file() {
 
 /// The gate's code names exactly the run-service items [`RUN_SERVICE_ITEMS`] lists; the files
 /// defining them run every job; each is a literal constant; and the gate checkout reads a
-/// process's start time from `hylla_harness`, not through the run service.
+/// process's start time from xtask's process probe, not through the run service.
 #[test]
 fn the_gate_takes_only_the_named_run_service_items() {
     let root = root();
@@ -708,8 +709,8 @@ fn the_gate_takes_only_the_named_run_service_items() {
         .map(|(_, text)| text)
         .expect("a hosted command reaches gate_checkout.rs");
     assert!(
-        checkout.contains("hylla_harness::proc_probe::read_proc_info(pid)"),
-        "gate_checkout.rs no longer reads a process's start time from hylla_harness"
+        checkout.contains("xtask::proc_probe::read_proc_info(pid)"),
+        "gate_checkout.rs no longer reads a process's start time from xtask's process probe"
     );
 }
 

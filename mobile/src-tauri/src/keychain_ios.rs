@@ -45,6 +45,20 @@ pub fn read(account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
     }
 }
 
+/// No data crosses the bridge. The separate migration probe below really
+/// does want Skip: it asks whether bytes are readable *without* a prompt.
+pub fn exists(account: &str) -> Result<bool, IdentityError> {
+    use std::ffi::{c_char, CString};
+    extern "C" {
+        fn hylla_key_presence(service: *const c_char, account: *const c_char) -> i32;
+    }
+    let name = |s: &str| CString::new(s).map_err(|_| IdentityError::UnexpectedKeychainResult);
+    let service = name(SERVICE)?;
+    let account = name(account)?;
+    // SAFETY: both UTF-8 C strings live through this synchronous query.
+    super::presence(unsafe { hylla_key_presence(service.as_ptr(), account.as_ptr()) })
+}
+
 /// `kSecUseAuthenticationUISkip` (via `skip_authenticated_items`) silently skips every item that
 /// would need UI, so a protected entry reads as absent instead of prompting.
 pub fn read_unprotected(account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
@@ -56,9 +70,9 @@ pub fn read_unprotected(account: &str) -> Result<Option<Vec<u8>>, IdentityError>
         .skip_authenticated_items(true)
         .search();
     match found {
-        Ok(results) => match results.as_slice() {
-            [] => Ok(None),
-            [SearchResult::Data(bytes)] => Ok(Some(bytes.clone())),
+        Ok(mut results) => match (results.pop(), results.len()) {
+            (None, _) => Ok(None),
+            (Some(SearchResult::Data(bytes)), 0) => Ok(Some(bytes)),
             _ => Err(IdentityError::UnexpectedKeychainResult),
         },
         Err(e) if e.code() == errSecItemNotFound => Ok(None),

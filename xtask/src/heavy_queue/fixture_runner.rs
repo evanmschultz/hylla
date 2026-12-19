@@ -192,9 +192,9 @@ use super::request::{JOBS_ENV, JOBS_MAX, argv_jobs};
 use super::service::{Completion, Runner, StartError, StartRun};
 use super::store::RunId;
 
-use hylla_harness::proc_probe::errno;
-pub use hylla_harness::proc_probe::process_start_time;
-pub(crate) use hylla_harness::proc_probe::{ProcInfo, read_proc_info};
+use crate::proc_probe::errno;
+pub use crate::proc_probe::process_start_time;
+pub(crate) use crate::proc_probe::{ProcInfo, read_proc_info};
 
 #[cfg(target_os = "macos")]
 mod spawn;

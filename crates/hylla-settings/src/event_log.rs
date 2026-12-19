@@ -406,140 +406,146 @@ mod tests {
         }
     }
 
-    /// A contended `event_append` lands its row only BECAUSE it retried; the log
-    /// is append-only, so a dropped lock error is a lost event.
-    ///
-    /// The holder is released from INSIDE `on_retry`, so the observed count is
-    /// the oracle: a landed row alone is satisfied by an uncontended first try,
-    /// which is what an unbudgeted path would also produce whenever the race is
-    /// lost. Ordering the release by the budget removes the race entirely.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn event_append_retries_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
+    mod real_wait {
+        use super::*;
 
-        let retries = std::cell::Cell::new(0_u32);
-        contender
-            .event_append_with_retry_observer(&row("e1", "r", "run_started"), |attempt| {
-                retries.set(retries.get() + 1);
-                let holder = &holder;
-                // Only the FIRST: a second COMMIT on a connection whose
-                // transaction already closed is not a lock error, so it would
-                // panic in the helper and hide the count this test asserts.
-                async move {
-                    if attempt == 1 {
-                        release_write_lock(holder).await;
-                    }
-                }
-            })
-            .await
-            .expect("a lock clearing inside the budget must land the event");
+        /// A contended `event_append` lands its row only BECAUSE it retried; the log
+        /// is append-only, so a dropped lock error is a lost event.
+        ///
+        /// The holder is released from INSIDE `on_retry`, so the observed count is
+        /// the oracle: a landed row alone is satisfied by an uncontended first try,
+        /// which is what an unbudgeted path would also produce whenever the race is
+        /// lost. Ordering the release by the budget removes the race entirely.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn event_append_retries_a_real_second_connection_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
 
-        assert_eq!(retries.get(), 1, "the append must really have met the lock");
-        let log = holder
-            .events_after(None, None, None)
-            .await
-            .expect("read back");
-        assert_eq!(log.items.len(), 1);
-    }
-
-    /// A REAL lock clearing INSIDE the budget yields the page — the arm a
-    /// classifier that never recovered would still fail.
-    ///
-    /// The rival is released from INSIDE `on_retry`, so the observed retry count
-    /// is the oracle: a returned page alone is satisfied by a read that answered
-    /// before the lock ever landed, which is exactly what an unbudgeted read
-    /// would also produce whenever it won that race. Ordering the release by the
-    /// budget removes the race instead of hoping to lose it.
-    ///
-    /// Driven at the crate-private observer seam because the observer stops
-    /// there; the sibling exhaustion test holds the PUBLIC surface to the budget.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn events_after_returns_its_page_once_a_real_lock_clears_inside_the_budget() {
-        for limit in LIMITS {
-            let (_dir, holder, contender) = open_rollback_journal_pair().await;
-            seed_two(&holder).await;
-            hold_exclusive_lock_forever(&holder).await;
-
-            let retries = Cell::new(0_u32);
-            let listing = tokio::time::timeout(
-                Duration::from_secs(5),
-                contender.events_after_with_retry_observer(None, None, limit, |attempt| {
+            let retries = std::cell::Cell::new(0_u32);
+            contender
+                .event_append_with_retry_observer(&row("e1", "r", "run_started"), |attempt| {
                     retries.set(retries.get() + 1);
                     let holder = &holder;
                     // Only the FIRST: a second COMMIT on a connection whose
-                    // transaction already closed is not a lock error, so the
-                    // helper would panic and hide the count asserted below.
+                    // transaction already closed is not a lock error, so it would
+                    // panic in the helper and hide the count this test asserts.
                     async move {
                         if attempt == 1 {
                             release_write_lock(holder).await;
                         }
                     }
-                }),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"))
-            .unwrap_or_else(|error| {
-                panic!("{limit:?}: a lock clearing inside the budget must answer, got {error:?}")
-            });
+                })
+                .await
+                .expect("a lock clearing inside the budget must land the event");
 
-            assert!(
-                retries.get() >= 1,
-                "{limit:?}: the read answered without ever meeting the lock"
-            );
-            let ids: Vec<_> = listing.items.iter().map(|e| e.id.as_str()).collect();
-            match limit {
-                None => {
-                    assert_eq!(ids, ["a", "b"], "{limit:?}: the whole drained log");
-                    assert!(!listing.truncated);
-                }
-                Some(n) => {
-                    assert_eq!(ids, ["a"], "{limit:?}: the honored limit, in id order");
-                    assert_eq!(listing.items.len(), n);
-                    assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+            assert_eq!(retries.get(), 1, "the append must really have met the lock");
+            let log = holder
+                .events_after(None, None, None)
+                .await
+                .expect("read back");
+            assert_eq!(log.items.len(), 1);
+        }
+
+        /// A REAL lock clearing INSIDE the budget yields the page — the arm a
+        /// classifier that never recovered would still fail.
+        ///
+        /// The rival is released from INSIDE `on_retry`, so the observed retry count
+        /// is the oracle: a returned page alone is satisfied by a read that answered
+        /// before the lock ever landed, which is exactly what an unbudgeted read
+        /// would also produce whenever it won that race. Ordering the release by the
+        /// budget removes the race instead of hoping to lose it.
+        ///
+        /// Driven at the crate-private observer seam because the observer stops
+        /// there; the sibling exhaustion test holds the PUBLIC surface to the budget.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn events_after_returns_its_page_once_a_real_lock_clears_inside_the_budget() {
+            for limit in LIMITS {
+                let (_dir, holder, contender) = open_rollback_journal_pair().await;
+                seed_two(&holder).await;
+                hold_exclusive_lock_forever(&holder).await;
+
+                let retries = Cell::new(0_u32);
+                let listing = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    contender.events_after_with_retry_observer(None, None, limit, |attempt| {
+                        retries.set(retries.get() + 1);
+                        let holder = &holder;
+                        // Only the FIRST: a second COMMIT on a connection whose
+                        // transaction already closed is not a lock error, so the
+                        // helper would panic and hide the count asserted below.
+                        async move {
+                            if attempt == 1 {
+                                release_write_lock(holder).await;
+                            }
+                        }
+                    }),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{limit:?}: a lock clearing inside the budget must answer, got {error:?}"
+                    )
+                });
+
+                assert!(
+                    retries.get() >= 1,
+                    "{limit:?}: the read answered without ever meeting the lock"
+                );
+                let ids: Vec<_> = listing.items.iter().map(|e| e.id.as_str()).collect();
+                match limit {
+                    None => {
+                        assert_eq!(ids, ["a", "b"], "{limit:?}: the whole drained log");
+                        assert!(!listing.truncated);
+                    }
+                    Some(n) => {
+                        assert_eq!(ids, ["a"], "{limit:?}: the honored limit, in id order");
+                        assert_eq!(listing.items.len(), n);
+                        assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+                    }
                 }
             }
         }
-    }
 
-    /// A rival's EXCLUSIVE lock outlasting the budget must reach an
-    /// [`SettingsDb::events_after`] caller as the typed exhausted budget.
-    ///
-    /// [`SettingsError::Backend`] is reserved for server faults and the
-    /// transports above map it that way — the devserver answers 500 — so a lock
-    /// that merely clears would be reported as a broken settings database.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn events_after_exhausts_the_shared_cap_under_a_held_exclusive_lock() {
-        for limit in LIMITS {
-            let (_dir, holder, contender) = open_rollback_journal_pair().await;
-            seed_two(&holder).await;
-            hold_exclusive_lock_forever(&holder).await;
+        /// A rival's EXCLUSIVE lock outlasting the budget must reach an
+        /// [`SettingsDb::events_after`] caller as the typed exhausted budget.
+        ///
+        /// [`SettingsError::Backend`] is reserved for server faults and the
+        /// transports above map it that way — the devserver answers 500 — so a lock
+        /// that merely clears would be reported as a broken settings database.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn events_after_exhausts_the_shared_cap_under_a_held_exclusive_lock() {
+            for limit in LIMITS {
+                let (_dir, holder, contender) = open_rollback_journal_pair().await;
+                seed_two(&holder).await;
+                hold_exclusive_lock_forever(&holder).await;
 
-            let outcome = tokio::time::timeout(
-                Duration::from_secs(5),
-                contender.events_after(None, None, limit),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"));
+                let outcome = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    contender.events_after(None, None, limit),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"));
 
-            match outcome {
-                Err(SettingsError::LockRetryExhausted {
-                    attempts,
-                    primary_code,
-                }) => {
-                    assert_eq!(
-                        attempts, LOCK_RETRY_MAX_ATTEMPTS,
-                        "{limit:?}: the shared cap"
-                    );
-                    assert!(
-                        matches!(primary_code, 5 | 6),
-                        "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
-                    );
+                match outcome {
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts,
+                        primary_code,
+                    }) => {
+                        assert_eq!(
+                            attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                            "{limit:?}: the shared cap"
+                        );
+                        assert!(
+                            matches!(primary_code, 5 | 6),
+                            "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
+                        );
+                    }
+                    Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
+                    Ok(listing) => panic!(
+                        "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
+                    ),
                 }
-                Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
-                Ok(listing) => panic!(
-                    "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
-                ),
             }
         }
     }
