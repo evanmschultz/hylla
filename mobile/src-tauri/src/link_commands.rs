@@ -25,17 +25,6 @@ use crate::link_pace::{pace_of, BadPace};
 use crate::phone_lock::{PhoneLock, Refusal, ERR_SEC_INTERACTION_NOT_ALLOWED};
 use crate::question_link::Moment;
 
-/// The device key's declared policy; no declaration, no key.
-fn device_key(
-    store: &dyn SecretStore,
-    lock: &PhoneLock,
-) -> Result<StaticKeypair, LinkCommandError> {
-    let policy = lock
-        .device_key_policy()
-        .map_err(|e| LinkCommandError::Identity(IdentityError::LockDeclaration(e)))?;
-    link_identity::load_or_create(store, policy).map_err(LinkCommandError::Identity)
-}
-
 /// Every command that reaches the desktop passes here first, so a webview that skips the lock
 /// screen is still refused before any socket or key is touched.
 fn admit(lock: &PhoneLock) -> Result<Option<StaticKeypair>, LinkCommandError> {
@@ -192,6 +181,7 @@ impl LinkCommandError {
             Self::Identity(IdentityError::Keychain {
                 status: ERR_SEC_INTERACTION_NOT_ALLOWED,
             }) => "identity-not-ready",
+            Self::Identity(IdentityError::UnlockRequired) => "recovery-locked",
             Self::Identity(_) => "identity",
             Self::RemovalMark => "removal-mark",
             Self::Recovering => "recovering",
@@ -353,7 +343,7 @@ fn encode_pin(pin: &PinnedDesktop) -> Result<Vec<u8>, LinkCommandError> {
     Ok(out)
 }
 
-fn decode_pin(stored: &[u8]) -> Result<PinnedDesktop, LinkCommandError> {
+pub(crate) fn decode_pin(stored: &[u8]) -> Result<PinnedDesktop, LinkCommandError> {
     let corrupt = || LinkCommandError::CorruptPin { len: stored.len() };
     let (key, rest) = stored.split_first_chunk::<KEY_LEN>().ok_or_else(corrupt)?;
     let (ms, addr) = rest
@@ -518,6 +508,12 @@ impl LinkSession {
     /// Dropping the sender is the pump's signal to send a sealed CLOSE and stop.
     pub async fn end(&self) {
         self.live.lock().await.take();
+    }
+
+    pub(crate) async fn stop_forget(&self) {
+        self.pairing.lock().await.take();
+        self.fire_wedged();
+        self.end().await;
     }
 
     fn register(&self, id: u64) -> (Receiver<()>, PumpTicket) {
@@ -819,33 +815,57 @@ async fn pair_with(
         None => None,
     };
     let device = match &replacement {
-        Some(attempt) => attempt.device.clone(),
-        None => link_identity::load_or_create(store, policy).map_err(LinkCommandError::Identity)?,
+        Some((_, attempt)) => attempt.device.clone(),
+        None => ready
+            .device(policy)
+            .await
+            .map_err(LinkCommandError::Identity)?,
     };
-    let (pin, opened, answer) = desktop.enroll(&device, &mut cancelled).await?;
-    let mut live = session.live.lock().await;
-    session
-        .approval(answer, &cancelled, opened, now, || {
-            let mut paired = describe(&pin)?;
-            let encoded = encode_pin(&pin)?;
-            if let Some(attempt) = replacement {
-                paired.previous = Some(Box::new(describe(&decode_pin(attempt.previous())?)?));
-                attempt
-                    .stage(store, &encoded)
-                    .map_err(LinkCommandError::Identity)?;
-                session.fire_wedged();
-                live.take();
-                lock.recache(None);
-                attempt
-                    .promote(store)
-                    .map_err(|_| LinkCommandError::Recovering)?;
-            } else {
-                input.save_pin(store, &encoded, mark)?;
-            }
-            lock.recache(Some(device));
-            Ok(paired)
-        })
+    drop(ready);
+    // No store or session lock spans the handshake or the owner's decision.
+    let enrolled = desktop.enroll(&device, &mut cancelled).await;
+    let mut ready = secrets
+        .ready()
         .await
+        .map_err(|_| LinkCommandError::Recovering)?;
+    if replacement.as_ref().is_some_and(|(id, _)| !ready.owns(*id)) {
+        return Err(LinkCommandError::Cancelled);
+    }
+    let result = async {
+        let (pin, opened, answer) = enrolled?;
+        let mut live = session.live.lock().await;
+        session
+            .approval(answer, &cancelled, opened, now, || {
+                let mut paired = describe(&pin)?;
+                let encoded = encode_pin(&pin)?;
+                if let Some((_, attempt)) = &replacement {
+                    paired.previous = Some(Box::new(describe(&decode_pin(attempt.previous())?)?));
+                    attempt
+                        .stage(store, &encoded)
+                        .map_err(LinkCommandError::Identity)?;
+                    session.fire_wedged();
+                    live.take();
+                    lock.recache(None);
+                    ready
+                        .promote(attempt, &encoded)
+                        .map_err(|_| LinkCommandError::Recovering)?;
+                } else {
+                    input.save_pin(store, &encoded, mark)?;
+                }
+                lock.recache(Some(device));
+                Ok(paired)
+            })
+            .await
+    }
+    .await;
+    // Once promotion starts, only recovery may touch staging. An older
+    // cancelled waiter must never discard a newer attempt's key.
+    if let Some((id, _)) = replacement {
+        ready
+            .abandon(id)
+            .map_err(|_| LinkCommandError::Recovering)?;
+    }
+    result
 }
 
 /// Checks an offer before a replacement can discard the saved computer. No key or socket is opened.
@@ -879,6 +899,28 @@ pub async fn link_pair_cancel<R: tauri::Runtime>(
     Ok(())
 }
 
+async fn resume_identity(
+    ready: &link_identity::Ready,
+    lock: &PhoneLock,
+    cached: Option<StaticKeypair>,
+) -> Result<(PinnedDesktop, StaticKeypair), LinkCommandError> {
+    let storage = ready.store();
+    let store = storage.as_ref();
+    let pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
+    // Unlocked with a cached key: reconnects never prompt again.
+    let device = match cached {
+        Some(key) => key,
+        None => ready
+            .device(
+                lock.device_key_policy()
+                    .map_err(|e| LinkCommandError::Identity(IdentityError::LockDeclaration(e)))?,
+            )
+            .await
+            .map_err(LinkCommandError::Identity)?,
+    };
+    Ok((pin, device))
+}
+
 /// RESUMEs against the pinned desktop and streams every received app frame to `channel` as raw
 /// bytes, ending with one typed [`LinkEnd`].
 #[tauri::command]
@@ -910,14 +952,7 @@ pub async fn link_open(
     // pump's signal to send its sealed CLOSE and stop. Taken AFTER `admit`, so a locked phone
     // never ends the live link.
     live.take();
-    let storage = ready.store();
-    let store = storage.as_ref();
-    let pin = read_pin(store)?.ok_or(LinkCommandError::NotPaired)?;
-    // Unlocked with a cached key: reconnects never prompt again.
-    let device = match cached {
-        Some(key) => key,
-        None => device_key(store, &lock)?,
-    };
+    let (pin, device) = resume_identity(&ready, &lock, cached).await?;
     drop(ready);
     let client = SealedClient::resume(&pin, &device, &path)
         .await
@@ -1095,33 +1130,18 @@ pub async fn link_forget(
     session: State<'_, LinkSession>,
 ) -> Result<(), LinkCommandError> {
     session.note("link_forget", "none");
-    session.pairing.lock().await.take();
-    let mut ready = secrets
-        .ready()
+    secrets
+        .erase(&lock, &session)
         .await
-        .map_err(|_| LinkCommandError::Recovering)?;
-    ready.cleaned().map_err(LinkCommandError::Identity)?;
-    // A pump stuck in a write, even one no longer in `live`, must not keep a socket to a desktop
-    // this phone no longer knows.
-    session.fire_wedged();
-    session.end().await;
-    // Dropped before the Keychain delete, so no failure below can leave a key cached that the
-    // Keychain no longer holds.
-    lock.recache(None);
-    let storage = ready.store();
-    let store = storage.as_ref();
-    store
-        .delete(PIN_ACCOUNT)
-        .map_err(LinkCommandError::Identity)?;
-    link_identity::forget(store).map_err(LinkCommandError::Identity)
+        .map_err(LinkCommandError::Identity)
 }
 
 #[tauri::command]
 pub async fn link_status(secrets: State<'_, Secrets>) -> Result<Option<Paired>, LinkCommandError> {
-    let ready = secrets
-        .ready()
-        .await
-        .map_err(|_| LinkCommandError::Recovering)?;
+    let ready = secrets.ready().await.map_err(|e| match e {
+        IdentityError::UnlockRequired => LinkCommandError::Identity(e),
+        _ => LinkCommandError::Recovering,
+    })?;
     let mut paired = read_pin(ready.store().as_ref())?
         .map(|pin| describe(&pin))
         .transpose()?;

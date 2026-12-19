@@ -99,7 +99,7 @@ test.afterAll(stopPhoneVite);
  */
 async function openPhone(
   page: Page,
-  refusedAt: "every" | "last" | "paused" | "removed",
+  refusedAt: "every" | "last" | "paused" | "removed" | "recovering",
   store: Record<string, unknown> = SCHEDULE,
 ): Promise<{ dot: Locator; dials: () => Promise<number> }> {
   const origin = await phoneOrigin();
@@ -133,6 +133,8 @@ async function openPhone(
             ? [shipped[key], true]
             : [null, false];
         }
+        if (cmd === "link_status" && mode === "recovering")
+          throw { kind: "recovering" };
         if (cmd === "link_pair_validate") return null;
         if (cmd === "link_pair") throw { kind: "refused", code: 4009 };
         if (cmd === "link_open") {
@@ -170,6 +172,26 @@ async function openPhone(
 
 const PHONE_ONLY =
   "the phone build is judged at a phone's width in this one project";
+
+test("pairing recovery offers keyboard retry and a cancellable Forget", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+  const { dials } = await openPhone(page, "recovering");
+  await expect(page.getByRole("alert")).toContainText(
+    "couldn't finish saving the pairing",
+  );
+  await page.getByRole("button", { name: "Try again" }).press("Enter");
+  const forget = page.getByRole("button", {
+    name: "Forget link and pair again",
+  });
+  await forget.press("Enter");
+  const ask = page.getByRole("alertdialog");
+  await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(forget).toBeFocused();
+  expect(await dials()).toBe(0);
+});
 
 test("Pair again keeps Back and the saved computer after a decline", async ({
   page,

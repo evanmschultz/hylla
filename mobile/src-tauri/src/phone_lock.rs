@@ -438,13 +438,27 @@ pub fn phone_lock_state(lock: State<'_, PhoneLock>) -> Result<LockState, LockDec
 }
 
 /// Shows the system's Face ID, Touch ID or passcode prompt; the link opens only after this.
+pub(crate) async fn unlock_pairing(secrets: &Secrets, lock: &PhoneLock) -> Result<(), UnlockError> {
+    let declared = lock
+        .declaration()
+        .map_err(|e| UnlockError::Undeclared(e.clone()))?;
+    let (ready, recovered) = secrets
+        .unlocking(declared.device_key_policy())
+        .await
+        .map_err(unlock_error)?;
+    if let Some(key) = recovered.filter(|_| declared.enabled && ready.previous().is_some()) {
+        *held(&lock.gate) = Gate::Unlocked(Some(key));
+        return Ok(());
+    }
+    lock.unlock(ready.store()).await
+}
+
 #[tauri::command]
 pub async fn phone_unlock(
     secrets: State<'_, Secrets>,
     lock: State<'_, PhoneLock>,
 ) -> Result<LockState, UnlockError> {
-    let ready = secrets.ready().await.map_err(unlock_error)?;
-    lock.unlock(ready.store()).await?;
+    unlock_pairing(&secrets, &lock).await?;
     lock.state().map_err(UnlockError::Undeclared)
 }
 
@@ -914,6 +928,9 @@ mod tests {
     }
 
     impl SecretStore for Faulting {
+        fn exists(&self, account: &str) -> Result<bool, IdentityError> {
+            self.inner.exists(account)
+        }
         fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
             if account == ACCOUNT {
                 return Err(IdentityError::Keychain {

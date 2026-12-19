@@ -20,6 +20,7 @@ pub const PROTECTION_ACCOUNT: &str = "device-static-protection";
 /// Typed so a corrupt entry is surfaced, never regenerated over. Messages carry no key bytes.
 #[derive(Debug)]
 pub enum IdentityError {
+    UnlockRequired,
     /// The stored entry is not a 32-byte private key. Replacing it silently would orphan every
     /// desktop that enrolled the old key; the user must `link_forget` deliberately.
     Corrupt {
@@ -45,6 +46,7 @@ pub enum IdentityError {
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnlockRequired => f.write_str("Unlock to finish saving the pairing."),
             Self::Corrupt { len } => write!(
                 f,
                 "stored device key is {len} bytes, expected {KEY_LEN}; forget the link to reset"
@@ -78,10 +80,12 @@ impl serde::Serialize for IdentityError {
 
 /// Stored bytes → keypair. Public half is re-derived so storage cannot hold a mismatched pair.
 pub fn decode(stored: &[u8]) -> Result<StaticKeypair, IdentityError> {
-    let private: [u8; KEY_LEN] = stored
+    let mut private: [u8; KEY_LEN] = stored
         .try_into()
         .map_err(|_| IdentityError::Corrupt { len: stored.len() })?;
-    StaticKeypair::from_private(private).map_err(IdentityError::Crypto)
+    let key = StaticKeypair::from_private(private).map_err(IdentityError::Crypto);
+    wipe(&mut private);
+    key
 }
 
 pub fn to_hex(bytes: &[u8]) -> String {
@@ -190,6 +194,8 @@ static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Where the link's secrets live, one entry per account under [`SERVICE`]. The seam exists so
 /// host tests run the link commands against memory; the real store is the iOS Keychain.
 pub trait SecretStore: Send + Sync {
+    /// Presence only, no data or authentication UI.
+    fn exists(&self, account: &str) -> Result<bool, IdentityError>;
     /// Prompts the user when the entry's policy demands it.
     fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError>;
     /// Never prompts: an entry that would demand the user reads as absent.
@@ -211,12 +217,14 @@ pub struct Secrets(tauri::async_runtime::Mutex<Ready>);
 enum State {
     Recover,
     Live,
+    Pending(u64),
     Cleanup(Vec<u8>),
 }
 
 pub(crate) struct Ready {
     store: std::sync::Arc<dyn SecretStore>,
     state: State,
+    generation: u64,
 }
 
 impl Secrets {
@@ -224,6 +232,7 @@ impl Secrets {
         Self(tauri::async_runtime::Mutex::new(Ready {
             store,
             state: State::Recover,
+            generation: 0,
         }))
     }
 
@@ -232,16 +241,68 @@ impl Secrets {
     ) -> Result<impl std::ops::DerefMut<Target = Ready> + '_, IdentityError> {
         let mut ready = self.0.lock().await;
         if matches!(ready.state, State::Recover) {
-            ready.state = match promotion::reconcile(ready.store.as_ref())? {
-                None => State::Live,
-                Some(old) => State::Cleanup(old),
-            };
+            let (old, _) = promotion::reconcile(ready.store.as_ref(), None)?;
+            ready.state = old.map_or(State::Live, State::Cleanup);
         }
         Ok(ready)
+    }
+
+    /// Only explicit unlock may read a protected pending key. Return that
+    /// authenticated key for the gate rather than asking for it twice.
+    pub(crate) async fn unlocking(
+        &self,
+        policy: AccessPolicy,
+    ) -> Result<
+        (
+            impl std::ops::DerefMut<Target = Ready> + '_,
+            Option<StaticKeypair>,
+        ),
+        IdentityError,
+    > {
+        let mut ready = self.0.lock().await;
+        let mut key = None;
+        if matches!(ready.state, State::Recover) {
+            let store = ready.store();
+            let (old, recovered) = tauri::async_runtime::spawn_blocking(move || {
+                promotion::reconcile(store.as_ref(), Some(policy))
+            })
+            .await
+            .map_err(|_| IdentityError::UnexpectedKeychainResult)??;
+            ready.state = old.map_or(State::Live, State::Cleanup);
+            key = recovered;
+        }
+        Ok((ready, key))
+    }
+
+    /// Explicit Forget is the sole escape from an unreadable journal. It
+    /// never reads a key or asks replay to succeed before deleting it.
+    pub(crate) async fn erase(
+        &self,
+        lock: &crate::phone_lock::PhoneLock,
+        session: &crate::link_commands::LinkSession,
+    ) -> Result<(), IdentityError> {
+        let mut ready = self.0.lock().await;
+        session.stop_forget().await;
+        lock.recache(None);
+        ready.state = State::Recover;
+        let store = ready.store.as_ref();
+        // Never strand a half-copied live pair without its replay record.
+        store.delete(crate::link_commands::PIN_ACCOUNT)?;
+        promotion::cleaned(store)?;
+        promotion::discard(store)?;
+        forget(store)?;
+        ready.state = State::Live;
+        Ok(())
     }
 }
 
 impl Ready {
+    pub async fn device(&self, policy: AccessPolicy) -> Result<StaticKeypair, IdentityError> {
+        let store = self.store();
+        tauri::async_runtime::spawn_blocking(move || load_or_create(store.as_ref(), policy))
+            .await
+            .map_err(|_| IdentityError::UnexpectedKeychainResult)?
+    }
     pub fn store(&self) -> std::sync::Arc<dyn SecretStore> {
         self.store.clone()
     }
@@ -255,9 +316,36 @@ impl Ready {
         &mut self,
         policy: AccessPolicy,
         old: Vec<u8>,
-    ) -> Result<promotion::Replacement, IdentityError> {
+    ) -> Result<(u64, promotion::Replacement), IdentityError> {
+        if matches!(self.state, State::Pending(_)) {
+            promotion::discard(self.store.as_ref())?;
+        }
         self.state = State::Recover;
-        promotion::Replacement::begin(self.store.as_ref(), policy, old)
+        let attempt = promotion::Replacement::begin(self.store.as_ref(), policy, old)?;
+        self.generation += 1;
+        self.state = State::Pending(self.generation);
+        Ok((self.generation, attempt))
+    }
+    pub fn owns(&self, id: u64) -> bool {
+        matches!(self.state, State::Pending(n) if n == id)
+    }
+    pub fn abandon(&mut self, id: u64) -> Result<(), IdentityError> {
+        if self.owns(id) {
+            self.state = State::Recover;
+            promotion::discard(self.store.as_ref())?;
+            self.state = State::Live;
+        }
+        Ok(())
+    }
+    pub fn promote(
+        &mut self,
+        attempt: &promotion::Replacement,
+        pin: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.state = State::Recover;
+        attempt.promote(self.store.as_ref(), pin)?;
+        self.state = State::Cleanup(attempt.previous().to_vec());
+        Ok(())
     }
     pub fn cleaned(&mut self) -> Result<(), IdentityError> {
         if self.previous().is_some() {
@@ -272,6 +360,9 @@ impl Ready {
 pub struct Keychain;
 
 impl SecretStore for Keychain {
+    fn exists(&self, account: &str) -> Result<bool, IdentityError> {
+        keychain::exists(account)
+    }
     fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         keychain::read(account)
     }
@@ -308,6 +399,9 @@ mod keychain {
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
+    pub fn exists(_: &str) -> Result<bool, IdentityError> {
+        Err(IdentityError::Unsupported)
+    }
     pub fn read(_: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         Err(IdentityError::Unsupported)
     }
@@ -408,13 +502,13 @@ fn load_locked(
     let Some((slot, stored)) = held_key(store)? else {
         return Ok(None);
     };
-    let kp = decode(&stored)?;
+    let kp = decode(&stored.0)?;
     // Only a lock that is on re-saves: that read was the prompt, so the owner was just present.
     // A lock declared off never lowers a key's protection on its own.
     if !policy.requires_user() {
         return Ok(Some(kp));
     }
-    let unprotected = store.read_unprotected(slot)?.is_some();
+    let unprotected = unprotected(store, slot)?;
     // An unreadable record is an unknown one: failing here would lock the owner out of a key
     // that reads fine.
     let recorded = recorded_protection(store).unwrap_or_else(|e| {
@@ -430,7 +524,7 @@ fn load_locked(
     }
     // Written under another method, or by a build that kept no record: the owner's current
     // choice wins.
-    move_key(store, slot, &stored, policy)?;
+    move_key(store, slot, &stored.0, policy)?;
     Ok(Some(kp))
 }
 
@@ -442,15 +536,36 @@ fn other_slot(slot: &str) -> &'static str {
     }
 }
 
+/// Wipe owned Keychain buffers even on decode errors and early returns.
+#[derive(PartialEq)]
+struct PrivateBytes(Vec<u8>);
+impl Drop for PrivateBytes {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: exclusive reference to one initialized byte. Volatile
+        // stores keep the wipe from being removed before deallocation.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+}
+fn unprotected(store: &dyn SecretStore, slot: &str) -> Result<bool, IdentityError> {
+    Ok(store.read_unprotected(slot)?.map(PrivateBytes).is_some())
+}
+
 /// The slot holding the device key, and its bytes. Two copies are a move that stopped part way:
 /// one is under the method the key had and the other under the one chosen for the move, so
 /// either may go, except that an unprotected copy goes before a protected one and finishing never
 /// lowers the key. A copy that will not delete stays, and [`move_key`] then leaves the key put.
-fn held_key(store: &dyn SecretStore) -> Result<Option<(&'static str, Vec<u8>)>, IdentityError> {
+fn held_key(
+    store: &dyn SecretStore,
+) -> Result<Option<(&'static str, PrivateBytes)>, IdentityError> {
     let mut held = Vec::with_capacity(SLOTS.len());
     for slot in SLOTS {
         if let Some(bytes) = store.read(slot)? {
-            held.push((slot, bytes));
+            held.push((slot, PrivateBytes(bytes)));
         }
     }
     let Some((second, copy)) = held.pop() else {
@@ -462,12 +577,11 @@ fn held_key(store: &dyn SecretStore) -> Result<Option<(&'static str, Vec<u8>)>, 
     if bytes != copy {
         return Err(IdentityError::TwoKeys);
     }
-    let (keep, drop) =
-        if store.read_unprotected(first)?.is_some() && store.read_unprotected(second)?.is_none() {
-            (second, first)
-        } else {
-            (first, second)
-        };
+    let (keep, drop) = if unprotected(store, first)? && !unprotected(store, second)? {
+        (second, first)
+    } else {
+        (first, second)
+    };
     if let Err(e) = store.delete(drop) {
         report(format!(
             "device key: a second copy left by an interrupted save could not be removed ({e}); \
@@ -512,8 +626,8 @@ fn move_key(
         return unmoved("a copy left by an interrupted save could not be removed", e);
     }
     store.write(to, stored, policy)?;
-    let checked = match store.read(to) {
-        Ok(Some(back)) if back == stored => Ok(()),
+    let checked = match store.read(to).map(|bytes| bytes.map(PrivateBytes)) {
+        Ok(Some(back)) if back.0 == stored => Ok(()),
         Ok(_) => Err(IdentityError::ReadBack),
         Err(e) => Err(e),
     };
@@ -557,7 +671,7 @@ pub async fn link_device_public_key(
         .device_key_policy()
         .map_err(IdentityError::LockDeclaration)?;
     let ready = secrets.ready().await?;
-    load_or_create(ready.store().as_ref(), policy).map(|kp| to_hex(kp.public()))
+    ready.device(policy).await.map(|kp| to_hex(kp.public()))
 }
 
 /// One call a [`MemoryStore`] saw, in order; the account is recorded, never bytes.
@@ -731,6 +845,10 @@ impl MemoryStore {
 
 #[cfg(test)]
 impl SecretStore for MemoryStore {
+    fn exists(&self, account: &str) -> Result<bool, IdentityError> {
+        self.reads_broken(account)?;
+        Ok(self.policy(account).is_some())
+    }
     fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         self.log(StoreOp::Read(account.to_owned()));
         self.reads_broken(account)?;
@@ -1883,6 +2001,9 @@ mod tests {
         // Bytes that come back different are the same failure.
         struct Garbling(MemoryStore);
         impl SecretStore for Garbling {
+            fn exists(&self, account: &str) -> Result<bool, IdentityError> {
+                self.0.exists(account)
+            }
             fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
                 let read = self.0.read(account)?;
                 Ok(if account == ALT_ACCOUNT {

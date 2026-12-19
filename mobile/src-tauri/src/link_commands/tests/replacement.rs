@@ -78,8 +78,19 @@ impl Fault {
     }
 }
 impl SecretStore for Fault {
+    fn exists(&self, name: &str) -> Result<bool, IdentityError> {
+        self.step()?;
+        self.disk.exists(name)
+    }
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         self.step()?;
+        assert!(
+            !self
+                .disk
+                .policy(name)
+                .is_some_and(AccessPolicy::requires_user),
+            "unexpected authentication sheet for {name}"
+        );
         self.disk.read(name)
     }
     fn read_unprotected(&self, name: &str) -> Result<Option<Vec<u8>>, IdentityError> {
@@ -178,14 +189,19 @@ fn row(reply: Reply, at: usize, kill: bool, camera: bool) -> usize {
         "{reply:?} step {at}"
     );
     // Four initial operations (marker, discard both, read pin), then two
-    // verified staging writes. Step eight writes the commit record. A cut
+    // verified staging writes and a post-wait key check. Step nine commits. A cut
     // *before* it must retain old; every subsequent cut must finish new.
-    let committed = matches!(reply, Reply::Allow) && !camera && at > 8;
+    let committed = matches!(reply, Reply::Allow) && !camera && at > 9;
     if camera {
         assert!(offered.is_none());
     }
     block_on(async {
         let restarted = Secrets::new(disk.clone());
+        if matches!(restarted.ready().await, Err(IdentityError::UnlockRequired)) {
+            phone_lock::unlock_pairing(&restarted, &shipped_lock())
+                .await
+                .unwrap();
+        }
         let mut ready = restarted.ready().await.unwrap();
         let store = ready.store();
         let actual = read_pin(store.as_ref()).unwrap().unwrap();
@@ -234,4 +250,207 @@ fn no_owner_approval_or_camera_replacement_keeps_the_live_pair() {
         row(reply, usize::MAX, false, false);
     }
     row(Reply::Allow, usize::MAX, false, true);
+}
+
+struct Waiting(Moment, Receiver<()>);
+impl Enrollment for Waiting {
+    async fn enroll(
+        mut self,
+        _: &StaticKeypair,
+        _: &mut Receiver<()>,
+    ) -> Result<Answer, LinkCommandError> {
+        // Deliberately deliver a late Allow even after cancellation.
+        self.1.recv().await.unwrap();
+        Ok((pin(4501), self.0, Some(Ok(()))))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum During {
+    Reconnect,
+    Replace,
+    Cancel,
+    Forget,
+}
+
+#[test]
+fn old_link_can_reconnect_while_the_owner_decides() {
+    for during in [
+        During::Reconnect,
+        During::Replace,
+        During::Cancel,
+        During::Forget,
+    ] {
+        block_on(async {
+            let disk = Arc::new(MemoryStore::default());
+            let old = link_identity::load_or_create(disk.as_ref(), POLICY).unwrap();
+            let before = pin(4500);
+            disk.write(PIN_ACCOUNT, &encode_pin(&before).unwrap(), PUBLIC)
+                .unwrap();
+            let lock = shipped_lock();
+            lock.unlock(disk.clone()).await.unwrap();
+            let secrets = Secrets::new(disk.clone());
+            let session = LinkSession::default();
+            let input = PairInput::Scan(String::new());
+            let at = Moment::new(std::time::SystemTime::UNIX_EPOCH, Instant::now());
+            let (allow, wait) = async_runtime::channel(1);
+            let mut pairing = std::pin::pin!(pair_with(
+                &secrets,
+                &lock,
+                &session,
+                &input,
+                &Mark,
+                Waiting(at, wait),
+                || at
+            ));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(pairing.as_mut().poll(&mut cx).is_pending());
+            {
+                let mut read = std::pin::pin!(secrets.ready());
+                let Poll::Ready(Ok(ready)) = read.as_mut().poll(&mut cx) else {
+                    panic!("approval blocked reconnect")
+                };
+                let (saved, cached) = resume_identity(&ready, &lock, admit(&lock).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    (saved.public, cached.public()),
+                    (before.public, old.public())
+                );
+            }
+            let mut later = None;
+            match during {
+                During::Reconnect => (),
+                During::Cancel => {
+                    session.pairing.lock().await.take();
+                }
+                During::Forget => secrets.erase(&lock, &session).await.unwrap(),
+                During::Replace => {
+                    let (tx, rx) = async_runtime::channel(1);
+                    tx.try_send(()).unwrap();
+                    let second = pair_with(
+                        &secrets,
+                        &lock,
+                        &session,
+                        &input,
+                        &Mark,
+                        Waiting(at, rx),
+                        || at,
+                    )
+                    .await
+                    .unwrap();
+                    later = Some((second.fingerprint, *admit(&lock).unwrap().unwrap().public()));
+                }
+            }
+            allow.try_send(()).unwrap();
+            let result = pairing.await;
+            assert!(disk.get("device-static-pending").is_none());
+            assert!(disk.get("desktop-pending").is_none());
+            let saved = read_pin(disk.as_ref()).unwrap();
+            if matches!(during, During::Reconnect) {
+                assert_eq!(result.unwrap().host, "10.0.0.1:4501");
+                assert_ne!(admit(&lock).unwrap().unwrap().public(), old.public());
+                return;
+            }
+            assert!(matches!(result, Err(LinkCommandError::Cancelled)));
+            if matches!(during, During::Forget) {
+                assert!(saved.is_none() && disk.key().is_none() && admit(&lock).unwrap().is_none());
+            } else {
+                let expected = later
+                    .unwrap_or_else(|| (describe(&before).unwrap().fingerprint, *old.public()));
+                let key = load(disk.as_ref(), POLICY).unwrap().unwrap();
+                assert_eq!(
+                    (
+                        describe(&saved.unwrap()).unwrap().fingerprint,
+                        *key.public()
+                    ),
+                    expected
+                );
+            }
+        });
+    }
+}
+
+fn interrupted() -> (Arc<MemoryStore>, StaticKeypair) {
+    let disk = Arc::new(MemoryStore::default());
+    let old = encode_pin(&pin(4500)).unwrap();
+    let new = StaticKeypair::generate().unwrap();
+    disk.write(PIN_ACCOUNT, &old, PUBLIC).unwrap();
+    link_identity::load_or_create(disk.as_ref(), POLICY).unwrap();
+    disk.write("device-static-pending", new.private(), POLICY)
+        .unwrap();
+    disk.write("desktop-pending", &encode_pin(&pin(4501)).unwrap(), PUBLIC)
+        .unwrap();
+    disk.write(
+        "pair-promote",
+        &[b"user-presence\0".as_slice(), &old].concat(),
+        PUBLIC,
+    )
+    .unwrap();
+    (disk, new)
+}
+
+#[test]
+fn locked_launch_preserves_staging_and_only_explicit_unlock_prompts_once() {
+    block_on(async {
+        let (disk, new) = interrupted();
+        let secrets = Secrets::new(disk.clone());
+        disk.break_reads_of(Some("pair-promote"));
+        assert!(secrets.ready().await.is_err());
+        assert!(
+            disk.exists("desktop-pending").unwrap()
+                && disk.exists("device-static-pending").unwrap()
+        );
+        disk.break_reads_of(None);
+        let prompts = || {
+            disk.ops().iter().filter(|op| matches!(op, StoreOp::Read(name) if name == "device-static-pending" || name == link_identity::ACCOUNT)).count()
+        };
+        let initial = prompts();
+        assert!(matches!(
+            secrets.ready().await,
+            Err(IdentityError::UnlockRequired)
+        ));
+        assert_eq!(prompts(), initial);
+        let lock = shipped_lock();
+        phone_lock::unlock_pairing(&secrets, &lock).await.unwrap();
+        assert_eq!(prompts(), initial + 1);
+        assert_eq!(admit(&lock).unwrap().unwrap().public(), new.public());
+        assert_eq!(read_pin(disk.as_ref()).unwrap().unwrap().addr.port(), 4501);
+    });
+}
+
+#[test]
+fn forget_escapes_missing_key_corrupt_or_unreadable_marker() {
+    for fault in ["missing", "corrupt", "unreadable"] {
+        block_on(async {
+            let (disk, _) = interrupted();
+            let secrets = Secrets::new(disk.clone());
+            let lock = shipped_lock();
+            match fault {
+                "missing" => disk.delete("device-static-pending").unwrap(),
+                "corrupt" => disk.write("pair-promote", b"broken", PUBLIC).unwrap(),
+                _ => disk.break_reads_of(Some("pair-promote")),
+            }
+            assert!(secrets.ready().await.is_err());
+            assert!(phone_lock::unlock_pairing(&secrets, &lock).await.is_err());
+            secrets.erase(&lock, &LinkSession::default()).await.unwrap();
+            disk.break_reads_of(None);
+            for name in [
+                "device-static-pending",
+                "desktop-pending",
+                "pair-promote",
+                PIN_ACCOUNT,
+                link_identity::ACCOUNT,
+                ALT_ACCOUNT,
+                link_identity::PROTECTION_ACCOUNT,
+            ] {
+                assert!(disk.get(name).is_none(), "{name} stayed after {fault}");
+            }
+            assert!(
+                read_pin(Secrets::new(disk).ready().await.unwrap().store().as_ref())
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
 }

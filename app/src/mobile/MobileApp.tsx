@@ -87,7 +87,7 @@ async function linkStatus(): Promise<Paired | null> {
 }
 
 type State =
-  | { kind: "recovering" }
+  | { kind: "recovering"; unlock?: boolean }
   | { kind: "loading" }
   /**
    * `back`: the pairing this screen was opened from with Pair again. It is
@@ -120,6 +120,13 @@ function recovering(e: unknown): boolean {
  */
 function failed(e: unknown, stuck = false): State {
   if (recovering(e)) return { kind: "recovering" };
+  if (
+    typeof e === "object" &&
+    e !== null &&
+    "kind" in e &&
+    e.kind === "recovery-locked"
+  )
+    return { kind: "recovering", unlock: true };
   console.error(
     "hylla: this device's stored pairing is unreadable:",
     message(e),
@@ -736,20 +743,11 @@ export function MobileApp({
   switch (state.kind) {
     case "recovering":
       return (
-        <main className="flex flex-1 flex-col justify-center gap-4 p-6">
-          <p role="alert">
-            Hylla couldn't finish saving the pairing. Unlock this device and try
-            again.
-          </p>
-          <Button
-            size="touch"
-            onClick={() => {
-              setState({ kind: "loading" });
-            }}
-          >
-            Try again
-          </Button>
-        </main>
+        <RecoverPairing
+          unlock={state.unlock === true}
+          onForget={forget}
+          onRetry={() => setState({ kind: "loading" })}
+        />
       );
     case "loading":
       return <BootWait words="Opening Hylla…" />;
@@ -860,6 +858,63 @@ function BootWait({ words }: { words: string }): React.ReactElement {
  * indistinguishable from a tap the phone never received.
  */
 const FORGET_DAMAGED = "Forget link and pair again";
+
+function RecoverPairing({
+  unlock,
+  onRetry,
+  onForget,
+}: {
+  unlock: boolean;
+  onRetry: () => void;
+  onForget: () => Promise<void>;
+}): React.ReactElement {
+  const [busy, setBusy] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
+  const [error, setError] = React.useState(false);
+  async function retry() {
+    setBusy(true);
+    setError(false);
+    try {
+      if (unlock) await lockCommand("phone_unlock");
+      onRetry();
+    } catch {
+      setBusy(false);
+      setError(true);
+    }
+  }
+  return (
+    <main className="flex flex-1 flex-col justify-center gap-4 overflow-y-auto p-6">
+      <p role="alert">
+        {error
+          ? "Hylla couldn't unlock the saved pairing. Try again or forget it to start over."
+          : unlock
+            ? "Unlock Hylla to finish saving the pairing."
+            : "Hylla couldn't finish saving the pairing. Try again or forget it to start over."}
+      </p>
+      <Button size="touch" disabled={busy} onClick={() => void retry()}>
+        {unlock ? "Unlock" : "Try again"}
+      </Button>
+      <Button
+        size="touch"
+        variant="outline"
+        disabled={busy}
+        onClick={() => setAsking(true)}
+      >
+        {FORGET_DAMAGED}
+      </Button>
+      <ForgetComputerAsk
+        open={asking}
+        action={FORGET_DAMAGED}
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          setBusy(true);
+          void onForget().finally(() => setBusy(false));
+        }}
+      />
+    </main>
+  );
+}
 
 function UnreadablePairing({
   stuck,

@@ -1075,7 +1075,7 @@ describe("mobile entry", () => {
     await screen.findByText(/connecting to the computer/i);
   });
 
-  it("an interrupted promotion offers retry, not Forget or Back to the retired key", async () => {
+  it("an interrupted promotion offers retry and confirmed Forget but not Back", async () => {
     const link = new FakeNativeLink();
     link.paired = PINNED;
     let unavailable = true;
@@ -1093,10 +1093,69 @@ describe("mobile entry", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(
       "finish saving the pairing",
     );
-    expect(screen.queryByRole("button", { name: /forget|back/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /forget/i })).toBeTruthy();
     unavailable = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText(/connecting to the computer/i);
+  });
+
+  it("a protected replay only prompts on Unlock, then finishes cleanup", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.previous = PINNED;
+    let prompts = 0;
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: {} },
+      answer: (cmd) => {
+        if (cmd === "link_status" && prompts === 0)
+          throw { kind: "recovery-locked" };
+        if (cmd === "phone_unlock") {
+          prompts++;
+          return { locked: false, enabled: true };
+        }
+        if (cmd === "link_open") return new Promise(() => {});
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+    const unlock = await screen.findByRole("button", { name: "Unlock" });
+    expect(prompts).toBe(0);
+    fireEvent.click(unlock);
+    await screen.findByText(/connecting to the computer/i);
+    expect(prompts).toBe(1);
+    expect(link.previous).toBeNull();
+  });
+
+  it("a missing recovery key still allows confirmed Forget and clears old drafts", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.previous = PINNED;
+    const disk = { "link.removed_by": PINNED.fingerprint };
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: disk },
+      answer: (cmd) => {
+        if (cmd === "link_status") throw { kind: "recovery-locked" };
+        if (cmd === "phone_unlock") throw { kind: "device-key-gone" };
+        if (cmd === "markup_pending") return [];
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unlock" }));
+    await screen.findByText(/couldn't unlock the saved pairing/);
+    expect(link.paired).toEqual(PINNED);
+    forgetDamagedLink();
+    await screen.findByRole("heading", { name: /pair with your computer/i });
+    expect(link.paired).toBeNull();
+    expect(link.previous).toBeNull();
+    expect(disk["link.removed_by"]).toBeUndefined();
+    expect(recovery.records.size).toBe(0);
   });
 
   it("a network failure after consent preserves the removal mark on relaunch", async () => {

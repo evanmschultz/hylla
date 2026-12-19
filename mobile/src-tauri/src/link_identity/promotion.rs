@@ -1,5 +1,5 @@
 //! Replacement journal. Before the commit record the live slots win. After it,
-//! the two checked copies win until both live writes have read back. Only then
+//! the two checked copies win until both live writes are verified. Only then
 //! can we discard staging. Cleanup survives a webview or process restart too.
 use super::{
     decode, AccessPolicy, IdentityError, SecretStore, StaticKeypair, ACCOUNT, PROTECTION_ACCOUNT,
@@ -15,15 +15,30 @@ const CLEAN: &[u8] = b"cleanup";
 
 type Result<T> = std::result::Result<T, IdentityError>;
 
-fn checked(store: &dyn SecretStore, name: &str, bytes: &[u8], policy: AccessPolicy) -> Result<()> {
-    store.write(name, bytes, policy)?;
+fn checked_key(
+    store: &dyn SecretStore,
+    name: &str,
+    device: &StaticKeypair,
+    policy: AccessPolicy,
+) -> Result<()> {
+    // Both destinations are deleted before add. A successful add followed
+    // by an existence check proves presence without asking for secret data.
+    store.write(name, device.private(), policy)?;
+    if !store.exists(name)? {
+        return Err(IdentityError::ReadBack);
+    }
+    Ok(())
+}
+
+fn checked(store: &dyn SecretStore, name: &str, bytes: &[u8]) -> Result<()> {
+    store.write(name, bytes, PUBLIC)?;
     if store.read(name)?.as_deref() != Some(bytes) {
         return Err(IdentityError::ReadBack);
     }
     Ok(())
 }
 
-fn discard(store: &dyn SecretStore) -> Result<()> {
+pub(super) fn discard(store: &dyn SecretStore) -> Result<()> {
     store.delete(KEY)?;
     store.delete(PIN)
 }
@@ -45,7 +60,7 @@ pub(crate) struct Replacement {
 impl Replacement {
     pub fn begin(store: &dyn SecretStore, policy: AccessPolicy, old: Vec<u8>) -> Result<Self> {
         let device = StaticKeypair::generate().map_err(IdentityError::Crypto)?;
-        checked(store, KEY, device.private(), policy)?;
+        checked_key(store, KEY, &device, policy)?;
         Ok(Self {
             device,
             policy,
@@ -58,55 +73,80 @@ impl Replacement {
     }
 
     pub fn stage(&self, store: &dyn SecretStore, pin: &[u8]) -> Result<()> {
-        checked(store, PIN, pin, PUBLIC)
+        // Removing the passcode during the wait can remove the pending key.
+        // Do not commit a journal that cannot be replayed.
+        if !store.exists(KEY)? {
+            return Err(IdentityError::ReadBack);
+        }
+        checked(store, PIN, pin)
     }
 
-    pub fn promote(&self, store: &dyn SecretStore) -> Result<()> {
-        checked(
-            store,
-            MARK,
-            &marker(self.policy.record(), &self.old),
-            PUBLIC,
-        )?;
-        reconcile(store).map(|_| ())
+    pub fn promote(&self, store: &dyn SecretStore, pin: &[u8]) -> Result<()> {
+        checked(store, MARK, &marker(self.policy.record(), &self.old))?;
+        self.install(store, pin)
+    }
+
+    fn install(&self, store: &dyn SecretStore, pin: &[u8]) -> Result<()> {
+        // Updates preserve the existing policy. Always add from scratch.
+        for slot in SLOTS {
+            store.delete(slot)?;
+        }
+        checked_key(store, ACCOUNT, &self.device, self.policy)?;
+        checked(store, PROTECTION_ACCOUNT, self.policy.record())?;
+        checked(store, PIN_ACCOUNT, pin)?;
+        checked(store, MARK, &marker(CLEAN, &self.old))?;
+        discard(store)
     }
 }
 
-/// Never expose a partially copied pair. Errors leave the journal in place
-/// for the next reader. Replay always starts from the same two checked items.
-pub(crate) fn reconcile(store: &dyn SecretStore) -> Result<Option<Vec<u8>>> {
+/// A protected replay never starts from status. Only the explicit unlock
+/// supplies the private key, from its blocking worker, and gets it for cache.
+pub(super) fn reconcile(
+    store: &dyn SecretStore,
+    unlock: Option<AccessPolicy>,
+) -> Result<(Option<Vec<u8>>, Option<StaticKeypair>)> {
     let Some(record) = store.read(MARK)? else {
         discard(store)?;
-        return Ok(None);
+        return Ok((None, None));
     };
     let split = record
         .iter()
         .position(|b| *b == 0)
         .ok_or(IdentityError::ReadBack)?;
     let state = &record[..split];
-    let old = &record[split + 1..];
-    if state != CLEAN {
-        let policy = AccessPolicy::ALL
-            .into_iter()
-            .find(|p| p.record() == state)
-            .ok_or(IdentityError::ReadBack)?;
-        let device = decode(&store.read(KEY)?.ok_or(IdentityError::ReadBack)?)?;
-        let pin = store.read(PIN)?.ok_or(IdentityError::ReadBack)?;
-        // Updates preserve an existing item's policy. Add from scratch, even
-        // if a previous build left the key in the alternate policy-move slot.
-        for slot in SLOTS {
-            store.delete(slot)?;
-        }
-        checked(store, ACCOUNT, device.private(), policy)?;
-        checked(store, PROTECTION_ACCOUNT, policy.record(), PUBLIC)?;
-        checked(store, PIN_ACCOUNT, &pin, PUBLIC)?;
-        checked(store, MARK, &marker(CLEAN, old), PUBLIC)?;
+    let old = record[split + 1..].to_vec();
+    crate::link_commands::decode_pin(&old).map_err(|_| IdentityError::ReadBack)?;
+    if state == CLEAN {
+        discard(store)?;
+        return Ok((Some(old), None));
     }
-    discard(store)?;
-    Ok(Some(old.to_vec()))
+    let policy = AccessPolicy::ALL
+        .into_iter()
+        .find(|p| p.record() == state)
+        .ok_or(IdentityError::ReadBack)?;
+    if policy.requires_user() && unlock.is_none() {
+        return Err(IdentityError::UnlockRequired);
+    }
+    let pin = store.read(PIN)?.ok_or(IdentityError::ReadBack)?;
+    crate::link_commands::decode_pin(&pin).map_err(|_| IdentityError::ReadBack)?;
+    let read = if policy.requires_user() {
+        store.read(KEY)?
+    } else {
+        store.read_unprotected(KEY)?
+    };
+    let bytes = super::PrivateBytes(read.ok_or(IdentityError::ReadBack)?);
+    let attempt = Replacement {
+        device: decode(&bytes.0)?,
+        policy,
+        old,
+    };
+    attempt.install(store, &pin)?;
+    Ok((
+        Some(attempt.old),
+        (policy.requires_user() && unlock == Some(policy)).then_some(attempt.device),
+    ))
 }
 
-/// Only after the page has finished ending the old pairing.
-pub(crate) fn cleaned(store: &dyn SecretStore) -> Result<()> {
+pub(super) fn cleaned(store: &dyn SecretStore) -> Result<()> {
     store.delete(MARK)
 }
