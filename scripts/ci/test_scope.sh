@@ -16,9 +16,7 @@ test_filter=not group(=timing)
 frontend_static=$frontend
 frontend_unit=$frontend
 frontend_selection={\"app\":\"full\",\"mobile\":\"full\",\"real_programs\":true}
-deps_security=$scans
-carried=
-push_base="
+deps_security=$scans"
     if [[ $got != "$want" ]]; then
         printf 'paths: %s\nexpected:\n%s\ngot:\n%s\n' "$*" "$want" "$got" >&2
         exit 1

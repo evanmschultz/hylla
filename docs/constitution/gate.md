@@ -511,12 +511,10 @@ and runs only what it selects.
   the run service's and the mutant watchdog's tests under `xtask/tests/`. Their rules carry
   `LocalTool`. Hosted lint still compiles the whole workspace, the
   guards below still read every tracked file, and xtask's tests still compile and read these
-  tools. So the hosted plan (`gate-plan --github-output`, its carry and its push base) gives a
+  tools. So the hosted plan (`gate-plan --github-output`) gives a
   local tool's path only those checks: `lint`, xtask's tests (`test`, with xtask the one test
   package), the phone suite's team-id search (`frontend-unit`) and, on a pull request, xtask's
-  rustdoc check (the hosted gate's `docs` job); an xtask file also brings the
-  macOS test job for xtask when it holds macOS code. It reaches no other package and never every
-  job, and a local tool outside xtask never brings the macOS test job. The local plan
+  rustdoc check (the hosted gate's `docs` job). The local plan
   (`ci-job changed`, `check-mine`, this recipe) selects for them what it selected before, but for
   worktrunk's two files: their hooks' test lives in the local tools' own repository (`tools/`),
   so in this repository they reach no package and nothing here tests them. A
@@ -1061,8 +1059,8 @@ Local properties that need care:
     As under `ci-job changed`, each project runs nothing, `vitest related --run` over the selected
     paths, or its whole suite. If the JSON exceeds 32 KiB, every related selection widens to its
     whole suite. A whole app suite includes real-programs, even when widened. A full fallback
-    runs both suites and real-programs. A partial run earns no carry credit for the frontend unit
-    group. An enabled job rejects a selection with no runs or an empty related list or path.
+    runs both suites and real-programs. An enabled job rejects a selection with no runs or an
+    empty related list or path.
     Without a selection, a plain
     `ci-job frontend-unit` or `all` runs both suites whole.
   - Last comes the app's real-programs run: `XTASK_VITEST_REAL_PROGRAMS=1 vitest run
@@ -1173,28 +1171,18 @@ other nightly job still runs.
   account at once, and two shards leave three runners to the night's other macOS jobs and to
   pull requests. Each shard has one Playwright worker, the
   default of half the runner's 3 cores. Each pins those programs (`HYLLA_E2E_PREBUILT_DIR`) after
-  installing Chromium and WebKit. Both jobs restore the hosted `mac-crates` job's cache, read
+  installing Chromium and WebKit. Both jobs restore the nightly `mac-crates` job's cache, read
   only, and save none. Each
   shard writes its red cases to the run summary and, when it is red or has a flake, uploads its
   evidence (gate-flakes' reports and ledger, the kept timeout evidence and Playwright's traces) as
-  `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs the hosted gate's job of that name for every package of
+  `browser-evidence-<i>-of-6`, kept one day. `mac-crates` runs tests for every package of
   `gate_map::MAC_PACKAGES`, and saves that job's build cache: it builds the test programs in a
   step of their own and saves when that build passed, even when a test then fails.
-  `.github/workflows/mac-cache.yml` saves the same cache after each push to main that changes a
-  file the build reads, with the same Build, trim, record and save steps and no tests, so a pull
-  request builds from a recent head of main, not the last night's. It is a workflow of its own: in
-  the hosted gate its long build would hold back the push runs, which wait for each other, and
-  its result would decide which push run is green. One build runs at a time; a newer push waits
-  and never cancels a running build.
-  `mac-tauri` runs the hosted gate's job of that name (`ci-job tauri-suites`) and saves that
-  job's build cache the same way: a step of its own first builds what the suites build, with the
-  same commands and flags, and the save follows that build, so each morning a pull request's
-  `mac-tauri` builds from the night's build. It is that cache's main saver: a push to main saves
-  it only when the push runs the suites, and a push skips them when the merged pull request's run
-  passed them on the same files (the hosted gate, below). Its "Restore the build cache", "Source
-  times" and "Save the build cache" steps are the hosted job's, line for line, `if:` and comments
-  aside, and its `mac-crates` restores and stamps by the hosted job's "Restore the build cache" and
-  "Source times" the same way; a test in `xtask/src/gate_map/push_base.rs` holds each pair equal.
+  `.github/workflows/mac-cache.yml` saves the same cache by hand, with the same Build, trim,
+  record and save steps and no tests. One build runs at a time.
+  `mac-tauri` runs `ci-job tauri-suites` and saves that job's build cache the same way:
+  a step of its own first builds what the suites build, with the same commands and flags,
+  and the save follows that build.
   When the suites did not pass, `mac-tauri` first drops what they build at run time and its
   Build step does not (`app/src-tauri/target/protocol-test`), and the commit is recorded and saved
   only when that drop and the trim did not fail. Each Build step also builds the stand-in
@@ -1204,17 +1192,14 @@ other nightly job still runs.
   `cargo xtask ci-job nightly` still runs its five jobs locally, by hand, and the timer and the run
   service's job below still exist.
 - **The hosted gate.** `.github/workflows/hosted-gate.yml` runs on each pull request to main, on each
-  push to main and on demand, on free standard runners (`ubuntu-24.04`, and `macos-26` for the two
-  Mac jobs), and only while the repository is public. `cargo xtask gate-plan` selects its jobs from
-  the changed files; a change to local tools alone (above) runs only the checks that still read
-  them. It runs the format and lock checks, the dependency scans, `cargo xtask ci-job
+  push to main and on demand, on free standard runners (`ubuntu-24.04`), and only while the
+  repository is public. `scripts/ci/scope.sh` selects pull request jobs from the changed files.
+  The gate runs the format and lock checks, the dependency scans, `cargo xtask ci-job
   lint` (on a pull request or main push, `ci-job lint-no-doc` with the hosted `docs` job beside it:
-  reached packages on a pull request, the whole workspace when main selects lint). Only a successful
+  reached packages on a pull request, the whole workspace on main). Only a successful
   main workspace docs build saves the docs cache; a pull request restores it, with lint as fallback.
   The nightly also builds every package’s docs. The gate runs the test build once as a nextest archive and hashed partitions of it side by
-  side (one when the plan selects at most `gate_map::ONE_PART_MAX_PACKAGES` packages, else six),
-  the two front-end jobs, the tests of the crates with macOS code and `ci-job tauri-suites` on
-  a Mac runner. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
+  side, and the two front-end checks. The partitions compile nothing: their test step sets `TEST_PROGRAMS_PREBUILT`
   (`hylla_config::test_programs_env`), so a stand-in program that a test starts through
   `hylla_test_support` comes from the archive as it is, and a missing one fails its test. Every
   other run asks cargo, which rebuilds a stand-in only when an input changed. Its own test build
@@ -1234,8 +1219,7 @@ other nightly job still runs.
   The stand-ins' build folder holds its own cargo mark, so a trim of the outer folder skips it:
   the nightly trims it on its own, and in a lane `cargo xtask build-trim <build folder>/stand-ins
   --delete` trims it. `mac-crates` runs its tests as `gate_map::TEST_PARTITIONS` hashed partitions one
-  after another, each with nextest's whole run ceiling. The tests of the crates with macOS code
-  (`mac-crates`) run on a pull request or a push to main only when a changed file holds
+  after another, each with nextest's whole run ceiling. `check-mine` looks for
   macOS-specific code
   (`gate_map::mac_specific_change`): a platform gate in the file now or at the base, so a
   removed gate counts; a file in a module that a module file above it declares under a platform
@@ -1246,83 +1230,20 @@ other nightly job still runs.
   in one of those crates; the hosted gate's workflow; or a path the check cannot read.
   `Cargo.lock` and the `Cargo.toml` files do not count by themselves: every builder builds a
   dependency change on macOS, on the developer's Mac, before the pull request, and the nightly
-  runs the job whole. A push is judged on the change since its base (below), or, when every other
-  job runs, on `before..HEAD` itself; a `before` that names no commit runs every package. Otherwise the nightly runs them, and `gate` prints a notice that says so
-  (the developer's ruling on card 8ea1e833). What no file check can see goes to the nightly too:
+  runs the job whole. What no file check can see goes to the nightly too:
   a change outside a gated file that breaks code inside a gate elsewhere, and the platform's
-  run-time checks. On demand they run for every package. The job leaves out the session
-  hand-over's tests unless a changed file is one of the hand-over's own (its module, its tests,
-  and the client side of its call in `client.rs` and `proto.rs`) or the plan runs every job
-  (`gate_map::mac_scope`), and its summary then says "hand-over tests left out"; the nightly runs
-  them every night. The filter names the tests' own program only while
-  `crates/hylla-sessions/tests/handover.rs` exists in the checkout. Its job `gate` is the one check to
-  require. On a pull request a job, the test build with every partition of its run's split as one group, or one
-  of the frontend job's two steps, that an earlier run of the same pull request passed on an
-  ancestor head does not run again when the map's plan of the change from that head to the tree
-  under test, main's changes included, does not select it. A frontend step is judged by its own
-  conclusion, since a green job may have run only the other step. Nothing is carried from a pass
-  on a run's second or later attempt, since every rerun is named on landing, nor a lint pass from
-  a run that started on an earlier UTC day, since lint fails an advisory ignore whose date has
-  come. A failure in a newer run, a failed or partial read of the earlier runs, a force push, a
-  tree under test that is not the pull request's head merged into main, or a main that changed a
-  file and changed it back (every commit of main's first-parent chain counted, a merge's own
-  resolution included) carries nothing (`xtask/src/gate_map/carry.rs`). The packages a carried
-  test or mac-crates run covered are not read back from its run: a package in today's scope that
-  it did not cover was reached by a path changed since, and that change selects the job; a
-  hand-over file changed since, macOS code or not, stops the carry of mac-crates. `gate`
-  names each carried job, or step, the commit it passed on and the run in the run's summary. Never carried: `quick` with its dependency scans, `docs`, which runs whenever the plan reaches a package, a run by hand,
-  a push to main but for its macOS jobs (below), and every job after a change to the workflow, to the gate's own code in xtask or to
-  a path the map cannot place. The plan is the pull request's own code, so the map is not the only guard: before the
-  plan is trusted, the changes job reads the changed paths with plain git, and a change under
-  `.github/` or to a file the plan is built from (the workflow's Plan step names each), or a git
-  error, runs every job as a run by hand does, carries nothing and checks that each selection is
-  true and that both frontend suites and real-programs run whole. A push to main runs only what changed since the newest push run of main that passed, as
-  a pull request runs what changed since its base: `gate-plan --since-green` reads at most twenty
-  completed push runs of main, newest first, and plans from the head of the first whose own
-  `gate` job passed on the run's first attempt and is an ancestor of the pushed head
-  (`xtask/src/gate_map/push_base.rs`). A run whose every job was skipped concludes `success` too,
-  and a rerun is named on landing, so neither is a base. A red or cancelled run does not move that
-  base, so a job red on main, or a merge whose waiting run a newer push replaced, is judged again
-  by the next run. When that run started on an earlier UTC day, or its start cannot be read, lint
-  and the dependency scans run whatever the change reaches: lint fails an advisory ignore whose
-  date has come, and the scans judge advisories that change with the world. A `before` that names
-  no commit or a force push, a failed read of the runs or jobs, no green run among the twenty, or a
-  change that cannot be measured runs every job; `gate` names the base in the run's summary. A
-  newer run of a pull request cancels the older one. A push to main never cancels a running run:
+  run-time checks. The hosted gate's `gate` is the one check to require.
+  Before trusting the pull request's plan, `changes` reads the changed paths with plain git.
+  A change under `.github/` or `scripts/ci/`, or a git error, runs every job and checks that each selection is
+  true and that both frontend suites and real-programs run whole. A push to main runs every job.
+  A newer run of a pull request cancels the older one. A push to main never cancels a running run:
   main's runs take longer than the time between merges, so cancelling would leave main with no
-  verdict and no green base. GitHub keeps one waiting push run and replaces it with a newer one,
-  which plans from the last green run and so covers every merge between. A run by hand has a
-  group of its own. A push to main skips `mac-crates` or `mac-tauri` when the run of the pull
-  request it merged already passed that job on the same files (`xtask/src/gate_map/merged.rs`).
-  The push must have a green base, and no path changed since that base may be the plan's own
-  code (the workflow Plan step's `plan_code`, the one list, which `merged.rs` reads from the
-  workflow); with no green base nothing is skipped. The pushed head is a merge of exactly two
-  parents, its first parent is an ancestor of its second, the pull request's head, and its tree
-  is that head's tree. Main takes no force push, so the pull request's run tested that same tree.
-  Every pull request run of that head, in every status, is completed, is this repository's own
-  and names the same head branch, and the newest by id is the newest by creation time: a run
-  still queued or running, a rerun included, runs the job. A run's `pull_requests` list, which
-  GitHub empties once the pull request is merged, names when not empty one pull request into main
-  with that head on the merge's first parent. In the newest run the job passed on its first
-  attempt and on its latest, and `gate` passed on its latest, so a job green only by a rerun runs
-  again. `mac-crates` runs only the plan's packages and hand-over tests, so two more rules hold
-  for it. That run was created strictly after every push run of main for the merge's first parent
-  (every push to main starts one; none, an unreadable time or an equal one runs the job), so its
-  base was that first parent and its own plan covered the change to the merge; what stays assumed
-  is that GitHub forms a run from main as it stood at the event that starts it. And the push's
-  green base is the merge's first parent, or the plan of the change from that base to the first
-  parent selects neither the job nor its hand-over tests: an earlier merge's macOS work that no
-  run of main passed is never hidden behind a later one. `mac-tauri` needs neither rule: it runs
-  both Tauri crates whole, so the tested tree alone decides it. A job the pull request's run did
-  not run runs as the push's plan says. Before any plan code runs, a merge that itself brings a
-  file of the plan's own code, or whose changed paths git cannot read, skips nothing; `merged.rs`
-  refuses such a file changed anywhere since the green base. Any doubt (a failed or partial read,
-  a missing field, runs that disagree) runs the job. `gate` names each skipped job, the head and
-  the run in the run's summary. Build caches are restored in every run and saved only by a push to main, for
-  the jobs it runs (so `mac-tauri`'s cache comes mainly from the nightly), by `mac-cache.yml`, and by the nightly's `mac-crates` and `mac-tauri` (above), and only when that job's own build or test step passed: a red or cancelled job
+  verdict. GitHub keeps one waiting push run and replaces it with a newer one.
+  A run by hand has a group of its own. Build caches are restored in every run and saved only
+  by a push to main, by `mac-cache.yml`, and by the nightly's `mac-crates` and `mac-tauri` (above),
+  and only when that job's own build or test step passed: a red or cancelled job
   saves none, since its half-built cache recorded as built on its commit would test stale code. A
-  job saves only when it builds the same set in every run; the hosted `mac-crates` tests only the
-  packages a change reaches, so it never saves; `mac-cache.yml` and the nightly's `mac-crates`,
+  job saves only when it builds the same set in every run. `mac-cache.yml` and the nightly's `mac-crates`,
   which each build every package, save that cache when their build step passed, whatever the
   nightly's tests then say.
   The test partitions build nothing and restore no build cache: each restores only `~/.cargo`'s
