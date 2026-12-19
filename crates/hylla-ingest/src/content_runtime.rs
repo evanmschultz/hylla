@@ -2518,6 +2518,68 @@ connect_timeout_ms = 5000
         }
     }
 
+    /// Hold just one name on the reader's own thread. A second name must
+    /// be able to answer while the first is still in flight.
+    #[cfg(unix)]
+    struct HeldTerminal {
+        held: (&'static str, &'static str),
+        quick: Option<(&'static str, &'static str)>,
+        started: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        calls: std::sync::atomic::AtomicUsize,
+        caller: std::thread::ThreadId,
+    }
+
+    #[cfg(unix)]
+    impl Terminal for HeldTerminal {
+        fn no_terminal(&self) -> Option<&'static str> {
+            None
+        }
+
+        fn ask(&self, name: &EnvVarName) -> TerminalAnswer {
+            if let Some((quick, value)) = self.quick
+                && name.as_str() == quick
+            {
+                return TerminalAnswer::Value(value.into());
+            }
+            assert_eq!(name.as_str(), self.held.0);
+            assert_ne!(std::thread::current().id(), self.caller, "read ran inline");
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.started.send(()).expect("announce read");
+            self.release
+                .lock()
+                .expect("gate")
+                .recv()
+                .expect("release read");
+            TerminalAnswer::Value(self.held.1.into())
+        }
+    }
+
+    #[cfg(unix)]
+    fn hold_terminal(
+        keys: &KeyReader,
+        held: (&'static str, &'static str),
+        quick: Option<(&'static str, &'static str)>,
+    ) -> (
+        Arc<HeldTerminal>,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (started, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let terminal = Arc::new(HeldTerminal {
+            held,
+            quick,
+            started,
+            release: Mutex::new(wait),
+            calls: Default::default(),
+            caller: std::thread::current().id(),
+        });
+        assert!(keys.terminal.set(terminal.clone()).is_ok());
+        (terminal, ready, release)
+    }
+
     /// Two reads of one name start one shell, and a read of another name is
     /// not held by it: no lock is held across a terminal read.
     #[cfg(unix)]
@@ -2525,15 +2587,11 @@ connect_timeout_ms = 5000
     fn one_name_starts_one_shell_and_never_holds_another_name() {
         const SLOW: &str = "CONTENT_RUNTIME_TEST_HELD_KEY";
         const QUICK: &str = "CONTENT_RUNTIME_TEST_QUICK_KEY";
-        let dir = tempfile::tempdir().expect("tempdir");
         let keys = Arc::new(KeyReader::new());
-        fixture_terminal(
+        let (terminal, ready, release) = hold_terminal(
             &keys,
-            stand_in_shell(
-                dir.path(),
-                &held_for(dir.path(), SLOW),
-                &[(SLOW, "sk-fake-held"), (QUICK, "sk-fake-quick")],
-            ),
+            (SLOW, "sk-fake-held"),
+            Some((QUICK, "sk-fake-quick")),
         );
         let read_slow = || {
             let keys = Arc::clone(&keys);
@@ -2541,16 +2599,16 @@ connect_timeout_ms = 5000
         };
 
         let first = read_slow();
-        std::fs::read(dir.path().join("ready")).expect("the held shell is running");
+        ready.recv().expect("the held shell is running");
         let second = read_slow();
         let quick = keys.ask(&key_name(QUICK));
-        std::fs::write(dir.path().join("go"), b"\n").expect("let the held shell answer");
+        release.send(()).expect("let the held shell answer");
 
         assert_eq!(quick, Ok("sk-fake-quick".to_owned()));
         for read in [first, second] {
             assert_eq!(read.join().expect("a read"), Ok("sk-fake-held".to_owned()));
         }
-        assert_eq!(shells_started_for(dir.path(), SLOW), 1);
+        assert_eq!(terminal.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     /// A key a terminal gave is known at once to a server the host starts,
@@ -2577,8 +2635,8 @@ connect_timeout_ms = 5000
         const KEY: &str = "CONTENT_RUNTIME_TEST_LOGGED_KEY";
         const SECRET: &str = "sk-fake-logged-0123456789";
         assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let keys = terminal_exporting(dir.path(), &[(KEY, SECRET)]);
+        let keys = KeyReader::new();
+        fake_terminal(&keys, None, [TerminalAnswer::Value(SECRET.into())]);
         let lines = Arc::new(Mutex::new(Vec::new()));
 
         tracing::subscriber::with_default(Lines(Arc::clone(&lines)), || {
@@ -2640,8 +2698,8 @@ connect_timeout_ms = 5000
         const SECRET: &str = "sk-fake-off-runtime-0123456789";
         assert!(std::env::var_os(KEY).is_none(), "{KEY} must be unset");
         let declared = keyed_route(KEY, "http://127.0.0.1:1/v1");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let keys = terminal_exporting(dir.path(), &[(KEY, SECRET)]);
+        let keys = Arc::new(KeyReader::new());
+        let (terminal, _ready, release) = hold_terminal(&keys, (KEY, SECRET), None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -2650,13 +2708,14 @@ connect_timeout_ms = 5000
             let mut ask = std::pin::pin!(ask_off_runtime(Arc::clone(&keys), &declared, BOARD));
             let first = std::future::poll_fn(|cx| Poll::Ready(ask.as_mut().poll(cx))).await;
             assert!(first.is_pending(), "the shell ran on the runtime's worker");
+            release.send(()).expect("let the reader answer");
             ask.await;
         });
-        assert_eq!(shells_started(dir.path()), 1);
+        assert_eq!(terminal.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(keys.known(&key_name(KEY)), Some(SECRET.to_owned()));
         resolve_declared_embedder_observing(&declared, BOARD, None, &keys)
             .expect("the key the ask read");
-        assert_eq!(shells_started(dir.path()), 1);
+        assert_eq!(terminal.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     /// `explain` carries the cause a one-line surface would otherwise drop:
