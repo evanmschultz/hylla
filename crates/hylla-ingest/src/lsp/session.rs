@@ -1370,6 +1370,7 @@ type Drained = Option<std::io::Result<Vec<u8>>>;
 /// The signalling and reaping a locate run needs from its command, so the
 /// order of those calls can be checked without a real process.
 trait LocateChild {
+    fn wait_between_polls(&mut self, delay: Duration);
     /// Reaps the command if it has exited; `None` while it runs.
     fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
     /// SIGKILL to the command's whole process group, by one synchronous call.
@@ -1387,6 +1388,9 @@ struct SpawnedLocate {
 }
 
 impl LocateChild for SpawnedLocate {
+    fn wait_between_polls(&mut self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
     fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
         self.child.try_wait()
     }
@@ -1461,7 +1465,7 @@ fn stop_unreaped(child: &mut impl LocateChild, grace: Duration) -> String {
                     grace.as_millis()
                 );
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => child.wait_between_polls(Duration::from_millis(5)),
         }
     }
 }
@@ -1511,7 +1515,7 @@ fn settle_locate(
                     stop_unreaped(child, grace)
                 ));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => child.wait_between_polls(Duration::from_millis(5)),
             Err(e) => {
                 // Not waitable is not known to be unreaped, so its group id
                 // may already be another group's: nothing is signalled.
@@ -3009,6 +3013,7 @@ mod tests {
     /// Once its `try_reap` script is spent, it answers "still running" for
     /// ever, so a command that never exits can be expressed.
     struct RecordedLocate {
+        waits: Vec<Duration>,
         calls: Vec<&'static str>,
         try_reaps: std::collections::VecDeque<std::io::Result<Option<std::process::ExitStatus>>>,
         group_kill: Option<GroupKill>,
@@ -3021,6 +3026,7 @@ mod tests {
         ) -> Self {
             Self {
                 calls: Vec::new(),
+                waits: Vec::new(),
                 try_reaps: try_reaps.into_iter().collect(),
                 group_kill: None,
                 kill: None,
@@ -3036,6 +3042,9 @@ mod tests {
     }
 
     impl LocateChild for RecordedLocate {
+        fn wait_between_polls(&mut self, delay: Duration) {
+            self.waits.push(delay);
+        }
         fn try_reap(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
             self.calls.push("try_reap");
             self.try_reaps.pop_front().unwrap_or(Ok(None))
@@ -3232,6 +3241,7 @@ mod tests {
         let mut child =
             RecordedLocate::answering([Ok(None), Err(std::io::Error::other("no child"))]);
         let said = stop_unreaped(&mut child, Duration::from_secs(3600));
+        assert_eq!(child.waits, [Duration::from_millis(5)]);
         assert_eq!(child.calls, ["kill_group", "kill", "try_reap", "try_reap"]);
         assert!(
             said.contains("the wait for its exit failed: no child"),
@@ -3250,6 +3260,7 @@ mod tests {
             std::time::Instant::now() + Duration::from_secs(3600),
         );
         assert_eq!(answer.as_deref(), Ok("/w/proj/Cargo.toml"));
+        assert_eq!(child.waits, [Duration::from_millis(5)]);
         assert_eq!(child.calls, ["try_reap", "try_reap"]);
     }
 
