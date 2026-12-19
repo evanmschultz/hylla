@@ -416,14 +416,10 @@ pub(crate) async fn check_mentions(
     text: &str,
     links: &[LinkRequest],
 ) -> Result<(), WorkError> {
-    let mut people = links
+    if !links
         .iter()
-        .filter_map(|l| match &l.target {
-            LinkRequestTarget::Person { name, .. } => Some(name.as_str()),
-            _ => None,
-        })
-        .peekable();
-    if people.peek().is_none() {
+        .any(|link| matches!(link.target, LinkRequestTarget::Person { .. }))
+    {
         return Ok(());
     }
     let names = settings
@@ -435,7 +431,7 @@ pub(crate) async fn check_mentions(
         })?;
     // A known id cannot be minted. Let the core compare the fully resolved
     // list so resending unchanged links does not force a repair.
-    if people.any(|name| names.id_of(name).is_none()) {
+    if links.iter().any(|link| matches!(&link.target, LinkRequestTarget::Person { name, .. } if names.id_of(name).is_none())) {
         author
             .enforce_link_text(
                 Some(settings),
