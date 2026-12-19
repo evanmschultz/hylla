@@ -7553,43 +7553,41 @@ async fn varied_board_reads(format: BoardFormat, phase: WritePhase) {
     assert_eq!(rig.witness.format(), format, "the board's format");
     let server = rig.server(None).await;
     let person = Person::of(&rig);
-    // Poll each phase separately: at opt-level 0 the inline awaits otherwise
-    // reserve their temporary stack space for the entire test.
+    // At opt-level 0 the poll frame keeps space for each write's temporary
+    // future. Construct it inside the helper as well as boxing it, so that
+    // space is gone before we poll the nested board writes.
+    fn write<F: Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+        Box::pin(make())
+    }
+
     let seed_cards = async || {
         let seed_private = async || {
             rig.make_private("secret", true).await;
-            person.born_in("hidden", "secret", "hidden body").await;
-            person
-                .comment("hidden", "hidden-note", "hidden words", &["orch"])
-                .await;
-            person.born_in("was-secret", "secret", "first text").await;
-            person
-                .rename_with_text("was-secret", "Renamed while private", "private-era text")
-                .await;
-            person.move_to("was-secret", "backlog").await;
+            write(|| person.born_in("hidden", "secret", "hidden body")).await;
+            write(|| person.comment("hidden", "hidden-note", "hidden words", &["orch"])).await;
+            write(|| person.born_in("was-secret", "secret", "first text")).await;
+            write(|| {
+                person.rename_with_text("was-secret", "Renamed while private", "private-era text")
+            })
+            .await;
+            write(|| person.move_to("was-secret", "backlog")).await;
         };
-        seed_private().await;
-        person.born_in("parent", "backlog", "parent body").await;
-        person.born_in("child", "backlog", "child body").await;
+        write(seed_private).await;
+        write(|| person.born_in("parent", "backlog", "parent body")).await;
+        write(|| person.born_in("child", "backlog", "child body")).await;
         let parent = person.card("parent").await.id;
-        person.put_under("child", &parent).await;
+        write(|| person.put_under("child", &parent)).await;
         let hidden = person.card("hidden").await.id;
-        person
-            .born_in("under-hidden", "backlog", "under a private card")
-            .await;
-        person.put_under("under-hidden", &hidden).await;
-        person.born_in("old", "backlog", "old body").await;
-        person
-            .comment("old", "old-note", "a note on an old card", &[])
-            .await;
-        person.archive("old").await;
-        person
-            .born_in("old-hidden", "secret", "old and private")
-            .await;
-        person.archive("old-hidden").await;
+        write(|| person.born_in("under-hidden", "backlog", "under a private card")).await;
+        write(|| person.put_under("under-hidden", &hidden)).await;
+        write(|| person.born_in("old", "backlog", "old body")).await;
+        write(|| person.comment("old", "old-note", "a note on an old card", &[])).await;
+        write(|| person.archive("old")).await;
+        write(|| person.born_in("old-hidden", "secret", "old and private")).await;
+        write(|| person.archive("old-hidden")).await;
         (parent, hidden)
     };
-    let (parent, hidden) = seed_cards().await;
+    let (parent, hidden) = write(seed_cards).await;
     let seed_questions = async || {
         let asked = |key: &str, title: &str| hylla_work::NewQuestion {
             key: key.to_owned(),
@@ -7622,7 +7620,7 @@ async fn varied_board_reads(format: BoardFormat, phase: WritePhase) {
             .await
             .expect("open question");
     };
-    seed_questions().await;
+    write(seed_questions).await;
     let _project = person.link_a_file(&rig, "parent").await;
     person.link_a_card(&rig, KEY, &hidden).await;
     person.pin("child").await;
@@ -7676,7 +7674,7 @@ async fn varied_board_reads(format: BoardFormat, phase: WritePhase) {
                 .expect("step card");
         }
     };
-    seed_decision_and_run().await;
+    write(seed_decision_and_run).await;
 
     if matches!(phase, WritePhase::Before) {
         board_reads_agree(&server, &[None, Some(0)]).await;
