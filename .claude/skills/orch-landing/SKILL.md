@@ -14,7 +14,7 @@ How an orch moves a branch from a lane into main.
 
 Orch starts a branch with `lane cut`, records a lane's owner with `lane own`, merges main into lanes with `lane sync` and removes a lane with `lane release`, and gives an existing worktree that worktrunk did not make its build settings with `lane prepare --as <orch> <its absolute path>`. An orch may run every command on any worktree. `lane cut --for <builder>` records the builder as the owner; `--slot <absolute path>` starts the branch in a standing, clean lane on /Volumes/Theseus. `lane sync --all` merges into every lane whose uncommitted and untracked files sit at no path main brings, and exits 3 when it skipped or aborted one. The tool runs worktrunk and git for these itself. It refuses when a worktrunk hook is unapproved: then ask the developer. (cards a62797e3-da9f-46eb-b543-914352be7c02, 4057d59d-b5ef-44be-b911-e2b728846453)
 
-A lane on /Volumes/HyllaBuild or /Volumes/HyllaGate finishes its branch and is then released with its build folder. A lane on /Volumes/Theseus is a standing slot: the next branch may start in it.
+A lane on /Volumes/HyllaBuild finishes its branch and is then released with its build folder. A lane on /Volumes/Theseus is a standing slot: the next branch may start in it.
 
 Worktrunk runs the hooks in `.config/wt.toml` unasked only when the developer has approved them (`wt config approvals list`). Ask him to approve them again after a change to `.config/wt.toml` or a move of the project's folder. (card 58eefa34-e7ac-427a-b0b5-e11b298b9b3f)
 
