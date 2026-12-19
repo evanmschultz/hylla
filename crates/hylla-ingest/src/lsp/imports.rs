@@ -729,7 +729,10 @@ impl ImportsPlan {
         };
         definitions(
             client,
-            root,
+            Targets {
+                root,
+                index: &self.index,
+            },
             scope,
             &plan.within(scope),
             ready,
@@ -926,13 +929,14 @@ fn same_file_target(
 /// language, up to `in_flight` at once. A gap never erases a known definition.
 fn definitions(
     client: &mut Client,
-    root: &Utf8Path,
+    targets: Targets<'_>,
     scope: &SessionScope,
     plan: &Plan,
     ready: &ReadyGates,
     in_flight: NonZeroUsize,
     deadlines: &mut Deadlines,
 ) -> Result<Asked, PassFailure> {
+    let root = targets.root;
     if plan.queries.is_empty() && plan.field_types.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -976,7 +980,7 @@ fn definitions(
     }
     let mut progress = symbols::QueryProgress::new(PASS, scope.label(), plan.queries.len());
     plan.lookup(
-        root,
+        targets,
         scope.language(),
         in_flight,
         &mut progress,
@@ -994,18 +998,43 @@ fn definitions(
     )
 }
 
+/// The same indexed documents that fold will use. External targets have no
+/// local coordinates to check. Never follow or store a clamped field answer.
+#[derive(Clone, Copy)]
+struct Targets<'a> {
+    root: &'a Utf8Path,
+    index: &'a BTreeMap<Utf8PathBuf, FileIndex>,
+}
+
+impl Targets<'_> {
+    fn valid(self, at: &SymbolLocation) -> bool {
+        let Some(file) = Utf8Path::new(&at.path)
+            .strip_prefix(self.root)
+            .ok()
+            .and_then(|path| self.index.get(path))
+        else {
+            return true;
+        };
+        file.document
+            .byte_offset(at.start_line, at.start_char)
+            .and_then(|byte| file.document.position_at(byte))
+            .is_ok_and(|pos| pos == (at.start_line, at.start_char))
+    }
+}
+
 impl Plan {
     fn lookup(
         &self,
-        root: &Utf8Path,
+        targets: Targets<'_>,
         language: &str,
         in_flight: NonZeroUsize,
         progress: &mut symbols::QueryProgress<'_>,
         deadlines: &mut Deadlines,
         mut send: impl FnMut(&[Ask<'_>]) -> Vec<Reply<SymbolLocation>>,
     ) -> Result<Asked, PassFailure> {
+        let root = targets.root;
         let values = reached(
-            root,
+            targets,
             &self.queries,
             in_flight,
             progress,
@@ -1028,7 +1057,7 @@ impl Plan {
             let mut progress =
                 symbols::QueryProgress::new("field types", language, self.field_types.len());
             reached(
-                root,
+                targets,
                 &self.field_types,
                 in_flight,
                 &mut progress,
@@ -1181,7 +1210,12 @@ impl Deadlines {
             return Ok(queries.iter().map(|_| Err(UNSENT)).collect());
         }
         let indices: Vec<_> = (0..queries.len()).collect();
-        let replies = self.ask(&indices, OnRefusal::Fail, |i| &queries[i].path, &mut send);
+        let replies = self.ask(
+            &indices,
+            FailurePolicy::Calls,
+            |i| &queries[i].path,
+            &mut send,
+        );
         replies
             .into_iter()
             .zip(queries)
@@ -1202,7 +1236,7 @@ impl Deadlines {
     fn ask<'a, A: Copy, T>(
         &mut self,
         asks: &[A],
-        refusal: OnRefusal,
+        policy: FailurePolicy,
         path: impl Fn(A) -> &'a Utf8Path,
         send: &mut impl FnMut(&[A]) -> Vec<Reply<T>>,
     ) -> Vec<Reply<T>> {
@@ -1211,9 +1245,9 @@ impl Deadlines {
         }
         let mut replies = send(asks);
         if replies.len() != asks.len() {
-            let pass = match refusal {
-                OnRefusal::Fail => "calls",
-                OnRefusal::Empty => PASS,
+            let pass = match policy {
+                FailurePolicy::Calls => "calls",
+                FailurePolicy::Stop | FailurePolicy::FieldGaps => PASS,
             };
             // No reply in a short batch can be paired with a site. In a
             // partial pass, padding with empty answers would hide the error.
@@ -1236,22 +1270,23 @@ impl Deadlines {
                 match gap(error) {
                     Some(STOPPED) => stopped.push(i),
                     Some(_) => expired = true,
-                    None if refusal == OnRefusal::Empty
+                    None if policy != FailurePolicy::Calls
                         && matches!(error, LspError::Refused { .. }) => {}
+                    None if policy.isolated(error) => {}
                     None => return replies,
                 }
             }
         }
         // Count actual sends, including retries. A successful empty answer
         // is progress; the empty ask above never reached the server.
-        if refusal == OnRefusal::Fail && replies.iter().any(Result::is_ok) {
+        if policy == FailurePolicy::Calls && replies.iter().any(Result::is_ok) {
             self.0 = 0;
         } else if expired || !stopped.is_empty() {
             self.0 += 1;
         }
         if !self.exhausted() && !stopped.is_empty() {
             let retry: Vec<_> = stopped.iter().map(|&i| asks[i]).collect();
-            let answers = self.ask(&retry, refusal, path, send);
+            let answers = self.ask(&retry, policy, path, send);
             for (i, answer) in stopped.into_iter().zip(answers) {
                 replies[i] = answer;
             }
@@ -1270,8 +1305,16 @@ enum Hop {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FailurePolicy {
+    Calls,
     Stop,
     FieldGaps,
+}
+
+impl FailurePolicy {
+    // A direct RPC error belongs to one position, not the transport.
+    fn isolated(self, error: &LspError) -> bool {
+        self == Self::FieldGaps && matches!(error, LspError::Rpc { .. })
+    }
 }
 
 /// Every query's definitions, a chunk at a time through `send`: first at each
@@ -1287,7 +1330,7 @@ enum FailurePolicy {
 /// A silent macro lead leaves its siblings unasked. A fatal reply stops
 /// further sends. For fields, retain the other replies and name every gap.
 fn reached(
-    root: &Utf8Path,
+    targets: Targets<'_>,
     queries: &[Query],
     in_flight: NonZeroUsize,
     progress: &mut symbols::QueryProgress<'_>,
@@ -1343,7 +1386,7 @@ fn reached(
             } else {
                 &filtered
             };
-            let first = deadlines.ask(active, OnRefusal::Empty, |ask| ask.path, &mut send);
+            let first = deadlines.ask(active, policy, |ask| ask.path, &mut send);
             let mut first = first.into_iter();
             let mut again: Vec<Ask<'_>> = Vec::new();
             let mut hops = Vec::with_capacity(chunk.len());
@@ -1372,7 +1415,9 @@ fn reached(
                             && !matches!(e, LspError::Refused { .. })
                         {
                             let kind = field_error_kind(&e);
-                            failed.get_or_insert(kind);
+                            if !policy.isolated(&e) {
+                                failed.get_or_insert(kind);
+                            }
                             hops.push(Ok(vec![Hop::Final(Reached::FieldFailure(kind))]));
                         } else {
                             fatal |= !matches!(e, LspError::Refused { .. });
@@ -1381,11 +1426,13 @@ fn reached(
                         continue;
                     }
                 };
-                let absolute = root.join(ask.path);
+                let absolute = targets.root.join(ask.path);
                 hops.push(Ok(answer
                     .into_iter()
                     .map(|at| {
-                        if at.path == absolute.as_str() {
+                        if policy == FailurePolicy::FieldGaps && !targets.valid(&at) {
+                            Hop::Final(Reached::FieldFailure("invalid definition position"))
+                        } else if at.path == absolute.as_str() {
                             again.push(Ask {
                                 line: at.start_line,
                                 character: at.start_char,
@@ -1410,7 +1457,7 @@ fn reached(
             let mut second = if blocked.is_some() {
                 Vec::new()
             } else {
-                deadlines.ask(&again, OnRefusal::Empty, |ask| ask.path, &mut send)
+                deadlines.ask(&again, policy, |ask| ask.path, &mut send)
             };
             hops.into_iter()
                 .map(|hops| {
@@ -1440,7 +1487,13 @@ fn reached(
                             Ok(answers) if answers.is_empty() => {
                                 found.push(Reached::Location(first))
                             }
-                            Ok(answers) => found.extend(answers.into_iter().map(Reached::Location)),
+                            Ok(answers) => found.extend(answers.into_iter().map(|at| {
+                                if policy == FailurePolicy::FieldGaps && !targets.valid(&at) {
+                                    Reached::FieldFailure("invalid definition position")
+                                } else {
+                                    Reached::Location(at)
+                                }
+                            })),
                             Err(LspError::Refused { message, .. }) => {
                                 let ask = &again[index];
                                 tracing::debug!(
@@ -1462,7 +1515,9 @@ fn reached(
                                 }
                                 None if policy == FailurePolicy::FieldGaps => {
                                     let kind = field_error_kind(&e);
-                                    failed.get_or_insert(kind);
+                                    if !policy.isolated(&e) {
+                                        failed.get_or_insert(kind);
+                                    }
                                     found.push(Reached::Location(first));
                                     found.push(Reached::FieldFailure(kind));
                                 }
@@ -1586,7 +1641,10 @@ mod tests {
     ) -> symbols::Answers<Reached> {
         let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
         reached(
-            Utf8Path::new("/root"),
+            Targets {
+                root: Utf8Path::new("/root"),
+                index: &BTreeMap::new(),
+            },
             queries,
             FOUR,
             &mut progress,
@@ -1626,7 +1684,10 @@ mod tests {
         budget.begin_imports();
         let mut progress = symbols::QueryProgress::new(PASS, "rust", queries.len());
         let answers = reached(
-            Utf8Path::new("/root"),
+            Targets {
+                root: Utf8Path::new("/root"),
+                index: &BTreeMap::new(),
+            },
             &queries,
             FOUR,
             &mut progress,
@@ -2437,7 +2498,10 @@ mod tests {
         let root = Utf8Path::new("/root");
         let session = &plan.plans["rust"];
         let output = session.lookup(
-            root,
+            Targets {
+                root,
+                index: &plan.index,
+            },
             "rust",
             NonZeroUsize::MIN,
             &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
@@ -2514,11 +2578,165 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn field_rpc_errors_leave_follow_ups_and_later_batches_available() {
+        let (_, plan) = rust_plan("struct Packet(A, B, C, D, E);", "pub struct E;").await;
+        let (found, gaps) = plan.plans["rust"]
+            .lookup(
+                Targets {
+                    root: Utf8Path::new("/root"),
+                    index: &plan.index,
+                },
+                "rust",
+                FOUR,
+                &mut symbols::QueryProgress::new(PASS, "rust", 0),
+                &mut Deadlines::default(),
+                |asks| {
+                    asks.iter()
+                        .map(|ask| match ask.character {
+                            14 | 0 => Err(LspError::Rpc {
+                                method: "textDocument/definition".into(),
+                                message: "private detail".into(),
+                            }),
+                            17 => Ok(vec![at("/root/lib.rs", 0)]),
+                            20 | 23 | 26 => Ok(vec![at("/root/b.rs", 0)]),
+                            _ => unreachable!(),
+                        })
+                        .collect()
+                },
+            )
+            .unwrap();
+        assert_eq!(found.len(), 4);
+        let misses: Vec<_> = gaps
+            .iter()
+            .map(|(_, g)| (g.name.as_str(), g.reason.as_deref()))
+            .collect();
+        let rpc = Some("Field lookup failed: RPC error.");
+        assert_eq!(misses, [("A", rpc), ("B", rpc)]);
+    }
+
+    #[tokio::test]
+    async fn field_rpc_errors_do_not_hide_deadlines_in_the_same_batch() {
+        let (_, plan) = rust_plan("struct Packet(A, B, C, D, E);", "").await;
+        let (_, gaps) = plan.plans["rust"]
+            .lookup(
+                Targets {
+                    root: Utf8Path::new("/root"),
+                    index: &plan.index,
+                },
+                "rust",
+                NonZeroUsize::new(2).unwrap(),
+                &mut symbols::QueryProgress::new(PASS, "rust", 0),
+                &mut Deadlines::default(),
+                |asks| {
+                    asks.iter()
+                        .map(|ask| match ask.character {
+                            14 => Err(LspError::Rpc {
+                                method: "textDocument/definition".into(),
+                                message: "private detail".into(),
+                            }),
+                            17 | 20 => Err(LspError::Timeout {
+                                method: "textDocument/definition".into(),
+                                after: std::time::Duration::ZERO,
+                                request: None,
+                            }),
+                            _ => Ok(vec![]),
+                        })
+                        .collect()
+                },
+            )
+            .unwrap();
+        let reasons: Vec<_> = gaps.iter().map(|(_, gap)| gap.reason.as_deref()).collect();
+        assert_eq!(
+            reasons,
+            [
+                Some("Field lookup failed: RPC error."),
+                Some(SILENT),
+                Some(SILENT),
+                None,
+                Some(UNSENT)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_field_positions_are_gaps_not_clamped_links() {
+        let (artifact, plan) = rust_plan("struct Packet(A, B, C, D, A, E);", "pub struct D;").await;
+        let root = Utf8Path::new("/root");
+        let output = plan.plans["rust"].lookup(
+            Targets {
+                root,
+                index: &plan.index,
+            },
+            "rust",
+            FOUR,
+            &mut symbols::QueryProgress::new(PASS, "rust", 0),
+            &mut Deadlines::default(),
+            |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        Ok(vec![match ask.character {
+                            14 => at("/root/b.rs", 99),
+                            17 => SymbolLocation {
+                                start_char: 99,
+                                ..at("/root/b.rs", 0)
+                            },
+                            20 => at("/root/lib.rs", 99),
+                            23 => SymbolLocation {
+                                start_char: 11,
+                                ..at("/root/b.rs", 0)
+                            },
+                            29 => at("/root/lib.rs", 0),
+                            0 if ask.line == 0 => at("/root/b.rs", 99),
+                            _ => at("/root/wrong.rs", 0),
+                        }])
+                    })
+                    .collect()
+            },
+        );
+        let result = fold(
+            &plan,
+            &HashMap::new(),
+            vec![SessionOutput {
+                language: "rust".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap();
+        let misses: Vec<_> = result
+            .unresolved
+            .iter()
+            .map(|g| (g.name.as_str(), g.reason.as_deref()))
+            .collect();
+        let bad = Some("Field lookup failed: invalid definition position.");
+        assert_eq!(
+            misses,
+            [("A", bad), ("A", bad), ("B", bad), ("C", bad), ("E", bad)]
+        );
+        assert!(result.external.is_empty());
+        assert_eq!(result.edges.len(), 2);
+        assert!(
+            result
+                .edges
+                .iter()
+                .any(|e| e.to.to_string().ends_with("/b.rs/D"))
+        );
+    }
+
+    #[tokio::test]
     async fn a_short_field_batch_names_every_site_without_pairing_replies() {
         let (_, plan) = rust_plan("struct Pair(A, B);", "").await;
         let (found, gaps) = plan.plans["rust"]
             .lookup(
-                Utf8Path::new("/root"),
+                Targets {
+                    root: Utf8Path::new("/root"),
+                    index: &plan.index,
+                },
                 "rust",
                 FOUR,
                 &mut symbols::QueryProgress::new(PASS, "rust", 0),
@@ -2589,7 +2807,10 @@ mod tests {
             let mut error = Some(error);
             let (found, gaps) = plan.plans["rust"]
                 .lookup(
-                    Utf8Path::new("/root"),
+                    Targets {
+                        root: Utf8Path::new("/root"),
+                        index: &plan.index,
+                    },
                     "rust",
                     FOUR,
                     &mut symbols::QueryProgress::new(PASS, "rust", 0),
@@ -2625,7 +2846,10 @@ mod tests {
         let (_, plan) = rust_plan("struct Packet(A, B, C, D, E, E);", "pub struct A;").await;
         let (found, gaps) = plan.plans["rust"]
             .lookup(
-                Utf8Path::new("/root"),
+                Targets {
+                    root: Utf8Path::new("/root"),
+                    index: &plan.index,
+                },
                 "rust",
                 FOUR,
                 &mut symbols::QueryProgress::new(PASS, "rust", 0),
@@ -2670,7 +2894,10 @@ mod tests {
         let session = &plan.plans["rust"];
         let mut asked = Vec::new();
         let output = session.lookup(
-            root,
+            Targets {
+                root,
+                index: &plan.index,
+            },
             "rust",
             FOUR,
             &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
@@ -2901,7 +3128,10 @@ mod tests {
             let mut progress = symbols::QueryProgress::new(PASS, language, session.queries.len());
             let mut deadlines = Deadlines::default();
             let output = session.lookup(
-                root,
+                Targets {
+                    root,
+                    index: &plan.index,
+                },
                 language,
                 FOUR,
                 &mut progress,
@@ -3271,7 +3501,10 @@ mod tests {
         let root = Utf8Path::new("/root");
         let session = &plan.plans["rust"];
         let output = session.lookup(
-            root,
+            Targets {
+                root,
+                index: &plan.index,
+            },
             "rust",
             FOUR,
             &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
