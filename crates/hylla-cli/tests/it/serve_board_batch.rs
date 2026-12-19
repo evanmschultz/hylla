@@ -147,7 +147,7 @@ fn batch_links_to_missing_forward_and_current_create_targets_write_nothing() {
             &[],
             &[("hylla_board_batch", json!({"author": ORCH, "items": [
                 {"op": "create", "card_key": "earlier", "column": "backlog", "title": "Earlier", "body": "earlier"},
-                {"op": "create", "card_key": "source", "column": "backlog", "title": "Source", "body": "source",
+                {"op": "create", "card_key": "source", "column": "backlog", "title": "Source", "body": "[target](./ref/target)",
                  "links": [{"key": "target", "target": {"kind": "card", "card_id": target}}]},
                 {"op": "create", "card_key": "later", "column": "backlog", "title": "Later", "body": "later"}
             ]}))],

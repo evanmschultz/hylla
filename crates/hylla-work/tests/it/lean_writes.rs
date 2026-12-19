@@ -1708,3 +1708,45 @@ async fn an_assignment_is_made_once_and_then_rewritten_in_place_with_one_owner_r
     );
     assert_eq!(counts(&path), after, "the stale write wrote nothing");
 }
+
+#[tokio::test]
+async fn lean_refuses_missing_keys_before_changing_the_card_or_answering() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, work) = lean(&dir).await;
+    let card = work
+        .create_card(new_card("a", "A", "First"), &columns())
+        .await
+        .unwrap()
+        .id;
+    let made = changed_seq(&path, &card);
+    let body = "[missing](./ref/key)";
+    let error = work
+        .lean_change_card(
+            &card,
+            made,
+            CardChange {
+                body: Some(body.into()),
+                ..Default::default()
+            },
+            edited(),
+            &columns(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Missing from links: key."),
+        "{error}"
+    );
+    let question = seed_question(&work, &card, "q1").await;
+    let error = work
+        .lean_answer(&question, ann(), body.into(), vec![])
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Missing from links: key."),
+        "{error}"
+    );
+    work.lean_answer(&question, ann(), "Fixed".into(), vec![])
+        .await
+        .expect("still open");
+}
