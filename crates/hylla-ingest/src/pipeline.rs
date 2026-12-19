@@ -15234,9 +15234,8 @@ mod tests {
     }
 
     /// Parses run on the blocking pool, never more at once than the declared
-    /// concurrency. Each parse is held long enough that an unbounded pool would
-    /// run them all together, and the peak must reach the bound, so the count
-    /// is seen to watch real overlap.
+    /// concurrency. Hold the first wave inside the parser to prove real overlap;
+    /// keep measuring the peak across every file.
     #[tokio::test]
     async fn parses_in_flight_never_exceed_the_declared_concurrency() {
         const BOUND: usize = 2;
@@ -15244,7 +15243,7 @@ mod tests {
         let cancel = CancelToken::new();
         let (blobs, _bd) = blob_store();
         let mut pl = embedding_pipeline(embedding_store().await, blobs);
-        pl.parser = Arc::new(FileParser::holding(std::time::Duration::from_millis(40)));
+        pl.parser = Arc::new(FileParser::gated(BOUND));
         let report = pl
             .ingest_inner(
                 &utf8_root(&repo),

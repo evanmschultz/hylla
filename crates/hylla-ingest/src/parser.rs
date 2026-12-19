@@ -848,7 +848,38 @@ mod port {
         in_flight: AtomicUsize,
         peak: AtomicUsize,
         #[cfg(test)]
-        hold: Option<std::time::Duration>,
+        gate: Option<ParseGate>,
+    }
+
+    /// The first wave stays inside the measured parse until all workers arrive.
+    /// Once open, the gate lets even a partial final wave through.
+    #[cfg(test)]
+    struct ParseGate {
+        remaining: std::sync::Mutex<usize>,
+        opened: std::sync::Condvar,
+    }
+
+    #[cfg(test)]
+    impl ParseGate {
+        fn arrive(&self) {
+            let mut remaining = self.remaining.lock().expect("parse gate poisoned");
+            if *remaining == 0 {
+                return;
+            }
+            *remaining -= 1;
+            if *remaining == 0 {
+                self.opened.notify_all();
+                return;
+            }
+            let (remaining, timeout) = self
+                .opened
+                .wait_timeout_while(remaining, std::time::Duration::from_secs(5), |n| *n != 0)
+                .expect("parse gate poisoned");
+            assert!(
+                !timeout.timed_out() && *remaining == 0,
+                "parses did not overlap"
+            );
+        }
     }
 
     impl CountingPort {
@@ -859,14 +890,17 @@ mod port {
                 in_flight: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
                 #[cfg(test)]
-                hold: None,
+                gate: None,
             }
         }
 
         #[cfg(test)]
-        pub(super) fn holding(hold: std::time::Duration) -> Self {
+        pub(super) fn gated(workers: usize) -> Self {
             Self {
-                hold: Some(hold),
+                gate: Some(ParseGate {
+                    remaining: std::sync::Mutex::new(workers),
+                    opened: std::sync::Condvar::new(),
+                }),
                 ..Self::new()
             }
         }
@@ -885,8 +919,8 @@ mod port {
             let now = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
             self.peak.fetch_max(now, Ordering::AcqRel);
             #[cfg(test)]
-            if let Some(hold) = self.hold {
-                std::thread::sleep(hold);
+            if let Some(gate) = &self.gate {
+                gate.arrive();
             }
             let tree = parse();
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -971,12 +1005,11 @@ impl FileParser {
         self.port.peak_in_flight()
     }
 
-    /// A parser whose every parse stays in flight for at least `hold`, so a
-    /// test can watch how many run at once.
+    /// Hold the first parses in flight until `workers` overlap.
     #[cfg(test)]
-    pub(crate) fn holding(hold: std::time::Duration) -> Self {
+    pub(crate) fn gated(workers: usize) -> Self {
         Self {
-            port: port::CountingPort::holding(hold),
+            port: port::CountingPort::gated(workers),
             hasher: XxHasher,
             attaching: Attaching::default(),
         }
