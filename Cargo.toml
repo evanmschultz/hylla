@@ -83,7 +83,7 @@ gix = { version = "=0.91.0", default-features = false }
 # asset (~+3.6MiB) for an encoding no consumer requests.
 tiktoken-rs = { version = "=0.12.1", default-features = false }
 # mcp
-rmcp = { version = "=3.9.0", features = ["server", "transport-io"] }
+rmcp = { version = "=3.15.0", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
 # 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls", "http2"] }
