@@ -64,6 +64,12 @@
 # a clean-up that stopped, and a backup of its own it could not remove, go to the log and to the
 # terminal.
 #
+# CRASH KEEPER: an app swap pauses the per-user watcher before the quit. Only
+# the watcher runs at login. A failed live check leaves it off and keeps the
+# backup. Check the log and the running app before --recover: recovery verifies
+# presence, not database integrity. A keeper setup error after publication is
+# a warning, never a rollback or a reason to skip cleanup. A CLI-only install does not change the watcher.
+#
 # SAFETY RULES THIS SCRIPT KEEPS:
 #   - It signals no process but one of its own: the live check arms an alarm in each sqlite3
 #     child it starts, which stops that child when the checks' time runs out. The notice and
@@ -747,8 +753,155 @@ lock_held_why() {
   WHY="another install or clean-up holds the lock $LOCK_PATH; this run did not make it and will not clear it. If no install or clean-up runs, clear it with: rmdir $(printf '%q' "$LOCK_PATH")"
 }
 
+# launchd owns only this watcher, never the GUI or the terminal daemon.
+keeper_ctl() { /bin/launchctl "$@"; }
+keeper_plist() {
+  cat <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>app.hylla.keeper</string>
+  <key>ProgramArguments</key><array>
+    <string>/Applications/Hylla.app/Contents/MacOS/hylla-sessions</string>
+    <string>--app-keeper</string>
+  </array>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
+</dict></plist>
+PLIST
+}
+
+keeper_owned() {
+  if test -f "$1" && test ! -L "$1" && test -O "$1" &&
+     test "$(/usr/bin/plutil -extract Label raw -o - "$1" 2>/dev/null)" = app.hylla.keeper &&
+     test "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null)" = /Applications/Hylla.app/Contents/MacOS/hylla-sessions; then
+    return 0
+  fi
+  keeper_say "Refusing a foreign or unreadable keeper plist: $1"
+  return 1
+}
+
+keeper_say() {
+  if test -n "$LOG"; then say "$@"; fi
+  printf '%s\n' "$*" >&2 || :
+}
+
+# A durable interlock survives a killed installer and a login. The watcher
+# also takes the state lock around open, closing the check-to-open race.
+keeper_pause() {
+  local target="gui/$UID/app.hylla.keeper" rc n plist="$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  test ! -L "$HOME/Library" && test ! -L "$HOME/Library/LaunchAgents" || return 1
+  if present "$plist"; then keeper_owned "$plist" || return 1; fi
+  if ! present "$STATE/keeper-paused"; then mkdir -m 700 "$STATE/keeper-paused" || return 1; fi
+  keeper_warning 'cannot confirm watcher is unloaded'
+  test -d "$STATE/keeper-paused" && test ! -L "$STATE/keeper-paused" || return 1
+  keeper_say 'Crash keeper paused. If interrupted, check the app and run --recover.'
+  # Like the nightly timer, wait for removal: bootout can return before it finishes.
+  for ((n=0; n<=50; n++)); do
+    if keeper_ctl print "$target" >/dev/null 2>&1; then
+      if test "$n" = 0; then
+        present "$plist" || { keeper_warning 'the job is loaded but its plist is missing'; return 1; }
+        keeper_owned "$plist" || return 1
+        keeper_ctl bootout "$target" || { keeper_warning 'could not unload the watcher'; return 1; }
+        keeper_warning 'watcher still loaded after bootout'
+      else sleep 0.1; fi
+    else
+      rc=$?
+      # Only service-not-found. A missing domain or any other error is not absence.
+      test "$rc" = 113 || return 1
+      keeper_warning 'install stopped while the watcher was paused'
+      return 0
+    fi
+  done
+  return 1
+}
+
+# print-disabled is not a stable machine format. Require a complete, known
+# list before treating absence as the default. Never invoke launchctl enable.
+keeper_login_item() {
+  keeper_ctl print-disabled "$1" | /usr/bin/perl -0777 -e '
+    my $list = <STDIN> // "";
+    my @blocks = $list =~ /^[\t ]*disabled services[\t ]*=[\t ]*\{([^{}]*)\}[\t ]*$/mg;
+    @blocks == 1 or exit 1;
+    $list = $blocks[0];
+    my $found;
+    while ($list =~ s/\A\s*"([^"\n]+)"\s*=>\s*(disabled|enabled|true|false)\b//) {
+      next unless $1 eq "app.hylla.keeper";
+      exit 1 if defined $found;
+      $found = $2;
+    }
+    exit 1 if $list =~ /\S/;
+    print ($found // "default");
+  '
+}
+
+# A publication marker says which swap committed, not which modes its binary
+# supports. Read the signed bundle on every resume, including a rollback.
+keeper_start() {
+  local dir="$HOME/Library/LaunchAgents" plist tmp domain="gui/$UID" choice info="$APP/Contents/Info.plist"
+  plist="$dir/app.hylla.keeper.plist"
+  KEEPER_WHY="cannot verify $plist"
+  test ! -L "$HOME/Library" && test ! -L "$dir" || return 1
+  if present "$plist"; then keeper_owned "$plist" || return 1; fi
+  KEEPER_WHY="cannot read $info"
+  /usr/bin/plutil -lint "$info" >/dev/null || return 1
+  if test "$(/usr/bin/plutil -extract HyllaAppKeeper raw -o - "$info" 2>/dev/null)" != true; then
+    KEEPER_WHY="cannot remove $plist"
+    if present "$plist"; then rm -- "$plist" || return 1; fi
+    keeper_unpause || return 1
+    keeper_say 'Installed app has no watcher mode; crash keeper removed.'
+    return 0
+  fi
+  KEEPER_WHY='cannot tell whether Login Items allows it'
+  choice=$(keeper_login_item "$domain") || return 1
+  KEEPER_WHY="cannot write $plist"
+  mkdir -p -- "$dir" && test -O "$dir" || return 1
+  tmp=$(mktemp "$dir/.keeper.XXXXXXXX") || return 1
+  if ! keeper_plist > "$tmp" || ! mv -f -- "$tmp" "$plist"; then rm -f -- "$tmp"; return 1; fi
+  if test "$choice" = disabled || test "$choice" = true; then
+    keeper_unpause || return 1
+    keeper_say 'Crash keeper is off in Login Items; leaving it off'
+    return 0
+  fi
+  KEEPER_WHY='launchd did not load the watcher'
+  keeper_ctl bootstrap "$domain" "$plist" || return 1
+  keeper_ctl print "$domain/app.hylla.keeper" >/dev/null 2>&1 || return 1
+  keeper_unpause || return 1
+  keeper_say 'Crash keeper is on'
+}
+
+keeper_unpause() {
+  KEEPER_WHY="cannot clear $STATE/keeper-paused"
+  rmdir "$STATE/keeper-paused/new-app" 2>/dev/null || ! present "$STATE/keeper-paused/new-app" || return 1
+  rmdir "$STATE/keeper-paused" || return 1
+  KEEPER_WARNING=''
+}
+
+# During the first upgrade the previous bundle has no watcher mode. A restart
+# before the new publication must not run the old daemon binary as a keeper.
+keeper_restore() {
+  if present "$STATE/keeper-paused/new-app" || present "$HOME/Library/LaunchAgents/app.hylla.keeper.plist"; then
+    keeper_resume
+  else
+    keeper_unpause || return 1
+    keeper_say 'The old installation had no crash keeper'
+  fi
+}
+
+KEEPER_WARNING=''
+keeper_warning() {
+  KEEPER_WARNING="Crash keeper OFF: $1. Check Login Items, then run scripts/stable-install.sh --recover"
+}
+
+keeper_resume() {
+  local KEEPER_WHY=''
+  keeper_start || keeper_warning "$KEEPER_WHY"
+}
+
 lock_release() {
   if test "$LOCK_MINE" = 1; then
+    # Every post-pause exit, including signals and early recovery returns,
+    # reaches this trap. Only successful unpause clears the pending warning.
+    if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
     LOCK_MINE=0
     exec 9<&-
   fi
@@ -1726,6 +1879,11 @@ recover_transaction() {
   if test "$had" = 0 && ! present "$TX_RECORD/new" && present "$STATE/installed-release.json"; then
     mv -- "$STATE/installed-release.json" "$TX_RECORD/rejected" || return 1
   fi
+  # A rollback must revoke the new bundle's watcher mode before publishing
+  # the old reopen record, even on a second attempt at recovery.
+  if test "$mode" != cli && present "$STATE/keeper-paused/new-app"; then
+    test ! -L "$STATE/keeper-paused" && rmdir "$STATE/keeper-paused/new-app" || return 1
+  fi
   mv -- "$JOURNAL" "$STATE/.install-reopen"
 }
 
@@ -1774,11 +1932,16 @@ finish_reopen() {
 recover_entry() {
   backups_dir_resolve install || return 2
   lock_take || { printf '%s\n' "$WHY" >&2; return 7; }
+  if present "$STATE/keeper-paused"; then keeper_warning 'recovery did not finish'; fi
   JOURNAL="$STATE/.install-pending"
   if present "$JOURNAL"; then
     ! present "$STATE/.install-reopen" && recover_transaction || return 6
   fi
-  if present "$STATE/.install-reopen"; then finish_reopen; return $?; fi
+  if present "$STATE/.install-reopen"; then finish_reopen || return $?; fi
+  if present "$STATE/keeper-paused"; then
+    if ! app_observed; then keeper_warning 'confirm Hylla is running'
+    elif keeper_pause; then keeper_restore || keeper_warning 'could not reset the watcher'; fi
+  fi
   return 0
 }
 
@@ -2336,11 +2499,13 @@ install_main() {
   # whether the old app runs.
   reopen() {
     test "$plan" != cli || return 0
+    keeper_warning 'old app could not be confirmed running'
     if open -g "$APP"; then say "Opened the old app again"; else say "COULD NOT open the old app again"; return 1; fi
     sleep 5
     app_observed
     case $? in
-      0) OLD_OPEN=1; say "The old app runs again" ;;
+      0) OLD_OPEN=1; say "The old app runs again"
+         keeper_restore || keeper_warning 'could not restore the watcher' ;;
       1) say "The old app is not seen running" ;;
       *) say "The old app's state cannot be read" ;;
     esac
@@ -2386,6 +2551,7 @@ install_main() {
   APP_PIDS=''
   while read -r line; do test -z "$line" || APP_PIDS+="${line%% *} "; done <<< "$listed"
   OLD_OPEN=0 SEEN_AT='' UNKNOWN_AT='' INSTALL_STAGE=quit
+  keeper_pause || { keeper_say "ABORT: cannot confirm crash keeper paused; nothing swapped"; exit 2; }
   trap 'stop_notice; lock_release' EXIT
   start_notice || :
   if ! ask_app; then
@@ -2401,6 +2567,7 @@ install_main() {
       say "GAVE UP after ${limit}s; nothing done"
       # A second app must not start on the databases the old process may still be closing.
       if { app_state; test "$?" = 1; } && old_app_pid_runs; then
+        keeper_warning 'old app process may still be running'
         say "The app is not listed, but the old app's process may still run; it is not opened again"
         exit 3
       fi
@@ -2557,6 +2724,7 @@ install_main() {
   if ! { { test "$plan" = cli || publish_component "$TX_APP" "$APP" "$stage_app"; } &&
      { test "$plan" = app || publish_component "$TX_CLI" "$CLI"; } &&
      verify_incoming "$4" "$CLI" "$APP" && publish_component "$TX_RECORD" "$installed" &&
+     { test "$plan" = cli || present "$STATE/keeper-paused/new-app" || mkdir "$STATE/keeper-paused/new-app"; } &&
      mv -- "$JOURNAL" "$STATE/.install-reopen"; }; then
     say 'Publication incomplete; restoring the prior release'
     recover_transaction && reopen
@@ -2567,6 +2735,7 @@ install_main() {
   test "$plan" = cli || live_wait_past_swap
   finish_reopen || reopen_rc=$?
   if test "$reopen_rc" != 0; then
+    test "$plan" = cli || keeper_warning "reopen did not finish (code $reopen_rc)"
     local held=''
     test "$plan" = cli || held="the old app in $TX_APP/old"
     test "$plan" = app || held="${held:+$held, }the old program in $TX_CLI/old"
@@ -2595,10 +2764,12 @@ install_main() {
   # failure every folder stays, this install's backup is held when the check proved damage, and the
   # install still ends 0.
   if ! live_checks_all; then
+    keeper_warning 'live check failed; check the live databases before recovery'
     live_failed "$backup_id"
     return 0
   fi
   say "LIVE CHECK PASSED: $LIVE_PASSED; integrity, foreign keys, schema version, rows"
+  keeper_resume
   INSTALL_REASON="the live databases passed their checks"
   # The clean-up reads this install's backup again from disk and removes no older folder unless
   # it passes every check. This install's backup goes only after the older folders.
