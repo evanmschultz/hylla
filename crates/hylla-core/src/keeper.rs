@@ -36,13 +36,23 @@ fn trusted(path: PathBuf, uid: u32) -> io::Result<PathBuf> {
 /// # Errors
 /// The installer state or this process's identity cannot be read or published.
 pub fn register() -> io::Result<()> {
-    if std::env::current_exe()? != Path::new(PROGRAM) {
+    register_gui(&std::env::current_exe()?, || {
+        let owner = SystemProcesses
+            .instance(std::process::id())
+            .ok_or_else(|| io::Error::other("no GUI audit token"))?;
+        Ok((state_dir()?, owner))
+    })
+}
+
+fn register_gui(
+    exe: &Path,
+    identity: impl FnOnce() -> io::Result<(PathBuf, Instance)>,
+) -> io::Result<()> {
+    if exe != Path::new(PROGRAM) {
         return Ok(());
     }
-    let owner = SystemProcesses
-        .instance(std::process::id())
-        .ok_or_else(|| io::Error::other("no GUI audit token"))?;
-    publish(&state_dir()?, owner)
+    let (state, owner) = identity()?;
+    publish(&state, owner)
 }
 
 fn publish(state: &Path, owner: Instance) -> io::Result<()> {
@@ -182,9 +192,60 @@ fn watch() -> io::Result<()> {
     follow(&state, changes, &mut Mac(Instant::now()))
 }
 
+const EXIT: u32 = libc::NOTE_EXIT | libc::NOTE_EXITSTATUS;
+
+struct Note {
+    flags: u16,
+    filter_flags: u32,
+    data: i64,
+}
+trait Queue {
+    fn read(&self) -> io::Result<Note>;
+}
+
+fn receive(queue: &impl Queue) -> io::Result<Note> {
+    loop {
+        match queue.read() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(note) if note.flags & libc::EV_ERROR != 0 => {
+                return Err(io::Error::from_raw_os_error(note.data as i32));
+            }
+            result => return result,
+        }
+    }
+}
+
 trait Events {
-    fn exit(&self, owner: Instance) -> io::Result<(u32, i64)>;
-    fn wait(&self) -> io::Result<()>;
+    type Process: Queue;
+    fn instance(&self, pid: u32) -> Option<Instance>;
+    fn attach(&self, pid: i32) -> io::Result<Self::Process>;
+    fn program(&self, pid: i32) -> io::Result<PathBuf>;
+    fn directory(&self) -> &impl Queue;
+    fn watching(&self, _pid: u32) {}
+}
+
+fn verified_exit(source: &impl Events, owner: Instance) -> io::Result<Note> {
+    let pid = owner.pid();
+    let raw = i32::try_from(pid).map_err(io::Error::other)?;
+    if pid <= 1 || source.instance(pid) != Some(owner) {
+        return Err(io::Error::other("GUI gone or replaced"));
+    }
+    // Bind the queue before checking again: a reused pid must not turn
+    // another process's crash into a reason to open the GUI.
+    let process = source.attach(raw)?;
+    if source.program(raw)? != Path::new(PROGRAM) || source.instance(pid) != Some(owner) {
+        return Err(io::Error::other("not the registered Hylla program"));
+    }
+    source.watching(pid);
+    receive(&process)
+}
+
+fn changed(source: &impl Events) -> io::Result<()> {
+    let note = receive(source.directory())?;
+    if note.filter_flags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
+        return Err(io::Error::other("installer state directory replaced"));
+    }
+    Ok(())
 }
 
 fn follow(state: &Path, changes: impl Events, desktop: &mut impl Desktop) -> io::Result<()> {
@@ -196,8 +257,12 @@ fn follow(state: &Path, changes: impl Events, desktop: &mut impl Desktop) -> io:
         match registered(state) {
             Ok(owner) if last != Some(owner) => {
                 last = Some(owner);
-                match changes.exit(owner) {
-                    Ok((flags, raw)) if flags & events::EXIT == events::EXIT => {
+                match verified_exit(&changes, owner) {
+                    Ok(Note {
+                        filter_flags,
+                        data: raw,
+                        ..
+                    }) if filter_flags & EXIT == EXIT => {
                         if let Ok(status) = i32::try_from(raw) {
                             observed(state, owner, status, &mut keeper, desktop);
                         }
@@ -211,7 +276,7 @@ fn follow(state: &Path, changes: impl Events, desktop: &mut impl Desktop) -> io:
             }
             _ => {}
         }
-        changes.wait()?;
+        changed(&changes)?;
     }
 }
 
@@ -237,26 +302,195 @@ mod tests {
         }
     }
 
+    struct Answer(std::cell::RefCell<std::collections::VecDeque<io::Result<Note>>>);
+    impl Answer {
+        fn new(filter_flags: u32, data: i64) -> Self {
+            Self(std::cell::RefCell::new(
+                [Ok(Note {
+                    flags: 0,
+                    filter_flags,
+                    data,
+                })]
+                .into(),
+            ))
+        }
+    }
+    impl Queue for Answer {
+        fn read(&self) -> io::Result<Note> {
+            self.0.borrow_mut().pop_front().expect("unexpected read")
+        }
+    }
+
+    #[test]
+    fn only_stable_gui_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
+        let identity = || Ok((dir.path().to_owned(), owner));
+        register_gui(Path::new("/tmp/Hylla"), identity).unwrap();
+        assert!(!dir.path().join(OWNER).exists());
+        register_gui(
+            Path::new("/Applications/Hylla.app/Contents/MacOS/Hylla"),
+            identity,
+        )
+        .unwrap();
+        assert_eq!(registered(dir.path()).unwrap(), owner);
+    }
+
+    struct Probe {
+        before: Option<Instance>,
+        after: Option<Instance>,
+        attached: std::cell::Cell<bool>,
+        path: &'static str,
+        directory: Answer,
+    }
+    impl Events for Probe {
+        type Process = Answer;
+        fn instance(&self, _: u32) -> Option<Instance> {
+            if self.attached.get() {
+                self.after
+            } else {
+                self.before
+            }
+        }
+        fn program(&self, _: i32) -> io::Result<PathBuf> {
+            Ok(self.path.into())
+        }
+        fn attach(&self, _: i32) -> io::Result<Answer> {
+            self.attached.set(true);
+            Ok(Answer::new(0x84000000, 10))
+        }
+        fn directory(&self) -> &impl Queue {
+            &self.directory
+        }
+    }
+    fn probe(owner: Instance) -> Probe {
+        Probe {
+            before: Some(owner),
+            after: Some(owner),
+            attached: Default::default(),
+            path: "/Applications/Hylla.app/Contents/MacOS/Hylla",
+            directory: Answer::new(2, 0),
+        }
+    }
+
+    #[test]
+    fn only_the_same_gui_on_both_sides_of_attach_is_watched() {
+        for pid in [0, 1, 2, 42, 2147483647, 2147483648, u32::MAX] {
+            let owner = Instance([0, 0, 0, 0, 0, pid, 0, 1]);
+            let source = probe(owner);
+            let valid = matches!(pid, 2 | 42 | 2147483647);
+            assert_eq!(verified_exit(&source, owner).is_ok(), valid);
+            assert_eq!(source.attached.get(), valid);
+        }
+        let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
+        let other = Some(Instance([0, 0, 0, 0, 0, 42, 0, 2]));
+        let stale = Probe {
+            before: other,
+            ..probe(owner)
+        };
+        assert!(verified_exit(&stale, owner).is_err());
+        assert!(!stale.attached.get());
+        assert!(
+            verified_exit(
+                &Probe {
+                    after: other,
+                    ..probe(owner)
+                },
+                owner
+            )
+            .is_err()
+        );
+        assert!(
+            verified_exit(
+                &Probe {
+                    path: "/other/Hylla",
+                    ..probe(owner)
+                },
+                owner
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn directory_removal_or_rename_stops_the_watch() {
+        for flags in [1, 32, 33, 2] {
+            let source = Probe {
+                directory: Answer::new(flags, 0),
+                ..probe(Instance([0; 8]))
+            };
+            assert_eq!(changed(&source).is_ok(), flags == 2);
+        }
+    }
+
+    #[test]
+    fn retry_only_interruption_and_surface_kernel_errors() {
+        let q = Answer::new(2, 0);
+        q.0.borrow_mut()
+            .push_front(Err(io::ErrorKind::Interrupted.into()));
+        assert_eq!(receive(&q).unwrap().filter_flags, 2);
+        q.0.borrow_mut()
+            .push_back(Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(
+            receive(&q).err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        q.0.borrow_mut().push_back(Ok(Note {
+            flags: 0x4001,
+            filter_flags: 0,
+            data: 13,
+        }));
+        assert_eq!(receive(&q).err().unwrap().raw_os_error(), Some(13));
+    }
+
     #[test]
     fn each_registration_needs_its_own_confirmed_exit() {
         struct Source<'a>(&'a Path, std::cell::Cell<usize>);
         impl Events for Source<'_> {
-            fn exit(&self, owner: Instance) -> io::Result<(u32, i64)> {
-                match owner.version() {
-                    1 => Ok((0x80000000, 10)), // NOTE_EXIT alone
-                    2 => Ok((0x84000000, 10)),
-                    3 => Ok((0x04000000, 10)), // no exit
-                    4 => Ok((0x84000000, 0x6500)),
-                    _ => unreachable!(),
-                }
+            type Process = Answer;
+            fn instance(&self, _: u32) -> Option<Instance> {
+                registered(self.0).ok()
             }
-            fn wait(&self) -> io::Result<()> {
+            fn program(&self, _: i32) -> io::Result<PathBuf> {
+                Ok(PROGRAM.into())
+            }
+            fn directory(&self) -> &impl Queue {
+                self
+            }
+            fn attach(&self, _: i32) -> io::Result<Answer> {
+                let owner = registered(self.0)?;
+                let (flags, data) = match owner.version() {
+                    1 => (0x80000000, 10), // NOTE_EXIT alone
+                    2 => (0x84000000, 10),
+                    3 => (0x04000000, 10), // no exit
+                    4 => (0x84000000, 0x6500),
+                    5 => (0, 10), // neither flag: never trust the status word
+                    _ => unreachable!(),
+                };
+                Ok(Answer::new(flags, data))
+            }
+        }
+        impl Queue for Source<'_> {
+            fn read(&self) -> io::Result<Note> {
                 let i = self.1.get();
-                let version = [1, 2, 2, 3, 4]
-                    .get(i)
-                    .ok_or_else(|| io::Error::other("done"))?;
                 self.1.set(i + 1);
-                publish(self.0, Instance([0, 0, 0, 0, 0, 42, 0, *version]))
+                if i == 0 {
+                    fs::write(self.0.join(OWNER), b"broken registration")?;
+                    return Ok(Note {
+                        flags: 0,
+                        filter_flags: 2,
+                        data: 0,
+                    });
+                }
+                let version = [1, 2, 2, 3, 4, 5]
+                    .get(i - 1)
+                    .ok_or_else(|| io::Error::other("done"))?;
+                publish(self.0, Instance([0, 0, 0, 0, 0, 42, 0, *version]))?;
+                Ok(Note {
+                    flags: 0,
+                    filter_flags: 2,
+                    data: 0,
+                })
             }
         }
         let folder = tempfile::tempdir().unwrap();
@@ -264,7 +498,8 @@ mod tests {
         let source = Source(folder.path(), Default::default());
         assert!(follow(folder.path(), source, &mut app).is_err());
         assert_eq!(app.opened, [0, 0]);
-        assert_eq!(app.problems, ["kernel omitted GUI exit status"; 2]);
+        assert!(app.problems[0].starts_with("registration:"));
+        assert_eq!(app.problems[1..], ["kernel omitted GUI exit status"; 3]);
     }
 
     #[test]

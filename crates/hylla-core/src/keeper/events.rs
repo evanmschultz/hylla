@@ -6,8 +6,10 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::Path;
 use std::ptr;
 
-use super::{Instance, PROGRAM, SystemProcesses};
+use super::{EXIT, Instance, Note, SystemProcesses};
 use crate::server_record::Processes as _;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::PathBuf;
 
 pub(super) struct Changes {
     queue: Queue,
@@ -30,41 +32,30 @@ impl Changes {
     }
 }
 impl super::Events for Changes {
-    fn exit(&self, owner: Instance) -> io::Result<(u32, i64)> {
-        exit(owner)
+    type Process = Queue;
+    fn instance(&self, pid: u32) -> Option<Instance> {
+        SystemProcesses.instance(pid)
     }
-    fn wait(&self) -> io::Result<()> {
-        let change = self.queue.wait()?;
-        if change.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
-            return Err(io::Error::other("installer state directory replaced"));
-        }
-        Ok(())
+    fn attach(&self, pid: i32) -> io::Result<Queue> {
+        Queue::new(pid as usize, libc::EVFILT_PROC, libc::EV_ONESHOT, EXIT)
+    }
+    fn program(&self, pid: i32) -> io::Result<PathBuf> {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: buf is writable for exactly the length given.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        let len = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
+        buf.truncate(len);
+        Ok(std::ffi::OsString::from_vec(buf).into())
+    }
+    fn watching(&self, pid: u32) {
+        super::report(&format!("watching GUI pid {pid}"));
+    }
+    fn directory(&self) -> &impl super::Queue {
+        &self.queue
     }
 }
 
-pub(super) const EXIT: u32 = libc::NOTE_EXIT | libc::NOTE_EXITSTATUS;
-
-fn exit(owner: Instance) -> io::Result<(u32, i64)> {
-    let pid = owner.pid();
-    if pid <= 1 || pid > i32::MAX as u32 || SystemProcesses.instance(pid) != Some(owner) {
-        return Err(io::Error::other("GUI gone or replaced"));
-    }
-    let queue = Queue::new(pid as usize, libc::EVFILT_PROC, libc::EV_ONESHOT, EXIT)?;
-    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: pid fits pid_t, buf is writable for exactly the length given.
-    let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    if n <= 0
-        || buf.get(..n as usize) != Some(PROGRAM.as_bytes())
-        || SystemProcesses.instance(pid) != Some(owner)
-    {
-        return Err(io::Error::other("not the registered Hylla program"));
-    }
-    super::report(&format!("watching GUI pid {pid}"));
-    let event = queue.wait()?;
-    Ok((event.fflags, event.data as i64))
-}
-
-struct Queue(OwnedFd);
+pub(super) struct Queue(OwnedFd);
 
 impl Queue {
     fn new(ident: usize, filter: i16, flags: u16, fflags: u32) -> io::Result<Self> {
@@ -89,33 +80,28 @@ impl Queue {
         }
         Ok(queue)
     }
-
-    fn wait(&self) -> io::Result<libc::kevent> {
-        let mut event = std::mem::MaybeUninit::uninit();
-        loop {
-            // SAFETY: no input changes, one writable output slot on a live queue.
-            let n = unsafe {
-                libc::kevent(
-                    self.0.as_raw_fd(),
-                    ptr::null(),
-                    0,
-                    event.as_mut_ptr(),
-                    1,
-                    ptr::null(),
-                )
-            };
-            if n == 1 {
-                // SAFETY: kevent filled exactly one slot.
-                let result = unsafe { event.assume_init() };
-                if result.flags & libc::EV_ERROR != 0 {
-                    return Err(io::Error::from_raw_os_error(result.data as i32));
-                }
-                return Ok(result);
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
+}
+impl super::Queue for Queue {
+    fn read(&self) -> io::Result<Note> {
+        let mut event = libc::kevent::default();
+        // SAFETY: no input changes, one writable output slot on a live queue.
+        let n = unsafe {
+            libc::kevent(
+                self.0.as_raw_fd(),
+                ptr::null(),
+                0,
+                &mut event,
+                1,
+                ptr::null(),
+            )
+        };
+        match n {
+            1 => Ok(Note {
+                flags: event.flags,
+                filter_flags: event.fflags,
+                data: event.data as i64,
+            }),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 }
