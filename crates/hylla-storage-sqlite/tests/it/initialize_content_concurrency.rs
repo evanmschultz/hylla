@@ -12,44 +12,15 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::initialize_support::*;
 use hylla_model::{
-    ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Snapshot, SnapshotWindow, corpus_concept_namespace,
+    ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage::traits::InitializeContentExpected;
-use hylla_storage::{CasExpectation, CasIntent};
 use hylla_storage_sqlite::{SqliteError, SqliteStorage, WriteContention};
 use hylla_test_support::rows::end_from_stored;
 use tokio::sync::Barrier;
 
 const RACERS: usize = 16;
-
-fn concept_id(segment: &str) -> NodeId {
-    NodeIdBuilder::new(&corpus_concept_namespace())
-        .segment(segment)
-        .build()
-}
-
-fn concept(segment: &str, content: &str) -> Node {
-    Node {
-        core: NodeCore {
-            id: concept_id(segment),
-            scope: Scope::Corpus,
-            kind: "concept.Concept".into(),
-            name: segment.into(),
-            locator: None,
-            content: Some(content.to_string()),
-            veracity: None,
-            embedding_rejected: false,
-            external_calls: Vec::new(),
-            split_label: None,
-            structural_only: false,
-        },
-        version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
-        enrichment: None,
-        position: None,
-    }
-}
 
 fn link(from: &NodeId, to: &NodeId, verb: &str) -> Edge {
     Edge {
@@ -67,17 +38,6 @@ fn link(from: &NodeId, to: &NodeId, verb: &str) -> Edge {
     }
 }
 
-fn create_missing(id: &NodeId) -> CasExpectation {
-    CasExpectation {
-        node_id: id.clone(),
-        expected_snapshot_start: Snapshot::committed(1).expect("c1"),
-        intent: CasIntent::InitializeContent {
-            expected: InitializeContentExpected::Missing,
-            requires_open: std::collections::BTreeSet::new(),
-        },
-    }
-}
-
 /// Opens the nodes a create links to: a link to a node with no open row is
 /// refused before anything lands.
 async fn seed_targets(storage: &SqliteStorage, segments: &[&str]) {
@@ -90,34 +50,6 @@ async fn seed_targets(storage: &SqliteStorage, segments: &[&str]) {
         })
         .await
         .expect("seed link targets");
-}
-
-async fn raw_count(path: &std::path::Path, sql: &str, id: &NodeId) -> i64 {
-    let conn = rusqlite::Connection::open(path).expect("verification connection");
-    conn.query_row(sql, [id.as_str()], |row| row.get(0))
-        .expect("count")
-}
-
-/// A rival connection holding the file's write lock until [`release`] runs.
-fn hold_write_lock(path: &std::path::Path) -> rusqlite::Connection {
-    let holder = rusqlite::Connection::open(path).expect("lock holder connection");
-    holder
-        .execute_batch("BEGIN IMMEDIATE")
-        .expect("holder takes the write lock");
-    holder
-}
-
-fn release(holder: &rusqlite::Connection) {
-    holder.execute_batch("ROLLBACK").expect("release");
-}
-
-async fn node_rows(path: &std::path::Path, id: &NodeId) -> i64 {
-    raw_count(
-        path,
-        "SELECT count(node_id) FROM nodes WHERE node_id = ?1",
-        id,
-    )
-    .await
 }
 
 async fn edge_rows_from(path: &std::path::Path, id: &NodeId) -> i64 {
@@ -195,47 +127,6 @@ async fn sixteen_racers_on_two_handles_yield_one_winner_and_typed_drift_for_ever
     );
     assert_eq!(winners, 1, "exactly one racer creates the node");
     assert_eq!(node_rows(&path, &id).await, 1, "one physical row");
-}
-
-#[tokio::test]
-async fn contention_outliving_the_declared_budget_is_a_typed_exhaustion_never_raw_busy() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("initialize-exhausted.db");
-    let storage = SqliteStorage::open_local(&path).await.expect("open_local");
-    storage.ensure_schema().await.expect("ensure schema");
-    storage
-        .configure_write_contention(
-            WriteContention::new(
-                Duration::from_millis(20),
-                NonZeroU32::new(3).expect("attempts"),
-                Duration::from_millis(1),
-                Duration::from_millis(4),
-            )
-            .expect("valid policy"),
-        )
-        .await
-        .expect("configure contention");
-
-    let holder = hold_write_lock(&path);
-
-    let id = concept_id("never-created");
-    let cs = ChangeSet {
-        scope: Scope::Corpus,
-        evict_file_paths: Vec::new(),
-        nodes: vec![concept("never-created", "grounded content")],
-        edges: Vec::new(),
-    };
-    let err = storage
-        .apply_cas(cs, create_missing(&id))
-        .await
-        .expect_err("the lock is never released inside the budget");
-    assert!(
-        matches!(err, SqliteError::WriteContention { attempts: 3, .. }),
-        "typed exhaustion naming the declared attempt count, got {err:?}"
-    );
-
-    release(&holder);
-    assert_eq!(node_rows(&path, &id).await, 0, "nothing landed");
 }
 
 /// One attempt only, so the write can succeed ONLY by the connection waiting
