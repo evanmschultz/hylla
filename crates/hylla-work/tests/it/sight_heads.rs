@@ -127,6 +127,9 @@ impl Board {
 
     /// A comment on `on` whose links name each of `targets`.
     async fn linking(&self, key: &str, on: &NodeId, targets: Vec<NewLinkTarget>) -> NodeId {
+        let text = (0..targets.len())
+            .map(|n| format!(" [link](./ref/l{n})"))
+            .collect::<String>();
         let links = targets
             .into_iter()
             .enumerate()
@@ -141,7 +144,7 @@ impl Board {
                     kind: WorkNodeKind::Comment,
                     key: key.to_owned(),
                     author: agent(),
-                    body: format!("{key} links"),
+                    body: format!("{key} links{text}"),
                     to: Vec::new(),
                 },
                 on,

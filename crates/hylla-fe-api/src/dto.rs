@@ -1392,7 +1392,7 @@ pub struct KanbanEntry {
     /// On the answer to a settings request, the person's decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_decision: Option<KanbanSettingsDecision>,
-    /// What its text links to, by key; the text is never read for them.
+    /// What its text links to, by key. The keys must match the references in the text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<KanbanLink>,
 }
@@ -2408,7 +2408,7 @@ pub struct LinkLines {
 }
 
 /// One link an item's text makes, as the board shows it: the text holds `[label](./ref/<key>)`,
-/// and this says what `key` points at. The text is never read for links.
+/// and this says what `key` points at. The keys must match the references in the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanLink {
     /// Unique within the item.

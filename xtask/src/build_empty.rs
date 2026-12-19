@@ -1,5 +1,5 @@
 //! `cargo xtask build-empty <folder>... [--delete] [--skip-busy] [--main-build]`: frees a whole build
-//! folder, or one top-level folder of it, on the two build volumes, behind the guards a hand-typed
+//! folder, or one top-level folder of it, on `/Volumes/HyllaBuild`, behind the guards a hand-typed
 //! `rm -rf` lacks.
 //!
 //! An argument that holds a control character (a newline, a tab or another) refuses the whole
@@ -57,7 +57,7 @@
 //!
 //! The filesystem and `lsof` sit behind [`Disk`] and [`OpenCheck`], so the logic is tested with
 //! hand-written fakes. Without `--delete` nothing is removed or logged; with it, each folder's
-//! verdict is appended to [`LOG_NAME`] on the first volume root as soon as that folder is done.
+//! verdict is appended to [`LOG_NAME`] on the manual cleanup volume as soon as that folder is done.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -75,10 +75,10 @@ use crate::build_trim::profile_dirs;
 use crate::incremental_cap::gib;
 use crate::object_prune::{LOCK_FILES, LockHeld, hold_cargo_locks, is_real_dir};
 
-/// The two build volumes. The first one holds the log.
-pub const ROOTS: [&str; 2] = ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"];
+/// Only this volume permits manual cleanup. Other volumes need lane-scoped verification.
+pub const ROOTS: [&str; 1] = ["/Volumes/HyllaBuild"];
 
-/// The log every `--delete` run appends to, in the first root.
+/// The log every `--delete` run appends to, in the cleanup root.
 pub const LOG_NAME: &str = "build-empty.log";
 
 /// Where a log that is not UTF-8 is moved aside, beside it, before a new log starts.
@@ -146,7 +146,7 @@ pub const EXIT_IO: i32 = 1;
 
 pub const USAGE: &str =
     "usage: cargo xtask build-empty <folder>... [--delete] [--skip-busy] [--main-build]
-Each folder is a build folder directly on /Volumes/HyllaBuild or /Volumes/HyllaGate, or its debug,
+Each folder is a build folder directly on /Volumes/HyllaBuild, or its debug,
 release, doc, package, tmp, nextest or target-triple folder. A lane's build folder is emptied and
 keeps its owner marker; a stray one is removed whole. A folder that holds another volume (a mount)
 is refused. Without --delete nothing is removed. With

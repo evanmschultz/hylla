@@ -1777,3 +1777,77 @@ async fn lines_past_the_file_write_nothing() {
     let card = w.card(&orch).await;
     assert!(card.comments.is_empty() && card.attachments.is_empty());
 }
+
+#[tokio::test]
+async fn both_batches_refuse_mismatched_keys_before_the_first_write() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let agent = w.serve(Some(World::agent_pin())).await;
+    let before = files_under(&w.project);
+    let outside = w.outside().await;
+    let err = orch
+        .run_board_batch(BoardBatchParams {
+            author: "orchestrator".into(),
+            items: vec![
+                BoardBatchItem::Comment {
+                    card_key: CARD.into(),
+                    body: "[file](./ref/f)".into(),
+                    escalate: false,
+                    label: None,
+                    notify: None,
+                    to: vec![],
+                    links: vec![link(
+                        "f",
+                        LinkTargetWire::File {
+                            path: outside,
+                            lines: None,
+                            branch: None,
+                        },
+                    )],
+                },
+                BoardBatchItem::Outcome {
+                    card_key: CARD.into(),
+                    body: "[missing](./ref/no)".into(),
+                    label: None,
+                    links: vec![],
+                },
+            ],
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("item 1") && err.contains("Missing from links: no."),
+        "{err}"
+    );
+    assert_eq!(files_under(&w.project), before);
+    let err = agent
+        .run_card_batch(CardBatchParams {
+            card_id: CARD.into(),
+            agent_id: "builder".into(),
+            items: vec![
+                CardBatchItem::Comment {
+                    body: "One".into(),
+                    links: vec![],
+                },
+                CardBatchItem::Ask {
+                    body: "Two?".into(),
+                    links: vec![link("n", notes_lines(&w, 1, 1))],
+                },
+            ],
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("item 1") && err.contains("Missing from text: n."),
+        "{err}"
+    );
+    let card = w.card(&orch).await;
+    assert!(
+        card.comments.is_empty()
+            && card.outcomes.is_empty()
+            && card.questions.is_empty()
+            && card.attachments.is_empty()
+    );
+}

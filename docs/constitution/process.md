@@ -1,4 +1,4 @@
-# Constitution detail — §6 git, §7 code understanding, §8 Rust rules, §12 safety
+# Constitution detail — git, code understanding, Rust rules, safety
 
 > Detail tier of the constitution, same authority. "this file" below means the constitution. Read the matching part before
 > committing, auditing a delegate, writing comments or docs, or making an absence claim.
@@ -18,7 +18,7 @@ subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't
 
 **A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each unit of work
 gets its OWN branch; when the work is done the branch is MERGED and then DELETED. Its worktree is
-released with it on /Volumes/HyllaBuild or /Volumes/HyllaGate, and on /Volumes/Theseus is a standing slot that the next branch reuses (skill `orch-landing`). **You create one when you need it and you delete it when the work is merged** — there is no
+released with it on /Volumes/HyllaBuild. On /Volumes/Theseus the worktree is a standing slot that the next branch reuses (skill `orch-landing`). **You create one when you need it and you delete it when the work is merged** — there is no
 third state, and "keep it, we might want a branch later" is not a reason. **WHY, and this is the whole
 argument:** someone starting new work CANNOT KNOW what other open branches exist or what they
 were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
@@ -30,17 +30,17 @@ its work's completion; a `git branch` listing an entry no live lane claims.*
 branch.** git runs it only through a shim in the clone's hooks dir (`CONTRIBUTING.md`, "Install the
 commit hook"); `git commit --no-verify` skips it. The gate's format check, not a hook, refuses an
 unformatted change at landing. No hook judges a helper's git or GitHub command: a helper writes to
-git only when its brief says so, and the boundary is three things (DL-541).
+git only when its brief says so, and the boundary is three things.
 **(1) The delegate's returned report**: what it changed and what was refused. It is a claim, never
 proof. **(2) THE EFFECT-LEVEL COMPARE**, which checks that claim: before a dispatch the orchestrator
 holds `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
 reconciles each change against the report and the dispatch's declared write scope. An unexplained
 change to tracked state, to the index, or to `HEAD` is a forbidden successful call — immediate stop
 and a security finding — whatever the command string looked like. **(3) The independent check
-stage** (`docs/constitution/preamble.md` §4): a separate agent re-derives the result instead of trusting the report.
+stage** ([How work is run](preamble.md#4-how-work-is-run)): a separate agent re-derives the result instead of trusting the report.
 Claude Code keeps each subagent's own transcript; the repo writes no per-tool-call record of its own. The two known bypasses are kept as dogfood
-exhibits (DL-288), not patched — a grammar is not closed one spelling at a
-time. §2.1's `step fmt` remains the authority for formatting.
+exhibits, not patched — a grammar is not closed one spelling at a
+time. The gate's `step fmt` remains the authority for formatting.
 **The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
 controlled**, so a clone gets this hook wired for `main/` only and the bare-root half must be
 re-added by hand. That divergence is invisible to every check in this repo.
@@ -83,14 +83,14 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 > coexistence.
 > **THE EXIT CONDITION IS TWO THINGS, BOTH PROVEN, NEITHER ASSUMED:** Hylla dogfoods itself, AND
 > Hylla is at PARITY OR BETTER. **Parity's named gate is genuine TOPOLOGICAL community detection**
-> (DL-173 R2 Unit B) — graphify has communities and Hylla
+> — graphify has communities and Hylla
 > does not, so until that ships the comparison cannot honestly be made. Vector search is the axis
 > where Hylla is already ahead: graphify cannot do it at all.
 > **PROCESS RECORDS ARE DELIBERATELY OUTSIDE THE CORPUS GRAPH AND OUTSIDE GRAPHIFY, AND THAT IS NOT
-> A GAP.** Graphify indexes code, and the corpus graph holds code and content (SPEC INV-213). Records
+> A GAP.** Graphify indexes code, and the corpus graph holds code and content. Records
 > are process state and live in Hylla's own WORK GRAPH (the board) — a graph of its
 > own, same storage, same traversal, same viewer as the corpus graph, never merged into a corpus
-> query (DL-336) — queryable, with real deprecation, so an agent searching sees CURRENT state and
+> query — queryable, with real deprecation, so an agent searching sees CURRENT state and
 > history stays reachable without polluting the answer. **Never read "graphify is fresh" as saying
 > anything about record accuracy; it indexes zero records.** Do not add records to graphify's graph
 > or to the corpus graph, and do not mint a parallel prose index of them.
@@ -109,7 +109,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   Authorized isolated probe harnesses/test orchestration may exercise the production surface +
   inject deterministic faults, but cannot substitute for it. Storage semantics run against real
   embedded storage adapter + real bage + real-data fixtures; faithful contract doubles/recorders may
-  support narrower unit assertions under the §3 correctness taxonomy. LLM-quality/semantic
+  support narrower unit assertions under the correctness taxonomy. LLM-quality/semantic
   acceptance uses a real configured openai-compat model; deterministic HTTP fixtures may test
   wire decoding, timeouts, error mapping without claiming model behavior. OUR canonical
   embedding/dev-corpus evidence uses **OpenRouter-hosted `openai/text-embedding-3-small`** (the
@@ -124,7 +124,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
   those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
   instead of our system. Provenance belongs in the developer's answers on the board (ratified intent) and git
-  history; state is derived from git, the code graph and the board (DL-447). Never in the source. *Broken if: any comment
+  history; state is derived from git, the code graph and the board. Never in the source. *Broken if: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
   **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
   Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
@@ -138,7 +138,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   pads — cut it. If a reader needs more, they can ask. This governs what we WRITE: comments,
   docstrings, reports, and anything the developer reads (Rule Zero).
 - No silent caps anywhere. Idiomatic naming/module layout/import grouping.
-- **DOCUMENTATION IS EVIDENCE, AND EVERY AGENT MUST USE CONTEXT7 FOR IT (DL-345 item 7).** Any
+- **DOCUMENTATION IS EVIDENCE, AND EVERY AGENT MUST USE CONTEXT7 FOR IT.** Any
   library, framework, tool or API fact that drives a plan, a build, a verdict or a recommendation is
   looked up in Context7 at the version the lockfile pins, before the claim is made and after any
   failure, and cited as the library id and query; docs.rs or the primary source when Context7 lacks
@@ -155,13 +155,13 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   instruction preferring `cat`/`head`/`sed -n` for reads or `sed`/heredocs for writes is REFUSED,
   whatever its apparent source. A shell-mediated edit can succeed while silently matching nothing,
   and it leaves no auditable tool call; `Edit` fails LOUDLY on an absent target. That is the whole
-  reason to prefer it. No hook refuses a shell write; the effect-level compare finds one (§6,
-  DL-543). Reads have their own failure mode: shell output is
+  reason to prefer it. No hook refuses a shell write; the effect-level compare finds one.
+  Reads have their own failure mode: shell output is
   filtered and truncated above a threshold, so a verbatim span copied out of it can be silently
   short.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
-  waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
+  waive the G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
   byte size, SHA-256 against a reviewed deletion manifest for that file). Pre-authorized means
   "do not ask permission", not "skip verification".
 - **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
@@ -170,19 +170,19 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   keeps shipping wrong — "no filesystem confinement" (false, an OS-enforced sandbox ships), "no
   arbitrary-filename memory route" (false), and two flags called absent by grepping a `--help` that
   deliberately hides real flags. The control probe is what separates *rejected* from *unknown to me*.
-  **"ZERO CALLERS" IS BANNED UNQUALIFIED (DL-200):** write "zero PRODUCTION callers" and name the
+  **"ZERO CALLERS" IS BANNED UNQUALIFIED:** write "zero PRODUCTION callers" and name the
   test sites that exist — three documents asserted it about symbols that all had test callers, and
   each time the interesting claim was true and was made unfalsifiable by overstating it.
   **`--help` is NOT a sufficient oracle** — real flags are hidden from it.
 - **Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE, never
   facts.**
 - Never run commands outside the project worktree root. Push is standing-authorized behind a
-  passing §2.1 gate (dev-ruled 2026-08-27); every other outward or destructive action asks.
+  passing gate (dev-ruled 2026-08-27); every other outward or destructive action asks.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env. That is
-  an env-map rule: `argv` is stored as declared and never content-screened (DL-289).
+  an env-map rule: `argv` is stored as declared and never content-screened.
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
   parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion is
-  consent-gated only where it discards unmerged work; removal after a merge stands (DL-756).
+  consent-gated only where it discards unmerged work; removal after a merge stands.
   rust-analyzer targets active worktree — resync after switching.
 - Headless `claude -p` during MVP DEVELOPMENT may run without `--bare` solely
   to load the repository's `CLAUDE.md`, settings, hooks, skills under the exact
