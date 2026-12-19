@@ -76,7 +76,15 @@ set --
 keeper_ctl() {
   printf '%s\n' "$*" >> "$CASE/keeper.calls"
   case "$1" in
-    print-disabled) test "${LOGIN_FAIL:-0}" = 0 || return 1; printf 'disabled services = {\n%s\n}\n' "${DISABLED:-}" ;;
+    print-disabled)
+      test "${LOGIN_FAIL:-0}" = 0 || return 1
+      if test "${MISSING_BLOCK:-0}" = 1; then printf 'other = {\n}\n'; return; fi
+      local i
+      printf '\n\tdisabled services = {\n'
+      for ((i=1;i<=14;i++)); do printf '\t\t"example.%s" => enabled\n' "$i"; done
+      for ((i=15;i<=18;i++)); do printf '\t\t"example.%s" => disabled\n' "$i"; done
+      printf '\t\t%s\n\t}\n' "${DISABLED:-\"example.19\" => disabled}"
+      if test "${EXTRA_BLOCK:-0}" = 1; then printf '\tlogin item associations = {\n\t\tother\n\t}\n'; fi ;;
     print) test -f "$CASE/loaded" || return "${ABSENT_RC:-113}" ;;
     bootout)
       test "${BOOTOUT_FAIL:-0}" = 0 || return 1
@@ -1977,6 +1985,8 @@ install_fixture() {
   printf 'new-app' > "$new_app/Contents/MacOS/Hylla"; printf 'new-cli' > "$new_cli"
   chmod 755 "$APP_BIN" "$CLI" "$new_app/Contents/MacOS/Hylla" "$new_cli" || fail chmod
   printf 'new-daemon' > "$new_app/Contents/MacOS/hylla-sessions"
+  cp "$HERE/../app/src-tauri/Info.plist" "$new_app/Contents/Info.plist" || fail capability
+  cp "$new_app/Contents/Info.plist" "$APP/Contents/Info.plist" || fail capability
   for db in $DBS; do live_sqlite "$DATA/$db" 'PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES (1);' || fail mkdb; done
   app_state() { test -f "$CASE/running"; }
   open() {
@@ -4491,7 +4501,10 @@ t_keeper_unreadable_login_items() (
   signed_release 12
   LOGIN_FAIL=1
   run_install
-  want_rc "$RC" 6
+  want_rc "$RC" 0
+  want_names ""
+  want_out "Crash keeper OFF"
+  want_out "scripts/stable-install.sh --recover"
   want_here "$STATE/keeper-paused"
   want_gone "$CASE/loaded"
   want_out 'cannot tell whether Login Items allows it'
@@ -4503,10 +4516,50 @@ t_keeper_unknown_login_item() (
   signed_release 12
   DISABLED='  "app.hylla.keeper" => unknown'
   run_install
-  want_rc "$RC" 6
+  want_rc "$RC" 0
+  want_names ""
+  want_out "Crash keeper OFF"
+  want_out "scripts/stable-install.sh --recover"
   want_here "$STATE/keeper-paused"
   want_gone "$CASE/loaded"
   want_out 'cannot tell whether Login Items allows it'
+)
+
+t_keeper_missing_block() (
+  setup
+  install_fixture
+  signed_release 12
+  MISSING_BLOCK=1
+  run_install
+  want_rc "$RC" 0
+  want_gone "$CASE/loaded"
+  want_out 'cannot tell whether Login Items allows it'
+)
+
+t_keeper_upgrade_owned() (
+  setup
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  local plist="$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  /usr/bin/plutil -insert OldKey -bool YES "$plist" || fail fixture
+  run_install
+  want_rc "$RC" 0
+  keeper_plist | cmp -s - "$plist" || fail 'not upgraded'
+  want_here "$CASE/loaded"
+)
+
+t_keeper_downgrade() (
+  setup
+  install_fixture
+  keeper_loaded
+  /usr/bin/plutil -create xml1 "$new_app/Contents/Info.plist" || fail fixture
+  signed_release 12
+  run_install
+  want_rc "$RC" 0
+  want_gone "$CASE/loaded"
+  want_gone "$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  want_out 'no watcher mode'
 )
 
 t_keeper_disabled() (
@@ -4546,9 +4599,14 @@ t_keeper_recovery() (
   signed_release 12
   BOOTSTRAP_FAIL=1
   run_install
-  want_rc "$RC" 6
+  want_rc "$RC" 0
+  want_names ""
+  want_out "Crash keeper OFF"
+  want_out "scripts/stable-install.sh --recover"
   want_here "$STATE/keeper-paused"
   want_gone "$CASE/loaded"
+  (main --recover) > "$OUT" 2>&1 || fail 'watcher broke recovery'
+  want_out 'Crash keeper OFF'
   BOOTSTRAP_FAIL=0
   (main --recover) || fail recovery
   want_here "$CASE/loaded"
@@ -4579,6 +4637,7 @@ t_keeper_foreign_plist() (
   want_rc "$RC" 2
   want_here "$CASE/loaded"
   want_gone "$CASE/opened"
+  want_out "$plist"
   test "$(<"$plist")" = 'not ours' || fail 'overwrote another job'
 )
 
@@ -4614,8 +4673,8 @@ t_keeper_install() (
   install_fixture
   signed_release 12
   keeper_loaded
-  DISABLED='  "another.job" => disabled
-  "app.hylla.keeper" => enabled'
+  EXTRA_BLOCK=1
+  DISABLED='"app.hylla.keeper" => enabled'
   guard
   RC=0
   (ask_app() {
@@ -4639,7 +4698,7 @@ t_keeper_plist() (
 import plistlib, sys
 with open(sys.argv[1], 'rb') as f:
     assert plistlib.load(f) == {
-        'Label': 'app.hylla.keeper', 'KeepAlive': True,
+        'Label': 'app.hylla.keeper', 'KeepAlive': True, 'ThrottleInterval': 60,
         'ProgramArguments': ['/Applications/Hylla.app/Contents/MacOS/hylla-sessions', '--app-keeper'],
     }
 PYTHON

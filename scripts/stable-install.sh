@@ -68,7 +68,7 @@
 # the watcher runs at login. A failed live check leaves it off and keeps the
 # backup. Check the log and the running app before --recover: recovery verifies
 # presence, not database integrity. A keeper setup error after publication is
-# exit 6, not a rollback. A CLI-only install does not change the watcher.
+# a warning, never a rollback or a reason to skip cleanup. A CLI-only install does not change the watcher.
 #
 # SAFETY RULES THIS SCRIPT KEEPS:
 #   - It signals no process but one of its own: the live check arms an alarm in each sqlite3
@@ -765,13 +765,19 @@ keeper_plist() {
     <string>--app-keeper</string>
   </array>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
 </dict></plist>
 PLIST
 }
 
 keeper_owned() {
-  test -f "$1" && test ! -L "$1" && test -O "$1" && test "$(stat -f %Lp -- "$1")" = 600 &&
-    keeper_plist | cmp -s - "$1"
+  if test -f "$1" && test ! -L "$1" && test -O "$1" &&
+     test "$(/usr/bin/plutil -extract Label raw -o - "$1" 2>/dev/null)" = app.hylla.keeper &&
+     test "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$1" 2>/dev/null)" = /Applications/Hylla.app/Contents/MacOS/hylla-sessions; then
+    return 0
+  fi
+  keeper_say "Refusing a foreign or unreadable keeper plist: $1"
+  return 1
 }
 
 keeper_say() {
@@ -808,8 +814,9 @@ keeper_pause() {
 keeper_login_item() {
   keeper_ctl print-disabled "$1" | /usr/bin/perl -0777 -e '
     my $list = <STDIN> // "";
-    $list =~ s/\A\s*disabled services\s*=\s*\{// or exit 1;
-    $list =~ s/\}\s*\z// or exit 1;
+    my @blocks = $list =~ /^[\t ]*disabled services[\t ]*=[\t ]*\{([^{}]*)\}[\t ]*$/mg;
+    @blocks == 1 or exit 1;
+    $list = $blocks[0];
     my $found;
     while ($list =~ s/\A\s*"([^"\n]+)"\s*=>\s*(disabled|enabled|true|false)\b//) {
       next unless $1 eq "app.hylla.keeper";
@@ -821,26 +828,35 @@ keeper_login_item() {
   '
 }
 
+# A publication marker says which swap committed, not which modes its binary
+# supports. Read the signed bundle on every resume, including a rollback.
 keeper_start() {
-  local dir="$HOME/Library/LaunchAgents" plist tmp domain="gui/$UID" choice
-  if ! choice=$(keeper_login_item "$domain"); then
-    keeper_say 'Crash keeper: cannot tell whether Login Items allows it.'
-    return 1
+  local dir="$HOME/Library/LaunchAgents" plist tmp domain="gui/$UID" choice info="$APP/Contents/Info.plist"
+  plist="$dir/app.hylla.keeper.plist"
+  KEEPER_WHY="cannot verify $plist"
+  test ! -L "$HOME/Library" && test ! -L "$dir" || return 1
+  if present "$plist"; then keeper_owned "$plist" || return 1; fi
+  KEEPER_WHY="cannot read $info"
+  /usr/bin/plutil -lint "$info" >/dev/null || return 1
+  if test "$(/usr/bin/plutil -extract HyllaAppKeeper raw -o - "$info" 2>/dev/null)" != true; then
+    KEEPER_WHY="cannot remove $plist"
+    if present "$plist"; then rm -- "$plist" || return 1; fi
+    keeper_unpause || return 1
+    keeper_say 'Installed app has no watcher mode; crash keeper removed.'
+    return 0
   fi
+  KEEPER_WHY='cannot tell whether Login Items allows it'
+  choice=$(keeper_login_item "$domain") || return 1
+  KEEPER_WHY="cannot write $plist"
+  mkdir -p -- "$dir" && test -O "$dir" || return 1
+  tmp=$(mktemp "$dir/.keeper.XXXXXXXX") || return 1
+  if ! keeper_plist > "$tmp" || ! mv -f -- "$tmp" "$plist"; then rm -f -- "$tmp"; return 1; fi
   if test "$choice" = disabled || test "$choice" = true; then
     keeper_unpause || return 1
     keeper_say 'Crash keeper is off in Login Items; leaving it off'
     return 0
   fi
-  plist="$dir/app.hylla.keeper.plist"
-  test ! -L "$HOME/Library" && test ! -L "$dir" && mkdir -p -- "$dir" && test -O "$dir" || return 1
-  if present "$plist"; then
-    keeper_owned "$plist" || return 1
-  else
-    tmp=$(mktemp "$dir/.keeper.XXXXXXXX") || return 1
-    if ! keeper_plist > "$tmp" || ! ln -- "$tmp" "$plist"; then rm -f -- "$tmp"; return 1; fi
-    rm -- "$tmp" || return 1
-  fi
+  KEEPER_WHY='launchd did not load the watcher'
   keeper_ctl bootstrap "$domain" "$plist" || return 1
   keeper_ctl print "$domain/app.hylla.keeper" >/dev/null 2>&1 || return 1
   keeper_unpause || return 1
@@ -848,6 +864,7 @@ keeper_start() {
 }
 
 keeper_unpause() {
+  KEEPER_WHY="cannot clear $STATE/keeper-paused"
   rmdir "$STATE/keeper-paused/new-app" 2>/dev/null || ! present "$STATE/keeper-paused/new-app" || return 1
   rmdir "$STATE/keeper-paused"
 }
@@ -863,11 +880,14 @@ keeper_restore() {
   fi
 }
 
+KEEPER_WARNING=''
+keeper_warning() {
+  KEEPER_WARNING="Crash keeper OFF: $1. Check Login Items, then run scripts/stable-install.sh --recover"
+}
+
 keeper_resume() {
-  if ! keeper_start; then
-    keeper_say 'Crash keeper is off. Check Login Items and run --recover.'
-    return 1
-  fi
+  local KEEPER_WHY=''
+  keeper_start || keeper_warning "$KEEPER_WHY"
 }
 
 lock_release() {
@@ -1908,8 +1928,9 @@ recover_entry() {
   fi
   if present "$STATE/.install-reopen"; then finish_reopen || return $?; fi
   if present "$STATE/keeper-paused"; then
-    app_observed || { keeper_say 'Crash keeper remains off: confirm Hylla runs before --recover.'; return 8; }
-    keeper_pause && keeper_restore || return 6
+    if ! app_observed; then keeper_warning 'confirm Hylla is running'
+    elif ! keeper_pause || ! keeper_restore; then keeper_warning 'could not reset the watcher'; fi
+    if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
   fi
   return 0
 }
@@ -2473,7 +2494,8 @@ install_main() {
     app_observed
     case $? in
       0) OLD_OPEN=1; say "The old app runs again"
-         keeper_restore || return 1 ;;
+         keeper_restore || keeper_warning 'could not restore the watcher'
+         if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi ;;
       1) say "The old app is not seen running" ;;
       *) say "The old app's state cannot be read" ;;
     esac
@@ -2735,7 +2757,7 @@ install_main() {
     return 0
   fi
   say "LIVE CHECK PASSED: $LIVE_PASSED; integrity, foreign keys, schema version, rows"
-  keeper_resume || return 6
+  keeper_resume
   INSTALL_REASON="the live databases passed their checks"
   # The clean-up reads this install's backup again from disk and removes no older folder unless
   # it passes every check. This install's backup goes only after the older folders.
@@ -2802,6 +2824,7 @@ main() {
     "backup=$((swap_start-backup_start)) swap=$((live_start-swap_start)) live=$((cleanup_start-live_start))" \
     "cleanup=$((remove_start-cleanup_start)) remove=$((summary_start-remove_start)) summary=$((end-summary_start))" \
     "closed=$closed total=$((end-start)) $changes" || :
+  if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
 }
 
 # Sourcing (the tests do) defines the functions and runs nothing.
