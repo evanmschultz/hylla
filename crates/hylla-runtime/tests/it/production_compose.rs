@@ -491,207 +491,64 @@ async fn assert_the_declared_agent_was_promoted(rows: &[EventRow], run_id: &str,
     eprintln!("PROMOTED AUDIT RUN for {run_id} at {NODE_ID}: {audit_run_id}");
 }
 
-/// THE ORACLE. The production entry point drives a real engine run, evidenced by a run-started row,
-/// a terminal row, AND a step-level row naming the declared agent — rows only the emitter inside a
-/// real engine step writes.
-#[tokio::test]
-async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_durable_log() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let settings_path = format!("{base}/settings.db");
+mod real_program {
+    use super::*;
 
-    let (settings, audit) = declared_databases(&base, &settings_path).await;
-    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+    /// THE ORACLE. The production entry point drives a real engine run, evidenced by a run-started row,
+    /// a terminal row, AND a step-level row naming the declared agent — rows only the emitter inside a
+    /// real engine step writes.
+    #[tokio::test]
+    async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_durable_log() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let settings_path = format!("{base}/settings.db");
 
-    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
-        .await
-        .expect("mint the root capability");
-    let admitted = admit_run(
-        &audit,
-        &minted.token,
-        definition(),
-        ARTIFACT,
-        BRANCH,
-        SNAPSHOT,
-    )
-    .await
-    .expect("the minted capability admits its own definition and scope");
+        let (settings, audit) = declared_databases(&base, &settings_path).await;
+        let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
-    let report = run_admitted(
-        &admitted,
-        composition(
-            &admitted,
-            settings.clone(),
-            audit,
-            emitter.clone(),
-            &base,
-            "solo",
-            spawn_inputs(),
-        )
-        .await,
-        CancelToken::new(),
-    )
-    .await
-    .expect("assembly must not fail on infra");
-
-    drop(emitter);
-    drop(settings);
-    let rows = durable_rows(&settings_path, RUN_ID).await;
-    let names = names(&rows);
-
-    assert_eq!(
-        names.iter().filter(|name| *name == "run_started").count(),
-        1,
-        "expected exactly one run_started row; log held {names:?} (report status {:?}, error {:?})",
-        report.status,
-        report.error
-    );
-    assert_eq!(
-        names
-            .iter()
-            .filter(|name| TERMINAL.contains(&name.as_str()))
-            .count(),
-        1,
-        "expected exactly one terminal row; log held {names:?} (report status {:?}, error {:?})",
-        report.status,
-        report.error
-    );
-
-    // NON-VACUITY on the read path: an id nothing was admitted for must come back empty, so the
-    // counts above cannot be satisfied by a reader that ignores its scope argument.
-    assert!(
-        durable_names(&settings_path, "no-such-run-id")
-            .await
-            .is_empty(),
-        "the scoped read returned rows for a run id that never existed"
-    );
-
-    // WORK HAPPENED. The two counts above are satisfied by a run over an EMPTY graph, so they
-    // cannot distinguish an executed workflow from an inert one; this can.
-    assert_the_declared_agent_ran(&rows, RUN_ID);
-
-    // WORK WAS DELEGATED. Every row asserted so far is emitter-written and therefore within
-    // assembly's own reach; the promoted audit run is not.
-    assert_the_declared_agent_was_promoted(&rows, RUN_ID, &base).await;
-
-    // THE PAIRED POSITIVE for `an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run`. Same
-    // read, same workflow id, opposite expectation: without this, an empty result there is equally
-    // explained by a query that can never return anything.
-    let promoted = promoted_runs_for_workflow(&base, WORKFLOW_ID).await;
-    assert_eq!(
-        promoted.len(),
-        1,
-        "expected exactly one promoted audit run owned by {WORKFLOW_ID}; saw {:?}",
-        run_ids(&promoted)
-    );
-
-    assert!(
-        names.contains(&"workflow_completed".to_string()),
-        "the run did not complete: {names:?} (report status {:?}, error {:?})",
-        report.status,
-        report.error
-    );
-    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-
-    eprintln!("PRODUCTION COMPOSE durable log for {RUN_ID}: {names:?}");
-}
-
-/// CONCURRENT RUNS OVER ONE DATABASE BOTH COMPLETE, and each leaves its own rows.
-///
-/// The observable is EXECUTION, not shape: asserting that assembly accepts an emitter argument
-/// would pass over an assembly that then ignored it. Event ids namespace on the generator alone, so
-/// a second emitter over this database restarts the counter and the two runs collide on the log's
-/// primary key — one run survives, the other dies on the constraint. Two runs against one database
-/// is the normal working state, which is why this is the clause's own test rather than a variation
-/// of the single-run one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_own_rows() {
-    const RUN_A: &str = "production-compose-run-a";
-    const RUN_B: &str = "production-compose-run-b";
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let settings_path = format!("{base}/settings.db");
-
-    let (settings, audit) = declared_databases(&base, &settings_path).await;
-    // The emitter under test. Shared alongside the settings and audit handles — see `composition`
-    // for the full shared set and what `slot` actually separates.
-    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
-
-    let mut admitted = Vec::new();
-    for run_id in [RUN_A, RUN_B] {
         let minted =
-            mint_and_record_root(&audit, run_id, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+            mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
                 .await
                 .expect("mint the root capability");
-        admitted.push(
-            admit_run(
-                &audit,
-                &minted.token,
-                definition(),
-                ARTIFACT,
-                BRANCH,
-                SNAPSHOT,
+        let admitted = admit_run(
+            &audit,
+            &minted.token,
+            definition(),
+            ARTIFACT,
+            BRANCH,
+            SNAPSHOT,
+        )
+        .await
+        .expect("the minted capability admits its own definition and scope");
+
+        let report = run_admitted(
+            &admitted,
+            composition(
+                &admitted,
+                settings.clone(),
+                audit,
+                emitter.clone(),
+                &base,
+                "solo",
+                spawn_inputs(),
             )
-            .await
-            .expect("the minted capability admits its own definition and scope"),
-        );
-    }
+            .await,
+            CancelToken::new(),
+        )
+        .await
+        .expect("assembly must not fail on infra");
 
-    // Resolved before the join so the two runs overlap on the DRIVE leg, which is the subject,
-    // rather than on route resolution.
-    let composition_a = composition(
-        &admitted[0],
-        settings.clone(),
-        audit.clone(),
-        emitter.clone(),
-        &base,
-        "a",
-        spawn_inputs(),
-    )
-    .await;
-    let composition_b = composition(
-        &admitted[1],
-        settings.clone(),
-        audit.clone(),
-        emitter.clone(),
-        &base,
-        "b",
-        spawn_inputs(),
-    )
-    .await;
-
-    let (report_a, report_b) = tokio::join!(
-        run_admitted(&admitted[0], composition_a, CancelToken::new()),
-        run_admitted(&admitted[1], composition_b, CancelToken::new()),
-    );
-
-    let report_a = report_a.expect("run A must not fail on infra");
-    let report_b = report_b.expect("run B must not fail on infra");
-    assert_eq!(
-        report_a.status,
-        RunStatus::Completed,
-        "{:?}",
-        report_a.error
-    );
-    assert_eq!(
-        report_b.status,
-        RunStatus::Completed,
-        "{:?}",
-        report_b.error
-    );
-
-    drop(emitter);
-    drop(settings);
-    drop(audit);
-    let mut promoted_ids: Vec<String> = Vec::new();
-    for run_id in [RUN_A, RUN_B] {
-        let rows = durable_rows(&settings_path, run_id).await;
+        drop(emitter);
+        drop(settings);
+        let rows = durable_rows(&settings_path, RUN_ID).await;
         let names = names(&rows);
+
         assert_eq!(
             names.iter().filter(|name| *name == "run_started").count(),
             1,
-            "expected exactly one run_started row for {run_id}; log held {names:?}"
+            "expected exactly one run_started row; log held {names:?} (report status {:?}, error {:?})",
+            report.status,
+            report.error
         );
         assert_eq!(
             names
@@ -699,19 +556,167 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
                 .filter(|name| TERMINAL.contains(&name.as_str()))
                 .count(),
             1,
-            "expected exactly one terminal row for {run_id}; log held {names:?}"
+            "expected exactly one terminal row; log held {names:?} (report status {:?}, error {:?})",
+            report.status,
+            report.error
         );
-        assert_the_declared_agent_ran(&rows, run_id);
-        assert_the_declared_agent_was_promoted(&rows, run_id, &base).await;
-        promoted_ids.push(promoted_audit_run_id(&rows));
-        eprintln!("CONCURRENT COMPOSE durable log for {run_id}: {names:?}");
+
+        // NON-VACUITY on the read path: an id nothing was admitted for must come back empty, so the
+        // counts above cannot be satisfied by a reader that ignores its scope argument.
+        assert!(
+            durable_names(&settings_path, "no-such-run-id")
+                .await
+                .is_empty(),
+            "the scoped read returned rows for a run id that never existed"
+        );
+
+        // WORK HAPPENED. The two counts above are satisfied by a run over an EMPTY graph, so they
+        // cannot distinguish an executed workflow from an inert one; this can.
+        assert_the_declared_agent_ran(&rows, RUN_ID);
+
+        // WORK WAS DELEGATED. Every row asserted so far is emitter-written and therefore within
+        // assembly's own reach; the promoted audit run is not.
+        assert_the_declared_agent_was_promoted(&rows, RUN_ID, &base).await;
+
+        // THE PAIRED POSITIVE for `an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run`. Same
+        // read, same workflow id, opposite expectation: without this, an empty result there is equally
+        // explained by a query that can never return anything.
+        let promoted = promoted_runs_for_workflow(&base, WORKFLOW_ID).await;
+        assert_eq!(
+            promoted.len(),
+            1,
+            "expected exactly one promoted audit run owned by {WORKFLOW_ID}; saw {:?}",
+            run_ids(&promoted)
+        );
+
+        assert!(
+            names.contains(&"workflow_completed".to_string()),
+            "the run did not complete: {names:?} (report status {:?}, error {:?})",
+            report.status,
+            report.error
+        );
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+        eprintln!("PRODUCTION COMPOSE durable log for {RUN_ID}: {names:?}");
     }
-    // Each run promoted its OWN child: one shared audit database must not let two runs' evidence
-    // collapse onto a single record.
-    assert_ne!(
-        promoted_ids[0], promoted_ids[1],
-        "the two runs promoted the same audit run: {promoted_ids:?}"
-    );
+
+    /// CONCURRENT RUNS OVER ONE DATABASE BOTH COMPLETE, and each leaves its own rows.
+    ///
+    /// The observable is EXECUTION, not shape: asserting that assembly accepts an emitter argument
+    /// would pass over an assembly that then ignored it. Event ids namespace on the generator alone, so
+    /// a second emitter over this database restarts the counter and the two runs collide on the log's
+    /// primary key — one run survives, the other dies on the constraint. Two runs against one database
+    /// is the normal working state, which is why this is the clause's own test rather than a variation
+    /// of the single-run one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_own_rows() {
+        const RUN_A: &str = "production-compose-run-a";
+        const RUN_B: &str = "production-compose-run-b";
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let settings_path = format!("{base}/settings.db");
+
+        let (settings, audit) = declared_databases(&base, &settings_path).await;
+        // The emitter under test. Shared alongside the settings and audit handles — see `composition`
+        // for the full shared set and what `slot` actually separates.
+        let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+
+        let mut admitted = Vec::new();
+        for run_id in [RUN_A, RUN_B] {
+            let minted =
+                mint_and_record_root(&audit, run_id, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+                    .await
+                    .expect("mint the root capability");
+            admitted.push(
+                admit_run(
+                    &audit,
+                    &minted.token,
+                    definition(),
+                    ARTIFACT,
+                    BRANCH,
+                    SNAPSHOT,
+                )
+                .await
+                .expect("the minted capability admits its own definition and scope"),
+            );
+        }
+
+        // Resolved before the join so the two runs overlap on the DRIVE leg, which is the subject,
+        // rather than on route resolution.
+        let composition_a = composition(
+            &admitted[0],
+            settings.clone(),
+            audit.clone(),
+            emitter.clone(),
+            &base,
+            "a",
+            spawn_inputs(),
+        )
+        .await;
+        let composition_b = composition(
+            &admitted[1],
+            settings.clone(),
+            audit.clone(),
+            emitter.clone(),
+            &base,
+            "b",
+            spawn_inputs(),
+        )
+        .await;
+
+        let (report_a, report_b) = tokio::join!(
+            run_admitted(&admitted[0], composition_a, CancelToken::new()),
+            run_admitted(&admitted[1], composition_b, CancelToken::new()),
+        );
+
+        let report_a = report_a.expect("run A must not fail on infra");
+        let report_b = report_b.expect("run B must not fail on infra");
+        assert_eq!(
+            report_a.status,
+            RunStatus::Completed,
+            "{:?}",
+            report_a.error
+        );
+        assert_eq!(
+            report_b.status,
+            RunStatus::Completed,
+            "{:?}",
+            report_b.error
+        );
+
+        drop(emitter);
+        drop(settings);
+        drop(audit);
+        let mut promoted_ids: Vec<String> = Vec::new();
+        for run_id in [RUN_A, RUN_B] {
+            let rows = durable_rows(&settings_path, run_id).await;
+            let names = names(&rows);
+            assert_eq!(
+                names.iter().filter(|name| *name == "run_started").count(),
+                1,
+                "expected exactly one run_started row for {run_id}; log held {names:?}"
+            );
+            assert_eq!(
+                names
+                    .iter()
+                    .filter(|name| TERMINAL.contains(&name.as_str()))
+                    .count(),
+                1,
+                "expected exactly one terminal row for {run_id}; log held {names:?}"
+            );
+            assert_the_declared_agent_ran(&rows, run_id);
+            assert_the_declared_agent_was_promoted(&rows, run_id, &base).await;
+            promoted_ids.push(promoted_audit_run_id(&rows));
+            eprintln!("CONCURRENT COMPOSE durable log for {run_id}: {names:?}");
+        }
+        // Each run promoted its OWN child: one shared audit database must not let two runs' evidence
+        // collapse onto a single record.
+        assert_ne!(
+            promoted_ids[0], promoted_ids[1],
+            "the two runs promoted the same audit run: {promoted_ids:?}"
+        );
+    }
 }
 
 /// AN UNROUTABLE AGENT PROMOTES NOTHING — the discriminating negative control for the whole

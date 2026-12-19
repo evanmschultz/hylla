@@ -603,41 +603,6 @@ mod tests {
         );
     }
 
-    /// The start gives the program the environment it is told, stdin and
-    /// stdout on /dev/null and each placed descriptor on its number, and the
-    /// child reports how the program exited.
-    #[test]
-    fn a_start_places_its_descriptors_and_environment_and_reports_the_exit() {
-        let (mut three, three_w) = std::io::pipe().expect("a pipe");
-        let (mut four, four_w) = std::io::pipe().expect("a pipe");
-        let script = "printf '%s|' \"$HYLLA_LAUNCH_TEST\" >&3; \
-                      read x || printf 'null|' >&3; \
-                      printf 'four' >&4; exit 7";
-        let mut child = DaemonCommand::new("/bin/sh")
-            .args(["-c", script])
-            .env_clear()
-            .env("HYLLA_LAUNCH_TEST", "set")
-            .place(three_w, 3)
-            .place(four_w, 4)
-            .spawn()
-            .expect("spawn");
-        let (mut said, mut fourth) = (String::new(), String::new());
-        three.read_to_string(&mut said).expect("read 3");
-        four.read_to_string(&mut fourth).expect("read 4");
-        let status = child.wait().expect("wait");
-        let again = child.try_wait().expect("try_wait");
-        assert_eq!(
-            (
-                said.as_str(),
-                fourth.as_str(),
-                status.code(),
-                again.and_then(|s| s.code()),
-                child.kill().is_ok()
-            ),
-            ("set|null|", "four", Some(7), Some(7), true)
-        );
-    }
-
     /// A key the daemon would inherit holds one entry, the value given.
     #[test]
     fn env_replaces_an_inherited_key() {
@@ -661,15 +626,6 @@ mod tests {
     fn the_parent_environment_reads_as_std_reads_it() {
         let std_pairs: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         assert_eq!(parent_env(), std_pairs);
-    }
-
-    /// A program that does not exist is one failed start: no plain retry.
-    #[test]
-    fn a_missing_program_is_the_starts_error() {
-        let e = DaemonCommand::new("/hylla/no/such/program")
-            .spawn()
-            .expect_err("no program");
-        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
     }
 
     /// Only a refused disclaim, or a start that refuses its attributes,
@@ -708,38 +664,86 @@ mod tests {
         );
     }
 
-    /// A descriptor this process holds without close-on-exec stays out of
-    /// the daemon, while a placed one and this process's stderr reach it.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_named_descriptors_reach_the_daemon() {
-        // SAFETY: open reads one NUL-terminated path; fcntl copies the
-        // descriptor to 20 or above, without close-on-exec, and close ends
-        // the first.
-        let stray = unsafe {
-            let first = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            assert!(first >= 0, "open: {}", io::Error::last_os_error());
-            let copy = libc::fcntl(first, libc::F_DUPFD, 20);
-            libc::close(first);
-            assert!(copy >= 0, "fcntl: {}", io::Error::last_os_error());
-            OwnedFd::from_raw_fd(copy)
-        };
-        let raw = stray.as_raw_fd();
-        let (mut said, said_w) = std::io::pipe().expect("a pipe");
-        let script = format!(
-            "if (exec 9>&{raw}) 2>/dev/null; then printf 'stray|'; else printf 'none|'; fi >&3; \
+    mod real_program {
+        use super::*;
+
+        /// The start gives the program the environment it is told, stdin and
+        /// stdout on /dev/null and each placed descriptor on its number, and the
+        /// child reports how the program exited.
+        #[test]
+        fn a_start_places_its_descriptors_and_environment_and_reports_the_exit() {
+            let (mut three, three_w) = std::io::pipe().expect("a pipe");
+            let (mut four, four_w) = std::io::pipe().expect("a pipe");
+            let script = "printf '%s|' \"$HYLLA_LAUNCH_TEST\" >&3; \
+                      read x || printf 'null|' >&3; \
+                      printf 'four' >&4; exit 7";
+            let mut child = DaemonCommand::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .env("HYLLA_LAUNCH_TEST", "set")
+                .place(three_w, 3)
+                .place(four_w, 4)
+                .spawn()
+                .expect("spawn");
+            let (mut said, mut fourth) = (String::new(), String::new());
+            three.read_to_string(&mut said).expect("read 3");
+            four.read_to_string(&mut fourth).expect("read 4");
+            let status = child.wait().expect("wait");
+            let again = child.try_wait().expect("try_wait");
+            assert_eq!(
+                (
+                    said.as_str(),
+                    fourth.as_str(),
+                    status.code(),
+                    again.and_then(|s| s.code()),
+                    child.kill().is_ok()
+                ),
+                ("set|null|", "four", Some(7), Some(7), true)
+            );
+        }
+
+        /// A program that does not exist is one failed start: no plain retry.
+        #[test]
+        fn a_missing_program_is_the_starts_error() {
+            let e = DaemonCommand::new("/hylla/no/such/program")
+                .spawn()
+                .expect_err("no program");
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        }
+
+        /// A descriptor this process holds without close-on-exec stays out of
+        /// the daemon, while a placed one and this process's stderr reach it.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn only_named_descriptors_reach_the_daemon() {
+            // SAFETY: open reads one NUL-terminated path; fcntl copies the
+            // descriptor to 20 or above, without close-on-exec, and close ends
+            // the first.
+            let stray = unsafe {
+                let first = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                assert!(first >= 0, "open: {}", io::Error::last_os_error());
+                let copy = libc::fcntl(first, libc::F_DUPFD, 20);
+                libc::close(first);
+                assert!(copy >= 0, "fcntl: {}", io::Error::last_os_error());
+                OwnedFd::from_raw_fd(copy)
+            };
+            let raw = stray.as_raw_fd();
+            let (mut said, said_w) = std::io::pipe().expect("a pipe");
+            let script = format!(
+                "if (exec 9>&{raw}) 2>/dev/null; then printf 'stray|'; else printf 'none|'; fi >&3; \
              if (exec 9>&2); then printf 'stderr'; fi >&3"
-        );
-        let mut child = DaemonCommand::new("/bin/sh")
-            .args(["-c", &script])
-            .env_clear()
-            .place(said_w, 3)
-            .spawn()
-            .expect("spawn");
-        let mut text = String::new();
-        said.read_to_string(&mut text).expect("read 3");
-        child.wait().expect("wait");
-        drop(stray);
-        assert_eq!(text, "none|stderr");
+            );
+            let mut child = DaemonCommand::new("/bin/sh")
+                .args(["-c", &script])
+                .env_clear()
+                .place(said_w, 3)
+                .spawn()
+                .expect("spawn");
+            let mut text = String::new();
+            said.read_to_string(&mut text).expect("read 3");
+            child.wait().expect("wait");
+            drop(stray);
+            assert_eq!(text, "none|stderr");
+        }
     }
 }

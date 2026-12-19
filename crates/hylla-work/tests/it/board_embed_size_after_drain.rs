@@ -191,53 +191,57 @@ async fn the_board_file_after_each_drain_of_the_embedding_queue() {
     assert_eq!(d.queue_rows, 0, "the drain embeds every piece of round C");
 }
 
-/// Held pieces: cards in a private column with their comments, and comments
-/// while the comments switch is off. A drain keeps every held row.
-#[tokio::test]
-async fn a_drain_keeps_the_queue_row_of_every_piece_it_holds_back() {
-    const HELD: usize = 10;
+mod real_wait {
+    use super::*;
 
-    let rig = Rig::plain(true).await;
-    for i in 0..HELD {
-        let card = rig
-            .card(&format!("hid-{i}"), "secret", "hidden", CARD_BODY)
-            .await;
-        rig.entry(
-            WorkNodeKind::Comment,
-            &format!("hid-{i}-c"),
-            &card.id,
-            COMMENT_BODY,
-        )
-        .await;
-    }
-    let (mut worker, _) = rig.worker();
-    until_idle(&mut worker).await;
-    let private = measure(&rig, "held-private");
-    assert_eq!(
-        private.queue_rows,
-        i64::try_from(2 * HELD).expect("fits"),
-        "every private card and its comment keeps its row"
-    );
+    /// Held pieces: cards in a private column with their comments, and comments
+    /// while the comments switch is off. A drain keeps every held row.
+    #[tokio::test]
+    async fn a_drain_keeps_the_queue_row_of_every_piece_it_holds_back() {
+        const HELD: usize = 10;
 
-    let rig = Rig::plain(false).await;
-    for i in 0..HELD {
-        let card = rig
-            .card(&format!("open-{i}"), "todo", "open", CARD_BODY)
+        let rig = Rig::plain(true).await;
+        for i in 0..HELD {
+            let card = rig
+                .card(&format!("hid-{i}"), "secret", "hidden", CARD_BODY)
+                .await;
+            rig.entry(
+                WorkNodeKind::Comment,
+                &format!("hid-{i}-c"),
+                &card.id,
+                COMMENT_BODY,
+            )
             .await;
-        rig.entry(
-            WorkNodeKind::Comment,
-            &format!("open-{i}-c"),
-            &card.id,
-            COMMENT_BODY,
-        )
-        .await;
+        }
+        let (mut worker, _) = rig.worker();
+        until_idle(&mut worker).await;
+        let private = measure(&rig, "held-private");
+        assert_eq!(
+            private.queue_rows,
+            i64::try_from(2 * HELD).expect("fits"),
+            "every private card and its comment keeps its row"
+        );
+
+        let rig = Rig::plain(false).await;
+        for i in 0..HELD {
+            let card = rig
+                .card(&format!("open-{i}"), "todo", "open", CARD_BODY)
+                .await;
+            rig.entry(
+                WorkNodeKind::Comment,
+                &format!("open-{i}-c"),
+                &card.id,
+                COMMENT_BODY,
+            )
+            .await;
+        }
+        let (mut worker, _) = rig.worker();
+        until_idle(&mut worker).await;
+        let comments_off = measure(&rig, "held-comments-off");
+        assert_eq!(
+            comments_off.queue_rows,
+            i64::try_from(HELD).expect("fits"),
+            "every comment keeps its row while comments are off; every card is embedded"
+        );
     }
-    let (mut worker, _) = rig.worker();
-    until_idle(&mut worker).await;
-    let comments_off = measure(&rig, "held-comments-off");
-    assert_eq!(
-        comments_off.queue_rows,
-        i64::try_from(HELD).expect("fits"),
-        "every comment keeps its row while comments are off; every card is embedded"
-    );
 }

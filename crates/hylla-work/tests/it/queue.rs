@@ -3919,134 +3919,6 @@ async fn a_handover_moves_a_placed_card_and_no_neighbour() {
     );
 }
 
-/// Two handovers racing freely from two handles land once, whichever order the
-/// scheduler gives: a loser is refused as drift, whole, with no second line; a pair
-/// read in turn lands one line too. The order where both read before either writes
-/// is forced in `a_handover_after_a_rival_landed_on_its_read_is_refused_whole`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_handovers_racing_land_once() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let rival = open(&dir).await;
-    let (first, second) = (given(), given());
-    for round in 0..5 {
-        let who = format!("r{round}");
-        let on = card(&work, &format!("race-{round}")).await;
-        assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
-        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            lock.release();
-        };
-        let (one, two, ()) = tokio::join!(
-            work.queue_available(&who, first.rules()),
-            rival.queue_available(&who, second.rules()),
-            release,
-        );
-        let mut versions = Vec::new();
-        let mut lost = 0;
-        for result in [one, two] {
-            match result {
-                Ok(NextWork::Next(row)) => versions.push(row.version),
-                Err(WorkError::Drift { .. }) => lost += 1,
-                other => panic!("round {round}: {other:?}"),
-            }
-        }
-        assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
-        match lost {
-            1 => {}
-            0 => assert_eq!(versions[0], versions[1], "round {round}: read in turn"),
-            _ => panic!("round {round}: no one landed"),
-        }
-        assert_eq!(
-            now(&work, &on)
-                .await
-                .record
-                .offer
-                .expect("offered")
-                .generation,
-            now(&work, &on).await.version,
-            "round {round}"
-        );
-    }
-}
-
-/// A rival's write on the next row, racing the report freely from another handle,
-/// never refuses the report, whichever order the scheduler gives: a rival landing
-/// first leaves the report's version standing, and a rival landing second is told
-/// its row is stale. The rival landing between the report's read and its landing is
-/// forced in `a_rival_on_the_next_row_after_a_reports_read_has_it_built_again`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rival_on_the_next_row_does_not_refuse_the_report() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let rival = open(&dir).await;
-    for round in 0..5 {
-        let who = format!("r{round}");
-        let doing = card(&work, &format!("doing-{round}")).await;
-        let after = card(&work, &format!("after-{round}")).await;
-        let row = assign(&work, &doing, Some(&who), Some(1), Vec::new()).await;
-        let next_row = assign(&work, &after, Some(&who), Some(2), Vec::new()).await;
-        let started = start(&work, &who, &row).await;
-        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            lock.release();
-        };
-        let (edited, reported, ()) = tokio::join!(
-            rewrite(&rival, &next_row, Some(&who), waiting(), Vec::new()),
-            report(&work, &who, &started, finished(), None),
-            release,
-        );
-        let done = reported.expect("the report stands whichever landed first");
-        assert_eq!(done.record.state, finished());
-        if let Err(lost) = edited {
-            assert!(
-                matches!(lost, AssignmentError::Stale { .. }),
-                "round {round}: {lost:?}"
-            );
-        }
-        assert_eq!(lines(&work, &after).await.len(), 1, "round {round}");
-    }
-}
-
-/// Two sessions under one name reporting a start from one version land once, in
-/// any round: the loser is told the row moved, so one run starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_reports_racing_on_one_row_land_once() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let rival = open(&dir).await;
-    for round in 0..5 {
-        let who = format!("r{round}");
-        let on = card(&work, &format!("raced-{round}")).await;
-        let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
-        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            lock.release();
-        };
-        let (one, two, ()) = tokio::join!(
-            report(&work, &who, &row, active(), None),
-            report(&rival, &who, &row, active(), None),
-            release,
-        );
-        let won = match (one, two) {
-            (Ok(won), Err(WorkError::AssignmentDrift { current }))
-            | (Err(WorkError::AssignmentDrift { current }), Ok(won)) => {
-                assert_eq!(
-                    current,
-                    Some(won.version.to_string()),
-                    "round {round}: says what is there"
-                );
-                won
-            }
-            other => panic!("round {round}: exactly one lands: {other:?}"),
-        };
-        assert_eq!(now(&work, &on).await.version, won.version, "round {round}");
-    }
-}
-
 /// The queue survives a restart: the offer and the next read are as they were.
 #[tokio::test]
 async fn an_offer_survives_a_reopen() {
@@ -6373,85 +6245,217 @@ async fn a_look_tells_a_row_whose_blocking_step_stands_in_a_released_column() {
     told_by_a_look(&work, "b-an1", &on, &row).await;
 }
 
-/// Two serves looking at once for one session send one line and one offer. Both read
-/// before either can write, forced by a rival's lock. The loser's write is refused as
-/// drift, and it reads again and finds nothing owed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_looks_racing_send_one_line_and_one_offer() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let rival = open(&dir).await;
-    let (first, second) = (given(), given());
-    for round in 0..5 {
-        let who = format!("r{round}");
-        let on = card(&work, &format!("race-{round}")).await;
-        assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
-        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            lock.release();
-        };
-        let (one, two, ()) = tokio::join!(
-            work.queue_owed_check(&who, first.rules()),
-            rival.queue_owed_check(&who, second.rules()),
-            release,
-        );
-        let won = match (
-            one.expect("a lost race reads again"),
-            two.expect("a lost race reads again"),
-        ) {
-            (Some(won), None) | (None, Some(won)) => won,
-            other => panic!("round {round}: exactly one tells: {other:?}"),
-        };
-        let said = lines(&work, &on).await;
-        assert_eq!(said.len(), 1, "round {round}: {said:?}");
-        let stands = now(&work, &on).await;
-        assert_eq!(stands.version, won.version, "round {round}");
-        assert_eq!(
-            stands.record.offer.expect("offered").line,
-            said[0].id,
-            "round {round}"
-        );
-    }
-}
+mod real_wait {
+    use super::*;
 
-/// A look racing an orch hold, both reading before either can write. Whichever lands
-/// first, a row that ends held carries no line. A look that lands first refuses the
-/// hold as stale, so the hold was never over a row the line spoke of.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let rival = open(&dir).await;
-    let rules = given();
-    for round in 0..5 {
-        let who = format!("r{round}");
-        let on = card(&work, &format!("race-{round}")).await;
-        let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
-        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            lock.release();
-        };
-        let (hold, looked, ()) = tokio::join!(
-            rewrite(&rival, &row, Some(&who), held(), Vec::new()),
-            work.queue_owed_check(&who, rules.rules()),
-            release,
-        );
-        let looked = looked.expect("a lost race reads again");
-        match hold {
-            Ok(written) => {
-                assert_eq!(looked, None, "round {round}");
-                assert_eq!(written.record.state, held(), "round {round}");
-                assert_eq!(now(&work, &on).await.record.offer, None, "round {round}");
-                assert!(lines(&work, &on).await.is_empty(), "round {round}");
+    /// Two handovers racing freely from two handles land once, whichever order the
+    /// scheduler gives: a loser is refused as drift, whole, with no second line; a pair
+    /// read in turn lands one line too. The order where both read before either writes
+    /// is forced in `a_handover_after_a_rival_landed_on_its_read_is_refused_whole`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_handovers_racing_land_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let rival = open(&dir).await;
+        let (first, second) = (given(), given());
+        for round in 0..5 {
+            let who = format!("r{round}");
+            let on = card(&work, &format!("race-{round}")).await;
+            assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+            let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                lock.release();
+            };
+            let (one, two, ()) = tokio::join!(
+                work.queue_available(&who, first.rules()),
+                rival.queue_available(&who, second.rules()),
+                release,
+            );
+            let mut versions = Vec::new();
+            let mut lost = 0;
+            for result in [one, two] {
+                match result {
+                    Ok(NextWork::Next(row)) => versions.push(row.version),
+                    Err(WorkError::Drift { .. }) => lost += 1,
+                    other => panic!("round {round}: {other:?}"),
+                }
             }
-            Err(AssignmentError::Stale { .. }) => {
-                let told = looked.expect("the look landed first");
-                assert_eq!(told.id, row.id, "round {round}");
-                assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+            assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+            match lost {
+                1 => {}
+                0 => assert_eq!(versions[0], versions[1], "round {round}: read in turn"),
+                _ => panic!("round {round}: no one landed"),
             }
-            Err(other) => panic!("round {round}: {other:?}"),
+            assert_eq!(
+                now(&work, &on)
+                    .await
+                    .record
+                    .offer
+                    .expect("offered")
+                    .generation,
+                now(&work, &on).await.version,
+                "round {round}"
+            );
+        }
+    }
+
+    /// A rival's write on the next row, racing the report freely from another handle,
+    /// never refuses the report, whichever order the scheduler gives: a rival landing
+    /// first leaves the report's version standing, and a rival landing second is told
+    /// its row is stale. The rival landing between the report's read and its landing is
+    /// forced in `a_rival_on_the_next_row_after_a_reports_read_has_it_built_again`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rival_on_the_next_row_does_not_refuse_the_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let rival = open(&dir).await;
+        for round in 0..5 {
+            let who = format!("r{round}");
+            let doing = card(&work, &format!("doing-{round}")).await;
+            let after = card(&work, &format!("after-{round}")).await;
+            let row = assign(&work, &doing, Some(&who), Some(1), Vec::new()).await;
+            let next_row = assign(&work, &after, Some(&who), Some(2), Vec::new()).await;
+            let started = start(&work, &who, &row).await;
+            let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                lock.release();
+            };
+            let (edited, reported, ()) = tokio::join!(
+                rewrite(&rival, &next_row, Some(&who), waiting(), Vec::new()),
+                report(&work, &who, &started, finished(), None),
+                release,
+            );
+            let done = reported.expect("the report stands whichever landed first");
+            assert_eq!(done.record.state, finished());
+            if let Err(lost) = edited {
+                assert!(
+                    matches!(lost, AssignmentError::Stale { .. }),
+                    "round {round}: {lost:?}"
+                );
+            }
+            assert_eq!(lines(&work, &after).await.len(), 1, "round {round}");
+        }
+    }
+
+    /// Two sessions under one name reporting a start from one version land once, in
+    /// any round: the loser is told the row moved, so one run starts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_reports_racing_on_one_row_land_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let rival = open(&dir).await;
+        for round in 0..5 {
+            let who = format!("r{round}");
+            let on = card(&work, &format!("raced-{round}")).await;
+            let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+            let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                lock.release();
+            };
+            let (one, two, ()) = tokio::join!(
+                report(&work, &who, &row, active(), None),
+                report(&rival, &who, &row, active(), None),
+                release,
+            );
+            let won = match (one, two) {
+                (Ok(won), Err(WorkError::AssignmentDrift { current }))
+                | (Err(WorkError::AssignmentDrift { current }), Ok(won)) => {
+                    assert_eq!(
+                        current,
+                        Some(won.version.to_string()),
+                        "round {round}: says what is there"
+                    );
+                    won
+                }
+                other => panic!("round {round}: exactly one lands: {other:?}"),
+            };
+            assert_eq!(now(&work, &on).await.version, won.version, "round {round}");
+        }
+    }
+
+    /// Two serves looking at once for one session send one line and one offer. Both read
+    /// before either can write, forced by a rival's lock. The loser's write is refused as
+    /// drift, and it reads again and finds nothing owed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_looks_racing_send_one_line_and_one_offer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let rival = open(&dir).await;
+        let (first, second) = (given(), given());
+        for round in 0..5 {
+            let who = format!("r{round}");
+            let on = card(&work, &format!("race-{round}")).await;
+            assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+            let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                lock.release();
+            };
+            let (one, two, ()) = tokio::join!(
+                work.queue_owed_check(&who, first.rules()),
+                rival.queue_owed_check(&who, second.rules()),
+                release,
+            );
+            let won = match (
+                one.expect("a lost race reads again"),
+                two.expect("a lost race reads again"),
+            ) {
+                (Some(won), None) | (None, Some(won)) => won,
+                other => panic!("round {round}: exactly one tells: {other:?}"),
+            };
+            let said = lines(&work, &on).await;
+            assert_eq!(said.len(), 1, "round {round}: {said:?}");
+            let stands = now(&work, &on).await;
+            assert_eq!(stands.version, won.version, "round {round}");
+            assert_eq!(
+                stands.record.offer.expect("offered").line,
+                said[0].id,
+                "round {round}"
+            );
+        }
+    }
+
+    /// A look racing an orch hold, both reading before either can write. Whichever lands
+    /// first, a row that ends held carries no line. A look that lands first refuses the
+    /// hold as stale, so the hold was never over a row the line spoke of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let rival = open(&dir).await;
+        let rules = given();
+        for round in 0..5 {
+            let who = format!("r{round}");
+            let on = card(&work, &format!("race-{round}")).await;
+            let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+            let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+            let release = async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                lock.release();
+            };
+            let (hold, looked, ()) = tokio::join!(
+                rewrite(&rival, &row, Some(&who), held(), Vec::new()),
+                work.queue_owed_check(&who, rules.rules()),
+                release,
+            );
+            let looked = looked.expect("a lost race reads again");
+            match hold {
+                Ok(written) => {
+                    assert_eq!(looked, None, "round {round}");
+                    assert_eq!(written.record.state, held(), "round {round}");
+                    assert_eq!(now(&work, &on).await.record.offer, None, "round {round}");
+                    assert!(lines(&work, &on).await.is_empty(), "round {round}");
+                }
+                Err(AssignmentError::Stale { .. }) => {
+                    let told = looked.expect("the look landed first");
+                    assert_eq!(told.id, row.id, "round {round}");
+                    assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+                }
+                Err(other) => panic!("round {round}: {other:?}"),
+            }
         }
     }
 }

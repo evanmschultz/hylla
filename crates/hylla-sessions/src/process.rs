@@ -925,102 +925,6 @@ fn all_pids() -> Vec<u32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn closing_keeps_the_declared_grace_and_requires_an_original_member() {
-        use std::os::unix::process::CommandExt;
-        use std::time::{Duration, Instant};
-
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg("30");
-        // SAFETY: setsid is async-signal-safe and touches no memory.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command.spawn().unwrap();
-        let sid = child.id();
-        // A snapshot whose original member is gone cannot authorize a kill,
-        // even when the session being scanned has a live process.
-        ClosingSession {
-            sid,
-            members: vec![(i32::MAX as u32, pin_of(sid).expect("a pin"))],
-            unpinned: Vec::new(),
-            unowned: None,
-            held: None,
-        }
-        .end_after("no-original-member", Duration::ZERO)
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(30));
-        let without_anchor = child.try_wait().unwrap();
-        let grace = Duration::from_millis(150);
-        // The child is reaped only below, so its reap reads as not reaped.
-        let reaping = Arc::new(Reaping::default());
-        let closing = reaping.capture(sid);
-        // Taken before the call, the kill can come no sooner than grace after
-        // it, and the exit can only be seen later: a slow test only widens it.
-        let started = Instant::now();
-        closing.end_after("declared-grace", grace).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut seen = None;
-        let after_grace = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                seen = Some(Instant::now());
-                break Some(status);
-            }
-            if Instant::now() >= deadline {
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        // Reap our exact child even if the close worker did not end it.
-        if after_grace.is_none() {
-            child.kill().unwrap();
-            child.wait().unwrap();
-        }
-        assert!(without_anchor.is_none(), "an unpinned session was killed");
-        if let Some(seen) = seen {
-            let waited = seen - started;
-            assert!(
-                waited >= grace,
-                "the declared grace was not kept: exit seen {waited:?} after the close began, grace {grace:?}"
-            );
-        }
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(after_grace.and_then(|s| s.signal()), Some(libc::SIGKILL));
-    }
-
-    /// A child that made a session of its own is listed in it, and nothing
-    /// else is: not this test, which is in another.
-    #[test]
-    fn a_sessions_members_are_listed_and_no_one_else() {
-        use std::os::unix::process::CommandExt;
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg("30");
-        // SAFETY: setsid is async-signal-safe and touches no memory.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command.spawn().unwrap();
-        let sid = child.id();
-        assert_eq!(session_of(sid), Some(sid));
-        assert_eq!(session_members(sid), [sid]);
-        let mine = session_of(std::process::id()).expect("this test's session");
-        assert!(session_members(mine).contains(&std::process::id()));
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(session_members(sid), Vec::<u32>::new());
-        assert_eq!(session_of(i32::MAX as u32), None);
-    }
-
     /// This test's own process, which the system describes: a name, and the
     /// folder it runs in. A pid with no process reads as unknown.
     #[test]
@@ -1041,40 +945,140 @@ mod tests {
         assert_eq!(folder(i32::MAX as u32), None);
     }
 
-    /// A program started under a name of its own is listed by that name, as
-    /// typed, and never by the file it runs: `sleep` run through a link
-    /// called `nap` is `nap`, and a login shell's `-zsh` is `zsh`.
-    #[test]
-    fn a_command_is_what_was_typed_not_the_file_it_runs() {
-        use std::os::unix::process::CommandExt;
-        let dir = tempfile::tempdir().unwrap();
-        let link = dir.path().join("nap");
-        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).is_file())
-            .expect("a sleep");
-        std::os::unix::fs::symlink(sleep, &link).unwrap();
-        let mut typed = std::process::Command::new(&link).arg("30").spawn().unwrap();
-        let mut login = std::process::Command::new(sleep)
-            .arg0("-zsh")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        // The exec has to land before the arguments are the new program's.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut seen = (None, None);
-        while std::time::Instant::now() < deadline {
-            seen = (command(typed.id()), command(login.id()));
-            if seen == (Some("nap".into()), Some("zsh".into())) {
-                break;
+    mod real_program {
+        use super::*;
+
+        #[test]
+        fn closing_keeps_the_declared_grace_and_requires_an_original_member() {
+            use std::os::unix::process::CommandExt;
+            use std::time::{Duration, Instant};
+
+            let mut command = std::process::Command::new("/bin/sleep");
+            command.arg("30");
+            // SAFETY: setsid is async-signal-safe and touches no memory.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let mut child = command.spawn().unwrap();
+            let sid = child.id();
+            // A snapshot whose original member is gone cannot authorize a kill,
+            // even when the session being scanned has a live process.
+            ClosingSession {
+                sid,
+                members: vec![(i32::MAX as u32, pin_of(sid).expect("a pin"))],
+                unpinned: Vec::new(),
+                unowned: None,
+                held: None,
+            }
+            .end_after("no-original-member", Duration::ZERO)
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            let without_anchor = child.try_wait().unwrap();
+            let grace = Duration::from_millis(150);
+            // The child is reaped only below, so its reap reads as not reaped.
+            let reaping = Arc::new(Reaping::default());
+            let closing = reaping.capture(sid);
+            // Taken before the call, the kill can come no sooner than grace after
+            // it, and the exit can only be seen later: a slow test only widens it.
+            let started = Instant::now();
+            closing.end_after("declared-grace", grace).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut seen = None;
+            let after_grace = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    seen = Some(Instant::now());
+                    break Some(status);
+                }
+                if Instant::now() >= deadline {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // Reap our exact child even if the close worker did not end it.
+            if after_grace.is_none() {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            assert!(without_anchor.is_none(), "an unpinned session was killed");
+            if let Some(seen) = seen {
+                let waited = seen - started;
+                assert!(
+                    waited >= grace,
+                    "the declared grace was not kept: exit seen {waited:?} after the close began, grace {grace:?}"
+                );
+            }
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(after_grace.and_then(|s| s.signal()), Some(libc::SIGKILL));
         }
-        let _ = typed.kill();
-        let _ = login.kill();
-        let _ = typed.wait();
-        let _ = login.wait();
-        assert_eq!(seen, (Some("nap".into()), Some("zsh".into())));
+
+        /// A child that made a session of its own is listed in it, and nothing
+        /// else is: not this test, which is in another.
+        #[test]
+        fn a_sessions_members_are_listed_and_no_one_else() {
+            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new("/bin/sleep");
+            command.arg("30");
+            // SAFETY: setsid is async-signal-safe and touches no memory.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut child = command.spawn().unwrap();
+            let sid = child.id();
+            assert_eq!(session_of(sid), Some(sid));
+            assert_eq!(session_members(sid), [sid]);
+            let mine = session_of(std::process::id()).expect("this test's session");
+            assert!(session_members(mine).contains(&std::process::id()));
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(session_members(sid), Vec::<u32>::new());
+            assert_eq!(session_of(i32::MAX as u32), None);
+        }
+
+        /// A program started under a name of its own is listed by that name, as
+        /// typed, and never by the file it runs: `sleep` run through a link
+        /// called `nap` is `nap`, and a login shell's `-zsh` is `zsh`.
+        #[test]
+        fn a_command_is_what_was_typed_not_the_file_it_runs() {
+            use std::os::unix::process::CommandExt;
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("nap");
+            let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+                .into_iter()
+                .find(|p| std::path::Path::new(p).is_file())
+                .expect("a sleep");
+            std::os::unix::fs::symlink(sleep, &link).unwrap();
+            let mut typed = std::process::Command::new(&link).arg("30").spawn().unwrap();
+            let mut login = std::process::Command::new(sleep)
+                .arg0("-zsh")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            // The exec has to land before the arguments are the new program's.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut seen = (None, None);
+            while std::time::Instant::now() < deadline {
+                seen = (command(typed.id()), command(login.id()));
+                if seen == (Some("nap".into()), Some("zsh".into())) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = typed.kill();
+            let _ = login.kill();
+            let _ = typed.wait();
+            let _ = login.wait();
+            assert_eq!(seen, (Some("nap".into()), Some("zsh".into())));
+        }
     }
 
     // The pinning logic, with the system's answers given by each test. An

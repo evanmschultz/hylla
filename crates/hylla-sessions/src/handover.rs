@@ -1786,30 +1786,6 @@ mod tests {
         );
     }
 
-    /// A new daemon that closes its channel yet goes on running must not
-    /// hold the old one, every terminal paused, until the whole handover
-    /// deadline: the old daemon cannot serve anyone while it waits.
-    #[test]
-    fn a_closed_channel_ends_the_wait_while_the_child_lives() {
-        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
-        let mut child = DaemonCommand::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .expect("a child that keeps running");
-        drop(theirs);
-        let started = Instant::now();
-        let got = read_step(&ours, started + Duration::from_secs(20), &mut child);
-        let waited = started.elapsed();
-        let _ = child.kill(); // ends the stand-in; already gone is fine
-        let _ = child.wait(); // reaps it; nothing to report either way
-        let e = got.expect_err("a closed channel is a failed step");
-        assert!(e.contains("closed the channel"), "{e}");
-        assert!(
-            waited < Duration::from_secs(5),
-            "a closed channel held the handover for {waited:?}"
-        );
-    }
-
     const PID: u32 = 4242;
 
     /// A token as the kernel lays one out: the pid in word 5, the version
@@ -2054,45 +2030,74 @@ mod tests {
         assert_eq!((asked, watched), (2, 1));
     }
 
-    /// The real system: an owned child's own token, read the same around a
-    /// real watch, owns it; a token with its version bumped does not, and
-    /// once the child has exited, unreaped, its true token does not either.
-    /// Catches: token words or a pid word the import reads from the wrong
-    /// place, or a zombie owned.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_real_childs_own_token_owns_it_and_no_other_does() {
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .stdin(std::process::Stdio::null())
-            .spawn()
-            .expect("a child");
-        let pid = child.id();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while crate::process::name(pid).as_deref() != Some("sleep") && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+    mod real_program {
+        use super::*;
+
+        /// A new daemon that closes its channel yet goes on running must not
+        /// hold the old one, every terminal paused, until the whole handover
+        /// deadline: the old daemon cannot serve anyone while it waits.
+        #[test]
+        fn a_closed_channel_ends_the_wait_while_the_child_lives() {
+            let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+            let mut child = DaemonCommand::new("/bin/sleep")
+                .arg("30")
+                .spawn()
+                .expect("a child that keeps running");
+            drop(theirs);
+            let started = Instant::now();
+            let got = read_step(&ours, started + Duration::from_secs(20), &mut child);
+            let waited = started.elapsed();
+            let _ = child.kill(); // ends the stand-in; already gone is fine
+            let _ = child.wait(); // reaps it; nothing to report either way
+            let e = got.expect_err("a closed channel is a failed step");
+            assert!(e.contains("closed the channel"), "{e}");
+            assert!(
+                waited < Duration::from_secs(5),
+                "a closed channel held the handover for {waited:?}"
+            );
         }
-        let words = crate::process::token_words(pid).expect("a token for our own child");
-        let mut bumped = words;
-        bumped[7] = bumped[7].wrapping_add(1);
-        let own = |carried: [u32; 8]| {
-            owned_probe::<ExitProbe>(
-                pid,
-                carried,
-                &crate::process::token_words,
-                &ExitProbe::watch,
-            )
-            .is_ok()
-        };
-        let refused = own(bumped);
-        let owned = own(words);
-        // Ends our own child through its handle; it stays unreaped below.
-        let _ = child.kill();
-        let _ = crate::pty::wait_exited(pid);
-        let exited = own(words);
-        let _ = child.wait(); // reaps it; nothing to report either way
-        assert!(!refused, "a bumped token owned the child");
-        assert!(owned, "the child's own token did not own it");
-        assert!(!exited, "an exited child was owned");
+
+        /// The real system: an owned child's own token, read the same around a
+        /// real watch, owns it; a token with its version bumped does not, and
+        /// once the child has exited, unreaped, its true token does not either.
+        /// Catches: token words or a pid word the import reads from the wrong
+        /// place, or a zombie owned.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_real_childs_own_token_owns_it_and_no_other_does() {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .expect("a child");
+            let pid = child.id();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::process::name(pid).as_deref() != Some("sleep") && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let words = crate::process::token_words(pid).expect("a token for our own child");
+            let mut bumped = words;
+            bumped[7] = bumped[7].wrapping_add(1);
+            let own = |carried: [u32; 8]| {
+                owned_probe::<ExitProbe>(
+                    pid,
+                    carried,
+                    &crate::process::token_words,
+                    &ExitProbe::watch,
+                )
+                .is_ok()
+            };
+            let refused = own(bumped);
+            let owned = own(words);
+            // Ends our own child through its handle; it stays unreaped below.
+            let _ = child.kill();
+            let _ = crate::pty::wait_exited(pid);
+            let exited = own(words);
+            let _ = child.wait(); // reaps it; nothing to report either way
+            assert!(!refused, "a bumped token owned the child");
+            assert!(owned, "the child's own token did not own it");
+            assert!(!exited, "an exited child was owned");
+        }
     }
 }

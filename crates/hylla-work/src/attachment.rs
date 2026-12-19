@@ -1416,42 +1416,45 @@ mod tests {
         assert!(AttachmentFile::probe(&public, None, &policy).is_ok());
     }
 
-    /// `$HOME` can point anywhere; the account's own `~/.ssh` is refused
-    /// whatever it says. Run in a child process whose `$HOME` is a scratch
-    /// folder, since a test may not change this process's environment. The
-    /// name probed exists nowhere, so nothing in the real `~/.ssh` is opened.
     #[cfg(unix)]
-    #[test]
-    fn the_accounts_ssh_folder_is_refused_whatever_home_says() {
-        const CHILD: &str = "HYLLA_TEST_ATTACH_HOME_CHILD";
-        const NAME: &str =
-            "attachment::tests::the_accounts_ssh_folder_is_refused_whatever_home_says";
-        let account = account_ssh_dir().expect("this account has a home folder");
-        if std::env::var_os(CHILD).is_some() {
-            let err =
-                AttachmentFile::probe(&account.join("hylla-never-a-real-key"), None, &policy())
-                    .unwrap_err();
-            assert!(err.to_string().contains("~/.ssh"), "{err}");
-            println!("child-checked-the-account-ssh-folder");
-            return;
+    mod real_program {
+        use super::*;
+
+        /// `$HOME` can point anywhere; the account's own `~/.ssh` is refused
+        /// whatever it says. Run in a child process whose `$HOME` is a scratch
+        /// folder, since a test may not change this process's environment. The
+        /// name probed exists nowhere, so nothing in the real `~/.ssh` is opened.
+        #[test]
+        fn the_accounts_ssh_folder_is_refused_whatever_home_says() {
+            const CHILD: &str = "HYLLA_TEST_ATTACH_HOME_CHILD";
+            const NAME: &str = "attachment::tests::real_program::the_accounts_ssh_folder_is_refused_whatever_home_says";
+            let account = account_ssh_dir().expect("this account has a home folder");
+            if std::env::var_os(CHILD).is_some() {
+                let err =
+                    AttachmentFile::probe(&account.join("hylla-never-a-real-key"), None, &policy())
+                        .unwrap_err();
+                assert!(err.to_string().contains("~/.ssh"), "{err}");
+                println!("child-checked-the-account-ssh-folder");
+                return;
+            }
+            let home = tempfile::tempdir().expect("scratch home");
+            let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .output()
+                .expect("child runs");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{said}");
+            assert!(
+                said.contains("child-checked-the-account-ssh-folder"),
+                "the child must run the check, not filter it out: {said}"
+            );
         }
-        let home = tempfile::tempdir().expect("scratch home");
-        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD, "1")
-            .env("HOME", home.path())
-            .output()
-            .expect("child runs");
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("child-checked-the-account-ssh-folder"),
-            "the child must run the check, not filter it out: {said}"
-        );
     }
 
     #[test]

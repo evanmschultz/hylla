@@ -310,48 +310,6 @@ mod tests {
         }
     }
 
-    /// A token with its version bumped, and one carrying the sibling's pid,
-    /// are refused as gone and end nobody; then the true token ends its own
-    /// child alone. The refused rows run before any true token is used, and
-    /// nothing is sent once the child is reaped. Catches: a token read from the
-    /// wrong words, a refusal read as delivered, or a signal that reaches a
-    /// process by its number rather than its instance.
-    #[test]
-    fn a_token_ends_its_own_instance_and_a_wrong_one_ends_nobody() {
-        // Owned before the next is started, so a failed start ends the first.
-        let mut kids = Owned(Vec::new());
-        for _ in 0..2 {
-            kids.0.push(sleeper());
-        }
-        let target = settled_token(&kids.0[0]);
-        let sibling = kids.0[1].id();
-        assert_eq!(target.pid(), kids.0[0].id());
-
-        let mut bumped = target;
-        bumped.0[7] = bumped.0[7].wrapping_add(1);
-        let mut crossed = target;
-        crossed.0[5] = sibling;
-        for (row, wrong) in [("bumped version", bumped), ("sibling's pid", crossed)] {
-            assert!(
-                !signal(&wrong, libc::SIGKILL).unwrap(),
-                "{row} was delivered"
-            );
-        }
-        // Signals are delivered before the call returns; a short wait lets a
-        // wrongly delivered one finish ending its process.
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(running(&mut kids.0[0]), "a refused token ended its pid");
-        assert!(running(&mut kids.0[1]), "a refused token ended the sibling");
-
-        assert!(
-            signal(&target, libc::SIGKILL).unwrap(),
-            "the true token was refused"
-        );
-        assert_eq!(ended_by(&mut kids.0[0]), Some(libc::SIGKILL));
-        assert!(running(&mut kids.0[1]), "the true token ended the sibling");
-        // No token is sent after the reap: the pid is no longer this test's.
-    }
-
     /// The boot time reads, is the same twice, and lies before now. Catches: a
     /// read of the wrong size or units, which would make every record of this
     /// boot look stale.
@@ -366,26 +324,71 @@ mod tests {
         assert!(u128::from(boot) < now, "{boot} is not before {now}");
     }
 
-    /// A child started with one more variable shows it in the environment the
-    /// kernel keeps, after its arguments, and a block whose arguments hold the
-    /// same words is not read as one. The child is this test program, run again:
-    /// the kernel withholds the environment of the system's own programs.
-    /// Catches: arguments read as the environment, or an entry cut short.
-    #[test]
-    fn the_environment_a_child_was_started_with_reads_after_its_arguments() {
-        use std::process::Stdio;
-        const MARK: &str = "HYLLA_TEST_INSTANCE_MARK";
-        if std::env::var_os(MARK).is_some() {
-            // The child: it waits on its input, which the parent holds until the drop ends it.
-            let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0u8; 1]);
-            return;
+    mod real_program {
+        use super::*;
+
+        /// A token with its version bumped, and one carrying the sibling's pid,
+        /// are refused as gone and end nobody; then the true token ends its own
+        /// child alone. The refused rows run before any true token is used, and
+        /// nothing is sent once the child is reaped. Catches: a token read from the
+        /// wrong words, a refusal read as delivered, or a signal that reaches a
+        /// process by its number rather than its instance.
+        #[test]
+        fn a_token_ends_its_own_instance_and_a_wrong_one_ends_nobody() {
+            // Owned before the next is started, so a failed start ends the first.
+            let mut kids = Owned(Vec::new());
+            for _ in 0..2 {
+                kids.0.push(sleeper());
+            }
+            let target = settled_token(&kids.0[0]);
+            let sibling = kids.0[1].id();
+            assert_eq!(target.pid(), kids.0[0].id());
+
+            let mut bumped = target;
+            bumped.0[7] = bumped.0[7].wrapping_add(1);
+            let mut crossed = target;
+            crossed.0[5] = sibling;
+            for (row, wrong) in [("bumped version", bumped), ("sibling's pid", crossed)] {
+                assert!(
+                    !signal(&wrong, libc::SIGKILL).unwrap(),
+                    "{row} was delivered"
+                );
+            }
+            // Signals are delivered before the call returns; a short wait lets a
+            // wrongly delivered one finish ending its process.
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(running(&mut kids.0[0]), "a refused token ended its pid");
+            assert!(running(&mut kids.0[1]), "a refused token ended the sibling");
+
+            assert!(
+                signal(&target, libc::SIGKILL).unwrap(),
+                "the true token was refused"
+            );
+            assert_eq!(ended_by(&mut kids.0[0]), Some(libc::SIGKILL));
+            assert!(running(&mut kids.0[1]), "the true token ended the sibling");
+            // No token is sent after the reap: the pid is no longer this test's.
         }
-        let mut kids = Owned(Vec::new());
-        kids.0.push(
+
+        /// A child started with one more variable shows it in the environment the
+        /// kernel keeps, after its arguments, and a block whose arguments hold the
+        /// same words is not read as one. The child is this test program, run again:
+        /// the kernel withholds the environment of the system's own programs.
+        /// Catches: arguments read as the environment, or an entry cut short.
+        #[test]
+        fn the_environment_a_child_was_started_with_reads_after_its_arguments() {
+            use std::process::Stdio;
+            const MARK: &str = "HYLLA_TEST_INSTANCE_MARK";
+            if std::env::var_os(MARK).is_some() {
+                // The child: it waits on its input, which the parent holds until the drop ends it.
+                let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0u8; 1]);
+                return;
+            }
+            let mut kids = Owned(Vec::new());
+            kids.0.push(
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "instance::tests::the_environment_a_child_was_started_with_reads_after_its_arguments",
+                    "instance::tests::real_program::the_environment_a_child_was_started_with_reads_after_its_arguments",
                     "HYLLA_TEST_INSTANCE_MARK=in-an-argument",
                 ])
                 .env(MARK, "in-the-environment")
@@ -395,24 +398,25 @@ mod tests {
                 .spawn()
                 .unwrap(),
         );
-        let entries = environment(kids.0[0].id()).expect("an owned child's environment");
-        let marks: Vec<&[u8]> = entries
-            .iter()
-            .map(Vec::as_slice)
-            .filter(|entry| entry.starts_with(b"HYLLA_TEST_INSTANCE_MARK="))
-            .collect();
-        assert_eq!(
-            marks,
-            vec![&b"HYLLA_TEST_INSTANCE_MARK=in-the-environment"[..]]
-        );
+            let entries = environment(kids.0[0].id()).expect("an owned child's environment");
+            let marks: Vec<&[u8]> = entries
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|entry| entry.starts_with(b"HYLLA_TEST_INSTANCE_MARK="))
+                .collect();
+            assert_eq!(
+                marks,
+                vec![&b"HYLLA_TEST_INSTANCE_MARK=in-the-environment"[..]]
+            );
 
-        let mut block = 2i32.to_ne_bytes().to_vec();
-        block.extend_from_slice(b"/bin/x\0\0\0/bin/x\0A=1\0B=2\0\0apple=1\0");
-        assert_eq!(
-            environment_in(&block),
-            Some(vec![b"B=2".to_vec()]),
-            "the second argument was read as an entry, or the apple strings were"
-        );
+            let mut block = 2i32.to_ne_bytes().to_vec();
+            block.extend_from_slice(b"/bin/x\0\0\0/bin/x\0A=1\0B=2\0\0apple=1\0");
+            assert_eq!(
+                environment_in(&block),
+                Some(vec![b"B=2".to_vec()]),
+                "the second argument was read as an entry, or the apple strings were"
+            );
+        }
     }
 
     /// A pid with no process has no token. Catches: a token made up from a

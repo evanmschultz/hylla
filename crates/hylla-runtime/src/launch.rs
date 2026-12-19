@@ -5562,96 +5562,6 @@ mod tests {
         assert!(given.is_empty(), "no short id was given");
     }
 
-    // The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
-    /// A new start saves its call on its record; a saved start with no call of its own uses the
-    /// call its record keeps, and one that gives the model uses its own model and keeps it in
-    /// place of the old. The `codex` line has no board entry, so no mint runs, and its stand-in ends at
-    /// once.
-    ///
-    /// Red: in `saved_call`, answer `Ok(asked.clone())` always, and the saved preview shows no
-    /// model.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn the_call_is_kept_on_the_record_and_a_saved_start_asks_the_same() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let first = LaunchCall {
-            model: Some("gpt-made-up-1".to_owned()),
-            ..LaunchCall::default()
-        };
-        let mut ask = f.ask(
-            LaunchWho::Type {
-                name: "coder".to_owned(),
-                start_folder: f.temp.path().to_path_buf(),
-                agent_name: None,
-            },
-            None,
-        );
-        ask.call = first.clone();
-        let launched = launch_agent(ask, quiet()).await.expect("it ran");
-        assert_eq!(launched.end, ChildEnd::Exited(3));
-        assert_eq!(
-            f.record(&launched.short_id)
-                .await
-                .expect("the ended record")
-                .exit,
-            AgentExit::Exited(3),
-            "the record keeps how its program ended"
-        );
-        assert_eq!(
-            f.settings
-                .agent_record_launch_call(&launched.short_id)
-                .await
-                .expect("the call"),
-            KeptCall {
-                call: first.clone(),
-                layout: None
-            }
-        );
-
-        let short_id = f.save("coder", "c9").await;
-        let kept = KeptCall {
-            call: first.clone(),
-            layout: None,
-        };
-        f.settings
-            .agent_record_set_launch_call(&short_id, &kept)
-            .await
-            .expect("a kept call");
-        let saved = LaunchWho::Saved {
-            name: "c9".to_owned(),
-        };
-        let previewed = launch_preview(&f.ask(saved.clone(), None))
-            .await
-            .expect("a preview");
-        let model: Vec<(&str, bool)> = previewed
-            .words
-            .iter()
-            .filter(|word| word.text.starts_with("--model="))
-            .map(|word| (word.text.as_str(), word.changed))
-            .collect();
-        assert_eq!(model, [("--model=gpt-made-up-1", true)]);
-
-        let second = LaunchCall {
-            model: Some("gpt-made-up-2".to_owned()),
-            ..LaunchCall::default()
-        };
-        let mut again = f.ask(saved, None);
-        again.call = second.clone();
-        let relaunched = launch_agent(again, quiet()).await.expect("it ran");
-        assert_eq!(relaunched.short_id, short_id);
-        assert_eq!(
-            f.settings
-                .agent_record_launch_call(&short_id)
-                .await
-                .expect("the call"),
-            KeptCall {
-                call: second,
-                layout: None
-            }
-        );
-    }
-
     /// A saved start keeps each part of the kept call it does not give; a kept place change
     /// counted against places that have changed since is refused with the way out, and the
     /// record stays; a reset or new place changes start without the kept ones.
@@ -6080,44 +5990,6 @@ mod tests {
         assert!(f.record(&short_id).await.is_none(), "the record is gone");
     }
 
-    /// A program that does not start removes the record its new start saved, and says so. The
-    /// `codex` line has no board entry, so no mint runs; the start folder is not there, so the
-    /// start fails and no program runs.
-    ///
-    /// Red: in `run_child`, in the `Err(cause)` arm of `command.spawn()`, change
-    /// `return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);` to
-    /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_failed_spawn_removes_the_record() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().join("gone"),
-            agent_name: None,
-        };
-        let mut started = false;
-        let err = launch_agent(f.ask(who, None), noting(&mut started))
-            .await
-            .expect_err("no start folder");
-        assert_eq!(
-            (err.step, &err.record),
-            (LaunchStep::Spawn, &RecordState::Removed)
-        );
-        assert!(err.folder.is_none(), "no mint ran, so no run folder: {err}");
-        assert!(started, "the caller is told before the start");
-        let given: Vec<ShortId> = f
-            .settings
-            .agent_short_ids_given()
-            .await
-            .expect("ids")
-            .into_iter()
-            .collect();
-        assert_eq!(given.len(), 1, "one short id was given: {given:?}");
-        assert!(f.record(&given[0]).await.is_none(), "the record is gone");
-    }
-
     /// A child's end says how the program ended, gives the exit status the command ends
     /// with (the program's own code, 128 and the number for a signal, and 1 for an end that
     /// could not be read) and the end the agent's record keeps, an unread end as unknown and
@@ -6363,83 +6235,29 @@ mod tests {
         );
     }
 
-    /// A stop whose wait never answers ends at its bound, with the end not confirmed. The bound
-    /// here is short so the test is quick; the outer bound is the test's own.
-    ///
-    /// Red: in `stop_child`, change
-    /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
-    /// `let waited = Ok::<_, tokio::time::error::Elapsed>(child.end().await);`.
-    #[tokio::test]
-    async fn a_wait_that_never_answers_ends_at_the_bound() {
-        let mut child = StandInChild::new(Answer::Never);
-        let bound = Duration::from_millis(50);
-        let stopped = tokio::time::timeout(BOUND, stop_child(&mut child, bound))
-            .await
-            .expect("the stop ends at its own bound");
-        assert!(
-            matches!(stopped, ChildStop::NoAnswer(waited) if waited == bound),
-            "{stopped:?}"
-        );
-        assert!(!stopped.confirmed(), "{stopped:?}");
-        assert_eq!(child.stops, 1, "the stop was asked once");
-    }
+    mod real_wait {
+        use super::*;
 
-    /// A real child this test starts, stopped through the same function, is reaped: a confirmed
-    /// end by the kill signal, and the child is gone. The stop goes to this child alone.
-    ///
-    /// Red: in `stop_child`, change
-    /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
-    /// `let waited = Ok::<_, tokio::time::error::Elapsed>(Ok(std::os::unix::process::ExitStatusExt::from_raw(9)));`.
-    #[tokio::test]
-    async fn a_stopped_child_that_is_reaped_is_a_confirmed_exit() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let sleeper = temp.path().join("sleeper");
-        std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 30\n").expect("the stand-in");
-        std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755))
-            .expect("the stand-in's mode");
-        let mut child = tokio::process::Command::new(&sleeper)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("the stand-in starts");
-        let stopped = stop_child(&mut child, STOP_WAIT).await;
-        assert!(
-            matches!(stopped, ChildStop::Ended(ChildEnd::Signalled(KILL_SIGNAL))),
-            "{stopped:?}"
-        );
-        assert!(stopped.confirmed(), "{stopped:?}");
-        assert!(child.id().is_none(), "the child was reaped");
-    }
-
-    /// Nightly only. Keep the child alive on a pipe until both reads have finished.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[tokio::test]
-    async fn a_spawned_child_records_its_kernel_identity() {
-        let f = fixture().await;
-        let id = f.save("builder", "builder9").await;
-        let mut child = tokio::process::Command::new("/bin/cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("start the pipe reader");
-        let pid = child.id().expect("spawned pid");
-        let bound = bind_owned_child(&f.settings, &id, None, &mut child).await;
-        let stamp = process_start(i32::try_from(pid).expect("pid"));
-        // Closing stdin lets the reader exit even if an assertion below fails.
-        drop(child.stdin.take());
-        let status = child.wait().await.expect("reap the pipe reader");
-        bound.expect("capture the live child's identity");
-        assert!(status.success());
-        let stamp = stamp.expect("kernel read").expect("live process");
-        assert!(stamp > 0);
-        assert_eq!(
-            f.settings
-                .agent_child_identity(&id)
+        /// A stop whose wait never answers ends at its bound, with the end not confirmed. The bound
+        /// here is short so the test is quick; the outer bound is the test's own.
+        ///
+        /// Red: in `stop_child`, change
+        /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
+        /// `let waited = Ok::<_, tokio::time::error::Elapsed>(child.end().await);`.
+        #[tokio::test]
+        async fn a_wait_that_never_answers_ends_at_the_bound() {
+            let mut child = StandInChild::new(Answer::Never);
+            let bound = Duration::from_millis(50);
+            let stopped = tokio::time::timeout(BOUND, stop_child(&mut child, bound))
                 .await
-                .expect("stored identity"),
-            Some((i64::from(pid), stamp))
-        );
+                .expect("the stop ends at its own bound");
+            assert!(
+                matches!(stopped, ChildStop::NoAnswer(waited) if waited == bound),
+                "{stopped:?}"
+            );
+            assert!(!stopped.confirmed(), "{stopped:?}");
+            assert_eq!(child.stops, 1, "the stop was asked once");
+        }
     }
 
     #[tokio::test]
@@ -6650,135 +6468,6 @@ mod tests {
         assert!(f.record(&id).await.is_none());
     }
 
-    /// A saved start keeps its short id and owns the lock named by its record until exit.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_hostless_saved_start_holds_its_recorded_host_until_exit() {
-        use std::os::unix::fs::MetadataExt;
-
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let id = f.save("coder", "ana").await;
-        let gate = f.temp.path().join("gate");
-        waiting_stand_in(&f.bin, "codex", &gate);
-        let launch = launch_agent(f.ask(saved_ana(), None), quiet());
-        let observe = async {
-            let living = reaches(&f, &id, AgentState::Living).await;
-            let mark = f.record(&id).await.and_then(|record| record.agent.host);
-            let lock = mark.as_ref().map(|mark| {
-                let path = f
-                    .dirs
-                    .agent_hosts()
-                    .path
-                    .join(format!("host-{}/lock", mark.id));
-                std::fs::File::open(path)
-            });
-            let held = lock.as_ref().is_some_and(|file| {
-                file.as_ref().is_ok_and(|lock| {
-                    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
-                })
-            });
-            std::fs::write(&gate, b"").expect("release the stand-in");
-            (living, mark, lock, held)
-        };
-        let (result, (living, mark, lock, held)) = tokio::join!(launch, observe);
-        let launched = result.expect("saved start");
-        assert_eq!(launched.short_id, id);
-        assert!(living, "the same record became living");
-        let mark = mark.expect("the living saved record names its host");
-        assert!(mark.boot.is_some(), "the host kept its boot id");
-        let lock = lock
-            .expect("the lock named by the host")
-            .expect("open lock");
-        let meta = lock.metadata().expect("the lock identity");
-        assert_eq!((mark.lock.dev, mark.lock.ino), (meta.dev(), meta.ino()));
-        assert!(held, "the child owner held the lock");
-        lock.try_lock()
-            .expect("the owner released the lock on exit");
-    }
-
-    /// A launch whose future is dropped after its program started still marks the record ended
-    /// when the program ends: the owner task holds the program, not the caller, and the program
-    /// runs on until it sees the gate. Before the program ends the record is living.
-    ///
-    /// Red: in `run_child`, change `let owner = tokio::spawn(own(owned, child, reply));` to
-    /// `let owner = tokio::spawn(async {}); own(owned, child, reply).await;`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_dropped_launch_after_the_spawn_still_ends_the_record_when_the_program_ends() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let gate = f.temp.path().join("gate");
-        waiting_stand_in(&f.bin, "codex", &gate);
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().to_path_buf(),
-            agent_name: None,
-        };
-        let (told, heard) = std::sync::mpsc::channel();
-        let calls = LaunchCalls {
-            starting: Box::new(move |starting| {
-                // WHY ignored: the test reads the short id once; a closed channel fails it below.
-                let _ = told.send(starting.short_id.clone());
-            }),
-            stopping: Box::new(|_| {}),
-            heard_before: Box::new(|| None),
-        };
-        let mut launch = Box::pin(launch_agent(f.ask(who, None), calls));
-        let short_id = tokio::time::timeout(BOUND, async {
-            let mut short_id = None;
-            loop {
-                tokio::select! {
-                    end = &mut launch => panic!("the launch ended before the drop: {end:?}"),
-                    () = tokio::time::sleep(POLL) => {}
-                }
-                if short_id.is_none() {
-                    short_id = heard.try_recv().ok();
-                }
-                if let Some(short_id) = &short_id {
-                    let living = f
-                        .record(short_id)
-                        .await
-                        .is_some_and(|record| record.state == AgentState::Living);
-                    if living {
-                        return short_id.clone();
-                    }
-                }
-            }
-        })
-        .await
-        .expect("the program started and its record is living");
-        drop(launch);
-        let record = f.record(&short_id).await.expect("the record");
-        assert_eq!(record.state, AgentState::Living, "the program still runs");
-        #[cfg(target_os = "macos")]
-        let captured = f
-            .settings
-            .agent_child_identity(&short_id)
-            .await
-            .expect("read child identity");
-        std::fs::write(&gate, b"").expect("the gate file");
-        assert!(
-            reaches(&f, &short_id, AgentState::Ended).await,
-            "the record is marked ended once the program ends"
-        );
-        assert!(
-            f.temp.path().join("gate.seen").exists(),
-            "the program ran on after the drop until it saw the gate"
-        );
-        #[cfg(target_os = "macos")]
-        {
-            let child_pid: i64 = std::fs::read_to_string(gate.with_extension("pid"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            let (stored_pid, start) = captured.expect("living record names the spawned child");
-            assert_eq!(stored_pid, child_pid);
-            assert!(start > 0);
-        }
-    }
-
     /// A short folder for a test daemon's socket: a unix socket path is capped near 104 bytes on
     /// macOS.
     fn socket_dir() -> tempfile::TempDir {
@@ -6852,118 +6541,6 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .expect("the stand-in starts")
-    }
-
-    /// Once its program ends, the owner of a launch marks the record ended, then asks the core,
-    /// over its socket, to mark the agent's duties under the record's short id, once. The launch
-    /// itself writes nothing on the board: no mark and no notice of any writer. The record names
-    /// no terminal, so the ask carries the short id alone.
-    ///
-    /// Red: in `own_child`, change `Ok(()) => Some(core.agent_ended(&short_id).await),` to
-    /// `Ok(()) => None,`.
-    #[tokio::test]
-    async fn the_owner_asks_the_core_once_its_program_ends() {
-        let f = fixture().await;
-        let short_id = f.save("builder", "builder9").await;
-        assert_eq!(
-            f.record(&short_id).await.expect("saved").agent.terminal,
-            None
-        );
-        let (work, limits) = test_board::open(&f.dirs).await;
-        let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
-        let dir = socket_dir();
-        let socket = dir.path().join("s.sock");
-        let (heard, asked) = std::sync::mpsc::channel();
-        fake_core(&socket, heard);
-        let owned = owned_by(&f, &short_id, CoreSocket { socket });
-        let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
-            .await
-            .expect("the program ends")
-            .expect("the launch ran");
-        assert_eq!(launched.end, ChildEnd::Exited(3));
-        assert!(launched.end_write.is_ok(), "{launched:?}");
-        let record = f.record(&short_id).await.expect("the record is kept");
-        assert_eq!(record.state, AgentState::Ended);
-        assert_eq!(launched.board_ask, Some(Ok(())), "{launched:?}");
-        let got: Vec<String> = asked.try_iter().collect();
-        assert_eq!(got, [short_id.as_str().to_owned()]);
-        assert_eq!(launched.to_string(), "builder9 ended: exit 3");
-        assert_eq!(
-            test_board::mark_on(&work, &held).await,
-            None,
-            "the launch marked"
-        );
-        let told = test_board::notices(&work, &held, "builder9").await;
-        assert!(told.is_empty(), "the launch wrote a notice: {told:?}");
-    }
-
-    /// When no core listens on the socket at the program's end, the record is still ended, the
-    /// end line says loudly that the board duties were left unmarked, naming the agent and its
-    /// short id, and the launch marks nothing itself.
-    ///
-    /// Red: in `Launched`'s `Display`, drop the `if let Some(Err(why)) = &self.board_ask` part.
-    #[tokio::test]
-    async fn an_unreachable_core_leaves_the_duties_unmarked_with_a_loud_line() {
-        let f = fixture().await;
-        let short_id = f.save("builder", "builder9").await;
-        let (work, limits) = test_board::open(&f.dirs).await;
-        let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
-        let dir = socket_dir();
-        let core = CoreSocket {
-            socket: dir.path().join("s.sock"),
-        };
-        let owned = owned_by(&f, &short_id, core);
-        let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
-            .await
-            .expect("the program ends")
-            .expect("the launch ran");
-        let record = f.record(&short_id).await.expect("the record is kept");
-        assert_eq!(record.state, AgentState::Ended);
-        assert!(matches!(&launched.board_ask, Some(Err(_))), "{launched:?}");
-        let line = launched.to_string();
-        for part in [
-            "builder9 ended: exit 3; BOARD DUTIES LEFT UNMARKED",
-            "builder9 (abcdef)",
-            "not marked",
-        ] {
-            assert!(line.contains(part), "{line}");
-        }
-        assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
-    }
-
-    /// The name check before a start is the record's own: a name whose record is ended is free
-    /// to give again at once, though its duties on the board are not marked yet and no core
-    /// was told of its end. The board's marks play no part in it.
-    ///
-    /// Red: in `agent_record_save`'s name check in hylla-settings, count an ended record of the
-    /// name as holding it.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn an_ended_name_is_given_again_while_its_duties_are_unmarked() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let old = f.save("coder", "ana").await;
-        f.settings
-            .agent_record_mark_living(&old)
-            .await
-            .expect("living");
-        f.settings
-            .agent_record_mark_ended(&old, SystemTime::now().into())
-            .await
-            .expect("ended");
-        let (work, limits) = test_board::open(&f.dirs).await;
-        let held = test_board::duty_of(&work, &limits, "held", "ana").await;
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().to_path_buf(),
-            agent_name: Some("ana".to_owned()),
-        };
-        let launched = launch_agent(f.ask(who, None), quiet())
-            .await
-            .expect("the name is free");
-        assert_eq!(launched.name, "ana");
-        assert_ne!(launched.short_id, old);
-        assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
     }
 
     /// `signalled`, which every saved-path stop calls, removes only the short id it is given.
@@ -8377,42 +7954,6 @@ mod tests {
             .expect("control: the shipped builder's model fills its line");
     }
 
-    /// A type whose profile is `codex` and that has no model still starts: the codex model
-    /// place is optional, so the line leaves it out and the program runs.
-    ///
-    /// Red: in `SettingsDb::agent_type_start_line`, replace the `missing_model` guard by a
-    /// refusal whenever the model is `None` and the profile holds a `{model}` slot
-    /// (`Template::holds_slot("model")`). Also red: in `seed/start_profiles.json`, change the
-    /// `codex-model` place of `codex` to `"optional": false`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_codex_type_with_no_model_still_starts() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let coder = f.type_id("coder").await;
-        let stored = f
-            .settings
-            .agent_type_get(&coder)
-            .await
-            .expect("the coder")
-            .expect("the coder is stored");
-        assert_eq!(
-            stored.declaration.model, "",
-            "control: the copy has no model"
-        );
-        let written = f.temp.path().join("name");
-        naming_stand_in(&f.bin, "codex", &written);
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().to_path_buf(),
-            agent_name: None,
-        };
-        let launched = launch_agent(f.ask(who, None), quiet())
-            .await
-            .expect("a codex type with no model starts");
-        assert_eq!(launched.end, ChildEnd::Exited(0));
-    }
-
     /// A second `--model` in the caller's extra words is refused, as its own word and as
     /// `--model=`, with words that name the flag and say the type's model stands on the line.
     /// The controls: other extra words pass, and on a claude line with no `--model` the same
@@ -8534,32 +8075,6 @@ mod tests {
         std::fs::write(&program, script).expect("the stand-in");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("the stand-in's mode");
-    }
-
-    /// A name the person gives is the agent's name: the record holds it, and the program gets
-    /// it as `HYLLA_AGENT_NAME`.
-    ///
-    /// Red: in `draw_start`, change `name: drawing.name.map(str::to_owned),` to `name: None,`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_given_name_is_the_agents_name() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let written = f.temp.path().join("name");
-        naming_stand_in(&f.bin, "codex", &written);
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().to_path_buf(),
-            agent_name: Some("ana".to_owned()),
-        };
-        let launched = launch_agent(f.ask(who, None), quiet())
-            .await
-            .expect("the launch");
-        assert_eq!(launched.name, "ana");
-        let record = f.record(&launched.short_id).await.expect("the record");
-        assert_eq!(record.agent.name, "ana");
-        let got = std::fs::read_to_string(&written).expect("the program wrote its name");
-        assert_eq!(got, "ana");
     }
 
     /// A given name that is not a board name stops a new start at the line, before anything is
@@ -8734,68 +8249,6 @@ mod tests {
             .expect("the stand-in's mode");
     }
 
-    /// A given name held by a living record of an earlier boot is taken over: the caller is
-    /// told which record before the start, that record is ended and kept under its short id,
-    /// and the new start has a new short id. The `codex` line has no board entry, so no mint
-    /// runs; the start folder is not there, so the start fails after the caller is told, and
-    /// the new record is removed while the old one stays ended. The caller was told of the
-    /// take-over at the start, so the stop does not carry it again.
-    ///
-    /// Red: in `draw_start`, change
-    /// `take_over: Some(context.dirs.clone()),` to
-    /// `take_over: None,`: the draw then stops with the name taken. Also red: in
-    /// `launch_watched`, change `if told.load(Ordering::SeqCst) {` to `if false {`: the stop
-    /// says the take-over a second time.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_given_name_held_by_a_record_of_an_earlier_boot_is_taken_over() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let old = f.save_of_an_earlier_boot("coder", "ana").await;
-        let who = LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().join("gone"),
-            agent_name: Some("ana".to_owned()),
-        };
-        let (told, heard) = std::sync::mpsc::channel();
-        let calls = LaunchCalls {
-            starting: Box::new(move |starting| {
-                // WHY ignored: the test reads it once; a closed channel fails it below.
-                let _ = told.send(starting.clone());
-            }),
-            stopping: Box::new(|_| {}),
-            heard_before: Box::new(|| None),
-        };
-        let err = launch_agent(f.ask(who, None), calls)
-            .await
-            .expect_err("no start folder");
-        assert_eq!(
-            (err.step, &err.record),
-            (LaunchStep::Spawn, &RecordState::Removed),
-            "{err}"
-        );
-        let starting = heard
-            .try_recv()
-            .expect("the caller is told before the start");
-        assert_eq!(
-            starting.took_over,
-            Some(TookOver {
-                name: "ana".to_owned(),
-                from: old.clone(),
-                name_admitted: true,
-            })
-        );
-        assert_ne!(starting.short_id, old, "a new short id");
-        assert_eq!(err.took_over, None, "told once, at the start");
-        let ended = f.record(&old).await.expect("the old record is kept");
-        assert_eq!(ended.state, AgentState::Ended);
-        assert!(!ended.holds_name);
-        assert!(
-            f.record(&starting.short_id).await.is_none(),
-            "the new record is removed"
-        );
-    }
-
     /// A given name held by a record of an earlier boot of another type is not taken over: the
     /// draw stops in words that name the record, the type it has and why, nothing of this launch
     /// is saved, and the record keeps its name and state.
@@ -8839,260 +8292,6 @@ mod tests {
         assert_eq!((kept.state, kept.holds_name), (AgentState::Living, true));
         let given = f.settings.agent_short_ids_given().await.expect("ids");
         assert_eq!(given.into_iter().collect::<Vec<_>>(), [old]);
-    }
-
-    /// A saved start takes over the record that holds its name only when that record is proven of
-    /// an earlier boot by the same proof and the same lock rule as a new start's take-over, in
-    /// any state that holds a name. It then ends that record and starts a new agent under the
-    /// name with a new short id, of the record's type, in its start folder and with the call
-    /// it keeps, and tells the caller of the take-over; the program gets the kept model and
-    /// starts in the kept folder. Only an unclaimed start can use its own short id;
-    /// a bound one is refused even after its host lets go.
-    ///
-    /// Red: in `saved_found`, change
-    /// `if earlier.as_ref() == Some(&record.agent.short_id) {` to `if false {` (every case
-    /// that takes over is refused, or starts under the old short id), or to `if true {` (the
-    /// held, replaced, unreadable, this-boot and no-boot cases take over).
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_saved_start_takes_over_only_a_record_proven_of_an_earlier_boot() {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum Holder {
-            EarlierBootLivingNoHostFolder,
-            EarlierBootStarting,
-            EarlierBootMarkedLost,
-            EarlierBootLockFree,
-            EarlierBootLockHeld,
-            EarlierBootLockFileReplaced,
-            EarlierBootLockUnreadable,
-            ThisBootLiving,
-            ThisBootStarting,
-            Unclaimed,
-            NoStoredBoot,
-        }
-        #[derive(Debug, PartialEq, Eq)]
-        enum Want {
-            TakenOver,
-            AsSaved,
-            AlreadyBound,
-            NotStarting,
-        }
-        for (holder, want) in [
-            (Holder::EarlierBootLivingNoHostFolder, Want::TakenOver),
-            (Holder::EarlierBootStarting, Want::TakenOver),
-            (Holder::EarlierBootMarkedLost, Want::TakenOver),
-            (Holder::EarlierBootLockFree, Want::TakenOver),
-            (Holder::EarlierBootLockHeld, Want::NotStarting),
-            (Holder::EarlierBootLockFileReplaced, Want::NotStarting),
-            (Holder::EarlierBootLockUnreadable, Want::NotStarting),
-            (Holder::ThisBootLiving, Want::NotStarting),
-            (Holder::ThisBootStarting, Want::AlreadyBound),
-            (Holder::Unclaimed, Want::AsSaved),
-            (Holder::NoStoredBoot, Want::NotStarting),
-        ] {
-            let f = fixture().await;
-            f.add_type("coder", "codex", "{type}{n}").await;
-            let written = f.temp.path().join("written");
-            arguments_stand_in(&f.bin, "codex", &written);
-            let work = f.temp.path().join("work");
-            std::fs::create_dir_all(&work).expect("the kept start folder");
-            let hosts = f.dirs.agent_hosts().path.into_std_path_buf();
-            let claimed = match holder {
-                Holder::Unclaimed
-                | Holder::EarlierBootLivingNoHostFolder
-                | Holder::EarlierBootStarting
-                | Holder::EarlierBootMarkedLost
-                | Holder::NoStoredBoot => None,
-                _ => Some(AgentHost::claim(&hosts).expect("a host claim")),
-            };
-            let mark = match (holder, claimed.as_ref()) {
-                (Holder::Unclaimed, _) => None,
-                (Holder::NoStoredBoot, _) => Some(AgentHostMark {
-                    boot: None,
-                    ..unclaimed_earlier_host()
-                }),
-                (_, None) => Some(unclaimed_earlier_host()),
-                (Holder::ThisBootLiving | Holder::ThisBootStarting, Some(host)) => host.mark(),
-                (_, Some(host)) => host.mark().map(|mark| AgentHostMark {
-                    boot: Some(EARLIER_BOOT.to_owned()),
-                    ..mark
-                }),
-            };
-            let stored_lock = mark.as_ref().map(|mark| mark.lock);
-            let old = f.save_marked("coder", "ana", mark, &work).await;
-            let kept = KeptCall {
-                call: LaunchCall {
-                    model: Some("gpt-made-up-1".to_owned()),
-                    ..LaunchCall::default()
-                },
-                layout: None,
-            };
-            f.settings
-                .agent_record_set_launch_call(&old, &kept)
-                .await
-                .expect("a kept call");
-            if !matches!(
-                holder,
-                Holder::EarlierBootStarting | Holder::ThisBootStarting | Holder::Unclaimed
-            ) {
-                f.settings
-                    .agent_record_mark_living(&old)
-                    .await
-                    .expect("living");
-            }
-            if holder == Holder::EarlierBootMarkedLost {
-                let pass = f
-                    .settings
-                    .agent_records_lost_pass(&hosts, None)
-                    .await
-                    .expect("the lost pass");
-                assert_eq!(
-                    pass.marked_lost,
-                    std::slice::from_ref(&old),
-                    "{holder:?}: {pass}"
-                );
-            }
-            // The claim stays held only where the case needs a live host.
-            let live = match holder {
-                Holder::EarlierBootLockHeld | Holder::ThisBootLiving => claimed,
-                _ => {
-                    drop(claimed);
-                    None
-                }
-            };
-            if let Some(mark) = stored_lock
-                && matches!(
-                    holder,
-                    Holder::EarlierBootLockFileReplaced | Holder::EarlierBootLockUnreadable
-                )
-            {
-                let lock = std::fs::read_dir(&hosts)
-                    .expect("the hosts folder")
-                    .map(|entry| entry.expect("an entry").path().join("lock"))
-                    .find(|path| {
-                        std::fs::metadata(path).is_ok_and(|meta| {
-                            use std::os::unix::fs::MetadataExt as _;
-                            (meta.dev(), meta.ino()) == (mark.dev, mark.ino)
-                        })
-                    })
-                    .expect("the stored lock file");
-                if holder == Holder::EarlierBootLockFileReplaced {
-                    // Made while the first still exists, so it has another inode.
-                    let other = lock.with_extension("other");
-                    std::fs::write(&other, b"").expect("another lock file");
-                    std::fs::rename(&other, &lock).expect("put in the lock file's place");
-                } else {
-                    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
-                        .expect("make the lock file unreadable");
-                    assert!(
-                        std::fs::File::open(&lock).is_err(),
-                        "control: the lock file cannot be opened"
-                    );
-                }
-            }
-            let before = f.record(&old).await.expect("the old record");
-            let who = LaunchWho::Saved {
-                name: "ana".to_owned(),
-            };
-            let (told, heard) = std::sync::mpsc::channel();
-            let calls = LaunchCalls {
-                starting: Box::new(move |starting| {
-                    // WHY ignored: the test reads it once; a closed channel fails it below.
-                    let _ = told.send(starting.clone());
-                }),
-                stopping: Box::new(|_| {}),
-                heard_before: Box::new(|| None),
-            };
-            let launched = launch_agent(f.ask(who, None), calls).await;
-            let why = format!("{holder:?}: {launched:?}");
-            match want {
-                Want::AlreadyBound | Want::NotStarting => {
-                    let err = launched.expect_err(&why);
-                    assert_eq!(
-                        (err.step, &err.record),
-                        (LaunchStep::Record, &RecordState::LeftAsFound),
-                        "{why}"
-                    );
-                    assert!(
-                        match want {
-                            Want::AlreadyBound =>
-                                matches!(&err.source, LaunchFault::AlreadyBound { name } if name == "ana"),
-                            _ =>
-                                matches!(&err.source, LaunchFault::NotStarting { name, .. } if name == "ana"),
-                        },
-                        "{why}"
-                    );
-                    assert_eq!(err.took_over, None, "{why}");
-                    assert!(heard.try_recv().is_err(), "{why}: nothing started");
-                    let after = f.record(&old).await.expect("the record is kept");
-                    assert_eq!(
-                        (after.state, after.holds_name),
-                        (before.state, true),
-                        "{why}"
-                    );
-                    let given = f.settings.agent_short_ids_given().await.expect("ids");
-                    assert_eq!(
-                        given.into_iter().collect::<Vec<_>>(),
-                        std::slice::from_ref(&old),
-                        "{why}"
-                    );
-                }
-                Want::AsSaved => {
-                    let launched = launched.expect(&why);
-                    assert_eq!(launched.short_id, old, "{why}");
-                    let starting = heard.try_recv().expect("the caller is told");
-                    assert_eq!(starting.took_over, None, "{why}");
-                }
-                Want::TakenOver => {
-                    let launched = launched.expect(&why);
-                    assert_eq!(launched.end, ChildEnd::Exited(0), "{why}");
-                    let starting = heard.try_recv().expect("the caller is told");
-                    assert_eq!(
-                        starting.took_over,
-                        Some(TookOver {
-                            name: "ana".to_owned(),
-                            from: old.clone(),
-                            name_admitted: true,
-                        }),
-                        "{why}"
-                    );
-                    assert_ne!(starting.short_id, old, "{why}: a new short id");
-                    assert_eq!(starting.short_id, launched.short_id, "{why}");
-                    assert_eq!(
-                        (starting.name.as_str(), starting.type_name.as_str()),
-                        ("ana", "coder"),
-                        "{why}"
-                    );
-                    assert_eq!(starting.folder, work, "{why}");
-                    let ended = f.record(&old).await.expect("the old record is kept");
-                    assert_eq!(
-                        (ended.state, ended.holds_name),
-                        (AgentState::Ended, false),
-                        "{why}"
-                    );
-                    let new = f.record(&launched.short_id).await.expect("the new record");
-                    assert_eq!(new.agent.type_id, before.agent.type_id, "{why}");
-                    assert_eq!(new.agent.start_folder, before.agent.start_folder, "{why}");
-                    assert_eq!(
-                        f.settings
-                            .agent_record_launch_call(&launched.short_id)
-                            .await
-                            .expect("the call"),
-                        kept,
-                        "{why}"
-                    );
-                    let got = std::fs::read_to_string(&written).expect("the program wrote");
-                    let mut lines = got.lines();
-                    let real = std::fs::canonicalize(&work).expect("the real folder");
-                    assert_eq!(lines.next(), real.to_str(), "{why}");
-                    assert!(
-                        lines.any(|word| word == "--model=gpt-made-up-1"),
-                        "{why}: {got}"
-                    );
-                }
-            }
-            drop(live);
-        }
     }
 
     #[tokio::test]
@@ -9198,95 +8397,6 @@ mod tests {
             assert!(held.holds_name);
             assert_eq!(held.agent.host, host.mark());
         }
-    }
-
-    /// A saved start and a new start that give one name at once, while a record of an earlier
-    /// boot holds it, take it over once: one ends that record and starts, and the other does
-    /// not take it over. The program of the one that starts waits until the other has stopped,
-    /// so the name is still held when the other reads or saves. Which of the two wins, and
-    /// whether both read before either writes, is not chosen here: the store's own test of two
-    /// saves at once holds them at that point. So the store's guards on the end write are not
-    /// what this checks: with them dropped, this still passes.
-    ///
-    /// Red: in `run_begun`, change `took_over: begun.took_over.clone(),` to `took_over: None,`:
-    /// no start says it took the name over.
-    #[cfg(target_os = "macos")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_saved_and_a_new_start_at_once_take_the_name_over_once() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        let gate = f.temp.path().join("gate");
-        waiting_stand_in(&f.bin, "codex", &gate);
-        let old = f.save_of_an_earlier_boot("coder", "ana").await;
-        let stopped = Arc::new(tokio::sync::Notify::new());
-        let (told, heard) = std::sync::mpsc::channel();
-        let calls = || {
-            let told = told.clone();
-            LaunchCalls {
-                starting: Box::new(move |starting: &Starting| {
-                    // WHY ignored: the test reads every one below.
-                    let _ = told.send(starting.took_over.clone());
-                }),
-                stopping: Box::new(|_| {}),
-                heard_before: Box::new(|| None),
-            }
-        };
-        let run = |who: LaunchWho| {
-            let stopped = Arc::clone(&stopped);
-            let launch = launch_agent(f.ask(who, None), calls());
-            async move {
-                let launched = launch.await;
-                if launched.is_err() {
-                    stopped.notify_one();
-                }
-                launched
-            }
-        };
-        let saved = run(LaunchWho::Saved {
-            name: "ana".to_owned(),
-        });
-        let named = run(LaunchWho::Type {
-            name: "coder".to_owned(),
-            start_folder: f.temp.path().to_path_buf(),
-            agent_name: Some("ana".to_owned()),
-        });
-        let open = async {
-            stopped.notified().await;
-            std::fs::write(&gate, b"").expect("open the gate");
-        };
-        let (saved, named, ()) = tokio::time::timeout(Duration::from_secs(60), async {
-            tokio::join!(saved, named, open)
-        })
-        .await
-        .expect("one launch stopped and the other ended");
-        let answers = [saved, named];
-        assert_eq!(
-            answers.iter().filter(|answer| answer.is_ok()).count(),
-            1,
-            "{answers:?}"
-        );
-        // A late saved read can see the winner either before or after it marks Living.
-        for err in answers.iter().filter_map(|answer| answer.as_ref().err()) {
-            let lost = match &err.source {
-                LaunchFault::Draw(draw) => matches!(**draw, AgentStartError::NameTaken { .. }),
-                LaunchFault::NotStarting { .. } | LaunchFault::AlreadyBound { .. } => true,
-                _ => false,
-            };
-            assert!(lost && err.took_over.is_none(), "{answers:?}");
-        }
-        drop(told);
-        let took: Vec<TookOver> = heard.iter().flatten().collect();
-        assert_eq!(
-            took,
-            [TookOver {
-                name: "ana".to_owned(),
-                from: old.clone(),
-                name_admitted: true,
-            }],
-            "{answers:?}"
-        );
-        let ended = f.record(&old).await.expect("the old record is kept");
-        assert_eq!(ended.state, AgentState::Ended);
     }
 
     /// A new start that took a name over and then stopped carries the take-over in its stop,
@@ -10261,52 +9371,6 @@ mod tests {
         assert!(given.is_empty(), "no short id was given");
     }
 
-    /// It fails when the agent's program does not get every variable of the process that starts
-    /// it, or misses a variable of its line. A launch typed into a tab hands on what the tab's
-    /// shell exports, the user's `.zshrc` exports too, only so.
-    ///
-    /// Red: add `command.env_clear();` in `command_of`.
-    #[tokio::test]
-    async fn the_program_inherits_the_starting_processs_variables_and_gets_its_lines() {
-        let folder = tempfile::tempdir().expect("tempdir");
-        let spec = ChildSpec {
-            wrappers: Vec::new(),
-            program: "env".to_owned(),
-            args: Vec::new(),
-            envs: vec![(
-                "HYLLA_LINE_MARK".to_owned(),
-                OsString::from("from-the-line"),
-            )],
-        };
-        let mut command = command_of(Path::new("/usr/bin/env"), &spec, folder.path());
-        let output = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .output()
-            .await
-            .expect("run env");
-        assert!(output.status.success(), "{output:?}");
-        let seen = String::from_utf8_lossy(&output.stdout);
-        let lines: std::collections::BTreeSet<&str> = seen.lines().collect();
-        assert!(lines.contains("HYLLA_LINE_MARK=from-the-line"), "{seen}");
-        let own: Vec<String> = std::env::vars_os()
-            .filter_map(|(name, value)| Some(format!("{}={}", name.to_str()?, value.to_str()?)))
-            .filter(|pair| !pair.contains('\n'))
-            // macOS drops `DYLD_` variables when it starts a system program such as `env`.
-            .filter(|pair| !pair.starts_with("DYLD_"))
-            .collect();
-        assert!(
-            own.iter().any(|pair| pair.starts_with("PATH=")),
-            "control: this process has a PATH to hand on"
-        );
-        for pair in &own {
-            assert!(
-                lines.contains(pair.as_str()),
-                "{pair} did not reach the program"
-            );
-        }
-    }
-
     /// The core's words for a first wrapper `ful` that is on no search path. In these tests
     /// `ful` and `ocx` are example wrapper words: each test writes its own stand-in, or none.
     const WRAPPER_MISSING: &str = "no wrapper \"ful\" was found on your login shell's PATH; a \
@@ -10364,66 +9428,1010 @@ mod tests {
         ask
     }
 
-    /// A wrapped line starts the wrapper by its absolute path, not the program, and hands it
-    /// the program word as stored, the bare word, then the program's arguments, with the extra
-    /// words before the prompt's guard: the place for extra words moves by the wrapper count.
-    ///
-    /// Red: in `command_of`, change `command.args(spec.handed_on());` to
-    /// `command.args(spec.wrappers.iter().skip(1));`. Also red: in `child_spec`, change
-    /// `let at = start + wrappers.len();` to `let at = start;`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn a_wrapped_line_starts_the_wrapper_and_hands_it_the_bare_program_word() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        wrap(&f.settings, "codex-program", &["ful", "codex"]).await;
-        let written = f.temp.path().join("args");
-        recording_wrapper(&f.bin, "ful", &written);
-        let launched = launch_agent(coder_start(&f), quiet())
-            .await
-            .expect("the launch");
-        assert_eq!(
-            launched.end,
-            ChildEnd::Exited(0),
-            "the wrapper ran, not the program"
-        );
-        let args = recorded(&written);
-        assert_eq!(args.first().map(String::as_str), Some("codex"), "{args:?}");
-        assert_eq!(
-            args[args.len() - 3..],
-            ["--extra-one", "--", "hello"],
-            "{args:?}"
-        );
-    }
+    mod real_program {
+        use super::*;
 
-    /// Two wrappers stand in order: Hylla starts the first, found on the caller's search path,
-    /// and hands it the second wrapper word and the program word unchanged. Neither later word
-    /// is looked for: here neither is on any search path, and the start goes on.
-    ///
-    /// Red: in `ChildSpec::handed_on`, change `let later = self.wrappers.iter().skip(1).cloned();`
-    /// to `let later = self.wrappers.iter().skip(2).cloned();`. Also red: in `program_path`,
-    /// change `if let Some(wrapper) = spec.wrappers.first() {` to
-    /// `if let Some(wrapper) = spec.wrappers.last() {`.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn two_wrappers_start_the_first_and_later_words_are_not_looked_for() {
-        let f = fixture().await;
-        f.add_type("coder", "codex", "{type}{n}").await;
-        wrap(&f.settings, "codex-program", &["ful", "ocx", "codex"]).await;
-        let only = f.temp.path().join("only-the-wrapper");
-        let written = f.temp.path().join("args");
-        recording_wrapper(&only, "ful", &written);
-        let mut ask = coder_start(&f);
-        ask.search_path = Some(only.into_os_string());
-        let launched = launch_agent(ask, quiet()).await.expect("the launch");
-        assert_eq!(launched.end, ChildEnd::Exited(0));
-        let args = recorded(&written);
-        assert_eq!(args[..2], ["ocx", "codex"], "{args:?}");
-        assert_eq!(
-            args[args.len() - 3..],
-            ["--extra-one", "--", "hello"],
-            "{args:?}"
-        );
+        // The name-lock read exists only on macOS: the tests gated for it start or draw an agent.
+        /// A new start saves its call on its record; a saved start with no call of its own uses the
+        /// call its record keeps, and one that gives the model uses its own model and keeps it in
+        /// place of the old. The `codex` line has no board entry, so no mint runs, and its stand-in ends at
+        /// once.
+        ///
+        /// Red: in `saved_call`, answer `Ok(asked.clone())` always, and the saved preview shows no
+        /// model.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn the_call_is_kept_on_the_record_and_a_saved_start_asks_the_same() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let first = LaunchCall {
+                model: Some("gpt-made-up-1".to_owned()),
+                ..LaunchCall::default()
+            };
+            let mut ask = f.ask(
+                LaunchWho::Type {
+                    name: "coder".to_owned(),
+                    start_folder: f.temp.path().to_path_buf(),
+                    agent_name: None,
+                },
+                None,
+            );
+            ask.call = first.clone();
+            let launched = launch_agent(ask, quiet()).await.expect("it ran");
+            assert_eq!(launched.end, ChildEnd::Exited(3));
+            assert_eq!(
+                f.record(&launched.short_id)
+                    .await
+                    .expect("the ended record")
+                    .exit,
+                AgentExit::Exited(3),
+                "the record keeps how its program ended"
+            );
+            assert_eq!(
+                f.settings
+                    .agent_record_launch_call(&launched.short_id)
+                    .await
+                    .expect("the call"),
+                KeptCall {
+                    call: first.clone(),
+                    layout: None
+                }
+            );
+
+            let short_id = f.save("coder", "c9").await;
+            let kept = KeptCall {
+                call: first.clone(),
+                layout: None,
+            };
+            f.settings
+                .agent_record_set_launch_call(&short_id, &kept)
+                .await
+                .expect("a kept call");
+            let saved = LaunchWho::Saved {
+                name: "c9".to_owned(),
+            };
+            let previewed = launch_preview(&f.ask(saved.clone(), None))
+                .await
+                .expect("a preview");
+            let model: Vec<(&str, bool)> = previewed
+                .words
+                .iter()
+                .filter(|word| word.text.starts_with("--model="))
+                .map(|word| (word.text.as_str(), word.changed))
+                .collect();
+            assert_eq!(model, [("--model=gpt-made-up-1", true)]);
+
+            let second = LaunchCall {
+                model: Some("gpt-made-up-2".to_owned()),
+                ..LaunchCall::default()
+            };
+            let mut again = f.ask(saved, None);
+            again.call = second.clone();
+            let relaunched = launch_agent(again, quiet()).await.expect("it ran");
+            assert_eq!(relaunched.short_id, short_id);
+            assert_eq!(
+                f.settings
+                    .agent_record_launch_call(&short_id)
+                    .await
+                    .expect("the call"),
+                KeptCall {
+                    call: second,
+                    layout: None
+                }
+            );
+        }
+
+        /// A program that does not start removes the record its new start saved, and says so. The
+        /// `codex` line has no board entry, so no mint runs; the start folder is not there, so the
+        /// start fails and no program runs.
+        ///
+        /// Red: in `run_child`, in the `Err(cause)` arm of `command.spawn()`, change
+        /// `return Err(undone(settings, &short_id, folder.as_deref(), step, fault).await);` to
+        /// `return Err(stop(step, RecordState::LeftAsFound, fault));`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_failed_spawn_removes_the_record() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().join("gone"),
+                agent_name: None,
+            };
+            let mut started = false;
+            let err = launch_agent(f.ask(who, None), noting(&mut started))
+                .await
+                .expect_err("no start folder");
+            assert_eq!(
+                (err.step, &err.record),
+                (LaunchStep::Spawn, &RecordState::Removed)
+            );
+            assert!(err.folder.is_none(), "no mint ran, so no run folder: {err}");
+            assert!(started, "the caller is told before the start");
+            let given: Vec<ShortId> = f
+                .settings
+                .agent_short_ids_given()
+                .await
+                .expect("ids")
+                .into_iter()
+                .collect();
+            assert_eq!(given.len(), 1, "one short id was given: {given:?}");
+            assert!(f.record(&given[0]).await.is_none(), "the record is gone");
+        }
+
+        /// A real child this test starts, stopped through the same function, is reaped: a confirmed
+        /// end by the kill signal, and the child is gone. The stop goes to this child alone.
+        ///
+        /// Red: in `stop_child`, change
+        /// `let waited = tokio::time::timeout(bound, child.end()).await;` to
+        /// `let waited = Ok::<_, tokio::time::error::Elapsed>(Ok(std::os::unix::process::ExitStatusExt::from_raw(9)));`.
+        #[tokio::test]
+        async fn a_stopped_child_that_is_reaped_is_a_confirmed_exit() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let sleeper = temp.path().join("sleeper");
+            std::fs::write(&sleeper, "#!/bin/sh\nexec sleep 30\n").expect("the stand-in");
+            std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755))
+                .expect("the stand-in's mode");
+            let mut child = tokio::process::Command::new(&sleeper)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("the stand-in starts");
+            let stopped = stop_child(&mut child, STOP_WAIT).await;
+            assert!(
+                matches!(stopped, ChildStop::Ended(ChildEnd::Signalled(KILL_SIGNAL))),
+                "{stopped:?}"
+            );
+            assert!(stopped.confirmed(), "{stopped:?}");
+            assert!(child.id().is_none(), "the child was reaped");
+        }
+
+        /// Nightly only. Keep the child alive on a pipe until both reads have finished.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn a_spawned_child_records_its_kernel_identity() {
+            let f = fixture().await;
+            let id = f.save("builder", "builder9").await;
+            let mut child = tokio::process::Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("start the pipe reader");
+            let pid = child.id().expect("spawned pid");
+            let bound = bind_owned_child(&f.settings, &id, None, &mut child).await;
+            let stamp = process_start(i32::try_from(pid).expect("pid"));
+            // Closing stdin lets the reader exit even if an assertion below fails.
+            drop(child.stdin.take());
+            let status = child.wait().await.expect("reap the pipe reader");
+            bound.expect("capture the live child's identity");
+            assert!(status.success());
+            let stamp = stamp.expect("kernel read").expect("live process");
+            assert!(stamp > 0);
+            assert_eq!(
+                f.settings
+                    .agent_child_identity(&id)
+                    .await
+                    .expect("stored identity"),
+                Some((i64::from(pid), stamp))
+            );
+        }
+
+        /// A saved start keeps its short id and owns the lock named by its record until exit.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_hostless_saved_start_holds_its_recorded_host_until_exit() {
+            use std::os::unix::fs::MetadataExt;
+
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let id = f.save("coder", "ana").await;
+            let gate = f.temp.path().join("gate");
+            waiting_stand_in(&f.bin, "codex", &gate);
+            let launch = launch_agent(f.ask(saved_ana(), None), quiet());
+            let observe = async {
+                let living = reaches(&f, &id, AgentState::Living).await;
+                let mark = f.record(&id).await.and_then(|record| record.agent.host);
+                let lock = mark.as_ref().map(|mark| {
+                    let path = f
+                        .dirs
+                        .agent_hosts()
+                        .path
+                        .join(format!("host-{}/lock", mark.id));
+                    std::fs::File::open(path)
+                });
+                let held = lock.as_ref().is_some_and(|file| {
+                    file.as_ref().is_ok_and(|lock| {
+                        matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                    })
+                });
+                std::fs::write(&gate, b"").expect("release the stand-in");
+                (living, mark, lock, held)
+            };
+            let (result, (living, mark, lock, held)) = tokio::join!(launch, observe);
+            let launched = result.expect("saved start");
+            assert_eq!(launched.short_id, id);
+            assert!(living, "the same record became living");
+            let mark = mark.expect("the living saved record names its host");
+            assert!(mark.boot.is_some(), "the host kept its boot id");
+            let lock = lock
+                .expect("the lock named by the host")
+                .expect("open lock");
+            let meta = lock.metadata().expect("the lock identity");
+            assert_eq!((mark.lock.dev, mark.lock.ino), (meta.dev(), meta.ino()));
+            assert!(held, "the child owner held the lock");
+            lock.try_lock()
+                .expect("the owner released the lock on exit");
+        }
+
+        /// A launch whose future is dropped after its program started still marks the record ended
+        /// when the program ends: the owner task holds the program, not the caller, and the program
+        /// runs on until it sees the gate. Before the program ends the record is living.
+        ///
+        /// Red: in `run_child`, change `let owner = tokio::spawn(own(owned, child, reply));` to
+        /// `let owner = tokio::spawn(async {}); own(owned, child, reply).await;`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_dropped_launch_after_the_spawn_still_ends_the_record_when_the_program_ends() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let gate = f.temp.path().join("gate");
+            waiting_stand_in(&f.bin, "codex", &gate);
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
+            };
+            let (told, heard) = std::sync::mpsc::channel();
+            let calls = LaunchCalls {
+                starting: Box::new(move |starting| {
+                    // WHY ignored: the test reads the short id once; a closed channel fails it below.
+                    let _ = told.send(starting.short_id.clone());
+                }),
+                stopping: Box::new(|_| {}),
+                heard_before: Box::new(|| None),
+            };
+            let mut launch = Box::pin(launch_agent(f.ask(who, None), calls));
+            let short_id = tokio::time::timeout(BOUND, async {
+                let mut short_id = None;
+                loop {
+                    tokio::select! {
+                        end = &mut launch => panic!("the launch ended before the drop: {end:?}"),
+                        () = tokio::time::sleep(POLL) => {}
+                    }
+                    if short_id.is_none() {
+                        short_id = heard.try_recv().ok();
+                    }
+                    if let Some(short_id) = &short_id {
+                        let living = f
+                            .record(short_id)
+                            .await
+                            .is_some_and(|record| record.state == AgentState::Living);
+                        if living {
+                            return short_id.clone();
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("the program started and its record is living");
+            drop(launch);
+            let record = f.record(&short_id).await.expect("the record");
+            assert_eq!(record.state, AgentState::Living, "the program still runs");
+            #[cfg(target_os = "macos")]
+            let captured = f
+                .settings
+                .agent_child_identity(&short_id)
+                .await
+                .expect("read child identity");
+            std::fs::write(&gate, b"").expect("the gate file");
+            assert!(
+                reaches(&f, &short_id, AgentState::Ended).await,
+                "the record is marked ended once the program ends"
+            );
+            assert!(
+                f.temp.path().join("gate.seen").exists(),
+                "the program ran on after the drop until it saw the gate"
+            );
+            #[cfg(target_os = "macos")]
+            {
+                let child_pid: i64 = std::fs::read_to_string(gate.with_extension("pid"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let (stored_pid, start) = captured.expect("living record names the spawned child");
+                assert_eq!(stored_pid, child_pid);
+                assert!(start > 0);
+            }
+        }
+
+        /// Once its program ends, the owner of a launch marks the record ended, then asks the core,
+        /// over its socket, to mark the agent's duties under the record's short id, once. The launch
+        /// itself writes nothing on the board: no mark and no notice of any writer. The record names
+        /// no terminal, so the ask carries the short id alone.
+        ///
+        /// Red: in `own_child`, change `Ok(()) => Some(core.agent_ended(&short_id).await),` to
+        /// `Ok(()) => None,`.
+        #[tokio::test]
+        async fn the_owner_asks_the_core_once_its_program_ends() {
+            let f = fixture().await;
+            let short_id = f.save("builder", "builder9").await;
+            assert_eq!(
+                f.record(&short_id).await.expect("saved").agent.terminal,
+                None
+            );
+            let (work, limits) = test_board::open(&f.dirs).await;
+            let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
+            let dir = socket_dir();
+            let socket = dir.path().join("s.sock");
+            let (heard, asked) = std::sync::mpsc::channel();
+            fake_core(&socket, heard);
+            let owned = owned_by(&f, &short_id, CoreSocket { socket });
+            let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
+                .await
+                .expect("the program ends")
+                .expect("the launch ran");
+            assert_eq!(launched.end, ChildEnd::Exited(3));
+            assert!(launched.end_write.is_ok(), "{launched:?}");
+            let record = f.record(&short_id).await.expect("the record is kept");
+            assert_eq!(record.state, AgentState::Ended);
+            assert_eq!(launched.board_ask, Some(Ok(())), "{launched:?}");
+            let got: Vec<String> = asked.try_iter().collect();
+            assert_eq!(got, [short_id.as_str().to_owned()]);
+            assert_eq!(launched.to_string(), "builder9 ended: exit 3");
+            assert_eq!(
+                test_board::mark_on(&work, &held).await,
+                None,
+                "the launch marked"
+            );
+            let told = test_board::notices(&work, &held, "builder9").await;
+            assert!(told.is_empty(), "the launch wrote a notice: {told:?}");
+        }
+
+        /// When no core listens on the socket at the program's end, the record is still ended, the
+        /// end line says loudly that the board duties were left unmarked, naming the agent and its
+        /// short id, and the launch marks nothing itself.
+        ///
+        /// Red: in `Launched`'s `Display`, drop the `if let Some(Err(why)) = &self.board_ask` part.
+        #[tokio::test]
+        async fn an_unreachable_core_leaves_the_duties_unmarked_with_a_loud_line() {
+            let f = fixture().await;
+            let short_id = f.save("builder", "builder9").await;
+            let (work, limits) = test_board::open(&f.dirs).await;
+            let held = test_board::duty_of(&work, &limits, "held", "builder9").await;
+            let dir = socket_dir();
+            let core = CoreSocket {
+                socket: dir.path().join("s.sock"),
+            };
+            let owned = owned_by(&f, &short_id, core);
+            let launched = tokio::time::timeout(BOUND, own_child(owned, stand_in_child(&f)))
+                .await
+                .expect("the program ends")
+                .expect("the launch ran");
+            let record = f.record(&short_id).await.expect("the record is kept");
+            assert_eq!(record.state, AgentState::Ended);
+            assert!(matches!(&launched.board_ask, Some(Err(_))), "{launched:?}");
+            let line = launched.to_string();
+            for part in [
+                "builder9 ended: exit 3; BOARD DUTIES LEFT UNMARKED",
+                "builder9 (abcdef)",
+                "not marked",
+            ] {
+                assert!(line.contains(part), "{line}");
+            }
+            assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
+        }
+
+        /// The name check before a start is the record's own: a name whose record is ended is free
+        /// to give again at once, though its duties on the board are not marked yet and no core
+        /// was told of its end. The board's marks play no part in it.
+        ///
+        /// Red: in `agent_record_save`'s name check in hylla-settings, count an ended record of the
+        /// name as holding it.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn an_ended_name_is_given_again_while_its_duties_are_unmarked() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let old = f.save("coder", "ana").await;
+            f.settings
+                .agent_record_mark_living(&old)
+                .await
+                .expect("living");
+            f.settings
+                .agent_record_mark_ended(&old, SystemTime::now().into())
+                .await
+                .expect("ended");
+            let (work, limits) = test_board::open(&f.dirs).await;
+            let held = test_board::duty_of(&work, &limits, "held", "ana").await;
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: Some("ana".to_owned()),
+            };
+            let launched = launch_agent(f.ask(who, None), quiet())
+                .await
+                .expect("the name is free");
+            assert_eq!(launched.name, "ana");
+            assert_ne!(launched.short_id, old);
+            assert_eq!(test_board::mark_on(&work, &held).await, None, "marked");
+        }
+
+        /// A type whose profile is `codex` and that has no model still starts: the codex model
+        /// place is optional, so the line leaves it out and the program runs.
+        ///
+        /// Red: in `SettingsDb::agent_type_start_line`, replace the `missing_model` guard by a
+        /// refusal whenever the model is `None` and the profile holds a `{model}` slot
+        /// (`Template::holds_slot("model")`). Also red: in `seed/start_profiles.json`, change the
+        /// `codex-model` place of `codex` to `"optional": false`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_codex_type_with_no_model_still_starts() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let coder = f.type_id("coder").await;
+            let stored = f
+                .settings
+                .agent_type_get(&coder)
+                .await
+                .expect("the coder")
+                .expect("the coder is stored");
+            assert_eq!(
+                stored.declaration.model, "",
+                "control: the copy has no model"
+            );
+            let written = f.temp.path().join("name");
+            naming_stand_in(&f.bin, "codex", &written);
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: None,
+            };
+            let launched = launch_agent(f.ask(who, None), quiet())
+                .await
+                .expect("a codex type with no model starts");
+            assert_eq!(launched.end, ChildEnd::Exited(0));
+        }
+
+        /// A name the person gives is the agent's name: the record holds it, and the program gets
+        /// it as `HYLLA_AGENT_NAME`.
+        ///
+        /// Red: in `draw_start`, change `name: drawing.name.map(str::to_owned),` to `name: None,`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_given_name_is_the_agents_name() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let written = f.temp.path().join("name");
+            naming_stand_in(&f.bin, "codex", &written);
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: Some("ana".to_owned()),
+            };
+            let launched = launch_agent(f.ask(who, None), quiet())
+                .await
+                .expect("the launch");
+            assert_eq!(launched.name, "ana");
+            let record = f.record(&launched.short_id).await.expect("the record");
+            assert_eq!(record.agent.name, "ana");
+            let got = std::fs::read_to_string(&written).expect("the program wrote its name");
+            assert_eq!(got, "ana");
+        }
+
+        /// A given name held by a living record of an earlier boot is taken over: the caller is
+        /// told which record before the start, that record is ended and kept under its short id,
+        /// and the new start has a new short id. The `codex` line has no board entry, so no mint
+        /// runs; the start folder is not there, so the start fails after the caller is told, and
+        /// the new record is removed while the old one stays ended. The caller was told of the
+        /// take-over at the start, so the stop does not carry it again.
+        ///
+        /// Red: in `draw_start`, change
+        /// `take_over: Some(context.dirs.clone()),` to
+        /// `take_over: None,`: the draw then stops with the name taken. Also red: in
+        /// `launch_watched`, change `if told.load(Ordering::SeqCst) {` to `if false {`: the stop
+        /// says the take-over a second time.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_given_name_held_by_a_record_of_an_earlier_boot_is_taken_over() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let old = f.save_of_an_earlier_boot("coder", "ana").await;
+            let who = LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().join("gone"),
+                agent_name: Some("ana".to_owned()),
+            };
+            let (told, heard) = std::sync::mpsc::channel();
+            let calls = LaunchCalls {
+                starting: Box::new(move |starting| {
+                    // WHY ignored: the test reads it once; a closed channel fails it below.
+                    let _ = told.send(starting.clone());
+                }),
+                stopping: Box::new(|_| {}),
+                heard_before: Box::new(|| None),
+            };
+            let err = launch_agent(f.ask(who, None), calls)
+                .await
+                .expect_err("no start folder");
+            assert_eq!(
+                (err.step, &err.record),
+                (LaunchStep::Spawn, &RecordState::Removed),
+                "{err}"
+            );
+            let starting = heard
+                .try_recv()
+                .expect("the caller is told before the start");
+            assert_eq!(
+                starting.took_over,
+                Some(TookOver {
+                    name: "ana".to_owned(),
+                    from: old.clone(),
+                    name_admitted: true,
+                })
+            );
+            assert_ne!(starting.short_id, old, "a new short id");
+            assert_eq!(err.took_over, None, "told once, at the start");
+            let ended = f.record(&old).await.expect("the old record is kept");
+            assert_eq!(ended.state, AgentState::Ended);
+            assert!(!ended.holds_name);
+            assert!(
+                f.record(&starting.short_id).await.is_none(),
+                "the new record is removed"
+            );
+        }
+
+        /// A saved start takes over the record that holds its name only when that record is proven of
+        /// an earlier boot by the same proof and the same lock rule as a new start's take-over, in
+        /// any state that holds a name. It then ends that record and starts a new agent under the
+        /// name with a new short id, of the record's type, in its start folder and with the call
+        /// it keeps, and tells the caller of the take-over; the program gets the kept model and
+        /// starts in the kept folder. Only an unclaimed start can use its own short id;
+        /// a bound one is refused even after its host lets go.
+        ///
+        /// Red: in `saved_found`, change
+        /// `if earlier.as_ref() == Some(&record.agent.short_id) {` to `if false {` (every case
+        /// that takes over is refused, or starts under the old short id), or to `if true {` (the
+        /// held, replaced, unreadable, this-boot and no-boot cases take over).
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_saved_start_takes_over_only_a_record_proven_of_an_earlier_boot() {
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            enum Holder {
+                EarlierBootLivingNoHostFolder,
+                EarlierBootStarting,
+                EarlierBootMarkedLost,
+                EarlierBootLockFree,
+                EarlierBootLockHeld,
+                EarlierBootLockFileReplaced,
+                EarlierBootLockUnreadable,
+                ThisBootLiving,
+                ThisBootStarting,
+                Unclaimed,
+                NoStoredBoot,
+            }
+            #[derive(Debug, PartialEq, Eq)]
+            enum Want {
+                TakenOver,
+                AsSaved,
+                AlreadyBound,
+                NotStarting,
+            }
+            for (holder, want) in [
+                (Holder::EarlierBootLivingNoHostFolder, Want::TakenOver),
+                (Holder::EarlierBootStarting, Want::TakenOver),
+                (Holder::EarlierBootMarkedLost, Want::TakenOver),
+                (Holder::EarlierBootLockFree, Want::TakenOver),
+                (Holder::EarlierBootLockHeld, Want::NotStarting),
+                (Holder::EarlierBootLockFileReplaced, Want::NotStarting),
+                (Holder::EarlierBootLockUnreadable, Want::NotStarting),
+                (Holder::ThisBootLiving, Want::NotStarting),
+                (Holder::ThisBootStarting, Want::AlreadyBound),
+                (Holder::Unclaimed, Want::AsSaved),
+                (Holder::NoStoredBoot, Want::NotStarting),
+            ] {
+                let f = fixture().await;
+                f.add_type("coder", "codex", "{type}{n}").await;
+                let written = f.temp.path().join("written");
+                arguments_stand_in(&f.bin, "codex", &written);
+                let work = f.temp.path().join("work");
+                std::fs::create_dir_all(&work).expect("the kept start folder");
+                let hosts = f.dirs.agent_hosts().path.into_std_path_buf();
+                let claimed = match holder {
+                    Holder::Unclaimed
+                    | Holder::EarlierBootLivingNoHostFolder
+                    | Holder::EarlierBootStarting
+                    | Holder::EarlierBootMarkedLost
+                    | Holder::NoStoredBoot => None,
+                    _ => Some(AgentHost::claim(&hosts).expect("a host claim")),
+                };
+                let mark = match (holder, claimed.as_ref()) {
+                    (Holder::Unclaimed, _) => None,
+                    (Holder::NoStoredBoot, _) => Some(AgentHostMark {
+                        boot: None,
+                        ..unclaimed_earlier_host()
+                    }),
+                    (_, None) => Some(unclaimed_earlier_host()),
+                    (Holder::ThisBootLiving | Holder::ThisBootStarting, Some(host)) => host.mark(),
+                    (_, Some(host)) => host.mark().map(|mark| AgentHostMark {
+                        boot: Some(EARLIER_BOOT.to_owned()),
+                        ..mark
+                    }),
+                };
+                let stored_lock = mark.as_ref().map(|mark| mark.lock);
+                let old = f.save_marked("coder", "ana", mark, &work).await;
+                let kept = KeptCall {
+                    call: LaunchCall {
+                        model: Some("gpt-made-up-1".to_owned()),
+                        ..LaunchCall::default()
+                    },
+                    layout: None,
+                };
+                f.settings
+                    .agent_record_set_launch_call(&old, &kept)
+                    .await
+                    .expect("a kept call");
+                if !matches!(
+                    holder,
+                    Holder::EarlierBootStarting | Holder::ThisBootStarting | Holder::Unclaimed
+                ) {
+                    f.settings
+                        .agent_record_mark_living(&old)
+                        .await
+                        .expect("living");
+                }
+                if holder == Holder::EarlierBootMarkedLost {
+                    let pass = f
+                        .settings
+                        .agent_records_lost_pass(&hosts, None)
+                        .await
+                        .expect("the lost pass");
+                    assert_eq!(
+                        pass.marked_lost,
+                        std::slice::from_ref(&old),
+                        "{holder:?}: {pass}"
+                    );
+                }
+                // The claim stays held only where the case needs a live host.
+                let live = match holder {
+                    Holder::EarlierBootLockHeld | Holder::ThisBootLiving => claimed,
+                    _ => {
+                        drop(claimed);
+                        None
+                    }
+                };
+                if let Some(mark) = stored_lock
+                    && matches!(
+                        holder,
+                        Holder::EarlierBootLockFileReplaced | Holder::EarlierBootLockUnreadable
+                    )
+                {
+                    let lock = std::fs::read_dir(&hosts)
+                        .expect("the hosts folder")
+                        .map(|entry| entry.expect("an entry").path().join("lock"))
+                        .find(|path| {
+                            std::fs::metadata(path).is_ok_and(|meta| {
+                                use std::os::unix::fs::MetadataExt as _;
+                                (meta.dev(), meta.ino()) == (mark.dev, mark.ino)
+                            })
+                        })
+                        .expect("the stored lock file");
+                    if holder == Holder::EarlierBootLockFileReplaced {
+                        // Made while the first still exists, so it has another inode.
+                        let other = lock.with_extension("other");
+                        std::fs::write(&other, b"").expect("another lock file");
+                        std::fs::rename(&other, &lock).expect("put in the lock file's place");
+                    } else {
+                        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
+                            .expect("make the lock file unreadable");
+                        assert!(
+                            std::fs::File::open(&lock).is_err(),
+                            "control: the lock file cannot be opened"
+                        );
+                    }
+                }
+                let before = f.record(&old).await.expect("the old record");
+                let who = LaunchWho::Saved {
+                    name: "ana".to_owned(),
+                };
+                let (told, heard) = std::sync::mpsc::channel();
+                let calls = LaunchCalls {
+                    starting: Box::new(move |starting| {
+                        // WHY ignored: the test reads it once; a closed channel fails it below.
+                        let _ = told.send(starting.clone());
+                    }),
+                    stopping: Box::new(|_| {}),
+                    heard_before: Box::new(|| None),
+                };
+                let launched = launch_agent(f.ask(who, None), calls).await;
+                let why = format!("{holder:?}: {launched:?}");
+                match want {
+                    Want::AlreadyBound | Want::NotStarting => {
+                        let err = launched.expect_err(&why);
+                        assert_eq!(
+                            (err.step, &err.record),
+                            (LaunchStep::Record, &RecordState::LeftAsFound),
+                            "{why}"
+                        );
+                        assert!(
+                            match want {
+                                Want::AlreadyBound =>
+                                    matches!(&err.source, LaunchFault::AlreadyBound { name } if name == "ana"),
+                                _ =>
+                                    matches!(&err.source, LaunchFault::NotStarting { name, .. } if name == "ana"),
+                            },
+                            "{why}"
+                        );
+                        assert_eq!(err.took_over, None, "{why}");
+                        assert!(heard.try_recv().is_err(), "{why}: nothing started");
+                        let after = f.record(&old).await.expect("the record is kept");
+                        assert_eq!(
+                            (after.state, after.holds_name),
+                            (before.state, true),
+                            "{why}"
+                        );
+                        let given = f.settings.agent_short_ids_given().await.expect("ids");
+                        assert_eq!(
+                            given.into_iter().collect::<Vec<_>>(),
+                            std::slice::from_ref(&old),
+                            "{why}"
+                        );
+                    }
+                    Want::AsSaved => {
+                        let launched = launched.expect(&why);
+                        assert_eq!(launched.short_id, old, "{why}");
+                        let starting = heard.try_recv().expect("the caller is told");
+                        assert_eq!(starting.took_over, None, "{why}");
+                    }
+                    Want::TakenOver => {
+                        let launched = launched.expect(&why);
+                        assert_eq!(launched.end, ChildEnd::Exited(0), "{why}");
+                        let starting = heard.try_recv().expect("the caller is told");
+                        assert_eq!(
+                            starting.took_over,
+                            Some(TookOver {
+                                name: "ana".to_owned(),
+                                from: old.clone(),
+                                name_admitted: true,
+                            }),
+                            "{why}"
+                        );
+                        assert_ne!(starting.short_id, old, "{why}: a new short id");
+                        assert_eq!(starting.short_id, launched.short_id, "{why}");
+                        assert_eq!(
+                            (starting.name.as_str(), starting.type_name.as_str()),
+                            ("ana", "coder"),
+                            "{why}"
+                        );
+                        assert_eq!(starting.folder, work, "{why}");
+                        let ended = f.record(&old).await.expect("the old record is kept");
+                        assert_eq!(
+                            (ended.state, ended.holds_name),
+                            (AgentState::Ended, false),
+                            "{why}"
+                        );
+                        let new = f.record(&launched.short_id).await.expect("the new record");
+                        assert_eq!(new.agent.type_id, before.agent.type_id, "{why}");
+                        assert_eq!(new.agent.start_folder, before.agent.start_folder, "{why}");
+                        assert_eq!(
+                            f.settings
+                                .agent_record_launch_call(&launched.short_id)
+                                .await
+                                .expect("the call"),
+                            kept,
+                            "{why}"
+                        );
+                        let got = std::fs::read_to_string(&written).expect("the program wrote");
+                        let mut lines = got.lines();
+                        let real = std::fs::canonicalize(&work).expect("the real folder");
+                        assert_eq!(lines.next(), real.to_str(), "{why}");
+                        assert!(
+                            lines.any(|word| word == "--model=gpt-made-up-1"),
+                            "{why}: {got}"
+                        );
+                    }
+                }
+                drop(live);
+            }
+        }
+
+        /// A saved start and a new start that give one name at once, while a record of an earlier
+        /// boot holds it, take it over once: one ends that record and starts, and the other does
+        /// not take it over. The program of the one that starts waits until the other has stopped,
+        /// so the name is still held when the other reads or saves. Which of the two wins, and
+        /// whether both read before either writes, is not chosen here: the store's own test of two
+        /// saves at once holds them at that point. So the store's guards on the end write are not
+        /// what this checks: with them dropped, this still passes.
+        ///
+        /// Red: in `run_begun`, change `took_over: begun.took_over.clone(),` to `took_over: None,`:
+        /// no start says it took the name over.
+        #[cfg(target_os = "macos")]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_saved_and_a_new_start_at_once_take_the_name_over_once() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            let gate = f.temp.path().join("gate");
+            waiting_stand_in(&f.bin, "codex", &gate);
+            let old = f.save_of_an_earlier_boot("coder", "ana").await;
+            let stopped = Arc::new(tokio::sync::Notify::new());
+            let (told, heard) = std::sync::mpsc::channel();
+            let calls = || {
+                let told = told.clone();
+                LaunchCalls {
+                    starting: Box::new(move |starting: &Starting| {
+                        // WHY ignored: the test reads every one below.
+                        let _ = told.send(starting.took_over.clone());
+                    }),
+                    stopping: Box::new(|_| {}),
+                    heard_before: Box::new(|| None),
+                }
+            };
+            let run = |who: LaunchWho| {
+                let stopped = Arc::clone(&stopped);
+                let launch = launch_agent(f.ask(who, None), calls());
+                async move {
+                    let launched = launch.await;
+                    if launched.is_err() {
+                        stopped.notify_one();
+                    }
+                    launched
+                }
+            };
+            let saved = run(LaunchWho::Saved {
+                name: "ana".to_owned(),
+            });
+            let named = run(LaunchWho::Type {
+                name: "coder".to_owned(),
+                start_folder: f.temp.path().to_path_buf(),
+                agent_name: Some("ana".to_owned()),
+            });
+            let open = async {
+                stopped.notified().await;
+                std::fs::write(&gate, b"").expect("open the gate");
+            };
+            let (saved, named, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::join!(saved, named, open)
+            })
+            .await
+            .expect("one launch stopped and the other ended");
+            let answers = [saved, named];
+            assert_eq!(
+                answers.iter().filter(|answer| answer.is_ok()).count(),
+                1,
+                "{answers:?}"
+            );
+            // A late saved read can see the winner either before or after it marks Living.
+            for err in answers.iter().filter_map(|answer| answer.as_ref().err()) {
+                let lost = match &err.source {
+                    LaunchFault::Draw(draw) => matches!(**draw, AgentStartError::NameTaken { .. }),
+                    LaunchFault::NotStarting { .. } | LaunchFault::AlreadyBound { .. } => true,
+                    _ => false,
+                };
+                assert!(lost && err.took_over.is_none(), "{answers:?}");
+            }
+            drop(told);
+            let took: Vec<TookOver> = heard.iter().flatten().collect();
+            assert_eq!(
+                took,
+                [TookOver {
+                    name: "ana".to_owned(),
+                    from: old.clone(),
+                    name_admitted: true,
+                }],
+                "{answers:?}"
+            );
+            let ended = f.record(&old).await.expect("the old record is kept");
+            assert_eq!(ended.state, AgentState::Ended);
+        }
+
+        /// It fails when the agent's program does not get every variable of the process that starts
+        /// it, or misses a variable of its line. A launch typed into a tab hands on what the tab's
+        /// shell exports, the user's `.zshrc` exports too, only so.
+        ///
+        /// Red: add `command.env_clear();` in `command_of`.
+        #[tokio::test]
+        async fn the_program_inherits_the_starting_processs_variables_and_gets_its_lines() {
+            let folder = tempfile::tempdir().expect("tempdir");
+            let spec = ChildSpec {
+                wrappers: Vec::new(),
+                program: "env".to_owned(),
+                args: Vec::new(),
+                envs: vec![(
+                    "HYLLA_LINE_MARK".to_owned(),
+                    OsString::from("from-the-line"),
+                )],
+            };
+            let mut command = command_of(Path::new("/usr/bin/env"), &spec, folder.path());
+            let output = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .output()
+                .await
+                .expect("run env");
+            assert!(output.status.success(), "{output:?}");
+            let seen = String::from_utf8_lossy(&output.stdout);
+            let lines: std::collections::BTreeSet<&str> = seen.lines().collect();
+            assert!(lines.contains("HYLLA_LINE_MARK=from-the-line"), "{seen}");
+            let own: Vec<String> = std::env::vars_os()
+                .filter_map(|(name, value)| Some(format!("{}={}", name.to_str()?, value.to_str()?)))
+                .filter(|pair| !pair.contains('\n'))
+                // macOS drops `DYLD_` variables when it starts a system program such as `env`.
+                .filter(|pair| !pair.starts_with("DYLD_"))
+                .collect();
+            assert!(
+                own.iter().any(|pair| pair.starts_with("PATH=")),
+                "control: this process has a PATH to hand on"
+            );
+            for pair in &own {
+                assert!(
+                    lines.contains(pair.as_str()),
+                    "{pair} did not reach the program"
+                );
+            }
+        }
+
+        /// A wrapped line starts the wrapper by its absolute path, not the program, and hands it
+        /// the program word as stored, the bare word, then the program's arguments, with the extra
+        /// words before the prompt's guard: the place for extra words moves by the wrapper count.
+        ///
+        /// Red: in `command_of`, change `command.args(spec.handed_on());` to
+        /// `command.args(spec.wrappers.iter().skip(1));`. Also red: in `child_spec`, change
+        /// `let at = start + wrappers.len();` to `let at = start;`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn a_wrapped_line_starts_the_wrapper_and_hands_it_the_bare_program_word() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            wrap(&f.settings, "codex-program", &["ful", "codex"]).await;
+            let written = f.temp.path().join("args");
+            recording_wrapper(&f.bin, "ful", &written);
+            let launched = launch_agent(coder_start(&f), quiet())
+                .await
+                .expect("the launch");
+            assert_eq!(
+                launched.end,
+                ChildEnd::Exited(0),
+                "the wrapper ran, not the program"
+            );
+            let args = recorded(&written);
+            assert_eq!(args.first().map(String::as_str), Some("codex"), "{args:?}");
+            assert_eq!(
+                args[args.len() - 3..],
+                ["--extra-one", "--", "hello"],
+                "{args:?}"
+            );
+        }
+
+        /// Two wrappers stand in order: Hylla starts the first, found on the caller's search path,
+        /// and hands it the second wrapper word and the program word unchanged. Neither later word
+        /// is looked for: here neither is on any search path, and the start goes on.
+        ///
+        /// Red: in `ChildSpec::handed_on`, change `let later = self.wrappers.iter().skip(1).cloned();`
+        /// to `let later = self.wrappers.iter().skip(2).cloned();`. Also red: in `program_path`,
+        /// change `if let Some(wrapper) = spec.wrappers.first() {` to
+        /// `if let Some(wrapper) = spec.wrappers.last() {`.
+        #[cfg(target_os = "macos")]
+        #[tokio::test]
+        async fn two_wrappers_start_the_first_and_later_words_are_not_looked_for() {
+            let f = fixture().await;
+            f.add_type("coder", "codex", "{type}{n}").await;
+            wrap(&f.settings, "codex-program", &["ful", "ocx", "codex"]).await;
+            let only = f.temp.path().join("only-the-wrapper");
+            let written = f.temp.path().join("args");
+            recording_wrapper(&only, "ful", &written);
+            let mut ask = coder_start(&f);
+            ask.search_path = Some(only.into_os_string());
+            let launched = launch_agent(ask, quiet()).await.expect("the launch");
+            assert_eq!(launched.end, ChildEnd::Exited(0));
+            let args = recorded(&written);
+            assert_eq!(args[..2], ["ocx", "codex"], "{args:?}");
+            assert_eq!(
+                args[args.len() - 3..],
+                ["--extra-one", "--", "hello"],
+                "{args:?}"
+            );
+        }
     }
 
     /// A first wrapper not on the search path stops a new start before anything is saved, in

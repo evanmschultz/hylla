@@ -730,11 +730,11 @@ impl LspSessions {
                     Client::new_stdio_in_with_env(&argv, started.root.as_std_path(), env)
                 }
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-doubles"))]
             let spawned = server
                 .peer
                 .map_or_else(stdio, |peer| Ok(peer.client(&server.args)));
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-doubles")))]
             let spawned = stdio();
             match spawned {
                 Ok(mut client) => {

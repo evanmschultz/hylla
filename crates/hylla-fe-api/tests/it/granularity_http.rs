@@ -167,156 +167,160 @@ fn declared_value(body: &str) -> String {
         .to_owned()
 }
 
-/// Clause 1: BOTH halves of the `(group, node type)` key discriminate.
-///
-/// TWO pairs, and neither alone is the oracle. Pair A — two node types in ONE
-/// group — goes red only when the node-type half stops discriminating; pair B —
-/// the SAME node type under TWO groups — goes red only when the group half
-/// does. A lookup that dropped either half keeps the other pair green, which is
-/// why both are asserted here.
-///
-/// STATED COVERAGE LIMIT: this proves the key survives the HTTP round trip. It
-/// says nothing about what any consumer does with the value.
-#[test]
-fn granularity_http_honours_both_halves_of_the_key() {
-    let server = start_devserver();
+mod real_program {
+    use super::*;
 
-    // Pair A: two node types, one group.
-    declare(&server, PROSE, "function", "one paragraph");
-    declare(&server, PROSE, "module", "one sentence per public item");
-    // Pair B: one node type, two groups.
-    declare(&server, MATH, "function", "  Fine-Grained  ");
+    /// Clause 1: BOTH halves of the `(group, node type)` key discriminate.
+    ///
+    /// TWO pairs, and neither alone is the oracle. Pair A — two node types in ONE
+    /// group — goes red only when the node-type half stops discriminating; pair B —
+    /// the SAME node type under TWO groups — goes red only when the group half
+    /// does. A lookup that dropped either half keeps the other pair green, which is
+    /// why both are asserted here.
+    ///
+    /// STATED COVERAGE LIMIT: this proves the key survives the HTTP round trip. It
+    /// says nothing about what any consumer does with the value.
+    #[test]
+    fn granularity_http_honours_both_halves_of_the_key() {
+        let server = start_devserver();
 
-    let expected = [
-        (PROSE, "function", "one paragraph"),
-        (PROSE, "module", "one sentence per public item"),
-        (MATH, "function", "  Fine-Grained  "),
-    ];
-    for (group, node_type, want) in expected {
-        let (status, body) = read_back(&server, group, node_type);
-        assert_eq!(
-            status, 200,
-            "GET ({group:?}, {node_type:?}) must find its own declaration, got {status}: {body}"
-        );
+        // Pair A: two node types, one group.
+        declare(&server, PROSE, "function", "one paragraph");
+        declare(&server, PROSE, "module", "one sentence per public item");
+        // Pair B: one node type, two groups.
+        declare(&server, MATH, "function", "  Fine-Grained  ");
+
+        let expected = [
+            (PROSE, "function", "one paragraph"),
+            (PROSE, "module", "one sentence per public item"),
+            (MATH, "function", "  Fine-Grained  "),
+        ];
+        for (group, node_type, want) in expected {
+            let (status, body) = read_back(&server, group, node_type);
+            assert_eq!(
+                status, 200,
+                "GET ({group:?}, {node_type:?}) must find its own declaration, got {status}: {body}"
+            );
+            assert_eq!(
+                declared_value(&body),
+                want,
+                "({group:?}, {node_type:?}) must read back its OWN value, not a sibling's"
+            );
+        }
+    }
+
+    /// Clause 2: a declaration returns verbatim, and a second write replaces it.
+    ///
+    /// The two values are chosen so a trim, a case fold or an ASCII assumption each
+    /// changes the bytes, so "verbatim" is asserted rather than assumed.
+    #[test]
+    fn granularity_http_returns_a_declaration_verbatim_and_a_rewrite_replaces_it() {
+        let server = start_devserver();
+
+        let first = "  Fine-Grained  ";
+        let second = "по абзацу на каждое утверждение";
+
+        declare(&server, MATH, "theorem", first);
+        let (status, body) = read_back(&server, MATH, "theorem");
+        assert_eq!(status, 200, "first read: {body}");
         assert_eq!(
             declared_value(&body),
-            want,
-            "({group:?}, {node_type:?}) must read back its OWN value, not a sibling's"
+            first,
+            "the first declaration must return byte-identical"
+        );
+
+        declare(&server, MATH, "theorem", second);
+        let (status, body) = read_back(&server, MATH, "theorem");
+        assert_eq!(status, 200, "second read: {body}");
+        assert_eq!(
+            declared_value(&body),
+            second,
+            "the second write must be what the next read returns"
         );
     }
-}
 
-/// Clause 2: a declaration returns verbatim, and a second write replaces it.
-///
-/// The two values are chosen so a trim, a case fold or an ASCII assumption each
-/// changes the bytes, so "verbatim" is asserted rather than assumed.
-#[test]
-fn granularity_http_returns_a_declaration_verbatim_and_a_rewrite_replaces_it() {
-    let server = start_devserver();
+    /// Clause 3: a key the user never set is reported UNSET, distinguishably from
+    /// one deliberately set.
+    ///
+    /// The two SIBLINGS are what stop this passing for the wrong reason — the same
+    /// node type in ANOTHER group and another node type in the SAME group are both
+    /// present, so a lookup that dropped either key half would answer with a value.
+    ///
+    /// STATED COVERAGE LIMIT: this is about what the SURFACE reports. It does not
+    /// reach any consumer's handling of an unset value.
+    #[test]
+    fn granularity_http_reports_an_undeclared_key_as_unset() {
+        let server = start_devserver();
 
-    let first = "  Fine-Grained  ";
-    let second = "по абзацу на каждое утверждение";
+        declare(&server, PROSE, "theorem", "the prose group's theorem rule");
+        declare(&server, MATH, "function", "the math group's function rule");
 
-    declare(&server, MATH, "theorem", first);
-    let (status, body) = read_back(&server, MATH, "theorem");
-    assert_eq!(status, 200, "first read: {body}");
-    assert_eq!(
-        declared_value(&body),
-        first,
-        "the first declaration must return byte-identical"
-    );
-
-    declare(&server, MATH, "theorem", second);
-    let (status, body) = read_back(&server, MATH, "theorem");
-    assert_eq!(status, 200, "second read: {body}");
-    assert_eq!(
-        declared_value(&body),
-        second,
-        "the second write must be what the next read returns"
-    );
-}
-
-/// Clause 3: a key the user never set is reported UNSET, distinguishably from
-/// one deliberately set.
-///
-/// The two SIBLINGS are what stop this passing for the wrong reason — the same
-/// node type in ANOTHER group and another node type in the SAME group are both
-/// present, so a lookup that dropped either key half would answer with a value.
-///
-/// STATED COVERAGE LIMIT: this is about what the SURFACE reports. It does not
-/// reach any consumer's handling of an unset value.
-#[test]
-fn granularity_http_reports_an_undeclared_key_as_unset() {
-    let server = start_devserver();
-
-    declare(&server, PROSE, "theorem", "the prose group's theorem rule");
-    declare(&server, MATH, "function", "the math group's function rule");
-
-    let (status, body) = read_back(&server, MATH, "theorem");
-    assert_eq!(
-        status, 404,
-        "an undeclared key must be reported UNSET, not answered as a user choice; got {status}: {body}"
-    );
-    let parsed: serde_json::Value = serde_json::from_str(&body)
-        .unwrap_or_else(|e| panic!("response is not JSON ({e}): {body}"));
-    assert!(
-        parsed.get("granularity").is_none(),
-        "the UNSET report must carry no granularity value: {body}"
-    );
-    assert!(
-        body.contains(MATH) && body.contains("theorem"),
-        "the UNSET report must name BOTH key halves so the caller knows WHICH declaration is missing: {body}"
-    );
-}
-
-/// No route picks a group for the caller: a declaration or read naming no
-/// `prompt_group` is refused 400, and the refused write left nothing behind —
-/// the same key read WITH a group is still unset.
-#[test]
-fn granularity_http_refuses_a_call_naming_no_group() {
-    let server = start_devserver();
-
-    let body = serde_json::json!({"node_type": "theorem", "granularity": "one line"});
-    let (status, resp) = server.request("POST", "/granularity", Some(&body.to_string()));
-    assert_eq!(status, 400, "a declaration naming no group: {resp}");
-    assert!(
-        resp.contains("prompt_group"),
-        "the refusal must name the field: {resp}"
-    );
-
-    let (status, resp) = server.request("GET", "/granularity?node_type=theorem", None);
-    assert_eq!(status, 400, "a read naming no group: {resp}");
-
-    for group in ["default", MATH] {
-        let (status, resp) = read_back(&server, group, "theorem");
+        let (status, body) = read_back(&server, MATH, "theorem");
         assert_eq!(
             status, 404,
-            "the refused write stored something under {group}: {resp}"
+            "an undeclared key must be reported UNSET, not answered as a user choice; got {status}: {body}"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&body)
+            .unwrap_or_else(|e| panic!("response is not JSON ({e}): {body}"));
+        assert!(
+            parsed.get("granularity").is_none(),
+            "the UNSET report must carry no granularity value: {body}"
+        );
+        assert!(
+            body.contains(MATH) && body.contains("theorem"),
+            "the UNSET report must name BOTH key halves so the caller knows WHICH declaration is missing: {body}"
         );
     }
-}
 
-/// GUARD, not an oracle: the granularity routes answer FROM THE ROUTER.
-///
-/// 400 is producible only by a REGISTERED route's extractor — a missing required
-/// query parameter, an empty JSON body. An unrouted path is a router 404 and an
-/// unrouted method a 405, so deleting either `.route()` registration turns these
-/// red. It covers registration only, never handler correctness.
-#[test]
-fn granularity_http_routes_answer_from_the_router() {
-    let server = start_devserver();
+    /// No route picks a group for the caller: a declaration or read naming no
+    /// `prompt_group` is refused 400, and the refused write left nothing behind —
+    /// the same key read WITH a group is still unset.
+    #[test]
+    fn granularity_http_refuses_a_call_naming_no_group() {
+        let server = start_devserver();
 
-    let cases: &[(&str, &str, Option<&str>)] = &[
-        ("GET", "/granularity", None),
-        ("POST", "/granularity", Some("{}")),
-    ];
-
-    for (method, target, body) in cases {
-        let (status, resp) = server.request(method, target, *body);
-        assert_eq!(
-            status, 400,
-            "{method} {target}: expected 400 from a REGISTERED route, got {status} ({resp}) \
-             (404/405 = the .route() registration is missing)"
+        let body = serde_json::json!({"node_type": "theorem", "granularity": "one line"});
+        let (status, resp) = server.request("POST", "/granularity", Some(&body.to_string()));
+        assert_eq!(status, 400, "a declaration naming no group: {resp}");
+        assert!(
+            resp.contains("prompt_group"),
+            "the refusal must name the field: {resp}"
         );
+
+        let (status, resp) = server.request("GET", "/granularity?node_type=theorem", None);
+        assert_eq!(status, 400, "a read naming no group: {resp}");
+
+        for group in ["default", MATH] {
+            let (status, resp) = read_back(&server, group, "theorem");
+            assert_eq!(
+                status, 404,
+                "the refused write stored something under {group}: {resp}"
+            );
+        }
+    }
+
+    /// GUARD, not an oracle: the granularity routes answer FROM THE ROUTER.
+    ///
+    /// 400 is producible only by a REGISTERED route's extractor — a missing required
+    /// query parameter, an empty JSON body. An unrouted path is a router 404 and an
+    /// unrouted method a 405, so deleting either `.route()` registration turns these
+    /// red. It covers registration only, never handler correctness.
+    #[test]
+    fn granularity_http_routes_answer_from_the_router() {
+        let server = start_devserver();
+
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            ("GET", "/granularity", None),
+            ("POST", "/granularity", Some("{}")),
+        ];
+
+        for (method, target, body) in cases {
+            let (status, resp) = server.request(method, target, *body);
+            assert_eq!(
+                status, 400,
+                "{method} {target}: expected 400 from a REGISTERED route, got {status} ({resp}) \
+             (404/405 = the .route() registration is missing)"
+            );
+        }
     }
 }

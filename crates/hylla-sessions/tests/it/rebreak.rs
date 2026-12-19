@@ -164,154 +164,6 @@ fn live_until(client: &mut Client, needle: &str, limit: Duration) -> bool {
     false
 }
 
-/// The existing exhaustion test only checks that the daemon and one attached
-/// shell survive. A daemon that stays up but never accepts again passes it.
-#[test]
-fn the_daemon_accepts_a_new_client_once_descriptors_free_up() {
-    let dir = socket_dir();
-    let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, Some(32));
-    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
-
-    let mut idle = Vec::new();
-    for _ in 0..64 {
-        if let Ok(stream) = UnixStream::connect(&daemon.socket) {
-            idle.push(stream);
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    thread::sleep(Duration::from_millis(300));
-    drop(idle);
-    thread::sleep(Duration::from_millis(500));
-    assert!(daemon.running(), "daemon exited");
-
-    let fresh = Client::open(&daemon.socket, &shell("fresh", 64 * 1024), HANG);
-    assert!(
-        fresh.as_ref().is_ok_and(|c| c.attached().created),
-        "no new client after descriptors freed up: {:?}",
-        fresh.err()
-    );
-    drop(keep);
-}
-
-/// The chunked-replay test only asks that a reattach returns `Ok`. A client
-/// that stopped after the first replay frame passes it and loses the rest.
-#[test]
-fn a_replay_of_several_frames_reaches_the_client_whole() {
-    let dir = socket_dir();
-    let daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, None);
-    let flood = REPLAY_CHUNK * 5 / 2;
-    let open = shell("multi", REPLAY_CHUNK * 3);
-
-    let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
-    first
-        .send(
-            format!("head -c {flood} /dev/zero | tr '\\0' x; echo; echo end-$((3*3))\n").as_bytes(),
-        )
-        .expect("send");
-    assert!(
-        live_until(&mut first, "end-9", HANG),
-        "the flood never finished"
-    );
-    drop(first);
-
-    let mut again = Client::open(&daemon.socket, &open, READ).expect("reattach");
-    let replay = again.replay();
-    let attached = again.attached();
-    assert_eq!(
-        (replay.len() as u64, attached.truncated),
-        (attached.replay_bytes, false),
-        "the client kept part of a declared replay"
-    );
-    assert!(
-        replay.len() > flood,
-        "replay of {} bytes is shorter than the {flood}-byte flood",
-        replay.len()
-    );
-    let end = String::from_utf8_lossy(&replay[replay.len().saturating_sub(256)..]).into_owned();
-    assert!(end.contains("end-9"), "replay ends {end:?}");
-    // The next frame after the replay is live output, not a leftover chunk.
-    again.send(b"echo live-$((2+5))\n").expect("send");
-    assert!(
-        live_until(&mut again, "live-7", HANG),
-        "no live output after the replay"
-    );
-}
-
-/// A log line to a stderr nobody reads any more must not panic the accept
-/// loop: the launcher that read the daemon's stderr may have quit, and a
-/// failed accept is logged. `running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells`
-/// is the control: the same flood with stderr still read.
-#[test]
-fn a_daemon_whose_stderr_reader_is_gone_survives_a_failed_accept() {
-    let dir = socket_dir();
-    let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::ReaderGone, Some(32));
-    let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
-    let pid = keep.attached().pid;
-
-    let mut idle = Vec::new();
-    for _ in 0..64 {
-        if let Ok(stream) = UnixStream::connect(&daemon.socket) {
-            idle.push(stream);
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    thread::sleep(Duration::from_millis(300));
-    let (up, shell_up) = (daemon.running(), alive(pid));
-    drop(idle);
-    assert!(
-        up && shell_up,
-        "daemon running={up}, shell {pid} alive={shell_up}"
-    );
-}
-
-/// The launcher may quit before the daemon has said it is serving; the line
-/// that says so must not cost the daemon its life.
-#[test]
-fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
-    let dir = socket_dir();
-    let socket = dir.path().join("s.sock");
-    let program = Program::new(Path::new(BIN));
-    let mut fds = [0; 2];
-    // SAFETY: pipe(2) writes two descriptors into a live local.
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
-    // SAFETY: pipe succeeded, so both are open descriptors owned by nobody else.
-    let (read_end, write_end) = unsafe {
-        (
-            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
-            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
-        )
-    };
-    drop(read_end);
-    let child = Command::new(program.path())
-        .args(["serve", "--socket"])
-        .arg(&socket)
-        .args(hang_bounds())
-        .stdin(Stdio::null())
-        .stderr(Stdio::from(write_end))
-        .spawn()
-        .expect("spawn hylla-sessions");
-    let mut daemon = Daemon {
-        child,
-        socket: socket.clone(),
-        _program: program,
-    };
-    let deadline = Instant::now() + HANG;
-    let served = loop {
-        if let Ok(client) = Client::open(&socket, &shell("s", 1024), left(deadline)) {
-            break Some(client);
-        }
-        if !daemon.running() || Instant::now() > deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    assert!(
-        served.is_some() && daemon.running(),
-        "a daemon with no stderr reader stopped serving: running={}",
-        daemon.running()
-    );
-}
-
 /// Whether a second client, attaching after a stuck first client was dropped
 /// mid-flood, still sees the flood finish.
 fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
@@ -344,20 +196,173 @@ fn stuck_client_then_reattach(stderr: Stderr) -> Result<(), String> {
     Err("the shell's output stopped being read after the stuck client was dropped".into())
 }
 
-/// The reader thread logs the dropped client. With stderr's reader gone, a
-/// log line that panicked would kill the thread holding the only read end of
-/// the PTY, and in a build whose panics abort, the daemon.
-#[test]
-fn a_session_keeps_streaming_when_a_stuck_client_is_dropped_after_stderrs_reader_is_gone() {
-    if let Err(e) = stuck_client_then_reattach(Stderr::ReaderGone) {
-        panic!("{e}");
-    }
-}
+mod real_program {
+    use super::*;
 
-/// Control for the test above: the same stuck client with stderr still read.
-#[test]
-fn a_session_keeps_streaming_when_a_stuck_client_is_dropped_with_stderr_open() {
-    if let Err(e) = stuck_client_then_reattach(Stderr::Open) {
-        panic!("{e}");
+    /// The existing exhaustion test only checks that the daemon and one attached
+    /// shell survive. A daemon that stays up but never accepts again passes it.
+    #[test]
+    fn the_daemon_accepts_a_new_client_once_descriptors_free_up() {
+        let dir = socket_dir();
+        let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, Some(32));
+        let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
+
+        let mut idle = Vec::new();
+        for _ in 0..64 {
+            if let Ok(stream) = UnixStream::connect(&daemon.socket) {
+                idle.push(stream);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(300));
+        drop(idle);
+        thread::sleep(Duration::from_millis(500));
+        assert!(daemon.running(), "daemon exited");
+
+        let fresh = Client::open(&daemon.socket, &shell("fresh", 64 * 1024), HANG);
+        assert!(
+            fresh.as_ref().is_ok_and(|c| c.attached().created),
+            "no new client after descriptors freed up: {:?}",
+            fresh.err()
+        );
+        drop(keep);
+    }
+
+    /// The chunked-replay test only asks that a reattach returns `Ok`. A client
+    /// that stopped after the first replay frame passes it and loses the rest.
+    #[test]
+    fn a_replay_of_several_frames_reaches_the_client_whole() {
+        let dir = socket_dir();
+        let daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::Open, None);
+        let flood = REPLAY_CHUNK * 5 / 2;
+        let open = shell("multi", REPLAY_CHUNK * 3);
+
+        let mut first = Client::open(&daemon.socket, &open, READ).expect("open");
+        first
+            .send(
+                format!("head -c {flood} /dev/zero | tr '\\0' x; echo; echo end-$((3*3))\n")
+                    .as_bytes(),
+            )
+            .expect("send");
+        assert!(
+            live_until(&mut first, "end-9", HANG),
+            "the flood never finished"
+        );
+        drop(first);
+
+        let mut again = Client::open(&daemon.socket, &open, READ).expect("reattach");
+        let replay = again.replay();
+        let attached = again.attached();
+        assert_eq!(
+            (replay.len() as u64, attached.truncated),
+            (attached.replay_bytes, false),
+            "the client kept part of a declared replay"
+        );
+        assert!(
+            replay.len() > flood,
+            "replay of {} bytes is shorter than the {flood}-byte flood",
+            replay.len()
+        );
+        let end = String::from_utf8_lossy(&replay[replay.len().saturating_sub(256)..]).into_owned();
+        assert!(end.contains("end-9"), "replay ends {end:?}");
+        // The next frame after the replay is live output, not a leftover chunk.
+        again.send(b"echo live-$((2+5))\n").expect("send");
+        assert!(
+            live_until(&mut again, "live-7", HANG),
+            "no live output after the replay"
+        );
+    }
+
+    /// A log line to a stderr nobody reads any more must not panic the accept
+    /// loop: the launcher that read the daemon's stderr may have quit, and a
+    /// failed accept is logged. `running_out_of_descriptors_does_not_kill_the_daemon_or_its_shells`
+    /// is the control: the same flood with stderr still read.
+    #[test]
+    fn a_daemon_whose_stderr_reader_is_gone_survives_a_failed_accept() {
+        let dir = socket_dir();
+        let mut daemon = Daemon::start(&dir.path().join("s.sock"), Stderr::ReaderGone, Some(32));
+        let keep = Client::open(&daemon.socket, &shell("keep", 64 * 1024), HANG).expect("open");
+        let pid = keep.attached().pid;
+
+        let mut idle = Vec::new();
+        for _ in 0..64 {
+            if let Ok(stream) = UnixStream::connect(&daemon.socket) {
+                idle.push(stream);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(300));
+        let (up, shell_up) = (daemon.running(), alive(pid));
+        drop(idle);
+        assert!(
+            up && shell_up,
+            "daemon running={up}, shell {pid} alive={shell_up}"
+        );
+    }
+
+    /// The launcher may quit before the daemon has said it is serving; the line
+    /// that says so must not cost the daemon its life.
+    #[test]
+    fn a_daemon_whose_stderr_reader_is_gone_before_it_starts_still_serves() {
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let program = Program::new(Path::new(BIN));
+        let mut fds = [0; 2];
+        // SAFETY: pipe(2) writes two descriptors into a live local.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
+        // SAFETY: pipe succeeded, so both are open descriptors owned by nobody else.
+        let (read_end, write_end) = unsafe {
+            (
+                std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+                std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+            )
+        };
+        drop(read_end);
+        let child = Command::new(program.path())
+            .args(["serve", "--socket"])
+            .arg(&socket)
+            .args(hang_bounds())
+            .stdin(Stdio::null())
+            .stderr(Stdio::from(write_end))
+            .spawn()
+            .expect("spawn hylla-sessions");
+        let mut daemon = Daemon {
+            child,
+            socket: socket.clone(),
+            _program: program,
+        };
+        let deadline = Instant::now() + HANG;
+        let served = loop {
+            if let Ok(client) = Client::open(&socket, &shell("s", 1024), left(deadline)) {
+                break Some(client);
+            }
+            if !daemon.running() || Instant::now() > deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            served.is_some() && daemon.running(),
+            "a daemon with no stderr reader stopped serving: running={}",
+            daemon.running()
+        );
+    }
+
+    /// The reader thread logs the dropped client. With stderr's reader gone, a
+    /// log line that panicked would kill the thread holding the only read end of
+    /// the PTY, and in a build whose panics abort, the daemon.
+    #[test]
+    fn a_session_keeps_streaming_when_a_stuck_client_is_dropped_after_stderrs_reader_is_gone() {
+        if let Err(e) = stuck_client_then_reattach(Stderr::ReaderGone) {
+            panic!("{e}");
+        }
+    }
+
+    /// Control for the test above: the same stuck client with stderr still read.
+    #[test]
+    fn a_session_keeps_streaming_when_a_stuck_client_is_dropped_with_stderr_open() {
+        if let Err(e) = stuck_client_then_reattach(Stderr::Open) {
+            panic!("{e}");
+        }
     }
 }

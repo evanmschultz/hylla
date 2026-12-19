@@ -1195,52 +1195,56 @@ mod tests {
             .expect("the flight ends");
     }
 
-    /// Many asks while a run is under way, from many tasks at once, make one
-    /// more run after it, never a second run beside it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn asks_during_a_run_make_one_more_run_and_never_two_at_once() {
-        let flight = Arc::new(SingleFlight::default());
-        let runs = Arc::new(Runs::default());
-        flight.request(slow_job(&runs));
-        let asks = (0..16).map(|_| {
-            let (flight, runs) = (Arc::clone(&flight), Arc::clone(&runs));
-            tokio::spawn(async move {
-                for _ in 0..8 {
-                    flight.request(slow_job(&runs));
-                    tokio::task::yield_now().await;
-                }
-            })
-        });
-        for ask in futures::future::join_all(asks).await {
-            ask.expect("asked");
+    mod real_wait {
+        use super::*;
+
+        /// Many asks while a run is under way, from many tasks at once, make one
+        /// more run after it, never a second run beside it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn asks_during_a_run_make_one_more_run_and_never_two_at_once() {
+            let flight = Arc::new(SingleFlight::default());
+            let runs = Arc::new(Runs::default());
+            flight.request(slow_job(&runs));
+            let asks = (0..16).map(|_| {
+                let (flight, runs) = (Arc::clone(&flight), Arc::clone(&runs));
+                tokio::spawn(async move {
+                    for _ in 0..8 {
+                        flight.request(slow_job(&runs));
+                        tokio::task::yield_now().await;
+                    }
+                })
+            });
+            for ask in futures::future::join_all(asks).await {
+                ask.expect("asked");
+            }
+            idle(&flight).await;
+            assert_eq!(runs.most.load(Ordering::SeqCst), 1, "never two at once");
+            assert_eq!(
+                runs.done.load(Ordering::SeqCst),
+                2,
+                "the run under way, then one more for every ask during it"
+            );
+
+            flight.request(slow_job(&runs));
+            idle(&flight).await;
+            assert_eq!(
+                runs.done.load(Ordering::SeqCst),
+                3,
+                "an ask after the runs end starts one"
+            );
+            assert_eq!(runs.most.load(Ordering::SeqCst), 1);
         }
-        idle(&flight).await;
-        assert_eq!(runs.most.load(Ordering::SeqCst), 1, "never two at once");
-        assert_eq!(
-            runs.done.load(Ordering::SeqCst),
-            2,
-            "the run under way, then one more for every ask during it"
-        );
 
-        flight.request(slow_job(&runs));
-        idle(&flight).await;
-        assert_eq!(
-            runs.done.load(Ordering::SeqCst),
-            3,
-            "an ask after the runs end starts one"
-        );
-        assert_eq!(runs.most.load(Ordering::SeqCst), 1);
-    }
-
-    /// A run that panics still ends the flight, so the next ask runs.
-    #[tokio::test]
-    async fn a_run_that_panics_leaves_the_flight_free_for_the_next_ask() {
-        let flight = SingleFlight::default();
-        flight.request(|| async { panic!("the run failed") });
-        idle(&flight).await;
-        let runs = Arc::new(Runs::default());
-        flight.request(slow_job(&runs));
-        idle(&flight).await;
-        assert_eq!(runs.done.load(Ordering::SeqCst), 1);
+        /// A run that panics still ends the flight, so the next ask runs.
+        #[tokio::test]
+        async fn a_run_that_panics_leaves_the_flight_free_for_the_next_ask() {
+            let flight = SingleFlight::default();
+            flight.request(|| async { panic!("the run failed") });
+            idle(&flight).await;
+            let runs = Arc::new(Runs::default());
+            flight.request(slow_job(&runs));
+            idle(&flight).await;
+            assert_eq!(runs.done.load(Ordering::SeqCst), 1);
+        }
     }
 }

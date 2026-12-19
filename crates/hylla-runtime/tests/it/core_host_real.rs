@@ -880,49 +880,6 @@ fn a_panicking_start_is_named_with_its_kind_and_the_others_still_start_and_tick(
 }
 
 #[test]
-fn shutdown_returns_within_its_bound_while_a_piece_still_blocks() {
-    let clock = FakeClock::new(at(T0));
-    let (gate, keys) = gate();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let mut registry = CoreRegistry::new();
-    blocking_tick(&mut registry, "hold", &gate, &calls);
-    // The runtime waits its whole limit for the blocked worker, so the limit is the headroom
-    // between a `Finished` and a `TimedOut` shutdown.
-    let limits = HostLimits {
-        shutdown_limit: Duration::from_secs(2),
-        ..limits()
-    };
-    let (host, reports) = spawn_with(registry, &clock, limits, ForkLock::new());
-    clock.wait_for_sleep_until(at(T0 + LONGEST));
-
-    clock.set(at(T0 + LONGEST));
-    keys.wait_entered("the holding piece");
-    let (done_tx, done) = mpsc::channel();
-    let stopper = thread::spawn(move || {
-        let _ = done_tx.send(host.shutdown());
-    });
-    // Wide against the shutdown's own bound, and shorter than the gate's give-up time, so a
-    // shutdown that waits for the piece fails.
-    let wait = limits.shutdown_limit * 2 + Duration::from_secs(1);
-    assert!(wait < BOUND, "the wait must end before the gate gives up");
-    let outcome = done.recv_timeout(wait);
-    keys.open();
-
-    assert_eq!(
-        outcome.expect("shutdown returned while the piece blocked"),
-        ShutdownOutcome::Finished
-    );
-    stopper.join().expect("the stopping thread ends");
-    assert!(
-        reports
-            .drain()
-            .iter()
-            .any(|r| matches!(r, HostReport::Stopped)),
-        "the host reports its stop"
-    );
-}
-
-#[test]
 fn the_fork_lock_given_is_the_one_handed_out() {
     let clock = FakeClock::new(at(T0));
     let given = ForkLock::new();
@@ -1144,30 +1101,78 @@ fn a_report_that_panics_ends_the_loop_and_the_handle_says_it_died() {
     );
 }
 
-#[test]
-fn shutdown_times_out_while_a_report_blocks_the_loop() {
-    let clock = FakeClock::new(at(T0));
-    let (gate, keys) = gate();
-    let mut registry = CoreRegistry::new();
-    record_tick(&mut registry, "idle", &seen(), None);
-    let report: ReportFn = Box::new(move |report| {
-        if matches!(report, HostReport::Woke { .. }) {
-            gate.block();
-        }
-    });
-    let limits = HostLimits {
-        shutdown_limit: Duration::from_millis(100),
-        ..limits()
-    };
-    let host = CoreHost::spawn(registry, config(&clock, limits, report)).expect("the host starts");
-    clock.wait_for_sleep_until(at(T0 + LONGEST));
+mod real_wait {
+    use super::*;
 
-    clock.set(at(T0 + LONGEST));
-    keys.wait_entered("the report");
-    let outcome = host.shutdown();
-    keys.open();
+    #[test]
+    fn shutdown_returns_within_its_bound_while_a_piece_still_blocks() {
+        let clock = FakeClock::new(at(T0));
+        let (gate, keys) = gate();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = CoreRegistry::new();
+        blocking_tick(&mut registry, "hold", &gate, &calls);
+        // The runtime waits its whole limit for the blocked worker, so the limit is the headroom
+        // between a `Finished` and a `TimedOut` shutdown.
+        let limits = HostLimits {
+            shutdown_limit: Duration::from_secs(2),
+            ..limits()
+        };
+        let (host, reports) = spawn_with(registry, &clock, limits, ForkLock::new());
+        clock.wait_for_sleep_until(at(T0 + LONGEST));
 
-    assert_eq!(outcome, ShutdownOutcome::TimedOut);
+        clock.set(at(T0 + LONGEST));
+        keys.wait_entered("the holding piece");
+        let (done_tx, done) = mpsc::channel();
+        let stopper = thread::spawn(move || {
+            let _ = done_tx.send(host.shutdown());
+        });
+        // Wide against the shutdown's own bound, and shorter than the gate's give-up time, so a
+        // shutdown that waits for the piece fails.
+        let wait = limits.shutdown_limit * 2 + Duration::from_secs(1);
+        assert!(wait < BOUND, "the wait must end before the gate gives up");
+        let outcome = done.recv_timeout(wait);
+        keys.open();
+
+        assert_eq!(
+            outcome.expect("shutdown returned while the piece blocked"),
+            ShutdownOutcome::Finished
+        );
+        stopper.join().expect("the stopping thread ends");
+        assert!(
+            reports
+                .drain()
+                .iter()
+                .any(|r| matches!(r, HostReport::Stopped)),
+            "the host reports its stop"
+        );
+    }
+
+    #[test]
+    fn shutdown_times_out_while_a_report_blocks_the_loop() {
+        let clock = FakeClock::new(at(T0));
+        let (gate, keys) = gate();
+        let mut registry = CoreRegistry::new();
+        record_tick(&mut registry, "idle", &seen(), None);
+        let report: ReportFn = Box::new(move |report| {
+            if matches!(report, HostReport::Woke { .. }) {
+                gate.block();
+            }
+        });
+        let limits = HostLimits {
+            shutdown_limit: Duration::from_millis(100),
+            ..limits()
+        };
+        let host =
+            CoreHost::spawn(registry, config(&clock, limits, report)).expect("the host starts");
+        clock.wait_for_sleep_until(at(T0 + LONGEST));
+
+        clock.set(at(T0 + LONGEST));
+        keys.wait_entered("the report");
+        let outcome = host.shutdown();
+        keys.open();
+
+        assert_eq!(outcome, ShutdownOutcome::TimedOut);
+    }
 }
 
 #[test]

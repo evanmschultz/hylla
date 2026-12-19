@@ -94,104 +94,108 @@ fn definition() -> WorkflowDefinition {
     }
 }
 
-/// The probe starts the route's server inside a RunDir under the run root, not in this process's
-/// working dir, and the tree is gone once the probe is done. The driver it hands back carries the
-/// same run root, so the server a drive starts gets its own RunDir too.
-#[tokio::test]
-async fn a_probed_server_runs_in_a_run_dir_under_the_run_root() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let server = write_recording_server(tmp.path());
-    let settings = declared_settings(&base, &server).await;
+mod real_program {
+    use super::*;
 
-    let run_root = format!("{base}/agent-runs");
-    let serve = run_serve(&base);
-    let inputs = probe_route_inputs(
-        &settings,
-        &definition(),
-        std::time::Duration::from_secs(30),
-        &serve,
-        &run_root,
-    )
-    .await
-    .expect("the recording server answers the probe");
+    /// The probe starts the route's server inside a RunDir under the run root, not in this process's
+    /// working dir, and the tree is gone once the probe is done. The driver it hands back carries the
+    /// same run root, so the server a drive starts gets its own RunDir too.
+    #[tokio::test]
+    async fn a_probed_server_runs_in_a_run_dir_under_the_run_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let server = write_recording_server(tmp.path());
+        let settings = declared_settings(&base, &server).await;
 
-    let seen = std::fs::read_to_string(tmp.path().join("probe-cwd")).expect("the server ran");
-    let seen = PathBuf::from(seen.trim_end());
-    let runs = tmp
-        .path()
-        .canonicalize()
-        .expect("canonical base")
-        .join("agent-runs/runs");
-    assert!(
-        seen.starts_with(&runs) && seen.ends_with("workspace"),
-        "the probed server ran in {}, not a RunDir under {}",
-        seen.display(),
-        runs.display()
-    );
-    let own = std::env::current_dir()
-        .expect("cwd")
-        .canonicalize()
-        .expect("canonical");
-    assert_ne!(seen, own, "the probe inherited this process's working dir");
-    assert!(
-        !seen.exists(),
-        "the probe's run dir outlived the probe: {}",
-        seen.display()
-    );
+        let run_root = format!("{base}/agent-runs");
+        let serve = run_serve(&base);
+        let inputs = probe_route_inputs(
+            &settings,
+            &definition(),
+            std::time::Duration::from_secs(30),
+            &serve,
+            &run_root,
+        )
+        .await
+        .expect("the recording server answers the probe");
 
-    let driver = inputs[AGENT_TYPE]
-        .driver
-        .as_ref()
-        .expect("a probed route carries its driver");
-    assert_eq!(driver.run_root, run_root);
-}
+        let seen = std::fs::read_to_string(tmp.path().join("probe-cwd")).expect("the server ran");
+        let seen = PathBuf::from(seen.trim_end());
+        let runs = tmp
+            .path()
+            .canonicalize()
+            .expect("canonical base")
+            .join("agent-runs/runs");
+        assert!(
+            seen.starts_with(&runs) && seen.ends_with("workspace"),
+            "the probed server ran in {}, not a RunDir under {}",
+            seen.display(),
+            runs.display()
+        );
+        let own = std::env::current_dir()
+            .expect("cwd")
+            .canonicalize()
+            .expect("canonical");
+        assert_ne!(seen, own, "the probe inherited this process's working dir");
+        assert!(
+            !seen.exists(),
+            "the probe's run dir outlived the probe: {}",
+            seen.display()
+        );
 
-/// The probe is a blocking stdio exchange, so it runs off the async runtime: on a one-thread
-/// runtime a ticking task keeps advancing while a slow server is still being probed. Run on the
-/// worker, the probe would stall every task on that worker for as long as the server takes.
-#[tokio::test(flavor = "current_thread")]
-async fn a_slow_probe_leaves_the_runtime_free() {
-    const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let server = write_server(tmp.path(), "/bin/sleep 1.5;");
-    let settings = declared_settings(&base, &server).await;
-    let run_root = format!("{base}/agent-runs");
-    let serve = run_serve(&base);
+        let driver = inputs[AGENT_TYPE]
+            .driver
+            .as_ref()
+            .expect("a probed route carries its driver");
+        assert_eq!(driver.run_root, run_root);
+    }
 
-    let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = std::sync::Arc::clone(&ticks);
-    let ticker = tokio::spawn(async move {
-        for _ in 0..10_000 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    });
-    let started = std::time::Instant::now();
-    probe_route_inputs(
-        &settings,
-        &definition(),
-        std::time::Duration::from_secs(30),
-        &serve,
-        &run_root,
-    )
-    .await
-    .expect("the slow server answers the probe");
-    let took = started.elapsed();
-    let ticked = ticks.load(std::sync::atomic::Ordering::Relaxed);
-    ticker.abort();
+    /// The probe is a blocking stdio exchange, so it runs off the async runtime: on a one-thread
+    /// runtime a ticking task keeps advancing while a slow server is still being probed. Run on the
+    /// worker, the probe would stall every task on that worker for as long as the server takes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_slow_probe_leaves_the_runtime_free() {
+        const SLOW: std::time::Duration = std::time::Duration::from_millis(1500);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let server = write_server(tmp.path(), "/bin/sleep 1.5;");
+        let settings = declared_settings(&base, &server).await;
+        let run_root = format!("{base}/agent-runs");
+        let serve = run_serve(&base);
 
-    assert!(
-        took >= SLOW,
-        "the server answered in {took:?}, before its own delay"
-    );
-    // A free runtime ticks about 150 times while the server sleeps; a blocked one ticks only
-    // around the probe's own awaits.
-    assert!(
-        ticked >= 20,
-        "the runtime ticked {ticked} times in a {took:?} probe: the probe held its worker"
-    );
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let ticker = tokio::spawn(async move {
+            for _ in 0..10_000 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let started = std::time::Instant::now();
+        probe_route_inputs(
+            &settings,
+            &definition(),
+            std::time::Duration::from_secs(30),
+            &serve,
+            &run_root,
+        )
+        .await
+        .expect("the slow server answers the probe");
+        let took = started.elapsed();
+        let ticked = ticks.load(std::sync::atomic::Ordering::Relaxed);
+        ticker.abort();
+
+        assert!(
+            took >= SLOW,
+            "the server answered in {took:?}, before its own delay"
+        );
+        // A free runtime ticks about 150 times while the server sleeps; a blocked one ticks only
+        // around the probe's own awaits.
+        assert!(
+            ticked >= 20,
+            "the runtime ticked {ticked} times in a {took:?} probe: the probe held its worker"
+        );
+    }
 }
 
 /// The route `server` serves, declared in a fresh settings.db under `base`.

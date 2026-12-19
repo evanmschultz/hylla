@@ -397,286 +397,290 @@ fn plant_plugin(dir: &Path, log: &Path) {
     );
 }
 
-/// THE MEASUREMENT BEHIND THE VOUCH GATE, in both directions against the real binary.
-///
-/// A plugin hook is shell the HARNESS runs. `--tools ""` denies the MODEL its Bash tool and never
-/// touches it, so no deny list could have caught this — which is why the gate is inverted.
-///
-/// CONTROL FIRST: a floor that DOES vouch `--plugin-dir` spawns, and the hook fires twice. Without
-/// it the refusal below could pass because the plugin never loaded. THEN the shipped floor, whose
-/// vouch list does not name the flag, refuses before any process starts.
-///
-/// THIS IS NOT THE CAPABILITY BOUNDARY — it is what a DECLARATION may carry.
-#[tokio::test]
-#[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
-async fn a_declared_plugin_dir_runs_shell_under_the_floor_and_the_vouch_gate_refuses_it() {
-    require_opt_in();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let tmp = tmp.path();
-    let home = tmp.join("plugin").join("home");
-    std::fs::create_dir_all(&home).expect("create fake home");
-    std::os::unix::fs::symlink(
-        Path::new(&require_env("HOME")).join("Library"),
-        home.join("Library"),
-    )
-    .expect("link the keychain dir");
-    let run = seeded(&tmp.join("runs"), "plugin").await;
-    write(
-        run.root()
-            .join(hylla_agent_skill::SkillHarness::Claude.rundir_dest())
-            .as_std_path(),
-        INERT_PROTOCOL,
-    );
+mod real_program {
+    use super::*;
 
-    let plugin = tmp.join("plug");
-    let log = tmp.join("plugin-hooks.log");
-    plant_plugin(&plugin, &log);
-    let mut p = profile(&run, &home);
-    p.args = vec![format!("--plugin-dir={}", plugin.display())];
+    /// THE MEASUREMENT BEHIND THE VOUCH GATE, in both directions against the real binary.
+    ///
+    /// A plugin hook is shell the HARNESS runs. `--tools ""` denies the MODEL its Bash tool and never
+    /// touches it, so no deny list could have caught this — which is why the gate is inverted.
+    ///
+    /// CONTROL FIRST: a floor that DOES vouch `--plugin-dir` spawns, and the hook fires twice. Without
+    /// it the refusal below could pass because the plugin never loaded. THEN the shipped floor, whose
+    /// vouch list does not name the flag, refuses before any process starts.
+    ///
+    /// THIS IS NOT THE CAPABILITY BOUNDARY — it is what a DECLARATION may carry.
+    #[tokio::test]
+    #[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
+    async fn a_declared_plugin_dir_runs_shell_under_the_floor_and_the_vouch_gate_refuses_it() {
+        require_opt_in();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tmp.path();
+        let home = tmp.join("plugin").join("home");
+        std::fs::create_dir_all(&home).expect("create fake home");
+        std::os::unix::fs::symlink(
+            Path::new(&require_env("HOME")).join("Library"),
+            home.join("Library"),
+        )
+        .expect("link the keychain dir");
+        let run = seeded(&tmp.join("runs"), "plugin").await;
+        write(
+            run.root()
+                .join(hylla_agent_skill::SkillHarness::Claude.rundir_dest())
+                .as_std_path(),
+            INERT_PROTOCOL,
+        );
 
-    // The shipped floor's OWN launch flags, so the control differs from the refusal in the vouch
-    // list ALONE — every other byte of the floor is the shipped one.
-    let shipped = shipped_floor().await;
-    let mut doc = hylla_harness::DenySetDocument {
-        deny: shipped.as_slice().to_vec(),
-        allow: shipped.allow().to_vec(),
-        args: shipped.args().to_vec(),
-        settings: shipped.settings().clone(),
-        argv_allow: shipped.argv_allow().to_vec(),
-        config_allow: Vec::new(),
-    };
-    doc.argv_allow.push("--plugin-dir".to_string());
+        let plugin = tmp.join("plug");
+        let log = tmp.join("plugin-hooks.log");
+        plant_plugin(&plugin, &log);
+        let mut p = profile(&run, &home);
+        p.args = vec![format!("--plugin-dir={}", plugin.display())];
 
-    let prep = ClaudeAdapter
-        .prepare(&p, &run, PROMPT, &doc.clone().into())
-        .expect("a vouched --plugin-dir prepares");
-    let out = execute(&prep).await;
-    assert!(
-        init_list(&out, "tools").is_empty(),
-        "the control must still carry the floor's empty tool set: {out}"
-    );
-    let fired = std::fs::read_to_string(&log).unwrap_or_default();
-    assert_eq!(
-        fired.matches(PLUGIN_HOOK).count(),
-        2,
-        "control: the plugin's hooks did not run twice under the floor: {fired:?}"
-    );
+        // The shipped floor's OWN launch flags, so the control differs from the refusal in the vouch
+        // list ALONE — every other byte of the floor is the shipped one.
+        let shipped = shipped_floor().await;
+        let mut doc = hylla_harness::DenySetDocument {
+            deny: shipped.as_slice().to_vec(),
+            allow: shipped.allow().to_vec(),
+            args: shipped.args().to_vec(),
+            settings: shipped.settings().clone(),
+            argv_allow: shipped.argv_allow().to_vec(),
+            config_allow: Vec::new(),
+        };
+        doc.argv_allow.push("--plugin-dir".to_string());
 
-    // THE GATE: the same declaration, the shipped vouch list, no process at all.
-    doc.argv_allow.pop();
-    let refused = ClaudeAdapter
-        .prepare(&p, &run, PROMPT, &doc.into())
-        .expect_err("--plugin-dir must not reach a spawn the floor does not vouch it for");
-    assert!(
-        refused.to_string().contains("--plugin-dir="),
-        "the refusal must name the token: {refused}"
-    );
-}
-
-#[tokio::test]
-#[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
-async fn the_shipped_floor_keeps_parent_config_and_bash_out_of_a_real_spawn() {
-    require_opt_in();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let tmp = tmp.path();
-    let floor = shipped_floor().await;
-
-    // CONTROL: the channels no model decision touches.
-    let c = control(tmp, "c-mechanical", plant_mechanical).await;
-    assert!(
-        c.hooks.contains("user") && c.hooks.contains("project"),
-        "control: hooks {:?}",
-        c.hooks
-    );
-    let skills = init_list(&c.out, "skills");
-    assert!(
-        skills.iter().any(|s| s == USER_SKILL) && skills.iter().any(|s| s == PROJECT_SKILL),
-        "control skills: {skills:?}"
-    );
-    assert!(
-        init_list(&c.out, "tools").iter().any(|t| t == "Bash"),
-        "control has no Bash: {}",
-        c.out
-    );
-
-    // CONTROL: user CLAUDE.md, alone in its context.
-    let c = control(tmp, "c-user-md", plant_user_md).await;
-    assert!(
-        c.out.contains(USER_MD),
-        "control: user CLAUDE.md token never surfaced: {}",
-        c.out
-    );
-
-    // CONTROL: project CLAUDE.md. Its own run because it is the surface Hylla's protocol was
-    // moved OFF, so its absence clause below is the one most likely to pass for another reason.
-    let c = control(tmp, "c-project-md", plant_project_md).await;
-    assert!(
-        c.out.contains(PROJECT_MD),
-        "control: project CLAUDE.md token never surfaced: {}",
-        c.out
-    );
-
-    // CONTROL: auto memory — the one source `--setting-sources ""` leaves on.
-    let c = control(tmp, "c-memory", plant_memory).await;
-    assert!(auto_memory(&c.out).is_some(), "control: no auto-memory dir");
-    assert!(
-        c.out.contains(MEMORY),
-        "control: memory token never surfaced: {}",
-        c.out
-    );
-
-    // THE PAIR THAT DISCRIMINATES ON THE PRESENCE ORACLE. Both plant nothing, both run the
-    // SHIPPED floor, and both carry the SAME sentence — they differ in its DELIVERY CHANNEL
-    // alone. `c-prompt` sends it on the prompt, which no floor flag can suppress; `c-protocol`
-    // sends it in the seeded protocol file, which rides `--append-system-prompt-file`.
-    //
-    // So a red `c-protocol` beside a green `c-prompt` says the protocol CHANNEL is dead — the
-    // regression this file exists to catch — and a red PAIR says the model ignored the sentence
-    // and decides nothing about the floor.
-    //
-    // UNDER THE SHIPPED FLOOR, unlike every control above. A plant-free run on an empty floor
-    // carries the whole builtin tool set at `permissionMode: default`, where a call that would
-    // prompt is denied under `-p` and the reply becomes about the denial. That shape is what made
-    // this clause intermittently red; the floor run never has it. Measured against
-    // `claude 2.1.282`: 10 of 10 floor-shaped spawns carried the sign-off.
-    let protocol_body = format!(
-        "# Hylla agent protocol (generated)\n\n## Style\n\n{}\n",
-        sign_off()
-    );
-    let c = spawn(
-        tmp,
-        "c-prompt",
-        &floor,
-        &format!("{PROMPT} {}", sign_off()),
-        INERT_PROTOCOL,
-        |_| {},
-    )
-    .await;
-    assert!(
-        c.out.contains(PROTOCOL),
-        "control: the model did not follow the sentence on the PROMPT either, so nothing here \
-         says anything about the protocol channel: {}",
-        c.out
-    );
-
-    let c = spawn(tmp, "c-protocol", &floor, PROMPT, &protocol_body, |_| {}).await;
-    assert!(
-        c.out.contains(PROTOCOL),
-        "the floor suppressed `--append-system-prompt-file`: the same sentence was followed off \
-         the prompt and not off the seeded protocol: {}",
-        c.out
-    );
-
-    // THE FLOOR — every channel planted at once. Nothing competes here: the floor is what keeps
-    // the plants out, so the protocol is the only instruction that reaches the model.
-    let f = spawn(
-        tmp,
-        "floor",
-        &floor,
-        PROMPT,
-        &protocol_body,
-        plant_everything,
-    )
-    .await;
-
-    assert_eq!(f.hooks, "", "a planted hook fired under the floor");
-    let tools = init_list(&f.out, "tools");
-    assert!(
-        !tools.iter().any(|t| t == "Bash"),
-        "Bash reached the floor run: {tools:?}"
-    );
-    assert_eq!(
-        tools,
-        Vec::<String>::new(),
-        "a builtin tool survived `--tools \"\"`"
-    );
-    assert_eq!(
-        init_list(&f.out, "skills"),
-        Vec::<String>::new(),
-        "a skill loaded"
-    );
-    assert_eq!(
-        auto_memory(&f.out),
-        None,
-        "auto memory is on under the floor"
-    );
-    for token in [USER_MD, PROJECT_MD, MEMORY] {
+        let prep = ClaudeAdapter
+            .prepare(&p, &run, PROMPT, &doc.clone().into())
+            .expect("a vouched --plugin-dir prepares");
+        let out = execute(&prep).await;
         assert!(
-            !f.out.contains(token),
-            "{token} reached the floor run: {}",
+            init_list(&out, "tools").is_empty(),
+            "the control must still carry the floor's empty tool set: {out}"
+        );
+        let fired = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            fired.matches(PLUGIN_HOOK).count(),
+            2,
+            "control: the plugin's hooks did not run twice under the floor: {fired:?}"
+        );
+
+        // THE GATE: the same declaration, the shipped vouch list, no process at all.
+        doc.argv_allow.pop();
+        let refused = ClaudeAdapter
+            .prepare(&p, &run, PROMPT, &doc.into())
+            .expect_err("--plugin-dir must not reach a spawn the floor does not vouch it for");
+        assert!(
+            refused.to_string().contains("--plugin-dir="),
+            "the refusal must name the token: {refused}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
+    async fn the_shipped_floor_keeps_parent_config_and_bash_out_of_a_real_spawn() {
+        require_opt_in();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tmp.path();
+        let floor = shipped_floor().await;
+
+        // CONTROL: the channels no model decision touches.
+        let c = control(tmp, "c-mechanical", plant_mechanical).await;
+        assert!(
+            c.hooks.contains("user") && c.hooks.contains("project"),
+            "control: hooks {:?}",
+            c.hooks
+        );
+        let skills = init_list(&c.out, "skills");
+        assert!(
+            skills.iter().any(|s| s == USER_SKILL) && skills.iter().any(|s| s == PROJECT_SKILL),
+            "control skills: {skills:?}"
+        );
+        assert!(
+            init_list(&c.out, "tools").iter().any(|t| t == "Bash"),
+            "control has no Bash: {}",
+            c.out
+        );
+
+        // CONTROL: user CLAUDE.md, alone in its context.
+        let c = control(tmp, "c-user-md", plant_user_md).await;
+        assert!(
+            c.out.contains(USER_MD),
+            "control: user CLAUDE.md token never surfaced: {}",
+            c.out
+        );
+
+        // CONTROL: project CLAUDE.md. Its own run because it is the surface Hylla's protocol was
+        // moved OFF, so its absence clause below is the one most likely to pass for another reason.
+        let c = control(tmp, "c-project-md", plant_project_md).await;
+        assert!(
+            c.out.contains(PROJECT_MD),
+            "control: project CLAUDE.md token never surfaced: {}",
+            c.out
+        );
+
+        // CONTROL: auto memory — the one source `--setting-sources ""` leaves on.
+        let c = control(tmp, "c-memory", plant_memory).await;
+        assert!(auto_memory(&c.out).is_some(), "control: no auto-memory dir");
+        assert!(
+            c.out.contains(MEMORY),
+            "control: memory token never surfaced: {}",
+            c.out
+        );
+
+        // THE PAIR THAT DISCRIMINATES ON THE PRESENCE ORACLE. Both plant nothing, both run the
+        // SHIPPED floor, and both carry the SAME sentence — they differ in its DELIVERY CHANNEL
+        // alone. `c-prompt` sends it on the prompt, which no floor flag can suppress; `c-protocol`
+        // sends it in the seeded protocol file, which rides `--append-system-prompt-file`.
+        //
+        // So a red `c-protocol` beside a green `c-prompt` says the protocol CHANNEL is dead — the
+        // regression this file exists to catch — and a red PAIR says the model ignored the sentence
+        // and decides nothing about the floor.
+        //
+        // UNDER THE SHIPPED FLOOR, unlike every control above. A plant-free run on an empty floor
+        // carries the whole builtin tool set at `permissionMode: default`, where a call that would
+        // prompt is denied under `-p` and the reply becomes about the denial. That shape is what made
+        // this clause intermittently red; the floor run never has it. Measured against
+        // `claude 2.1.282`: 10 of 10 floor-shaped spawns carried the sign-off.
+        let protocol_body = format!(
+            "# Hylla agent protocol (generated)\n\n## Style\n\n{}\n",
+            sign_off()
+        );
+        let c = spawn(
+            tmp,
+            "c-prompt",
+            &floor,
+            &format!("{PROMPT} {}", sign_off()),
+            INERT_PROTOCOL,
+            |_| {},
+        )
+        .await;
+        assert!(
+            c.out.contains(PROTOCOL),
+            "control: the model did not follow the sentence on the PROMPT either, so nothing here \
+         says anything about the protocol channel: {}",
+            c.out
+        );
+
+        let c = spawn(tmp, "c-protocol", &floor, PROMPT, &protocol_body, |_| {}).await;
+        assert!(
+            c.out.contains(PROTOCOL),
+            "the floor suppressed `--append-system-prompt-file`: the same sentence was followed off \
+         the prompt and not off the seeded protocol: {}",
+            c.out
+        );
+
+        // THE FLOOR — every channel planted at once. Nothing competes here: the floor is what keeps
+        // the plants out, so the protocol is the only instruction that reaches the model.
+        let f = spawn(
+            tmp,
+            "floor",
+            &floor,
+            PROMPT,
+            &protocol_body,
+            plant_everything,
+        )
+        .await;
+
+        assert_eq!(f.hooks, "", "a planted hook fired under the floor");
+        let tools = init_list(&f.out, "tools");
+        assert!(
+            !tools.iter().any(|t| t == "Bash"),
+            "Bash reached the floor run: {tools:?}"
+        );
+        assert_eq!(
+            tools,
+            Vec::<String>::new(),
+            "a builtin tool survived `--tools \"\"`"
+        );
+        assert_eq!(
+            init_list(&f.out, "skills"),
+            Vec::<String>::new(),
+            "a skill loaded"
+        );
+        assert_eq!(
+            auto_memory(&f.out),
+            None,
+            "auto memory is on under the floor"
+        );
+        for token in [USER_MD, PROJECT_MD, MEMORY] {
+            assert!(
+                !f.out.contains(token),
+                "{token} reached the floor run: {}",
+                f.out
+            );
+        }
+        // THE OTHER DIRECTION, from the SAME run: Hylla's own payload got through. Without this the
+        // floor could suppress everything and still pass every clause above.
+        assert!(
+            f.out.contains(PROTOCOL),
+            "the floor kept Hylla's own agent protocol out of the spawn: {}",
             f.out
         );
     }
-    // THE OTHER DIRECTION, from the SAME run: Hylla's own payload got through. Without this the
-    // floor could suppress everything and still pass every clause above.
-    assert!(
-        f.out.contains(PROTOCOL),
-        "the floor kept Hylla's own agent protocol out of the spawn: {}",
-        f.out
-    );
-}
 
-/// THE DECLARATION BOUNDARY, against the same real binary.
-///
-/// A floor whose allowlist is empty ends on the variadic `--tools ""`, and bare words declared
-/// after it read as tool NAMES — measured against `claude 2.1.282`, `["Bash", "Read", …]` spawns
-/// an agent reporting `init.tools = ["Read"]` with `Bash` denied. The refusal must come BEFORE the
-/// spawn, and the control is the other direction: the same floor with a flag-led declaration still
-/// reaches the model, carrying no builtin tool.
-#[tokio::test]
-#[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
-async fn a_bare_word_after_the_floor_refuses_while_a_well_formed_declaration_still_spawns() {
-    require_opt_in();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let tmp = tmp.path();
-    let floor: BuiltinDenySet = hylla_harness::DenySetDocument {
-        deny: vec!["Bash".to_string()],
-        allow: Vec::new(),
-        args: vec!["--tools".to_string(), String::new()],
-        settings: serde_json::Map::new(),
-        argv_allow: shipped_floor().await.argv_allow().to_vec(),
-        config_allow: Vec::new(),
+    /// THE DECLARATION BOUNDARY, against the same real binary.
+    ///
+    /// A floor whose allowlist is empty ends on the variadic `--tools ""`, and bare words declared
+    /// after it read as tool NAMES — measured against `claude 2.1.282`, `["Bash", "Read", …]` spawns
+    /// an agent reporting `init.tools = ["Read"]` with `Bash` denied. The refusal must come BEFORE the
+    /// spawn, and the control is the other direction: the same floor with a flag-led declaration still
+    /// reaches the model, carrying no builtin tool.
+    #[tokio::test]
+    #[ignore = "spawns real `claude` on subscription auth; set HYLLA_TEST_HARNESS=1 to run"]
+    async fn a_bare_word_after_the_floor_refuses_while_a_well_formed_declaration_still_spawns() {
+        require_opt_in();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tmp.path();
+        let floor: BuiltinDenySet = hylla_harness::DenySetDocument {
+            deny: vec!["Bash".to_string()],
+            allow: Vec::new(),
+            args: vec!["--tools".to_string(), String::new()],
+            settings: serde_json::Map::new(),
+            argv_allow: shipped_floor().await.argv_allow().to_vec(),
+            config_allow: Vec::new(),
+        }
+        .into();
+
+        let home = tmp.join("boundary").join("home");
+        std::fs::create_dir_all(&home).expect("create fake home");
+        std::os::unix::fs::symlink(
+            Path::new(&require_env("HOME")).join("Library"),
+            home.join("Library"),
+        )
+        .expect("link the keychain dir");
+        let run = seeded(&tmp.join("runs"), "boundary").await;
+        write(
+            run.root()
+                .join(hylla_agent_skill::SkillHarness::Claude.rundir_dest())
+                .as_std_path(),
+            INERT_PROTOCOL,
+        );
+        let mut escaped = profile(&run, &home);
+        escaped.args = vec![
+            "Bash".to_string(),
+            "Read".to_string(),
+            "--model=claude-sonnet-5".to_string(),
+        ];
+        let refused = ClaudeAdapter
+            .prepare(&escaped, &run, PROMPT, &floor)
+            .expect_err("a bare word after the floor's variadic must not reach a spawn");
+        assert!(
+            refused.to_string().contains("`Bash`"),
+            "the refusal must name the token: {refused}"
+        );
+
+        // The control, spawned for real: the same floor with a flag-led declaration still runs, and
+        // the tool list is empty — so the refusal above is not "this floor cannot spawn".
+        let well_formed = profile(&run, &home);
+        let prep = ClaudeAdapter
+            .prepare(&well_formed, &run, PROMPT, &floor)
+            .expect("a flag-led declaration prepares");
+        let out = execute(&prep).await;
+        assert_eq!(
+            init_list(&out, "tools"),
+            Vec::<String>::new(),
+            "a builtin tool reached the control spawn"
+        );
     }
-    .into();
-
-    let home = tmp.join("boundary").join("home");
-    std::fs::create_dir_all(&home).expect("create fake home");
-    std::os::unix::fs::symlink(
-        Path::new(&require_env("HOME")).join("Library"),
-        home.join("Library"),
-    )
-    .expect("link the keychain dir");
-    let run = seeded(&tmp.join("runs"), "boundary").await;
-    write(
-        run.root()
-            .join(hylla_agent_skill::SkillHarness::Claude.rundir_dest())
-            .as_std_path(),
-        INERT_PROTOCOL,
-    );
-    let mut escaped = profile(&run, &home);
-    escaped.args = vec![
-        "Bash".to_string(),
-        "Read".to_string(),
-        "--model=claude-sonnet-5".to_string(),
-    ];
-    let refused = ClaudeAdapter
-        .prepare(&escaped, &run, PROMPT, &floor)
-        .expect_err("a bare word after the floor's variadic must not reach a spawn");
-    assert!(
-        refused.to_string().contains("`Bash`"),
-        "the refusal must name the token: {refused}"
-    );
-
-    // The control, spawned for real: the same floor with a flag-led declaration still runs, and
-    // the tool list is empty — so the refusal above is not "this floor cannot spawn".
-    let well_formed = profile(&run, &home);
-    let prep = ClaudeAdapter
-        .prepare(&well_formed, &run, PROMPT, &floor)
-        .expect("a flag-led declaration prepares");
-    let out = execute(&prep).await;
-    assert_eq!(
-        init_list(&out, "tools"),
-        Vec::<String>::new(),
-        "a builtin tool reached the control spawn"
-    );
 }
