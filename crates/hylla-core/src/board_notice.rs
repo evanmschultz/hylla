@@ -215,23 +215,4 @@ mod tests {
             assert_eq!(push.link(), None);
         }
     }
-
-    #[tokio::test]
-    async fn host_wakes_do_not_shorten_the_two_minute_interval_or_create_settings() {
-        use hylla_runtime::core_host::TestHost;
-        use std::time::UNIX_EPOCH;
-        static FORK: Mutex<()> = Mutex::new(());
-        let root = tempfile::tempdir().expect("root");
-        let dirs = DataDirs::of_terminal_sessions_socket(&root.path().join("sessions.sock"))
-            .expect("data root");
-        let path = dirs.settings_db.path.clone();
-        let mut registry = CoreRegistry::new();
-        register(&mut registry, dirs, &FORK, |_| panic!("no outage"));
-        let mut host = TestHost::new(registry);
-        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
-        for (now, wake) in [(0, 120), (60, 120), (119, 120), (120, 240), (90, 210)] {
-            assert_eq!(host.tick(at(now)).await.earliest_wake(), Some(at(wake)));
-        }
-        assert!(!path.exists());
-    }
 }

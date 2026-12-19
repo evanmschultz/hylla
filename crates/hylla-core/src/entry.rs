@@ -828,6 +828,22 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn board_watch_wakes_every_two_minutes_without_creating_settings() {
+        use hylla_runtime::core_host::TestHost;
+        use std::time::UNIX_EPOCH;
+        static FORK: Mutex<()> = Mutex::new(());
+        let root = tempfile::tempdir().expect("root");
+        let socket = root.path().join("sessions.sock");
+        let dirs = DataDirs::of_terminal_sessions_socket(&socket).expect("data root");
+        let mut host = TestHost::new(registry(&socket, &FORK, |_| panic!("no outage")));
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        for (now, wake) in [(0, 120), (60, 120), (119, 120), (120, 240), (90, 210)] {
+            assert_eq!(host.tick(at(now)).await.earliest_wake(), Some(at(wake)));
+        }
+        assert!(!dirs.settings_db.path.exists());
+    }
+
     /// The socket the daemon of these lines serves.
     const SOCKET: &str = "/tmp/hc/s.sock";
 
