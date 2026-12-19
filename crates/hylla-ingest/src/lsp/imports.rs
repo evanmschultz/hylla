@@ -19,10 +19,10 @@
 //! The uses inside one macro call are one group: a server expands the call
 //! before it answers any of them, so the first is asked in one chunk, beside
 //! uses outside every call, and the rest of the call in a later chunk
-//! (`symbols::ask_grouped`). Every document the pass asks about is opened
-//! before its first ask (`symbols::open_first`): a document message makes
-//! rust-analyzer start a call's expansion over, so none is sent while an ask
-//! into a call is out.
+//! (`symbols::ask_grouped`). Open all value documents before the first ask
+//! (`symbols::open_first`): a document message makes rust-analyzer start a
+//! call's expansion over. Only after all values finish may `definition_many`
+//! open documents needed solely for field types.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -384,6 +384,8 @@ impl Query {
 #[derive(Debug, Default)]
 struct Plan {
     queries: Vec<Query>,
+    /// Kept out of value batches, including their chunk-size calculation.
+    field_types: Vec<Query>,
     /// Per root-relative file, the byte offset of every declaration's name. An
     /// answer landing on one inside the asking file is that file's own
     /// declaration, which an import of a sibling module legitimately reaches;
@@ -395,13 +397,16 @@ impl Plan {
     /// The queries about files `scope` answers for, in the same order, with
     /// the declarations of those files.
     fn within(&self, scope: &SessionScope) -> Self {
-        Self {
-            queries: self
-                .queries
+        let served = |queries: &[Query]| {
+            queries
                 .iter()
                 .filter(|q| scope.serves(&q.path))
                 .cloned()
-                .collect(),
+                .collect()
+        };
+        Self {
+            queries: served(&self.queries),
+            field_types: served(&self.field_types),
             declared: self
                 .declared
                 .iter()
@@ -572,7 +577,8 @@ pub(crate) fn plan(
                 }
             }
         }
-        let mut add = |index: &mut Option<usize>,
+        let mut add = |queries: &mut Vec<Query>,
+                       index: &mut Option<usize>,
                        start: usize,
                        name: &str,
                        report_missing,
@@ -583,11 +589,11 @@ pub(crate) fn plan(
             let from = innermost(&entry.units, start as u64)
                 .map_or_else(|| entry.file_id.clone(), |u| u.id.clone());
             if let Some(i) = *index {
-                plan.queries[i].others.push((from, line, character));
+                queries[i].others.push((from, line, character));
                 return;
             }
-            *index = Some(plan.queries.len());
-            plan.queries.push(Query {
+            *index = Some(queries.len());
+            queries.push(Query {
                 from,
                 others: Vec::new(),
                 report_missing,
@@ -645,6 +651,7 @@ pub(crate) fn plan(
                 call,
             );
             add(
+                &mut plan.queries,
                 seen.entry(key).or_default(),
                 occurrence.start_byte,
                 &occurrence.name,
@@ -658,6 +665,7 @@ pub(crate) fn plan(
         for site in &file.field_types {
             let key = (site.scope, &site.qualifier, &site.name);
             add(
+                &mut plan.field_types,
                 types.entry(key).or_default(),
                 site.start_byte,
                 &site.name,
@@ -898,7 +906,7 @@ fn definitions(
     in_flight: NonZeroUsize,
     deadlines: &mut Deadlines,
 ) -> Result<Asked, PassFailure> {
-    if plan.queries.is_empty() {
+    if plan.queries.is_empty() && plan.field_types.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
     // Never an import position as the fallback: a server answers nothing
@@ -955,12 +963,44 @@ impl Plan {
         in_flight: NonZeroUsize,
         progress: &mut symbols::QueryProgress<'_>,
         deadlines: &mut Deadlines,
-        send: impl FnMut(&[Ask<'_>]) -> Vec<Reply<SymbolLocation>>,
+        mut send: impl FnMut(&[Ask<'_>]) -> Vec<Reply<SymbolLocation>>,
     ) -> Result<Asked, PassFailure> {
-        let answers = reached(root, &self.queries, in_flight, progress, deadlines, send)?;
+        let values = reached(
+            root,
+            &self.queries,
+            in_flight,
+            progress,
+            deadlines,
+            &mut send,
+        )?;
+        // Finish every value batch and follow-up first. An exhausted server
+        // gets no more asks: reached names each field UNSENT. Otherwise even
+        // a single value deadline must not shorten the field pass's budget.
+        let fields = if self.field_types.is_empty() {
+            Vec::new()
+        } else {
+            let mut field_budget = Deadlines::default();
+            reached(
+                root,
+                &self.field_types,
+                in_flight,
+                &mut symbols::QueryProgress::new("field types", language, self.field_types.len()),
+                if deadlines.exhausted() {
+                    deadlines
+                } else {
+                    &mut field_budget
+                },
+                send,
+            )?
+        };
         let mut found = Vec::new();
         let mut stayed = Vec::new();
-        for (query, answers) in self.queries.iter().zip(answers) {
+        for (query, answers) in self
+            .queries
+            .iter()
+            .zip(values)
+            .chain(self.field_types.iter().zip(fields))
+        {
             let absolute = root.join(&query.path);
             let uses = || {
                 std::iter::once((&query.from, query.line, query.character)).chain(
@@ -2163,19 +2203,16 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn rust_field_types_add_tails_keep_value_heads_and_report_missing_sites() {
-        let src = "struct Packet<G> {\n    a: a::b::T,\n    b: a::b::T,\n    c: other::T,\n    d: G,\n    e: Missing,\n    f: Late,\n}\n";
+    async fn rust_plan(src: &str, target: &str) -> (ArtifactRef, ImportsPlan) {
         let (dir, documents, mut built) = symbols::built_one("lib.rs", src).await;
         let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
         let parser = crate::testing::shipped_parser();
         let (_, facts) = parser
             .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
             .unwrap();
-        let target = "pub struct T;";
         std::fs::write(dir.path().join("b.rs"), target).unwrap();
-        let parsed = parser
-            .parse_bytes(Utf8Path::new("b.rs"), target.as_bytes())
+        let (parsed, other_facts) = parser
+            .parse_with_facts(Utf8Path::new("b.rs"), target.as_bytes(), |_| None)
             .unwrap();
         let other = crate::builder::CodeBuilder::new()
             .build_file(&artifact, Snapshot::new(1), &parsed)
@@ -2188,12 +2225,109 @@ mod tests {
             &crate::testing::shipped_embedding_units(),
             &documents,
             &built.name_starts.iter().cloned().collect(),
-            &[facts.unwrap()],
+            &[facts.unwrap(), other_facts.unwrap()],
             &artifact,
             &built.nodes,
             &ContainmentDepth::of(&built.edges),
         )
         .unwrap();
+        (artifact, plan)
+    }
+
+    async fn deadline_fixture(fields: bool, silent_values: u32) -> ImportEdges {
+        let src = if fields {
+            "pub fn work() {}\nstruct Packet(A, B, C);"
+        } else {
+            "pub fn work() {}"
+        };
+        let (artifact, plan) = rust_plan(
+            src,
+            "use crate::{work, missing};\nfn run() {\n    work();\n    missing();\n}",
+        )
+        .await;
+        let root = Utf8Path::new("/root");
+        let session = &plan.plans["rust"];
+        let output = session.lookup(
+            root,
+            "rust",
+            NonZeroUsize::MIN,
+            &mut symbols::QueryProgress::new(PASS, "rust", session.queries.len()),
+            &mut Deadlines::default(),
+            |asks| {
+                asks.iter()
+                    .map(|ask| {
+                        if ask.path == "lib.rs" || ask.line < 2 + silent_values {
+                            Err(LspError::Timeout {
+                                method: "textDocument/definition".into(),
+                                after: std::time::Duration::from_secs(1),
+                                request: None,
+                            })
+                        } else if ask.line == 2 {
+                            Ok(vec![SymbolLocation {
+                                start_char: 7,
+                                end_char: 11,
+                                ..at("/root/lib.rs", 0)
+                            }])
+                        } else {
+                            Ok(vec![])
+                        }
+                    })
+                    .collect()
+            },
+        );
+        fold(
+            &plan,
+            &HashMap::new(),
+            vec![SessionOutput {
+                language: "rust".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            &artifact,
+            Snapshot::new(1),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn field_deadlines_leave_value_links_and_misses_unchanged() {
+        let old = deadline_fixture(false, 0).await;
+        assert_eq!(old.edges.len(), 2);
+        assert_eq!(old.unresolved.len(), 1);
+        let mut new = deadline_fixture(true, 0).await;
+        new.unresolved.retain(|gap| gap.path == "b.rs");
+        assert_eq!(new.edges, old.edges);
+        assert_eq!(new.unresolved, old.unresolved);
+    }
+
+    #[tokio::test]
+    async fn field_deadlines_get_a_fresh_budget_unless_values_exhausted_theirs() {
+        for (silent, expected) in [(1, [SILENT, SILENT, UNSENT]), (2, [UNSENT; 3])] {
+            let result = deadline_fixture(true, silent).await;
+            let gaps: Vec<_> = result
+                .unresolved
+                .iter()
+                .filter(|gap| gap.path == "lib.rs")
+                .map(|gap| (gap.name.as_str(), gap.reason.as_deref()))
+                .collect();
+            assert_eq!(
+                gaps,
+                [
+                    ("A", Some(expected[0])),
+                    ("B", Some(expected[1])),
+                    ("C", Some(expected[2]))
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rust_field_types_add_tails_keep_value_heads_and_report_missing_sites() {
+        let src = "struct Packet<G> {\n    a: a::b::T,\n    b: a::b::T,\n    c: other::T,\n    d: G,\n    e: Missing,\n    f: Late,\n}\n";
+        let (artifact, plan) = rust_plan(src, "pub struct T;").await;
         let root = Utf8Path::new("/root");
         let session = &plan.plans["rust"];
         let mut asked = Vec::new();
@@ -2600,6 +2734,7 @@ mod tests {
                 "rust".to_owned(),
                 Plan {
                     queries: Vec::new(),
+                    field_types: Vec::new(),
                     declared,
                 },
             )]),
