@@ -1288,13 +1288,16 @@ mod tests {
     /// failure naming the file and the attempts, never the raw driver error.
     #[tokio::test]
     async fn a_lock_held_past_the_declared_attempts_fails_loud_naming_the_file() {
-        let (dir, store, _rival) = store_and_rival_holding_the_write_lock().await;
+        let (dir, store, rival) = store_and_rival_holding_the_write_lock().await;
         store
             .declare_contention(WriteContention::from_millis(0, 3, 1, 4).unwrap())
             .await
             .unwrap();
+        let clock = store.fake_backoff();
         let tries = Arc::new(AtomicU32::new(0));
         let err = store.with_conn(counted_insert(&tries)).await.unwrap_err();
+        assert_eq!(store.lock_retry_snapshot().lock_retries, 2);
+        assert_eq!(clock.delays(), [1, 2].map(Duration::from_millis));
         let SqliteError::WriteContention {
             ref database,
             attempts,
@@ -1311,6 +1314,8 @@ mod tests {
         );
         assert!(err.to_string().contains("shared.db"), "{err}");
         assert_eq!(code(&err), BUSY);
+        rival.execute_batch("ROLLBACK").unwrap();
+        assert!(store.with_conn(keys).await.unwrap().is_empty());
     }
 
     /// The attempts alone, with SQLite's own wait at zero, outlast a lock the
@@ -1323,20 +1328,12 @@ mod tests {
             .await
             .unwrap();
         let tries = Arc::new(AtomicU32::new(0));
-        let releaser = {
-            let tries = Arc::clone(&tries);
-            std::thread::spawn(move || {
-                let started = std::time::Instant::now();
-                while tries.load(Ordering::SeqCst) < 3 {
-                    assert!(started.elapsed() < TEST_PATIENCE, "the store never retried");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                rival.execute_batch("COMMIT").unwrap();
-            })
-        };
+        let clock = store.fake_backoff();
+        clock.release_at(Duration::from_millis(15), rival);
         store.with_conn(counted_insert(&tries)).await.unwrap();
-        releaser.join().unwrap();
-        assert!(tries.load(Ordering::SeqCst) >= 3);
+        assert_eq!(tries.load(Ordering::SeqCst), 3);
+        assert_eq!(clock.delays(), [5, 10].map(Duration::from_millis));
+        assert_eq!(store.lock_retry_snapshot().lock_retries, 2);
         let stored = store.with_conn(keys).await.unwrap();
         assert_eq!(stored, vec!["ours".to_string(), "rival".to_string()]);
     }
@@ -1386,48 +1383,28 @@ mod tests {
             .await
             .unwrap();
 
-        // The rival holds a SHARED lock: a read statement stepped once and
-        // left open.
-        let (reading_tx, reading_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let reader = std::thread::spawn(move || {
-            let rival = Connection::open(&path).unwrap();
-            let mut stmt = rival.prepare("SELECT k FROM t").unwrap();
-            let mut rows = stmt.query([]).unwrap();
-            rows.next().unwrap().expect("a row");
-            reading_tx.send(()).unwrap();
-            release_rx.recv_timeout(TEST_PATIENCE).unwrap();
-        });
-        reading_rx.recv_timeout(TEST_PATIENCE).unwrap();
-
-        let tries = Arc::new(AtomicU32::new(0));
-        let writer = {
-            let store = store.clone();
-            let tries = Arc::clone(&tries);
-            tokio::spawn(async move {
-                store
-                    .with_conn(move |conn| {
-                        tries.fetch_add(1, Ordering::SeqCst);
-                        let tx = conn
-                            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                        tx.execute("INSERT INTO t (k) VALUES ('ours')", [])?;
-                        tx.commit()?;
-                        Ok(())
-                    })
-                    .await
+        // A read inside an explicit transaction retains the SHARED lock
+        // even after the statement finishes. Only COMMIT needs that lock gone.
+        let rival = Connection::open(&path).unwrap();
+        rival.execute_batch("BEGIN; SELECT k FROM t").unwrap();
+        let clock = store.fake_backoff();
+        clock.release_at(Duration::from_millis(5), rival);
+        let inserts = Arc::new(AtomicU32::new(0));
+        let completed = Arc::clone(&inserts);
+        store
+            .with_conn(move |conn| {
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                tx.execute("INSERT INTO t (k) VALUES ('ours')", [])?;
+                completed.fetch_add(1, Ordering::SeqCst);
+                tx.commit()?;
+                Ok(())
             })
-        };
-        let started = std::time::Instant::now();
-        while tries.load(Ordering::SeqCst) < 2 {
-            assert!(
-                started.elapsed() < TEST_PATIENCE,
-                "the commit was never retried"
-            );
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        release_tx.send(()).unwrap();
-        reader.join().unwrap();
-        writer.await.unwrap().unwrap();
+            .await
+            .unwrap();
+        assert_eq!(inserts.load(Ordering::SeqCst), 2);
+        assert_eq!(clock.delays(), [Duration::from_millis(5)]);
+        assert_eq!(store.lock_retry_snapshot().lock_retries, 1);
         let stored = store.with_conn(keys).await.unwrap();
         assert_eq!(stored, vec!["ours".to_string(), "seed".to_string()]);
     }
@@ -1608,6 +1585,7 @@ mod tests {
             .declare_contention(WriteContention::from_millis(0, 3, 1, 4).unwrap())
             .await
             .unwrap();
+        let clock = store.fake_backoff();
         let tries = Arc::new(AtomicU32::new(0));
         let counted = Arc::clone(&tries);
         let err = store
@@ -1617,6 +1595,9 @@ mod tests {
             })
             .await
             .unwrap_err();
+        assert_eq!(store.lock_retry_snapshot().lock_retries, 2);
+        assert_eq!(clock.delays(), [1, 2].map(Duration::from_millis));
+        assert_eq!(code(&err), BUSY);
         let SqliteError::WriteContention {
             ref database,
             attempts,

@@ -46,6 +46,8 @@ pub mod page;
 pub mod promote;
 pub mod reads;
 pub mod reconcile;
+#[cfg(test)]
+mod retry_tests;
 pub mod schema;
 #[cfg(test)]
 mod schema_probe_tests;
