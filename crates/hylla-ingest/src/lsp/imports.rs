@@ -358,6 +358,33 @@ struct Query {
 }
 
 impl Query {
+    fn uses(&self) -> impl Iterator<Item = (&NodeId, u32, u32)> {
+        std::iter::once((&self.from, self.line, self.character)).chain(
+            self.others
+                .iter()
+                .map(|(id, line, column)| (id, *line, *column)),
+        )
+    }
+
+    fn misses<'a>(
+        &'a self,
+        language: &'a str,
+        reason: Option<&'a str>,
+    ) -> impl Iterator<Item = (NodeId, UnresolvedImport)> + 'a {
+        self.uses().map(move |(from, line, _)| {
+            (
+                from.clone(),
+                UnresolvedImport {
+                    path: self.path.clone(),
+                    line: line + 1,
+                    name: self.name.clone(),
+                    language: language.to_owned(),
+                    reason: reason.map(str::to_owned),
+                },
+            )
+        })
+    }
+
     /// Start of the final identifier in a qualified Rust path. A bare name
     /// cannot borrow the resolution of a neighbouring call.
     fn path_end(&self, line: u32, column: u32) -> Option<u64> {
@@ -916,6 +943,18 @@ fn definitions(
     // use its server leaves in the file is reported unresolved below.
     match ready.wait(scope, client, root, None) {
         Ok(()) => deadlines.begin_imports(),
+        // Without values this gate exists only for fields. A failed probe
+        // must not prevent the session from attempting its remaining passes.
+        Err(failure) if plan.queries.is_empty() => {
+            let kind = field_error_kind(&failure.source);
+            let reason = format!("Field lookup not sent: readiness failed ({kind}).");
+            let gaps = plan
+                .field_types
+                .iter()
+                .flat_map(|query| query.misses(scope.language(), Some(&reason)))
+                .collect();
+            return Ok((Vec::new(), gaps));
+        }
         // After calls went silent, a silent repeat probe leaves imports unsent. A withdrawn ready signal
         // or a broken connection still stops publication.
         Err(failure)
@@ -971,6 +1010,7 @@ impl Plan {
             in_flight,
             progress,
             deadlines,
+            FailurePolicy::Stop,
             &mut send,
         )?;
         // Finish every value batch and follow-up first. An exhausted server
@@ -980,18 +1020,33 @@ impl Plan {
             Vec::new()
         } else {
             let mut field_budget = Deadlines::default();
+            let budget = if deadlines.exhausted() {
+                deadlines
+            } else {
+                &mut field_budget
+            };
+            let mut progress =
+                symbols::QueryProgress::new("field types", language, self.field_types.len());
             reached(
                 root,
                 &self.field_types,
                 in_flight,
-                &mut symbols::QueryProgress::new("field types", language, self.field_types.len()),
-                if deadlines.exhausted() {
-                    deadlines
-                } else {
-                    &mut field_budget
-                },
+                &mut progress,
+                budget,
+                FailurePolicy::FieldGaps,
                 send,
-            )?
+            )
+            .unwrap_or_else(|failure| {
+                // A malformed batch cannot be paired with its sites.
+                let kind = match failure {
+                    PassFailure::Server(error) => field_error_kind(&error),
+                    PassFailure::Refused { .. } => "refused request",
+                };
+                self.field_types
+                    .iter()
+                    .map(|_| vec![Reached::FieldFailure(kind)])
+                    .collect()
+            })
         };
         let mut found = Vec::new();
         let mut stayed = Vec::new();
@@ -1002,21 +1057,17 @@ impl Plan {
             .chain(self.field_types.iter().zip(fields))
         {
             let absolute = root.join(&query.path);
-            let uses = || {
-                std::iter::once((&query.from, query.line, query.character)).chain(
-                    query
-                        .others
-                        .iter()
-                        .map(|(id, line, column)| (id, *line, *column)),
-                )
-            };
             let mut reason = None;
             let mut resolved = !query.report_missing;
             for answer in answers {
                 let at = match answer {
                     Reached::Location(at) => at,
                     Reached::Gap(why) => {
-                        reason.get_or_insert(why);
+                        reason.get_or_insert_with(|| why.to_owned());
+                        continue;
+                    }
+                    Reached::FieldFailure(kind) => {
+                        reason.get_or_insert_with(|| format!("Field lookup failed: {kind}."));
                         continue;
                     }
                 };
@@ -1032,7 +1083,7 @@ impl Plan {
                         });
                 let file_only =
                     (at.start_line, at.start_char, at.end_line, at.end_char) == (0, 0, 0, 0);
-                found.extend(uses().map(|(from, line, column)| Definition {
+                found.extend(query.uses().map(|(from, line, column)| Definition {
                     from: from.clone(),
                     from_file: query.from_file.clone(),
                     path: at.path.clone(),
@@ -1049,21 +1100,31 @@ impl Plan {
                 }));
             }
             if reason.is_some() || !resolved {
-                stayed.extend(uses().map(|(from, line, _)| {
-                    (
-                        from.clone(),
-                        UnresolvedImport {
-                            path: query.path.clone(),
-                            line: line + 1,
-                            name: query.name.clone(),
-                            language: language.to_owned(),
-                            reason: reason.map(str::to_owned),
-                        },
-                    )
-                }));
+                stayed.extend(query.misses(language, reason.as_deref()));
             }
         }
         Ok((found, stayed))
+    }
+}
+
+/// Only a category belongs in a stored gap, not the server's stderr or paths.
+fn field_error_kind(error: &LspError) -> &'static str {
+    match error {
+        LspError::MissingExecutable { .. } => "missing executable",
+        LspError::Closed { .. } => "closed connection",
+        LspError::Io(_) => "I/O error",
+        LspError::Rpc { .. } => "RPC error",
+        LspError::Unsupported { .. } => "unsupported request",
+        LspError::BatchStopped { cause, .. } => field_error_kind(cause),
+        LspError::NotReadyDeadline { .. }
+        | LspError::ReadySignalDeadline { .. }
+        | LspError::ReadyProbeDeadline { .. }
+        | LspError::ReadyProbesDeadline { .. }
+        | LspError::Timeout { .. }
+        | LspError::QueryDeadline { .. } => "deadline",
+        LspError::ServerReported { .. } => "server diagnostic",
+        LspError::MalformedUtf8(_) => "invalid text",
+        _ => "language server error",
     }
 }
 
@@ -1074,6 +1135,7 @@ const STOPPED: &str = "This lookup stopped because another lookup reached its de
 enum Reached {
     Location(SymbolLocation),
     Gap(&'static str),
+    FieldFailure(&'static str),
 }
 
 fn gap(error: &LspError) -> Option<&'static str> {
@@ -1153,10 +1215,19 @@ impl Deadlines {
                 OnRefusal::Fail => "calls",
                 OnRefusal::Empty => PASS,
             };
-            let error = symbols::short_batch(pass, path(asks[0]), asks.len(), replies.len());
-            let mut failed = vec![Err(error)];
-            failed.resize_with(asks.len(), || Ok(Vec::new()));
-            return failed;
+            // No reply in a short batch can be paired with a site. In a
+            // partial pass, padding with empty answers would hide the error.
+            return asks
+                .iter()
+                .map(|_| {
+                    Err(symbols::short_batch(
+                        pass,
+                        path(asks[0]),
+                        asks.len(),
+                        replies.len(),
+                    ))
+                })
+                .collect();
         }
         let mut stopped = Vec::new();
         let mut expired = false;
@@ -1197,6 +1268,12 @@ enum Hop {
     Again(usize, SymbolLocation),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FailurePolicy {
+    Stop,
+    FieldGaps,
+}
+
 /// Every query's definitions, a chunk at a time through `send`: first at each
 /// use, then once more for answers that stayed inside the asking file. The
 /// uses inside one macro call go out as [`symbols::ask_grouped`] says.
@@ -1207,13 +1284,15 @@ enum Hop {
 /// is still the server's answer and never an inference of ours.
 ///
 /// A refusal supplies no new target. Only stopped neighbours may be retried.
-/// A silent macro lead leaves its siblings unasked. Other errors stop the pass.
+/// A silent macro lead leaves its siblings unasked. A fatal reply stops
+/// further sends. For fields, retain the other replies and name every gap.
 fn reached(
     root: &Utf8Path,
     queries: &[Query],
     in_flight: NonZeroUsize,
     progress: &mut symbols::QueryProgress<'_>,
     deadlines: &mut Deadlines,
+    policy: FailurePolicy,
     mut send: impl FnMut(&[Ask<'_>]) -> Vec<Result<Vec<SymbolLocation>, LspError>>,
 ) -> symbols::Answers<Reached> {
     let asks: Vec<Ask<'_>> = queries
@@ -1227,6 +1306,7 @@ fn reached(
         .collect();
     let groups: Vec<Option<usize>> = queries.iter().map(|query| query.group).collect();
     let mut silent_groups = HashSet::new();
+    let mut failed = None;
     symbols::ask_grouped(
         PASS,
         &asks,
@@ -1235,6 +1315,12 @@ fn reached(
         OnRefusal::Empty,
         progress,
         |chunk, indices| {
+            if let Some(kind) = failed {
+                return chunk
+                    .iter()
+                    .map(|_| Ok(vec![Reached::FieldFailure(kind)]))
+                    .collect();
+            }
             if deadlines.exhausted() {
                 return chunk
                     .iter()
@@ -1282,6 +1368,12 @@ fn reached(
                     Err(e) => {
                         if let Some(reason) = gap(&e) {
                             hops.push(Ok(vec![Hop::Final(Reached::Gap(reason))]));
+                        } else if policy == FailurePolicy::FieldGaps
+                            && !matches!(e, LspError::Refused { .. })
+                        {
+                            let kind = field_error_kind(&e);
+                            failed.get_or_insert(kind);
+                            hops.push(Ok(vec![Hop::Final(Reached::FieldFailure(kind))]));
                         } else {
                             fatal |= !matches!(e, LspError::Refused { .. });
                             hops.push(Err(e));
@@ -1314,7 +1406,12 @@ fn reached(
                     .collect();
             }
             let exhausted = deadlines.exhausted();
-            let mut second = deadlines.ask(&again, OnRefusal::Empty, |ask| ask.path, &mut send);
+            let blocked = failed;
+            let mut second = if blocked.is_some() {
+                Vec::new()
+            } else {
+                deadlines.ask(&again, OnRefusal::Empty, |ask| ask.path, &mut send)
+            };
             hops.into_iter()
                 .map(|hops| {
                     let mut found = Vec::new();
@@ -1329,7 +1426,14 @@ fn reached(
                                 found.push(Reached::Gap(UNSENT));
                                 continue;
                             }
-                            Hop::Again(index, first) => (index, first),
+                            Hop::Again(index, first) => {
+                                if let Some(kind) = blocked {
+                                    found.push(Reached::Location(first));
+                                    found.push(Reached::FieldFailure(kind));
+                                    continue;
+                                }
+                                (index, first)
+                            }
                         };
                         match std::mem::replace(&mut second[index], Ok(Vec::new())) {
                             // An empty follow-up does not retract a confirmed declaration.
@@ -1355,6 +1459,12 @@ fn reached(
                                     // same_file_target rejects import statements.
                                     found.push(Reached::Location(first));
                                     found.push(Reached::Gap(reason));
+                                }
+                                None if policy == FailurePolicy::FieldGaps => {
+                                    let kind = field_error_kind(&e);
+                                    failed.get_or_insert(kind);
+                                    found.push(Reached::Location(first));
+                                    found.push(Reached::FieldFailure(kind));
                                 }
                                 None => return Err(e),
                             },
@@ -1481,6 +1591,7 @@ mod tests {
             FOUR,
             &mut progress,
             &mut Deadlines::default(),
+            FailurePolicy::Stop,
             send,
         )
     }
@@ -1520,6 +1631,7 @@ mod tests {
             FOUR,
             &mut progress,
             &mut budget,
+            FailurePolicy::Stop,
             |chunk| {
                 chunk
                     .iter()
@@ -1582,6 +1694,25 @@ mod tests {
             [0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9],
             "the second ask follows its chunk's first asks"
         );
+    }
+
+    #[test]
+    fn a_closed_connection_on_a_value_follow_up_still_fails_imports() {
+        let result = reached_by(&queries()[..1], |batch| {
+            batch
+                .iter()
+                .map(|ask| match ask.line {
+                    0 => Ok(vec![at("/root/src/lib.rs", 30)]),
+                    _ => Err(LspError::Closed {
+                        method: "textDocument/definition".into(),
+                    }),
+                })
+                .collect()
+        });
+        assert!(matches!(
+            result,
+            Err(PassFailure::Server(LspError::Closed { .. }))
+        ));
     }
 
     /// Only a fatal error at use 2 prevents the second hop for use 1.
@@ -2203,6 +2334,64 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn a_failed_field_only_gate_names_unsent_types() {
+        let src = "struct Packet { item: Item }";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let scope = SessionScope::language_wide("rust");
+        let ready = ReadyGates::plan(
+            std::slice::from_ref(&scope),
+            &[],
+            &built.nodes,
+            &built.name_starts.iter().cloned().collect(),
+            &documents,
+            &crate::testing::shipped_embedding_units(),
+        )
+        .unwrap();
+        let (_, plan) = rust_plan(src, "").await;
+        let mut client =
+            crate::lsp::peer::Script::Missing("textDocument/definition", "Packet").client(&[]);
+        let mut config = client.config();
+        config.missing_executable_patterns = vec![bage::lsp::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        client.configure(config).unwrap();
+        client.initialize("file:///root").unwrap();
+        let (found, gaps) = plan
+            .ask_session(
+                &scope,
+                &mut client,
+                Utf8Path::new("/root"),
+                &ready,
+                FOUR,
+                &mut Deadlines::default(),
+            )
+            .unwrap();
+        assert!(found.is_empty());
+        let [(_, gap)] = gaps.as_slice() else {
+            panic!("expected one unsent field")
+        };
+        assert_eq!(gap.name, "Item");
+        assert_eq!(
+            gap.reason.as_deref(),
+            Some("Field lookup not sent: readiness failed (missing executable).")
+        );
+        // The very same readiness error must still fail a value session.
+        let (_, mixed) = rust_plan(src, "fn run() { work(); }").await;
+        assert!(matches!(
+            mixed.ask_session(
+                &scope,
+                &mut client,
+                Utf8Path::new("/root"),
+                &ready,
+                FOUR,
+                &mut Deadlines::default()
+            ),
+            Err(PassFailure::Server(LspError::MissingExecutable { .. }))
+        ));
+    }
+
     async fn rust_plan(src: &str, target: &str) -> (ArtifactRef, ImportsPlan) {
         let (dir, documents, mut built) = symbols::built_one("lib.rs", src).await;
         let artifact = ArtifactRef::new("example/symbols", "main").unwrap();
@@ -2322,6 +2511,155 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_short_field_batch_names_every_site_without_pairing_replies() {
+        let (_, plan) = rust_plan("struct Pair(A, B);", "").await;
+        let (found, gaps) = plan.plans["rust"]
+            .lookup(
+                Utf8Path::new("/root"),
+                "rust",
+                FOUR,
+                &mut symbols::QueryProgress::new(PASS, "rust", 0),
+                &mut Deadlines::default(),
+                |_| vec![in_another_file(0)],
+            )
+            .unwrap();
+        assert!(found.is_empty());
+        let reasons: Vec<_> = gaps.iter().map(|(_, gap)| gap.reason.as_deref()).collect();
+        assert_eq!(reasons, [Some("Field lookup failed: I/O error."); 2]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_field_follow_up_keeps_the_first_location_and_reports_only_the_kind() {
+        let (_, plan) = rust_plan("struct Item;\nstruct Packet(Item);", "").await;
+        let method = || "textDocument/definition".to_owned();
+        for (error, kind) in [
+            (
+                LspError::Rpc {
+                    method: method(),
+                    message: "private detail".into(),
+                },
+                "RPC error",
+            ),
+            (
+                LspError::Unsupported {
+                    method: method(),
+                    capability: "definitionProvider".into(),
+                },
+                "unsupported request",
+            ),
+            (
+                LspError::Io(std::io::Error::other("private detail")),
+                "I/O error",
+            ),
+            (LspError::MalformedUtf8(1), "invalid text"),
+            (
+                LspError::BatchStopped {
+                    method: method(),
+                    path: "lib.rs".into(),
+                    sent: false,
+                    at: 0,
+                    cause: Box::new(LspError::Closed { method: method() }),
+                },
+                "closed connection",
+            ),
+            (
+                LspError::ServerReported {
+                    method: method(),
+                    message: "private detail".into(),
+                    locations: vec![],
+                    stderr: Default::default(),
+                },
+                "server diagnostic",
+            ),
+            (
+                LspError::NotReadyDeadline {
+                    method: method(),
+                    path: "lib.rs".into(),
+                    after: std::time::Duration::ZERO,
+                    signal: None,
+                    latest: None,
+                    withdrawals: 1,
+                },
+                "deadline",
+            ),
+        ] {
+            let mut error = Some(error);
+            let (found, gaps) = plan.plans["rust"]
+                .lookup(
+                    Utf8Path::new("/root"),
+                    "rust",
+                    FOUR,
+                    &mut symbols::QueryProgress::new(PASS, "rust", 0),
+                    &mut Deadlines::default(),
+                    |asks| {
+                        asks.iter()
+                            .map(|ask| {
+                                if ask.line == 1 {
+                                    Ok(vec![SymbolLocation {
+                                        start_char: 7,
+                                        end_char: 11,
+                                        ..at("/root/lib.rs", 0)
+                                    }])
+                                } else {
+                                    Err(error.take().unwrap())
+                                }
+                            })
+                            .collect()
+                    },
+                )
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(gaps.len(), 1);
+            assert_eq!(
+                gaps[0].1.reason,
+                Some(format!("Field lookup failed: {kind}."))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_field_keeps_its_answered_neighbour_and_names_unsent_sites() {
+        let (_, plan) = rust_plan("struct Packet(A, B, C, D, E, E);", "pub struct A;").await;
+        let (found, gaps) = plan.plans["rust"]
+            .lookup(
+                Utf8Path::new("/root"),
+                "rust",
+                FOUR,
+                &mut symbols::QueryProgress::new(PASS, "rust", 0),
+                &mut Deadlines::default(),
+                |asks| {
+                    asks.iter()
+                        .map(|ask| match ask.character {
+                            14 => Ok(vec![at("/root/b.rs", 0)]),
+                            17 => Err(LspError::Closed {
+                                method: "textDocument/definition".into(),
+                            }),
+                            20 | 23 => Ok(vec![]),
+                            _ => panic!("no later batch after a closed connection"),
+                        })
+                        .collect()
+                },
+            )
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        let misses: Vec<_> = gaps
+            .iter()
+            .map(|(_, g)| (g.name.as_str(), g.reason.as_deref()))
+            .collect();
+        let closed = Some("Field lookup failed: closed connection.");
+        assert_eq!(
+            misses,
+            [
+                ("B", closed),
+                ("C", None),
+                ("D", None),
+                ("E", closed),
+                ("E", closed)
+            ]
+        );
     }
 
     #[tokio::test]
