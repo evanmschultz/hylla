@@ -3631,7 +3631,7 @@ mod tests {
     const CHILD_ENV: &str = "HYLLA_AGENT_HOST_CHILD";
     const READY: &str = "agent-host-ready";
 
-    /// Run only as a child of [`a_host_in_another_live_process_keeps_its_records`]: claims a
+    /// Run only as a child of [`real_program::a_host_in_another_live_process_keeps_its_records`]: claims a
     /// host under the folder its parent names, says which, and holds the claim until its
     /// parent closes stdin.
     #[test]
@@ -3746,58 +3746,62 @@ mod tests {
         }
     }
 
-    /// THE DISCRIMINATING TEST. A host in a separate live process holds its claim. With the
-    /// lock file replaced before the pass, the new file's lock is free, yet the record does
-    /// not move, because the locked file is not the one it stored. With no replacement the
-    /// lock is held and nothing moves. Once the child exits its record is marked lost, keeps
-    /// `holds_name = 1` and no end time, and a second record of its name is still refused.
-    /// Fails when the pass compares the locked file with the path rather than the stored
-    /// identity, or trusts the lock of its own process only.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_in_another_live_process_keeps_its_records() {
-        let (db, type_id) = store_with_type().await;
-        let hosts = tempfile::tempdir().expect("tempdir");
+    mod real_program {
+        use super::*;
 
-        let first = Child::start(hosts.path());
-        let first_mark = Some(first.mark.clone());
-        let replaced = save(&db, &type_id, "aaaaaa", "builder-1", first_mark, None).await;
-        let leaf = host_folder(hosts.path(), &first.mark.id).join(LOCK_FILE);
-        std::fs::remove_file(&leaf).expect("remove the leaf");
-        File::create(&leaf).expect("put another leaf back");
-        let pass = db
-            .agent_records_lost_pass(hosts.path(), None)
-            .await
-            .expect("pass");
-        assert!(pass.marked_lost.is_empty(), "{pass}");
-        assert_eq!(pass.unproven, vec![replaced.clone()], "{pass}");
-        assert_eq!(stored(&db, &replaced).await, starting());
+        /// THE DISCRIMINATING TEST. A host in a separate live process holds its claim. With the
+        /// lock file replaced before the pass, the new file's lock is free, yet the record does
+        /// not move, because the locked file is not the one it stored. With no replacement the
+        /// lock is held and nothing moves. Once the child exits its record is marked lost, keeps
+        /// `holds_name = 1` and no end time, and a second record of its name is still refused.
+        /// Fails when the pass compares the locked file with the path rather than the stored
+        /// identity, or trusts the lock of its own process only.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_host_in_another_live_process_keeps_its_records() {
+            let (db, type_id) = store_with_type().await;
+            let hosts = tempfile::tempdir().expect("tempdir");
 
-        let second = Child::start(hosts.path());
-        let second_mark = Some(second.mark.clone());
-        let kept = save(&db, &type_id, "bbbbbb", "builder-2", second_mark, None).await;
-        let pass = db
-            .agent_records_lost_pass(hosts.path(), None)
-            .await
-            .expect("pass");
-        assert!(pass.marked_lost.is_empty(), "{pass}");
-        assert_eq!(pass.hosts_live, 1, "{pass}");
-        assert_eq!(stored(&db, &kept).await, starting());
+            let first = Child::start(hosts.path());
+            let first_mark = Some(first.mark.clone());
+            let replaced = save(&db, &type_id, "aaaaaa", "builder-1", first_mark, None).await;
+            let leaf = host_folder(hosts.path(), &first.mark.id).join(LOCK_FILE);
+            std::fs::remove_file(&leaf).expect("remove the leaf");
+            File::create(&leaf).expect("put another leaf back");
+            let pass = db
+                .agent_records_lost_pass(hosts.path(), None)
+                .await
+                .expect("pass");
+            assert!(pass.marked_lost.is_empty(), "{pass}");
+            assert_eq!(pass.unproven, vec![replaced.clone()], "{pass}");
+            assert_eq!(stored(&db, &replaced).await, starting());
 
-        second.end();
-        let pass = db
-            .agent_records_lost_pass(hosts.path(), None)
-            .await
-            .expect("pass");
-        assert_eq!(pass.marked_lost, vec![kept.clone()], "{pass}");
-        assert_eq!(stored(&db, &kept).await, lost());
-        assert_name_held(&db, &type_id, "cccccc", "builder-2").await;
+            let second = Child::start(hosts.path());
+            let second_mark = Some(second.mark.clone());
+            let kept = save(&db, &type_id, "bbbbbb", "builder-2", second_mark, None).await;
+            let pass = db
+                .agent_records_lost_pass(hosts.path(), None)
+                .await
+                .expect("pass");
+            assert!(pass.marked_lost.is_empty(), "{pass}");
+            assert_eq!(pass.hosts_live, 1, "{pass}");
+            assert_eq!(stored(&db, &kept).await, starting());
 
-        first.end();
-        let pass = db
-            .agent_records_lost_pass(hosts.path(), None)
-            .await
-            .expect("pass");
-        assert!(pass.marked_lost.is_empty(), "{pass}");
-        assert_eq!(stored(&db, &replaced).await, starting());
+            second.end();
+            let pass = db
+                .agent_records_lost_pass(hosts.path(), None)
+                .await
+                .expect("pass");
+            assert_eq!(pass.marked_lost, vec![kept.clone()], "{pass}");
+            assert_eq!(stored(&db, &kept).await, lost());
+            assert_name_held(&db, &type_id, "cccccc", "builder-2").await;
+
+            first.end();
+            let pass = db
+                .agent_records_lost_pass(hosts.path(), None)
+                .await
+                .expect("pass");
+            assert!(pass.marked_lost.is_empty(), "{pass}");
+            assert_eq!(stored(&db, &replaced).await, starting());
+        }
     }
 }

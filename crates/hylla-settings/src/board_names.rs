@@ -1942,32 +1942,36 @@ mod tests {
         );
     }
 
-    /// While the board's names are being changed for the whole wait, a change
-    /// is refused by name and writes nothing; once they are not, it lands.
-    #[tokio::test]
-    async fn a_change_that_waits_out_its_bound_is_refused_by_name() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        let sessions = tempfile::tempdir().expect("sessions");
-        let changing = hold_names_changing(sessions.path()).expect("admission");
-        let wanted = aliases(&[("a", "b")]);
-        let e = db
-            .board_aliases_set(sessions.path(), &wanted)
-            .await
-            .expect_err("refused");
-        match &e {
-            SettingsError::BoardNamesBusy { reason } => {
-                assert!(reason.contains("names-changing"), "{reason}");
+    mod real_wait {
+        use super::*;
+
+        /// While the board's names are being changed for the whole wait, a change
+        /// is refused by name and writes nothing; once they are not, it lands.
+        #[tokio::test]
+        async fn a_change_that_waits_out_its_bound_is_refused_by_name() {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let sessions = tempfile::tempdir().expect("sessions");
+            let changing = hold_names_changing(sessions.path()).expect("admission");
+            let wanted = aliases(&[("a", "b")]);
+            let e = db
+                .board_aliases_set(sessions.path(), &wanted)
+                .await
+                .expect_err("refused");
+            match &e {
+                SettingsError::BoardNamesBusy { reason } => {
+                    assert!(reason.contains("names-changing"), "{reason}");
+                }
+                other => panic!("expected BoardNamesBusy, got {other:?}"),
             }
-            other => panic!("expected BoardNamesBusy, got {other:?}"),
+            assert_eq!(
+                db.board_aliases().await.expect("read"),
+                BoardAliases::default()
+            );
+            drop(changing);
+            db.board_aliases_set(sessions.path(), &wanted)
+                .await
+                .expect("lands once the names are not changing");
         }
-        assert_eq!(
-            db.board_aliases().await.expect("read"),
-            BoardAliases::default()
-        );
-        drop(changing);
-        db.board_aliases_set(sessions.path(), &wanted)
-            .await
-            .expect("lands once the names are not changing");
     }
 
     /// A row no reader takes says nothing of what any name meant: its repair
