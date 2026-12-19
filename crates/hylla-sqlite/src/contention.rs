@@ -302,54 +302,95 @@ pub async fn retry_on_lock_observed<T, E, F, Fut, C>(
     policy: Option<&LockPolicy>,
     counters: Option<&RetryCounters>,
     classify: C,
-    mut attempt: F,
+    attempt: F,
 ) -> Result<T, Stopped<E>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,
     C: Fn(&E) -> Refusal,
 {
-    let mut made: u32 = 0;
-    let mut previous = None;
-    loop {
-        if let (Some(counters), Some(refusal)) = (counters, previous.take()) {
-            counters.record_retry(refusal);
+    waiting::retry_with_backoff(policy, counters, classify, attempt, &waiting::Tokio).await
+}
+
+// Only test builds of the storage adapter can supply another clock.
+#[cfg(feature = "test-doubles")]
+pub use waiting::{Backoff, retry_with_backoff};
+
+mod waiting {
+    use super::*;
+
+    /// The wait between whole attempts. Policy and scheduling stay in the loop.
+    pub trait Backoff {
+        /// Wait for the delay chosen by the lock policy.
+        fn wait(&self, delay: Duration) -> impl Future<Output = ()> + Send;
+    }
+
+    pub(super) struct Tokio;
+
+    impl Backoff for Tokio {
+        async fn wait(&self, delay: Duration) {
+            tokio::time::sleep(delay).await;
         }
-        made += 1;
-        let err = match attempt().await {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
-        };
-        let refusal = classify(&err);
-        if refusal == Refusal::Final {
-            let stopped = Stopped::Final(err);
+    }
+
+    /// [`retry_on_lock_observed`] with a supplied wait.
+    ///
+    /// # Errors
+    /// The same [`Stopped`] outcomes as [`retry_on_lock`].
+    pub async fn retry_with_backoff<T, E, F, Fut, C>(
+        policy: Option<&LockPolicy>,
+        counters: Option<&RetryCounters>,
+        classify: C,
+        mut attempt: F,
+        backoff: &(impl Backoff + Sync),
+    ) -> Result<T, Stopped<E>>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+        C: Fn(&E) -> Refusal,
+    {
+        let mut made: u32 = 0;
+        let mut previous = None;
+        loop {
+            if let (Some(counters), Some(refusal)) = (counters, previous.take()) {
+                counters.record_retry(refusal);
+            }
+            made += 1;
+            let err = match attempt().await {
+                Ok(value) => return Ok(value),
+                Err(err) => err,
+            };
+            let refusal = classify(&err);
+            if refusal == Refusal::Final {
+                let stopped = Stopped::Final(err);
+                if let Some(counters) = counters {
+                    counters.record_stop(&stopped);
+                }
+                return Err(stopped);
+            }
+            if let Some(policy) = policy
+                && made < policy.max_attempts.get()
+            {
+                backoff.wait(policy.backoff_after(made)).await;
+                // A sleep already due may not suspend at all, and a holder on
+                // this runtime must get a turn to release.
+                tokio::task::yield_now().await;
+                previous = Some(refusal);
+                continue;
+            }
+            let stopped = match (refusal, policy) {
+                (Refusal::Unknown, _) => Stopped::Final(err),
+                (_, None) => Stopped::Undeclared(err),
+                (_, Some(_)) => Stopped::Exhausted {
+                    attempts: made,
+                    last: err,
+                },
+            };
             if let Some(counters) = counters {
                 counters.record_stop(&stopped);
             }
             return Err(stopped);
         }
-        if let Some(policy) = policy
-            && made < policy.max_attempts.get()
-        {
-            tokio::time::sleep(policy.backoff_after(made)).await;
-            // A sleep already due may not suspend at all, and a holder on
-            // this runtime must get a turn to release.
-            tokio::task::yield_now().await;
-            previous = Some(refusal);
-            continue;
-        }
-        let stopped = match (refusal, policy) {
-            (Refusal::Unknown, _) => Stopped::Final(err),
-            (_, None) => Stopped::Undeclared(err),
-            (_, Some(_)) => Stopped::Exhausted {
-                attempts: made,
-                last: err,
-            },
-        };
-        if let Some(counters) = counters {
-            counters.record_stop(&stopped);
-        }
-        return Err(stopped);
     }
 }
 
