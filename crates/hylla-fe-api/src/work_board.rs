@@ -2834,6 +2834,7 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
 
 pub(crate) fn changed(card: &WorkNode) -> CardChangeOutcome {
     CardChangeOutcome {
+        dropped_links: Vec::new(),
         card_id: card.id.as_str().to_owned(),
         version: card.uuid.to_string(),
         column: card.column.clone().unwrap_or_default(),

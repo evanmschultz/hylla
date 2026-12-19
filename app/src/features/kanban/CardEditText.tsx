@@ -244,7 +244,12 @@ export function CardEditText({
       );
       forget();
       setBegun(null);
-      onChanged(outcome, SAVED_WORDS, edit);
+      const dropped = outcome.dropped_links ?? [];
+      const words =
+        dropped.length === 0
+          ? SAVED_WORDS
+          : `${SAVED_WORDS} Removed ${dropped.length === 1 ? "link" : "links"}: ${dropped.join(", ")}.`;
+      onChanged(outcome, words, edit);
     } catch (e) {
       const words = wordsOf(e);
       if (words.includes(STALE)) {
