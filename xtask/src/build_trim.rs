@@ -437,7 +437,7 @@ fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked 
         if let Some(why) = odd {
             unknown.push(why);
             kept.insert(unit.hash.clone());
-        } else if linked.contains(unit.hash.as_str()) || (nested && unit.entries.len() != 1) {
+        } else if nested && (linked.contains(unit.hash.as_str()) || unit.entries.len() != 1) {
             unknown.push(format!("{} has linked or mixed output", fp.display()));
             kept.insert(unit.hash.clone());
         } else if nested {
@@ -460,7 +460,7 @@ fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked 
         if let Some(first) = first_nested {
             if unit.written > first {
                 migration.later += 1;
-            } else if !proven_legacy(profile, unit, id) {
+            } else if linked.contains(unit.hash.as_str()) || !proven_legacy(profile, unit, id) {
                 unknown.push(format!("{} is not a complete legacy unit", fp.display()));
             } else if fresh_since.is_some_and(|t| unit.written >= t) {
                 fresh += 1;
