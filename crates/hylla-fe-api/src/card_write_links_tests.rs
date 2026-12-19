@@ -166,14 +166,29 @@ impl World {
         to: &[&str],
         links: Vec<LinkRequest>,
     ) -> Result<CardWriteOutcome, CardWriteError> {
+        let mut text = "see".to_owned();
+        for link in &links {
+            text.push_str(&format!(" [the lines](./ref/{})", link.key));
+        }
+        self.comment_text(&person(), key, to, links, text).await
+    }
+
+    async fn comment_text(
+        &self,
+        author: &Author,
+        key: &str,
+        to: &[&str],
+        links: Vec<LinkRequest>,
+        text: String,
+    ) -> Result<CardWriteOutcome, CardWriteError> {
         card_comment(
             &self.work,
             &self.settings,
-            &person(),
+            author,
             CardCommentRequest {
                 card_id: self.card_id.clone(),
                 key: key.to_owned(),
-                text: "see [the lines](./ref/r1)".to_owned(),
+                text,
                 to: Some(to.iter().map(|s| (*s).to_owned()).collect()),
                 attachments: Vec::new(),
                 markups: Vec::new(),
@@ -617,7 +632,14 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         card_id: w.card_id.clone(),
         card_version: version,
         title: None,
-        body: None,
+        body: Some(
+            if links.is_empty() {
+                "plain"
+            } else {
+                "[held](./ref/c)"
+            }
+            .into(),
+        ),
         links: Some(links),
         to: None,
         editors: None,
@@ -1915,3 +1937,34 @@ mod archived_link_tests;
 
 #[path = "card_link_title_tests.rs"]
 mod card_link_title_tests;
+
+#[tokio::test]
+async fn mismatched_keys_are_a_plain_refusal_not_a_file_error() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".into(), "valv".into()],
+        })
+        .await
+        .unwrap();
+    let err = w
+        .comment_text(
+            &Author::new("builder").unwrap(),
+            "missing",
+            &["valv"],
+            vec![LinkRequest {
+                key: "v".into(),
+                target: LinkRequestTarget::Person {
+                    name: "valv".into(),
+                    id: None,
+                },
+            }],
+            "[missing](./ref/r1)".into(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(w.settings.board_names().await.unwrap().id_of("valv"), None);
+    let said = crate::card_write::card_write_refusal(&err);
+    assert!(said.error.contains("Missing from links: r1."), "{said:?}");
+    assert!(w.comments().await.is_empty());
+}
