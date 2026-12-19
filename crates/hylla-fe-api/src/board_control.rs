@@ -178,11 +178,14 @@ async fn card_edit_landing(
         });
     }
     let Some(links) = request.links else {
-        let edited = Board::new(work, settings)
-            .edit(&card, &by, request.title, request.body, limits)
+        let (edited, dropped_links) = Board::new(work, settings)
+            .edit_outcome(&card, &by, request.title, request.body, limits)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        return Ok(changed(&edited));
+        return Ok(CardChangeOutcome {
+            dropped_links,
+            ..changed(&edited)
+        });
     };
     let before: Vec<hylla_model::NodeId> = work
         .attachments_of(&card.id)
