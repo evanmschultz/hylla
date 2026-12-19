@@ -110,6 +110,24 @@ async fn the_bearer_token_is_read_from_the_named_env_var() {
 }
 
 #[tokio::test]
+async fn a_non_ascii_ntfy_token_is_refused_without_echoing_it() {
+    const VAR: &str = "NOTIFY_TEST_NON_ASCII";
+    const TOKEN: &str = "fixture-über";
+    // SAFETY: nextest isolates this test, and no other test uses this variable.
+    unsafe { std::env::set_var(VAR, TOKEN) };
+    let sink = config(
+        "http://127.0.0.1:0",
+        &format!("token_env_var = \"{VAR}\"\n"),
+        5_000,
+    );
+    let err = notify_question(&ApnsSender::apple(), &sink, None, &question())
+        .await
+        .expect_err("invalid bearer header");
+    assert!(matches!(err, NotifyError::Header { what: "token" }));
+    assert!(!err.to_string().contains(TOKEN));
+}
+
+#[tokio::test]
 async fn an_unset_token_var_is_loud_and_sends_nothing() {
     const VAR: &str = "NOTIFY_TEST_TOKEN_UNSET";
     // SAFETY: as above.
