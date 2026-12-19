@@ -274,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn a_held_lock_after_five_failures_gives_the_next_outage_five_fresh_tries() {
+        let mut watch = BoardWatch::default();
+        let records = [agent()];
+        let names = BoardNames::default();
+        for start in [0, 1440] {
+            assert_eq!(watch.look(start, NameLock::Free, &records), None);
+            for age in [600, 720, 840, 960, 1080] {
+                let look = Look(start + age, NameLock::Free);
+                let notice = watch
+                    .observe(Some(&records), &names, &look, &look)
+                    .notice
+                    .expect("still due");
+                let stopped = watch.finish(notice, Delivery::Failed);
+                assert_eq!(stopped.is_some(), age == 1080);
+            }
+            assert_eq!(watch.look(start + 1200, NameLock::Free, &records), None);
+            assert_eq!(watch.look(start + 1320, NameLock::Held, &records), None);
+        }
+    }
+
+    #[test]
     fn a_new_outage_grouped_with_the_last_retry_keeps_its_own_budget() {
         let mut watch = BoardWatch::default();
         let records = [

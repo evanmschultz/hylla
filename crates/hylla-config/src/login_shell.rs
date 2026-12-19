@@ -1029,6 +1029,36 @@ mod tests {
         (path.to_str().expect("utf-8").to_owned(), ran)
     }
 
+    #[test]
+    fn account_variables_read_three_declared_names_or_report_no_answer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (shell, _) = fake_login_shell(
+            dir.path(),
+            &[
+                ("WATCH_THIRD", "three"),
+                ("WATCH_FIRST", "one"),
+                ("WATCH_SECOND", " two "),
+            ],
+        );
+        let mut account = crate::Account {
+            home: dir.path().to_str().expect("utf-8").into(),
+            user: "example".into(),
+            shell: shell.into(),
+        };
+        let names = ["WATCH_FIRST", "WATCH_SECOND", "WATCH_THIRD"]
+            .map(|name| EnvVarName::parse("notify", name.into()).expect("variable name"));
+        let fork = std::sync::Mutex::new(());
+        let read = |account: &crate::Account| {
+            account_variables(account, "xterm-256color", names.each_ref(), &fork)
+        };
+        assert_eq!(
+            read(&account),
+            Some([Some("one".into()), Some("two".into()), Some("three".into())])
+        );
+        account.shell = path_shell(dir.path(), "exit 1").into();
+        assert_eq!(read(&account), None);
+    }
+
     fn values(source: &EnvThenLoginShell, names: &Names) -> Result<[String; 3], ConfigError> {
         let [a, b, c] = names.parsed();
         source.values([&a, &b, &c])
