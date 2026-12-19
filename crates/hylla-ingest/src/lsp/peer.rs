@@ -7,8 +7,42 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::sync::mpsc;
 
+mod named {
+    include!("scripted_replies.rs");
+
+    // Named replies are ready immediately. No worker or sleep, even for zero.
+    fn start_load(server: Arc<Server>) {
+        server.load();
+    }
+
+    fn wait_for_load(delay: Duration) {
+        assert!(delay.is_zero());
+    }
+
+    pub(super) fn server(args: &[String], out: impl Write + Send + 'static) -> Arc<Server> {
+        let script = parse(args).expect("valid scripted replies");
+        assert!(script.load.is_zero() && script.reload.is_zero() && script.names.is_some());
+        Server::new(script, Box::new(out)).expect("open script log")
+    }
+}
+
+pub(crate) fn named_candidate(answers: &[&[String]]) -> ServerCandidate {
+    let mut candidate = quiescent_signal(Script::Named.candidate());
+    candidate.args.push("0".into());
+    candidate
+        .args
+        .extend(answers.iter().flat_map(|a| a.iter().cloned()));
+    candidate
+}
+
+pub(crate) fn named_server(language: &str, answers: &[&[String]]) -> LanguageServers {
+    LanguageServers::new([(language.to_owned(), vec![named_candidate(answers)])])
+        .with_language_requirements(shipped_requirements())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Script {
+    Named,
     Ready,
     Warm,
     Imports(ImportAnswer),
@@ -92,23 +126,25 @@ impl Script {
         self.servers("rust")
     }
 
-    pub(crate) fn client(self) -> Client {
-        connect(self, None)
+    pub(crate) fn client(self, args: &[String]) -> Client {
+        connect(self, args, None)
     }
 }
 
 pub(super) fn captured_shutdown(captured: mpsc::Receiver<()>) -> Client {
-    connect(Script::Ready, Some(captured))
+    connect(Script::Ready, &[], Some(captured))
 }
 
-fn connect(script: Script, captured: Option<mpsc::Receiver<()>>) -> Client {
+fn connect(script: Script, args: &[String], captured: Option<mpsc::Receiver<()>>) -> Client {
     let (frames, replies) = mpsc::channel();
+    let named = (script == Script::Named).then(|| named::server(args, ReplyFrames(frames.clone())));
     Client::from_conn(
         PeerReader {
             frames: replies,
             current: Cursor::new(Vec::new()),
         },
         PeerWriter {
+            named,
             frames,
             pending: Vec::new(),
             captured,
@@ -139,7 +175,24 @@ impl Read for PeerReader {
         }
     }
 }
+
+struct ReplyFrames(mpsc::Sender<Option<Vec<u8>>>);
+
+impl Write for ReplyFrames {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .send(Some(bytes.to_vec()))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 struct PeerWriter {
+    named: Option<std::sync::Arc<named::Server>>,
     frames: mpsc::Sender<Option<Vec<u8>>>,
     pending: Vec<u8>,
     captured: Option<mpsc::Receiver<()>>,
@@ -163,7 +216,13 @@ impl Write for PeerWriter {
             let request: serde_json::Value =
                 serde_json::from_slice(&self.pending[header_end + 4..end]).unwrap();
             self.pending.drain(..end);
-            self.answer(&request);
+            if let Some(server) = &self.named {
+                if !server.handle(&request)? {
+                    self.frames.send(None).expect("reader EOF");
+                }
+            } else {
+                self.answer(&request);
+            }
         }
         Ok(bytes.len())
     }

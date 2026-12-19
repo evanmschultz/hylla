@@ -4369,8 +4369,7 @@ mod tests {
     use crate::lsp::peer::{ImportAnswer, Script};
     use crate::testing::{
         LOADING_LIB, calls, implementations, loading_server_candidate, quiescent_signal, refuse,
-        resolves, scripted_server, scripted_server_as, scripted_server_program,
-        shipped_requirements,
+        resolves, scripted_server, scripted_server_program, shipped_requirements,
     };
 
     const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
@@ -7428,6 +7427,21 @@ mod tests {
             restart_on,
             ..quiescent_signal(candidate)
         })
+    }
+
+    fn warm_rust_peer(answers: &[&[String]]) -> LanguageServers {
+        let mut candidate = crate::lsp::peer::named_candidate(answers);
+        candidate.restart_on = hylla_settings::shipped_lsp_declarations()
+            .expect("shipped seed parses")
+            .iter()
+            .find(|d| d.language() == "rust")
+            .expect("rust ships a server")
+            .candidates()
+            .first()
+            .map(|c| as_declared(c).restart_on)
+            .expect("one rust candidate");
+        LanguageServers::new([("rust".to_owned(), vec![candidate])])
+            .with_language_requirements(shipped_requirements())
     }
 
     /// A settings candidate as the one ingest launches, every member carried.
@@ -12087,7 +12101,7 @@ mod tests {
     async fn reingest_wrong(row: Reingest) -> Vec<String> {
         let case = row.case;
         let servers = if row.server {
-            warm_rust_server(&[&calls(row.calls)])
+            warm_rust_peer(&[&calls(row.calls)])
         } else {
             crate::testing::serverless_languages()
         };
@@ -12236,7 +12250,7 @@ mod tests {
     async fn a_same_file_reference_restates_the_reader_of_a_changed_constant() {
         const LIB: &str = "rust/src/lib.rs";
         let (storage, scope, _, first) = ingested_twice(
-            warm_rust_server(&[&calls(&[])]),
+            warm_rust_peer(&[&calls(&[])]),
             vec![
                 (OWN_BYTES_TREE[0].0, OWN_BYTES_TREE[0].1.to_owned()),
                 (LIB, format!("{FETCH_BEFORE}{LONE_FN}")),
@@ -12481,7 +12495,7 @@ mod tests {
             ("rust/vendor/toml.rs", vendored("to_text")),
         ];
         let (storage, scope, _, first) = ingested_twice(
-            warm_rust_server(&[&calls(&[("save", "to_string")])]),
+            warm_rust_peer(&[&calls(&[("save", "to_string")])]),
             tree,
             &[("save", "to_string")],
             &[("rust/src/lib.rs", "pub fn save"), LONE],
@@ -12705,7 +12719,7 @@ mod tests {
             std::fs::write(root.join(path), body).expect("write fixture");
         }
         // The call rust-analyzer finds, at each of its sites in `wide`.
-        let server = scripted_server_as("rust", &[&calls(&[("wide", "area_sum")])]);
+        let server = crate::lsp::peer::named_server("rust", &[&calls(&[("wide", "area_sum")])]);
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/split-calls", "main").unwrap();
         let storage = vector_store(crate::testing::dimension()).await;
@@ -12835,7 +12849,7 @@ mod tests {
         // What rust-analyzer answers: the use `shapes::wide` resolves to the
         // `wide` of shapes.rs, which `wide` of lib.rs calls and which calls
         // `area_sum` in its own file; `narrow` calls `area_sum` too.
-        let server = scripted_server_as(
+        let server = crate::lsp::peer::named_server(
             "rust",
             &[
                 &resolves(&[("shapes::wide(", "src/shapes.rs#wide")]),
@@ -12965,7 +12979,7 @@ mod tests {
         }
         // The calls rust-analyzer finds: `wide` calls `inner`, and each call
         // to `area_sum` is `inner`'s.
-        let server = scripted_server_as(
+        let server = crate::lsp::peer::named_server(
             "rust",
             &[&calls(&[("wide", "inner"), ("inner", "area_sum")])],
         );
@@ -13152,7 +13166,7 @@ mod tests {
         let bounds = session_bounds(std::time::Duration::from_secs(60));
         // What the TypeScript server answers: each class inside `wide`
         // implements `Shape`.
-        let server = scripted_server_as(
+        let server = crate::lsp::peer::named_server(
             "typescript",
             &[&implementations(&[
                 ("Shape", "Tile0"),
@@ -13556,7 +13570,7 @@ mod tests {
         // The call gopls finds: `Total` calls `Area`.
         let log_dir = TempDir::new().expect("log tempdir");
         let log = utf8_root(&log_dir).join("requests.jsonl");
-        let server = scripted_server_as(
+        let server = crate::lsp::peer::named_server(
             "go",
             &[
                 &calls(&[("Total", "Area")]),
