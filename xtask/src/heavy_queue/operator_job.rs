@@ -18,11 +18,11 @@
 //! cwd = "/Users/u/repo/lanes/wt-batch3"
 //! argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 //! requesters = ["orch"]
-//! marker = "/Volumes/HyllaGate/gate-e2e-running"
+//! marker = "/Volumes/FixtureDisk/gate-e2e-running"
 //! max_secs = 10800
 //! [operator_jobs.gate.env]
-//! CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
-//! CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
+//! CASCADE_SCRATCH_ROOT = "/Volumes/FixtureDisk"
+//! CARGO_TARGET_DIR = "/Volumes/FixtureDisk/hylla-build-wt-batch3"
 //! ```
 //!
 //! - `cwd`: the absolute folder the job starts in.
@@ -1927,11 +1927,11 @@ card = "orch-card"
 cwd = "/Users/u/repo/lanes/wt-batch3"
 argv = ["cargo", "xtask", "ci-job", "changed", "--base", "origin/main"]
 requesters = ["orch"]
-marker = "/Volumes/HyllaGate/gate-e2e-running"
+marker = "/Volumes/FixtureDisk/gate-e2e-running"
 max_secs = 7200
 [operator_jobs.gate.env]
-CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
-CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
+CASCADE_SCRATCH_ROOT = "/Volumes/FixtureDisk"
+CARGO_TARGET_DIR = "/Volumes/FixtureDisk/hylla-build-wt-batch3"
 "#;
 
     /// The example's own `max_secs` line.
@@ -1964,11 +1964,11 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(gate.requesters, ["orch"]);
         assert_eq!(
             gate.marker.as_deref(),
-            Some(Path::new("/Volumes/HyllaGate/gate-e2e-running"))
+            Some(Path::new("/Volumes/FixtureDisk/gate-e2e-running"))
         );
         assert_eq!(gate.marker_wait_secs, DEFAULT_MARKER_WAIT_SECS);
         assert_eq!(gate.max_secs, Some(7200));
-        assert_eq!(gate.env["CASCADE_SCRATCH_ROOT"], "/Volumes/HyllaGate");
+        assert_eq!(gate.env["CASCADE_SCRATCH_ROOT"], "/Volumes/FixtureDisk");
         assert_eq!(config.assignment("orch"), config.operators["orch"]);
         assert_eq!(config.assignment("wt-ada").card, config.lane_notice_card);
     }
@@ -1985,8 +1985,8 @@ argv = ["cargo", "xtask", "ci-job", "nightly"]
 requesters = ["orch"]
 max_secs = 10800
 [operator_jobs.nightly.env]
-CASCADE_SCRATCH_ROOT = "/Volumes/HyllaGate"
-CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
+CASCADE_SCRATCH_ROOT = "/Volumes/FixtureDisk"
+CARGO_TARGET_DIR = "/Volumes/FixtureDisk/hylla-build-wt-batch3"
 "#;
         let config = Config::parse(&format!("{}{nightly}", operator_text())).unwrap();
         let (job, gate) = (
@@ -2004,7 +2004,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     #[test]
     fn beside_with_no_marker_is_refused() {
         // The leading newline keeps the top-level `gate_marker` line out of the replacement.
-        let job_marker = "\nmarker = \"/Volumes/HyllaGate/gate-e2e-running\"";
+        let job_marker = "\nmarker = \"/Volumes/FixtureDisk/gate-e2e-running\"";
         let text = with(job_marker, "\nbeside = true");
         let err = Config::parse(&text).unwrap_err();
         assert!(
@@ -2037,7 +2037,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         let err = Config::parse(&no_max(with(r#"requesters = ["orch"]"#, line))).unwrap_err();
         assert!(names_it(&err), "a beside job with its marker: {err}");
         // A beside job with no marker is refused for its marker first.
-        let job_marker = "\nmarker = \"/Volumes/HyllaGate/gate-e2e-running\"";
+        let job_marker = "\nmarker = \"/Volumes/FixtureDisk/gate-e2e-running\"";
         let err = Config::parse(&no_max(with(job_marker, "\nbeside = true"))).unwrap_err();
         assert!(err.contains("operator_jobs.gate.beside"), "{err}");
     }
@@ -2052,7 +2052,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(absent.operator_jobs["gate"].form(), Form::Strict);
         let line = "requesters = [\"orch\"]\nbeside = true";
         let on = Config::parse(&with(r#"requesters = ["orch"]"#, line)).unwrap();
-        let marker = PathBuf::from("/Volumes/HyllaGate/gate-e2e-running");
+        let marker = PathBuf::from("/Volumes/FixtureDisk/gate-e2e-running");
         assert_eq!(on.operator_jobs["gate"].form(), Form::Beside(marker));
     }
 
@@ -2154,7 +2154,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(prepared.env["HOME"], "/Users/u");
         assert_eq!(
             prepared.env["CARGO_TARGET_DIR"],
-            "/Volumes/HyllaGate/hylla-build-wt-batch3"
+            "/Volumes/FixtureDisk/hylla-build-wt-batch3"
         );
         let keys: Vec<&str> = prepared.env.keys().map(String::as_str).collect();
         let want = [
@@ -2168,7 +2168,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         assert_eq!(keys, want);
         assert_eq!(
             prepared.env[JOB_MARKER_ENV],
-            "/Volumes/HyllaGate/gate-e2e-running"
+            "/Volumes/FixtureDisk/gate-e2e-running"
         );
         assert_eq!(
             prepared.marker_wait,
@@ -2344,11 +2344,11 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
         let refused = [
             ("floor_gib = 30", "set both or neither"),
             (
-                "floor_volume = \"/Volumes/HyllaGate\"",
+                "floor_volume = \"/Volumes/FixtureDisk\"",
                 "set both or neither",
             ),
             (
-                "floor_volume = \"/Volumes/HyllaGate\"\nfloor_gib = 0",
+                "floor_volume = \"/Volumes/FixtureDisk\"\nfloor_gib = 0",
                 "checks nothing",
             ),
             (
@@ -2361,12 +2361,13 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
             let err = Config::parse(&with(r#"requesters = ["orch"]"#, &line)).unwrap_err();
             assert!(err.contains(expected), "{keys}: {err}");
         }
-        let line = "requesters = [\"orch\"]\nfloor_volume = \"/Volumes/HyllaGate\"\nfloor_gib = 30";
+        let line =
+            "requesters = [\"orch\"]\nfloor_volume = \"/Volumes/FixtureDisk\"\nfloor_gib = 30";
         let config = Config::parse(&with(r#"requesters = ["orch"]"#, line)).unwrap();
         let job = &config.operator_jobs["gate"];
         assert_eq!(
             job.floor_volume.as_deref(),
-            Some(Path::new("/Volumes/HyllaGate"))
+            Some(Path::new("/Volumes/FixtureDisk"))
         );
         assert_eq!(job.floor_gib, Some(30));
     }
@@ -3067,7 +3068,7 @@ CARGO_TARGET_DIR = "/Volumes/HyllaGate/hylla-build-wt-batch3"
     #[cfg(unix)]
     #[test]
     fn a_beside_job_is_live_from_its_start_until_its_end_is_reaped() {
-        let marker = PathBuf::from("/Volumes/HyllaGate/gate-e2e-running");
+        let marker = PathBuf::from("/Volumes/FixtureDisk/gate-e2e-running");
         let held_open = |group: Group, expired: bool, output_open: bool| {
             Phase::Held(Held {
                 marker: Some(marker.clone()),
