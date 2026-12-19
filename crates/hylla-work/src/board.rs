@@ -91,11 +91,7 @@ pub enum BoardControlError {
         column: String,
     },
     /// The writer may not change this card’s title or text.
-    #[error(
-        "Only {maker}, who made this card, {}can change its title or text{}. Add a comment instead. Nothing was changed",
-        named_editors(editors),
-        if *between_agents { " unless the writer is an orch" } else { "" }
-    )]
+    #[error("{}. Add a comment instead. Nothing was changed", edit_rights(maker, editors, *between_agents))]
     NotTheAuthor {
         /// Whether the orch exception applies to this kind of edit.
         between_agents: bool,
@@ -161,14 +157,21 @@ fn what_it_holds(cards: &[String]) -> String {
     )
 }
 
-/// The editors a refusal names after the maker: none, or "or a and b, whom
-/// it names to edit it, ".
-fn named_editors(editors: &[String]) -> String {
-    if editors.is_empty() {
+fn edit_rights(maker: &str, editors: &[String], between_agents: bool) -> String {
+    if maker == hylla_config::BOARD_SYSTEM {
+        return "Only the developer or an orch writing under its live name claim can change a system card's title, text or links".to_owned();
+    }
+    let named = if editors.is_empty() {
         String::new()
     } else {
         format!("or {}, whom it names to edit it, ", spoken_list(editors))
-    }
+    };
+    let exception = if between_agents {
+        " unless the writer is an orch"
+    } else {
+        ""
+    };
+    format!("Only {maker}, who made this card, {named}can change its title or text{exception}")
 }
 
 impl From<WorkError> for BoardControlError {
@@ -647,10 +650,32 @@ impl<'a> Board<'a> {
             .is_some_and(|kind| kind.declaration.name == "orch"))
     }
 
-    /// The maker may edit. On agent cards only, so may named editors and orchs.
+    async fn may_edit_system(
+        &self,
+        by: &Author,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<bool, SettingsError> {
+        Ok(
+            names.current(by.as_str()) == names.current(crate::DEVELOPER)
+                || self.is_orch(by).await?,
+        )
+    }
+
+    /// System cards never grant rights by name, even on a row listing editors.
     async fn check_writer(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
         let names = self.settings.board_names().await?;
         let (maker, is_maker) = self.maker_of(card, by, &names).await?;
+        if maker.is_system() {
+            return if self.may_edit_system(by, &names).await? {
+                Ok(())
+            } else {
+                Err(BoardControlError::NotTheAuthor {
+                    between_agents: false,
+                    maker: maker.as_str().to_owned(),
+                    editors: Vec::new(),
+                })
+            };
+        }
         if is_maker {
             return Ok(());
         }
@@ -1495,7 +1520,8 @@ impl<'a> Board<'a> {
     }
 
     /// Changes `card`'s title, its text, or both. On agent cards,
-    /// named editors and orchs may edit alongside the maker.
+    /// named editors and orchs may edit alongside the maker. Only the
+    /// developer or an orch with a live claim may edit a system card.
     /// The card's earlier text stays in its history, and the thread line says
     /// what changed: while the card's column is the person's alone, only what
     /// kind of thing changed. Giving what the card already holds writes
@@ -1857,10 +1883,11 @@ impl<'a> Board<'a> {
     /// `editors`, each a name. Only the author names them, never an editor,
     /// and the person's own cards name none: nobody but the person edits
     /// those. A thread line names each name added and removed. Giving the
-    /// names the card already names writes nothing.
+    /// names the card already names writes nothing. On a system card only
+    /// the developer or a live orch may clear old names; none may be added.
     ///
     /// # Errors
-    /// [`BoardControlError::EditorsRefused`] for anyone but the author, for
+    /// [`BoardControlError::EditorsRefused`] for an unauthorized change, for
     /// the person's own card, or for naming the author or the person;
     /// [`WorkError::NotABoardCard`], [`WorkError::BadRecipient`] for a name
     /// a reader could not tell apart, [`WorkError::Drift`], or storage
@@ -1880,7 +1907,20 @@ impl<'a> Board<'a> {
                 reason: "Nobody but the person edits the person's own cards, so this card names no editor".to_owned(),
             });
         }
-        if !is_maker {
+        if maker.is_system() {
+            if !self.may_edit_system(by, &names).await? {
+                return Err(BoardControlError::EditorsRefused {
+                    reason: "Only the developer or an orch writing under its live name claim can clear a system card's editor list".to_owned(),
+                });
+            }
+            if !editors.is_empty() {
+                return Err(BoardControlError::EditorsRefused {
+                    reason:
+                        "A system card cannot name editors. Send an empty list to clear old names"
+                            .to_owned(),
+                });
+            }
+        } else if !is_maker {
             return Err(BoardControlError::EditorsRefused {
                 reason: format!("Only {maker_name}, who made this card, names who may edit it"),
             });
@@ -1899,7 +1939,7 @@ impl<'a> Board<'a> {
         {
             return Err(BoardControlError::EditorsRefused {
                 reason: format!(
-                    "{own} is not named as an editor: the author edits its own card, and the person edits only the person's own"
+                    "{own} is not named as an editor: the author edits its own card, and the person cannot edit an agent's card"
                 ),
             });
         }
@@ -1914,7 +1954,9 @@ impl<'a> Board<'a> {
         if !added.is_empty() {
             said.push(format!("{} may edit it now.", spoken_list(&added)));
         }
-        if !removed.is_empty() {
+        if maker.is_system() {
+            said.push("Cleared the system card's editor list.".to_owned());
+        } else if !removed.is_empty() {
             said.push(format!("{} may no longer edit it.", spoken_list(&removed)));
         }
         let line = ChangeLine {
