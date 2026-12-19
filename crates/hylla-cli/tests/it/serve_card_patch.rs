@@ -231,10 +231,12 @@ fn the_link_drop_guard_holds_over_stdio() {
                "body": "[o](./ref/k-open)\n", "links": [link("k-open", "open-card")]}),
     );
     let version = card(dir, "source")["version"].clone();
+    let outline = ok(dir, "hylla_card_outline", json!({"card_key":"source"}));
     ok(
         dir,
         "hylla_card_patch",
-        json!({"card_key": "source", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "source", "author": ORCH, "version": version,
+               "ops": [{"op":"replace", "unit":{"region_hash":outline["units"][0]["region_hash"]}, "text":"removed"}],
                "links_remove": ["k-open"]}),
     );
     assert!(

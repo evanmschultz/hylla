@@ -140,7 +140,17 @@ async fn linked(s: &Stores, board: &Board<'_>, limits: &WorkLimits) -> Linked {
     )
     .await;
     let source = board
-        .edit_with_links(&source, &agent(), None, None, Some(all), limits)
+        .edit_with_links(
+            &source,
+            &agent(),
+            None,
+            Some(
+                "[o](./ref/k-open) [d](./ref/k-done) [a](./ref/k-archived) [f](./ref/k-deferred)"
+                    .into(),
+            ),
+            Some(all),
+            limits,
+        )
         .await
         .expect("links made where none were drop nothing");
     assert_eq!(source.links.len(), 4, "the control");
@@ -210,7 +220,7 @@ async fn an_edit_dropping_a_link_to_an_open_card_is_refused_naming_it() {
             &now(&s, &l.source).await,
             &agent(),
             None,
-            Some("text resent".to_owned()),
+            Some("text resent [o](./ref/k-open)".to_owned()),
             Some(links(&s, vec![to("k-open", &l.open)]).await),
             &limits,
         )
@@ -239,7 +249,7 @@ async fn the_same_drop_passes_once_the_target_is_done() {
                 &now(s, source).await,
                 &agent(),
                 None,
-                None,
+                Some("cleared".into()),
                 Some(links(s, Vec::new()).await),
                 limits,
             )
@@ -277,7 +287,7 @@ async fn a_drop_on_a_board_declaring_no_settled_columns_is_refused_as_undeclared
             &source,
             &agent(),
             None,
-            None,
+            Some("[target](./ref/k)".into()),
             Some(links(&s, vec![to("k", &target)]).await),
             &limits,
         )
@@ -316,6 +326,7 @@ async fn a_patch_naming_the_key_drops_a_link_to_an_open_card() {
             &now(&s, &l.source).await,
             &agent(),
             CardPatch {
+                body: Some("[d](./ref/k-done) [a](./ref/k-archived) [f](./ref/k-deferred)".into()),
                 links_remove: vec!["k-open".to_owned()],
                 ..CardPatch::default()
             },
@@ -338,7 +349,7 @@ async fn a_text_edit_with_links_untouched_passes() {
             &now(&s, &l.source).await,
             &agent(),
             None,
-            Some("new words".to_owned()),
+            Some(format!("new words {}", l.source.body)),
             &limits,
         )
         .await
@@ -373,6 +384,11 @@ async fn the_guard_looks_up_only_the_dropped_keys() {
             .map(|(i, t)| to(&format!("k-{i:03}"), t))
             .collect()
     };
+    let words = |n| {
+        (0..n)
+            .map(|i| format!(" [link](./ref/k-{i:03})"))
+            .collect::<String>()
+    };
     let rows = || {
         s.work
             .reader_payload_row_count()
@@ -391,7 +407,7 @@ async fn the_guard_looks_up_only_the_dropped_keys() {
             &source,
             &agent(),
             None,
-            None,
+            Some(words(100)),
             Some(links(&s, keyed(None)).await),
             &limits,
         )
@@ -406,7 +422,7 @@ async fn the_guard_looks_up_only_the_dropped_keys() {
             &current,
             &agent(),
             None,
-            Some("resent, every link kept".to_owned()),
+            Some(format!("resent, every link kept{}", words(100))),
             Some(resend_links),
             &limits,
         )
@@ -423,7 +439,7 @@ async fn the_guard_looks_up_only_the_dropped_keys() {
             &current,
             &agent(),
             None,
-            Some("resent, one link dropped".to_owned()),
+            Some(format!("resent, one link dropped{}", words(99))),
             Some(drop_links),
             &limits,
         )
@@ -436,4 +452,95 @@ async fn the_guard_looks_up_only_the_dropped_keys() {
         one_drop <= resend + 2,
         "the guard read {one_drop} rows for one dropped key, a resend {resend}"
     );
+}
+
+#[tokio::test]
+async fn mismatched_link_keys_refuse_the_whole_edit() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let source = card(&s, "source", "backlog").await;
+    let target = card(&s, "target", "done").await;
+    let before = s.work.high_water().await.expect("mark");
+    let err = board
+        .edit_with_links(
+            &source,
+            &agent(),
+            None,
+            Some("[z](./ref/z) [a](./ref/a) [z](./ref/z)".into()),
+            Some(links(&s, vec![to("c", &target), to("b", &target)]).await),
+            &limits,
+        )
+        .await
+        .expect_err("mismatched keys")
+        .to_string();
+    assert!(err.contains("Missing from links: a, z. Missing from text: b, c. Add the missing links or references, or remove the unmatched ones."), "{err}");
+    assert_eq!(s.work.high_water().await.expect("mark"), before);
+    assert_eq!(now(&s, &source).await.uuid, source.uuid);
+}
+
+#[tokio::test]
+async fn the_writer_not_the_maker_determines_whether_an_edit_must_match() {
+    let s = stores().await;
+    s.settings
+        .setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases":{"developer":"owner"}}),
+        )
+        .await
+        .unwrap();
+    let target = card(&s, "target", "done").await;
+    let mut s = s;
+    s.work = s.work.with_author_ids(s.settings.clone());
+    let work = &s.work;
+    let columns = board_columns(&s.settings)
+        .await
+        .unwrap()
+        .declared()
+        .unwrap();
+    for maker in ["developer", "builder"] {
+        for writer in ["builder", "developer", "owner"] {
+            let (made, _) = work
+                .create_card_with_links(
+                    NewCard {
+                        key: format!("{maker}-{writer}"),
+                        title: "Linked".into(),
+                        author: Author::new(maker).unwrap(),
+                        column: "backlog".into(),
+                        body: "[target](./ref/k)".into(),
+                        to: vec![],
+                    },
+                    &columns,
+                    vec![],
+                    links(&s, vec![to("k", &target)]).await,
+                )
+                .await
+                .unwrap();
+            let by = Author::new(writer).unwrap();
+            let result = if maker == writer {
+                Board::new(work, &s.settings)
+                    .edit(
+                        &made,
+                        &by,
+                        None,
+                        Some("plain".into()),
+                        &WorkLimits::resolve(&cascade()).unwrap(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                work.revise(&made, by, "plain")
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            if writer == "builder" {
+                assert!(result.unwrap_err().contains("Missing from text: k."));
+                assert_eq!(work.node(&made.id).await.unwrap().uuid, made.uuid);
+            } else {
+                let edited = result.expect("the person's text-only edit");
+                assert_eq!(edited.body, "plain");
+                assert_eq!(edited.links, made.links);
+            }
+        }
+    }
 }
