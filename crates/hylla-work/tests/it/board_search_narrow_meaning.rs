@@ -106,7 +106,10 @@ async fn vector_of(fixture: &BagOfWordsServer, text: &str) -> Vec<f32> {
 /// Stores `vector` for every board-change line open on the board, as a board
 /// written before those lines stopped being embedded may hold one for each, and
 /// returns the lines.
-async fn store_change_line_vectors(vectors: &BoardVectors, vector: &[f32]) -> Vec<NodeId> {
+pub(super) async fn store_change_line_vectors(
+    vectors: &BoardVectors,
+    vector: &[f32],
+) -> Vec<NodeId> {
     let store = vectors.graph().storage();
     let rows: Vec<Node> = store
         .nodes(NodeQuery::default())
@@ -149,7 +152,7 @@ const REFUSED: [&str; 2] = ["r", "long"];
 /// `wanted` names: the fixture's vector of the piece's text, or the model's
 /// refusal for a card in [`REFUSED`]. A board-change line, a run step and a file
 /// are never pieces. Returns how many it stored.
-async fn store_pieces(
+pub(super) async fn store_pieces(
     work: &WorkGraph,
     vectors: &BoardVectors,
     wanted: impl Fn(&NodeId) -> bool,
@@ -527,7 +530,7 @@ fn searches() -> Vec<(String, BoardSearch)> {
 }
 
 /// The reply as its caller reads it, apart from what the read cost.
-fn reply(page: &BoardSearchPage) -> String {
+pub(super) fn reply(page: &BoardSearchPage) -> String {
     let mut page = page.clone();
     page.report.board_rows_read = 0;
     serde_json::to_string(&page).expect("serialise")
@@ -814,7 +817,7 @@ async fn a_mixed_search_answers_as_the_whole_read_on_a_word_the_index_lowercases
 }
 
 /// Payload rows and VM steps one search ran.
-async fn cost(
+pub(super) async fn cost(
     work: &WorkGraph,
     read: impl std::future::Future<Output = BoardSearchPage>,
 ) -> (BoardSearchPage, u64, u64) {
@@ -950,8 +953,7 @@ async fn a_search_by_meaning_reads_what_it_returns_on(format: BoardFormat) {
 
 /// With comments embedded, a vector or mixed search on a Compact board answers as
 /// the whole board read does, and no board-change line scores, though each holds
-/// a vector on the query. The search reads every comment's row; its cost is not
-/// measured here.
+/// a vector on the query. The separate cost tests use an in-process model.
 #[tokio::test]
 async fn a_search_by_meaning_with_comments_still_answers_on_a_compact_board() {
     let fixture = spawn_bag_of_words_embeddings_server(DIM as usize, None, PROVIDER_REFUSES);
@@ -978,31 +980,7 @@ async fn search_by_meaning_with_comments_on(
     // card's rows on either board.
     let text = "00042 ".to_owned();
     let on_the_query = vector_of(fixture, &text).await;
-    let spread = ["backlog", "ready", "running", "blocked", "done"];
-    let board = seeded_board::seed_in_bulk_as(
-        &seeded_board::BoardShape {
-            columns: spread
-                .iter()
-                .map(|c| ((*c).to_owned(), cards / spread.len()))
-                .collect(),
-            plain_comments: 2,
-            addressed_comments: 1,
-        },
-        format,
-    )
-    .await;
-    // Every card's second plain comment becomes a board-change line.
-    let board = seeded_board::edited(board, |conn| {
-        let lines = conn
-            .execute(
-                &format!("UPDATE nodes SET content = json_set(content, '$.change', json('{{\"action\":\"pinned\"}}')) \
-                 WHERE kind = 'work.comment' AND {open} AND name LIKE '%-p1'", open = open_sql("")),
-                [],
-            )
-            .expect("the lines");
-        assert_eq!(lines, cards, "one line a card");
-    })
-    .await;
+    let board = board_with_lines(format, cards).await;
     let work = &board.work;
     let vectors = vectors(work, fixture, 8192, KEEP_ALL)
         .await
@@ -1068,4 +1046,40 @@ async fn search_by_meaning_with_comments_on(
         costs.push((rows, steps, whole_rows, whole_steps));
     }
     println!("{format} {cards} cards, comments on: (rows, steps, whole rows, steps) {costs:?}");
+}
+
+#[tokio::test]
+async fn comment_payload_cost_large() {
+    super::board_search_comment_cost::compare([500, 3_500]).await;
+}
+
+pub(super) async fn board_with_lines(
+    format: BoardFormat,
+    cards: usize,
+) -> seeded_board::SeededBoard {
+    let spread = ["backlog", "ready", "running", "blocked", "done"];
+    let board = seeded_board::seed_in_bulk_as(
+        &seeded_board::BoardShape {
+            columns: spread
+                .iter()
+                .map(|c| ((*c).to_owned(), cards / spread.len()))
+                .collect(),
+            plain_comments: 2,
+            addressed_comments: 1,
+        },
+        format,
+    )
+    .await;
+    // Every card's second plain comment becomes a board-change line.
+    seeded_board::edited(board, |conn| {
+        let lines = conn
+            .execute(
+                &format!("UPDATE nodes SET content = json_set(content, '$.change', json('{{\"action\":\"pinned\"}}')) \
+                 WHERE kind = 'work.comment' AND {open} AND name LIKE '%-p1'", open = open_sql("")),
+                [],
+            )
+            .expect("the lines");
+        assert_eq!(lines, cards, "one line a card");
+    })
+    .await
 }
