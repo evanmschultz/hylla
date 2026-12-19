@@ -779,7 +779,7 @@ pub(crate) mod tests {
     pub(crate) const GOOD: &str = r#"
 disk = "/Volumes/HyllaBuild"
 floor_gib = 25
-gate_marker = "/Volumes/HyllaGate/gate-e2e-running"
+gate_marker = "/Volumes/FixtureDisk/gate-e2e-running"
 state_dir = "/Volumes/HyllaBuild/heavy-queue"
 path = "/opt/local/bin:/usr/bin:/bin"
 cargo = "/opt/cargo/bin/cargo"
@@ -822,13 +822,13 @@ lane_notice_card = "lanes-card"
                  requesters = [\"orch\"]\nmarker = \"{marker}\"\n{extra}\n"
             )
         };
-        let gate = "/Volumes/HyllaGate/gate-e2e-running";
+        let gate = "/Volumes/FixtureDisk/gate-e2e-running";
         let text = format!(
             "run_env = \"operator\"\n{GOOD}\n[operators.orch]\nsession = \"orch-session\"\n\
              card = \"orch-card\"\n\n{}{}{}",
             job("beside", gate, "max_secs = 10800\nbeside = true"),
             job("strict", gate, "max_secs = 3600"),
-            job("other", "/Volumes/HyllaGate/other", "max_secs = 86400"),
+            job("other", "/Volumes/FixtureDisk/other", "max_secs = 86400"),
         );
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.gate_marker_limit_secs(), 10800 + 3600);
@@ -1099,21 +1099,21 @@ lane_notice_card = "lanes-card"
             "a config without the key reads as before"
         );
         assert_eq!(old.build_volumes(), [PathBuf::from("/Volumes/HyllaBuild")]);
-        let two = r#"build_volumes = ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"]"#;
+        let two = r#"build_volumes = ["/Volumes/HyllaBuild", "/Volumes/FixtureDisk"]"#;
         let config = Config::parse(&format!("{two}\n{GOOD}")).unwrap();
         assert_eq!(
             config.build_volumes(),
-            ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"].map(PathBuf::from)
+            ["/Volumes/HyllaBuild", "/Volumes/FixtureDisk"].map(PathBuf::from)
         );
         assert_eq!(config.disk, PathBuf::from("/Volumes/HyllaBuild"));
         for (line, refusal) in [
             ("build_volumes = []", "has an empty `build_volumes`"),
             (
-                r#"build_volumes = ["Volumes/HyllaGate"]"#,
+                r#"build_volumes = ["Volumes/FixtureDisk"]"#,
                 "not an absolute path",
             ),
             (
-                r#"build_volumes = ["/Volumes/../HyllaGate"]"#,
+                r#"build_volumes = ["/Volumes/../FixtureDisk"]"#,
                 "contains `..`",
             ),
             (
@@ -1121,11 +1121,11 @@ lane_notice_card = "lanes-card"
                 "lies in a .cargo folder",
             ),
             (
-                r#"build_volumes = ["/Volumes/HyllaGate", "/Volumes/HyllaGate"]"#,
+                r#"build_volumes = ["/Volumes/FixtureDisk", "/Volumes/FixtureDisk"]"#,
                 "the same folder or one lies inside the other",
             ),
             (
-                r#"build_volumes = ["/Volumes/HyllaGate", "/Volumes/HyllaGate/lanes"]"#,
+                r#"build_volumes = ["/Volumes/FixtureDisk", "/Volumes/FixtureDisk/lanes"]"#,
                 "the same folder or one lies inside the other",
             ),
             (
@@ -1133,14 +1133,14 @@ lane_notice_card = "lanes-card"
                 "which end in the same folder name",
             ),
             (
-                r#"build_volumes = "/Volumes/HyllaGate""#,
+                r#"build_volumes = "/Volumes/FixtureDisk""#,
                 "cannot be parsed",
             ),
         ] {
             let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();
             assert!(err.contains(refusal), "{line}: {err}");
         }
-        let line = r#"build_volumes = ["/Volumes/HyllaGate"]"#;
+        let line = r#"build_volumes = ["/Volumes/FixtureDisk"]"#;
         let err = Config::parse(&format!("{line}\n{GOOD}")).unwrap_err();
         assert_eq!(
             err,

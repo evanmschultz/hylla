@@ -220,6 +220,24 @@ fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
         direct_edges(source),
         ["launch", "bounded", "served", "via_helper"]
     );
+    let siblings = concat!(
+        "mod real_program {\n    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n}\n",
+        "mod not_real_program {\n    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n}\n",
+    );
+    assert_eq!(unmarked_edges(siblings), ["not_real_program::launch"]);
+}
+
+/// Only an enclosing module counts, not a test name or a sibling's mark.
+fn unmarked_edges(source: &str) -> Vec<String> {
+    direct_edges(source)
+        .into_iter()
+        .filter(|path| {
+            !(path.starts_with("real_program::") || path.contains("::real_program::"))
+                || LANDING_MODULES
+                    .iter()
+                    .any(|m| path.starts_with(&format!("{m}::")))
+        })
+        .collect()
 }
 
 /// Follow unqualified calls to same-file helpers, including helpers defined later.
@@ -458,7 +476,7 @@ fn direct_real_edges_have_a_nightly_mark() {
             {
                 continue;
             }
-            for name in direct_edges(&std::fs::read_to_string(&path).unwrap()) {
+            for name in unmarked_edges(&std::fs::read_to_string(&path).unwrap()) {
                 let name = name.rsplit("::").next().unwrap();
                 if !filters.contains(&format!("::{name})"))
                     && !filters.contains(&format!("test(={name})"))
@@ -2378,7 +2396,16 @@ fn missing_real_program_names(dir: &Path, filter: &str) -> Vec<String> {
 fn real_program_exact_names_exist() {
     let config = config(".config/nextest.toml");
     let mut problems = Vec::new();
-    for filter in members(&config, "real-program") {
+    let filters = members(&config, "real-program");
+    let shared = format!(
+        "test(/(^|::)real_program::/) & not test(/^({})::/)",
+        LANDING_MODULES.join("|")
+    );
+    assert!(
+        filters.contains(&shared),
+        "missing real_program module rule"
+    );
+    for filter in filters.into_iter().filter(|f| *f != shared) {
         let package = exact(&filter, "package(=")[0];
         let dir = if package == "hylla-agent-launch" {
             repo().join(".hylla/launcher")
