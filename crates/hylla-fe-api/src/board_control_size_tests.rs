@@ -139,7 +139,7 @@ async fn an_edit_with_a_link_keeps_the_persons_long_words_and_refuses_an_agents(
         }])
     };
     let title = "T".repeat(LONG_TITLE);
-    let body = "é\"\n".repeat(LONG_BODY / 3);
+    let body = "é\"\n".repeat(LONG_BODY / 3) + "[target](./ref/worked)";
     let (id, mut edit) = card_and_edit(&work, hylla_work::DEVELOPER, &title, &body).await;
     edit.links = link();
     let person = Author::new(hylla_work::DEVELOPER).expect("the person");

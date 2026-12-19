@@ -707,17 +707,37 @@ impl<'a> Person<'a> {
             .id
     }
 
-    /// A links-only edit. The app sends no link edits, so "Changed its files."
-    /// is reachable only through the raw `links` field of the person's edit route.
+    /// Keep the words stable when retargeting. A real add or cut edits the words too.
     async fn set_links(&self, key: &str, links: hylla_work::ItemLinks) {
         let card = self.card(key).await;
         self.board
-            .edit_with_links(&card, &Self::me(), None, None, Some(links), &self.limits)
+            .edit_with_links(
+                &card,
+                &Self::me(),
+                None,
+                Some(link_words(&links.links)),
+                Some(links),
+                &self.limits,
+            )
             .await
             .expect("the person changes the links");
     }
 
-    /// The links-only edit naming exactly `links`.
+    /// Give a links-only edit keys it can retarget without changing the text.
+    async fn placeholders(&self, rig: &Rig, key: &str, keys: &[&str]) -> Vec<hylla_work::NewLink> {
+        let note = self.comment(KEY, "placeholder", "Earlier note", &[]).await;
+        let links: Vec<_> = keys
+            .iter()
+            .map(|k| hylla_work::NewLink {
+                key: (*k).into(),
+                target: hylla_work::NewLinkTarget::Comment(note.clone()),
+            })
+            .collect();
+        self.link_all(rig, key, links.clone()).await;
+        links
+    }
+
+    /// An edit naming exactly `links`.
     async fn link_all(&self, rig: &Rig, key: &str, links: Vec<hylla_work::NewLink>) {
         self.set_links(
             key,
@@ -807,15 +827,19 @@ impl<'a> Person<'a> {
         self.set_links(key, hylla_work::ItemLinks::none()).await;
     }
 
-    /// A links-only edit naming the links that go by key: the one way a link to a card whose
+    /// An edit naming the links that go by key: the one way a link to a card whose
     /// work is still open goes, since an edit resending the links refuses to drop it.
-    async fn remove_links(&self, key: &str, keys: &[&str]) {
+    async fn remove_links(&self, key: &str, keys: &[&str], replacements: Vec<hylla_work::NewLink>) {
         let card = self.card(key).await;
         self.board
             .patch(
                 &card,
                 &Self::me(),
                 hylla_work::CardPatch {
+                    links_add: hylla_work::ItemLinks {
+                        links: replacements,
+                        ..hylla_work::ItemLinks::none()
+                    },
                     links_remove: keys.iter().map(|k| (*k).to_owned()).collect(),
                     ..Default::default()
                 },
@@ -829,6 +853,16 @@ impl<'a> Person<'a> {
         let _project = self.link_a_file(rig, key).await;
         self.cut_the_links(key).await;
     }
+}
+
+fn link_words(links: &[hylla_work::NewLink]) -> String {
+    let mut keys: Vec<_> = links.iter().map(|l| &l.key).collect();
+    keys.sort();
+    let mut text = "text".to_owned();
+    for key in keys {
+        text.push_str(&format!(" [link](./ref/{key})"));
+    }
+    text
 }
 
 fn card_link(target: &NodeId) -> hylla_work::NewLink {
@@ -2256,7 +2290,9 @@ async fn private_era_file_lines_say_only_that_files_changed() {
     person
         .made("filed", "Filed", "drafts", "text", &[KEPT])
         .await;
-    person.link_then_cut_a_file(&rig, "filed").await;
+    let original = person.placeholders(&rig, "filed", &["f"]).await;
+    let _project = person.link_a_file(&rig, "filed").await;
+    person.link_all(&rig, "filed", original).await;
     person.move_to("filed", "ready").await;
     let lines = lines_of(&rig, "filed", links_edit).await;
     assert_eq!(lines.len(), 2, "the route under test wrote two lines");
@@ -2281,6 +2317,7 @@ async fn private_era_card_link_line_says_the_links_changed() {
     person
         .made("linking", "Linking", "drafts", "text", &[KEPT])
         .await;
+    person.placeholders(&rig, "linking", &["c"]).await;
     person.link_a_card(&rig, "linking", &target).await;
     person.move_to("linking", "ready").await;
     let lines = lines_of(&rig, "linking", links_edit).await;
@@ -2363,11 +2400,13 @@ async fn private_era_card_link_and_its_cut_both_say_the_links_changed() {
     assert_drafts_private(&rig).await;
     let person = Person::of(&rig);
     let target = private_card_and_target(&person, "linking").await;
+    let original = person.placeholders(&rig, "linking", &["c"]).await;
     person.link_a_card(&rig, "linking", &target).await;
     let linked = lines_of(&rig, "linking", links_edit).await;
     // `linked-to` is still open, so its link goes only by name.
-    person.remove_links("linking", &["c"]).await;
+    person.remove_links("linking", &["c"], original).await;
     let cut = new_links_line(&rig, "linking", &linked).await;
+    person.cut_the_links("linking").await;
     person.move_to("linking", "ready").await;
     let [link] = linked.as_slice() else {
         panic!("one links line: {linked:?}");
@@ -2395,7 +2434,9 @@ async fn private_era_keeping_a_file_and_adding_a_card_link_says_the_links_change
     let person = Person::of(&rig);
     let target = private_card_and_target(&person, "kept").await;
     let (_project, _path, file) = person.file_link(&rig).await;
-    person.link_all(&rig, "kept", vec![file.clone()]).await;
+    let mut initial = person.placeholders(&rig, "kept", &["c"]).await;
+    initial.push(file.clone());
+    person.link_all(&rig, "kept", initial).await;
     let before = lines_of(&rig, "kept", links_edit).await;
     person
         .link_all(&rig, "kept", vec![file, card_link(&target)])
@@ -2425,13 +2466,29 @@ async fn private_era_cutting_a_file_while_a_card_link_stays_says_files_changed()
         .link_all(&rig, "cut", vec![file, card_link(&target)])
         .await;
     let before = lines_of(&rig, "cut", links_edit).await;
-    person.link_all(&rig, "cut", vec![card_link(&target)]).await;
+    let note = person.comment(KEY, "substitute", "Earlier note", &[]).await;
+    let substitute = hylla_work::NewLink {
+        key: "f".into(),
+        target: hylla_work::NewLinkTarget::Comment(note.clone()),
+    };
+    person
+        .link_all(&rig, "cut", vec![card_link(&target), substitute])
+        .await;
     let line = new_links_line(&rig, "cut", &before).await;
     person.move_to("cut", "ready").await;
     assert_eq!(line_read(&server, "cut", &line).await.0, CHANGED_FILES);
     assert_eq!(
         links_by_key(&server, "cut").await,
-        [card_link_dto("linked-to", &target)],
+        [
+            card_link_dto("linked-to", &target),
+            LinkDto {
+                key: "f".into(),
+                target: LinkTargetDto::Comment {
+                    node_id: note.to_string(),
+                    card_id: Some(KEY.into())
+                }
+            }
+        ],
         "only the file link went"
     );
 }
@@ -2445,6 +2502,7 @@ async fn private_era_adding_a_card_and_a_file_together_says_files_changed() {
     let person = Person::of(&rig);
     let target = private_card_and_target(&person, "both").await;
     let (_project, _path, file) = person.file_link(&rig).await;
+    person.placeholders(&rig, "both", &["c", "f"]).await;
     person
         .link_all(&rig, "both", vec![card_link(&target), file])
         .await;
@@ -2507,7 +2565,7 @@ async fn private_era_linking_a_cut_file_again_says_files_changed() {
         .await;
     let (_project, _path, file) = person.file_link(&rig).await;
     person.link_all(&rig, "again", vec![file.clone()]).await;
-    person.cut_the_links("again").await;
+    person.placeholders(&rig, "again", &["f"]).await;
     let id = person.card("again").await.id;
     let before = lines_of(&rig, "again", links_edit).await;
     person.link_all(&rig, "again", vec![file]).await;
@@ -2531,6 +2589,7 @@ async fn private_era_file_link_line_says_only_that_files_changed() {
     person
         .made("filed", "Filed", "drafts", "text", &[KEPT])
         .await;
+    person.placeholders(&rig, "filed", &["f"]).await;
     let _project = person.link_a_file(&rig, "filed").await;
     person.move_to("filed", "ready").await;
     let lines = lines_of(&rig, "filed", links_edit).await;
@@ -2551,9 +2610,10 @@ async fn private_era_file_line_follows_the_policy_read_at_that_write() {
     let person = Person::of(&rig);
     person.made("flip", "Flip", "secret", "text", &[KEPT]).await;
     rig.make_private("secret", true).await;
+    let original = person.placeholders(&rig, "flip", &["f"]).await;
     let _project = person.link_a_file(&rig, "flip").await;
     rig.make_private("secret", false).await;
-    person.cut_the_links("flip").await;
+    person.link_all(&rig, "flip", original).await;
     let lines = lines_of(&rig, "flip", links_edit).await;
     let mut bodies = Vec::new();
     for line in &lines {
@@ -2646,7 +2706,9 @@ async fn private_era_control_public_cut_file_stays_named() {
     let server = rig.server(None).await;
     let person = Person::of(&rig);
     person.made("open", "Open", "ready", "text", &[KEPT]).await;
-    person.link_then_cut_a_file(&rig, "open").await;
+    let original = person.placeholders(&rig, "open", &["f"]).await;
+    let _project = person.link_a_file(&rig, "open").await;
+    person.link_all(&rig, "open", original).await;
     let lines = lines_of(&rig, "open", links_edit).await;
     assert_eq!(lines.len(), 2, "the route under test wrote two lines");
     for line in &lines {
@@ -3174,6 +3236,23 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
     ];
     for (key, title, body, words) in cases {
         person.made(key, OLD_TITLE, "drafts", "text", &[KEPT]).await;
+        let note = person
+            .comment(KEY, &format!("note-{key}"), "note", &[])
+            .await;
+        person
+            .link_all(
+                &rig,
+                key,
+                vec![hylla_work::NewLink {
+                    key: "f".into(),
+                    target: hylla_work::NewLinkTarget::Comment(note),
+                }],
+            )
+            .await;
+        let before = lines_of(&rig, key, |change| {
+            matches!(change, BoardChange::Edited { .. })
+        })
+        .await;
         let card = person.card(key).await;
         let (_project, _path, link) = person
             .named_file_link(&rig, &format!("{key}.md"), key.as_bytes())
@@ -3184,7 +3263,7 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
                 &card,
                 &Person::me(),
                 title.map(str::to_owned),
-                body.map(str::to_owned),
+                body.map(|text| format!("{text} [link](./ref/f)")),
                 Some(hylla_work::ItemLinks {
                     links: vec![link],
                     names: rig.witness_settings.board_names().await.expect("names"),
@@ -3207,6 +3286,10 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
             matches!(change, BoardChange::Edited { .. })
         })
         .await;
+        let lines = lines
+            .into_iter()
+            .filter(|l| !before.contains(l))
+            .collect::<Vec<_>>();
         let [line] = lines.as_slice() else {
             panic!("{key}: one edit line: {lines:?}");
         };

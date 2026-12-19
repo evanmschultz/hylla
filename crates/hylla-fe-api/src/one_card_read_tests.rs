@@ -438,7 +438,10 @@ async fn seed_cases(work: &WorkGraph, settings: &SettingsDb) -> Cases {
     board.place(&stay, &by, "todo", Some(3)).await.unwrap();
     let (linking, _) = work
         .create_card_with_links(
-            make("x-link", "doing"),
+            NewCard {
+                body: "[stay](./ref/stay)".into(),
+                ..make("x-link", "doing")
+            },
             &columns,
             Vec::new(),
             hylla_work::ItemLinks {

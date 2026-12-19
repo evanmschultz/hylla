@@ -1,0 +1,271 @@
+[
+  {
+    "markdown": "plain ./ref/r1",
+    "keys": []
+  },
+  {
+    "markdown": "[a](./ref/r1) [b](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](./ref/R_1-x)",
+    "keys": [
+      "R_1-x"
+    ]
+  },
+  {
+    "markdown": "`[code](./ref/r1)`",
+    "keys": []
+  },
+  {
+    "markdown": "``[a ` b](./ref/r1)``",
+    "keys": []
+  },
+  {
+    "markdown": "```md\n[a](./ref/r1)\n```",
+    "keys": []
+  },
+  {
+    "markdown": "~~~\n[a](./ref/r1)\n~~~",
+    "keys": []
+  },
+  {
+    "markdown": "```\n[a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "    [a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "\\[a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "![a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "[a [nested] b](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a\nb](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](./ref/r1 \"title\")",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](<./ref/r1>)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a][id]\n\n[id]: ./ref/r1",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "<a href=\"./ref/r1\">a</a>",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](./ref/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)",
+    "keys": [
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    ]
+  },
+  {
+    "markdown": "[a](./ref/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)",
+    "keys": []
+  },
+  {
+    "markdown": "[a](./ref/r1?q) [a](/ref/r1) [a](../ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "[a](./ref/r1) `code` [b](./ref/R_1-x)",
+    "keys": [
+      "r1",
+      "R_1-x"
+    ]
+  },
+  {
+    "markdown": "> ```\n> [a](./ref/r1)\n> ```",
+    "keys": []
+  },
+  {
+    "markdown": "[id]: ./ref/r1",
+    "keys": []
+  },
+  {
+    "markdown": "[a](./ref/r1)\n\n```\n[b](./ref/R_1-x)\n```",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](&period;/ref/r1)",
+    "keys": [
+      "r1"
+    ],
+    "knownDifference": "named entity in address"
+  },
+  {
+    "markdown": "- first\n    - [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a][note]\n\n[note]:\n  ./ref/r1",
+    "keys": [
+      "r1"
+    ],
+    "knownDifference": "split definition"
+  },
+  {
+    "markdown": "- first\n\n  - [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "- first\n\n    - [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "- first\n\n    - second\n\n        - [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "Paragraph\n    [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "Paragraph\n\n    [a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "- first\n\n        - [a](./ref/r1)",
+    "keys": []
+  },
+  {
+    "markdown": "- first\n\n    ```\n    [a](./ref/r1)\n    ```",
+    "keys": []
+  },
+  {
+    "markdown": "A ` tick\n\n[a](./ref/r1)\n\nAnother ` tick",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "- ` before\n- [a](./ref/r1) `",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "` before\n# [a](./ref/r1) `",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "` before\n~~~\n~~~\n[a](./ref/r1) `",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "| heading |\n| --- |\n| ` before |\n| [a](./ref/r1) ` |",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "[a](./ref/r1 \"see (x)\")",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "<a hidden href=\"./ref/r1\">a</a>",
+    "keys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "```\n    ```\n[a](./ref/r1)\n```",
+    "keys": []
+  },
+  {
+    "markdown": "[a](./ref/r1)",
+    "keys": [
+      "r1"
+    ],
+    "inline": true
+  },
+  {
+    "markdown": "`[a](./ref/r1)`",
+    "keys": [],
+    "inline": true
+  },
+  {
+    "markdown": "Prose\n[id]: ./ref/r1\n\n[a][id]",
+    "keys": [],
+    "knownDifference": "definition interrupting prose",
+    "rustKeys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "<!-- [a](./ref/r1) -->",
+    "keys": [],
+    "knownDifference": "HTML comment",
+    "rustKeys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "<details>\n[a](./ref/r1)\n</details>",
+    "keys": [],
+    "knownDifference": "details block",
+    "rustKeys": [
+      "r1"
+    ]
+  },
+  {
+    "markdown": "See [^note].\n\n[^note]: [a](./ref/r1)",
+    "keys": [
+      "r1"
+    ],
+    "knownDifference": "footnote definition",
+    "rustKeys": []
+  },
+  {
+    "markdown": "`start\n[a](./ref/r1) end`",
+    "keys": []
+  }
+]

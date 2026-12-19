@@ -395,6 +395,19 @@ impl HyllaServer {
             .map_err(|e| failed("could not read the board's columns", &e))?;
         let key = uuid::Uuid::new_v4().to_string();
         let max = limits.title_max_chars();
+        // The question is a separate write. Check the exact, shortened words
+        // before creating a card that would otherwise wait without a question.
+        let question = NewQuestion {
+            key: key.clone(),
+            author: asker.clone(),
+            title: one_line(&question_title(&shown), max),
+            body: question_body(reason.as_deref(), &shown, limits.body_max_chars()),
+            refs: Vec::new(),
+            to: Vec::new(),
+            terminal: self.terminal_identity().map(str::to_owned),
+        };
+        hylla_work::check_link_text(Some(&question.title), &question.body, [])
+            .map_err(|e| refused("link-invalid", e.to_string()))?;
         let card = work
             .create_card_referencing(
                 NewCard {
@@ -420,15 +433,7 @@ impl HyllaServer {
         let asked = work
             .ask_settings(
                 &card.id,
-                NewQuestion {
-                    key: key.clone(),
-                    author: asker,
-                    title: one_line(&question_title(&shown), max),
-                    body: question_body(reason.as_deref(), &shown, limits.body_max_chars()),
-                    refs: Vec::new(),
-                    to: Vec::new(),
-                    terminal: self.terminal_identity().map(str::to_owned),
-                },
+                question,
                 AskedChange {
                     reason,
                     calls,

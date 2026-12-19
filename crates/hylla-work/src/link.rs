@@ -21,7 +21,7 @@ use crate::new_file::{self, NewFileError};
 use crate::{AttachPolicy, AttachmentFile, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 /// One link an item carries beside its text. The text shows `[label](./ref/<key>)`; what the key
-/// points at is said here and only here, so nothing is ever read back out of the text.
+/// points at is said here and only here. The keys must match the references in the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
@@ -262,35 +262,309 @@ pub fn plain_words(text: &str) -> String {
         .join(" ")
 }
 
-/// `[words](address)` and `![words](address)` as `words`; brackets that make
-/// no link, or one broken across lines, stay as written.
-fn links_as_labels(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let link = after.find(']').and_then(|close| {
-            let label = &after[..close];
-            let tail = after[close + 1..].strip_prefix('(')?;
-            let end = tail.find(')')?;
-            let address = &tail[..end];
-            (!label.contains('\n') && !address.contains('\n'))
-                .then(|| (label, open + 1 + close + 2 + end + 1))
+/// Compare the final body with the final keys, not just the links added by an edit.
+/// A repeated reference needs just one target. The target itself only comes from the list.
+///
+/// # Errors
+/// [`LinkError::Mismatch`] names every key missing on either side.
+pub fn check_link_text<'a>(
+    headline: Option<&str>,
+    text: &str,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(), LinkError> {
+    let held: BTreeSet<_> = keys.into_iter().collect();
+    let mut named = BTreeSet::new();
+    // A question renders its headline and detail separately. Code and reference
+    // definitions in one cannot affect the other.
+    for part in headline.into_iter().chain([text]) {
+        if !part.contains("./ref/") {
+            continue;
+        }
+        let (prose, definitions) = prose_and_definitions(part);
+        read_links(&prose, Some(&definitions), |_, address| {
+            if let Some(key) = address.strip_prefix("./ref/")
+                && key_refusal(key).is_none()
+            {
+                named.insert(key.to_owned());
+            }
         });
-        match link {
-            Some((label, used)) => {
-                let before = &rest[..open];
-                out.push_str(before.strip_suffix('!').unwrap_or(before));
-                out.push_str(label);
-                rest = &rest[used..];
-            }
-            None => {
-                out.push_str(&rest[..=open]);
-                rest = after;
-            }
+    }
+    let named = named.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    if held == named {
+        return Ok(());
+    }
+    let mut why = String::new();
+    for (side, missing) in [
+        ("links", named.difference(&held)),
+        ("text", held.difference(&named)),
+    ] {
+        let keys = missing.copied().collect::<Vec<_>>();
+        if !keys.is_empty() {
+            why.push_str(&format!("Missing from {side}: {}. ", keys.join(", ")));
         }
     }
-    out.push_str(rest);
+    Err(LinkError::Mismatch(why))
+}
+
+/// Skip a bullet or ordered marker, including the gap before its content.
+fn list_content(line: &str) -> Option<&str> {
+    let tail = line.strip_prefix(['-', '*', '+']).or_else(|| {
+        let suffix = line.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        if !(1..=9).contains(&(line.len() - suffix.len())) {
+            return None;
+        }
+        suffix.strip_prefix(['.', ')'])
+    })?;
+    tail.strip_prefix([' ', '\t']).map(str::trim_start)
+}
+
+/// Strip code blocks and collect definitions before visiting their uses, which may precede them.
+fn prose_and_definitions(text: &str) -> (String, BTreeMap<String, &str>) {
+    let mut prose = String::with_capacity(text.len());
+    let mut definitions = BTreeMap::new();
+    let mut fence = None;
+    let mut list_columns = Vec::new();
+    let mut paragraph = false;
+    for mut line in text.lines() {
+        prose.push('\n');
+        while let Some(rest) = line.trim_start().strip_prefix('>') {
+            line = rest.strip_prefix(' ').unwrap_or(rest);
+        }
+        let mut trimmed = line.trim_start();
+        let indent = line[..line.len() - trimmed.len()]
+            .bytes()
+            .fold(0, |col, b| {
+                if b == b'\t' {
+                    col + 4 - col % 4
+                } else {
+                    col + 1
+                }
+            });
+        if let Some((ch, width, base)) = fence {
+            let tail = trimmed.trim_start_matches(ch);
+            if indent < base + 4 && trimmed.len() - tail.len() >= width && tail.trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            paragraph = false;
+            continue;
+        }
+        // Indented code cannot interrupt prose. In a list its four columns
+        // start at the item's content, not at the left margin.
+        while list_columns.last().is_some_and(|&col| col > indent) {
+            list_columns.pop();
+        }
+        if !paragraph && indent >= list_columns.last().copied().unwrap_or(0) + 4 {
+            continue;
+        }
+        if let Some(content) = list_content(trimmed) {
+            prose.push('\n');
+            list_columns.push(indent + trimmed.len() - content.len());
+            trimmed = content;
+        }
+        paragraph = false;
+        if let Some(ch @ ('`' | '~')) = trimmed.chars().next() {
+            let tail = trimmed.trim_start_matches(ch);
+            let width = trimmed.len() - tail.len();
+            if width >= 3 && (ch != '`' || !tail.contains('`')) {
+                fence = Some((ch, width, list_columns.last().copied().unwrap_or(0)));
+                continue;
+            }
+        }
+        if let Some((label, rest)) = trimmed.strip_prefix('[').and_then(|s| s.split_once("]:"))
+            && !label.contains(']')
+            && let Some(address) = rest.split_whitespace().next()
+        {
+            definitions
+                .entry(normal_label(label))
+                .or_insert(unbracket(address));
+            continue;
+        }
+        // Headings and table rows are separate inline contexts, even with
+        // no intervening blank line. List markers above start a fresh one too.
+        let hashes = trimmed.len() - trimmed.trim_start_matches('#').len();
+        let separate = ((1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' '))
+            || trimmed.starts_with('|');
+        if separate {
+            prose.push('\n');
+        }
+        prose.push_str(line);
+        if separate {
+            prose.push('\n');
+        }
+        paragraph = !separate;
+    }
+    (prose, definitions)
+}
+
+fn normal_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn unbracket(address: &str) -> &str {
+    address
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(address)
+}
+
+fn anchor_href(tag: &str) -> Option<&str> {
+    let mut rest = tag.strip_prefix(['a', 'A'])?;
+    while rest.starts_with(char::is_whitespace) {
+        let name = rest.trim_start().split(['=', ' ', '\t', '\n']).next()?;
+        rest = &rest.trim_start()[name.len()..];
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim_start();
+        let (attr, tail) = if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+            value[1..].split_once(quote)?
+        } else {
+            value.split_at(value.find(char::is_whitespace).unwrap_or(value.len()))
+        };
+        if name.eq_ignore_ascii_case("href") {
+            return Some(attr);
+        }
+        rest = tail;
+    }
+    None
+}
+
+/// A quoted title may itself contain a closing parenthesis.
+fn link_end(text: &str, rendered: bool) -> Option<(&str, &str)> {
+    let (inside, rest) = text.split_once(')')?;
+    if rendered && let Some(space) = inside.trim_start().find(char::is_whitespace) {
+        let title = text.trim_start()[space..].trim_start();
+        if let Some(quote @ ('\'' | '"')) = title.chars().next() {
+            let (_, tail) = title[1..].split_once(quote)?;
+            let tail = tail.trim_start().strip_prefix(')')?;
+            return Some((&text[..text.len() - tail.len() - 1], tail));
+        }
+    }
+    Some((inside, rest))
+}
+
+/// The same label/address reader serves plain notices and rendered references. Notices
+/// retain their single-line, literal treatment of examples and image labels.
+fn read_links<'a>(
+    text: &'a str,
+    definitions: Option<&BTreeMap<String, &'a str>>,
+    mut visit: impl FnMut(std::ops::Range<usize>, &'a str),
+) {
+    let mut opens = Vec::new();
+    let mut at = 0;
+    let rendered = definitions.is_some();
+    while at < text.len() {
+        let rest = &text[at..];
+        let Some(ch) = rest.chars().next() else { break };
+        let start = at;
+        at += ch.len_utf8();
+        match ch {
+            '\\' if rendered
+                && text
+                    .as_bytes()
+                    .get(at)
+                    .is_some_and(u8::is_ascii_punctuation) =>
+            {
+                at += 1
+            }
+            '`' if rendered => {
+                let width = rest.len() - rest.trim_start_matches('`').len();
+                at = start + width;
+                let block = text[at..].split("\n\n").next().unwrap_or_default();
+                let mut tail = block;
+                while let Some(pos) = tail.find('`') {
+                    let run = &tail[pos..];
+                    tail = run.trim_start_matches('`');
+                    if run.len() - tail.len() == width {
+                        at += block.len() - tail.len();
+                        break;
+                    }
+                }
+            }
+            '<' if rendered => {
+                if let Some((tag, _)) = rest[1..].split_once('>')
+                    && let Some(href) = anchor_href(tag)
+                {
+                    visit(start..at, href);
+                    at += tag.len() + 1;
+                }
+            }
+            '\n' if !rendered || rest.starts_with("\n\n") => opens.clear(),
+            '[' if rendered || opens.is_empty() => opens.push(start),
+            ']' => {
+                let Some(open) = opens.pop() else { continue };
+                let label = &text[open + 1..start];
+                let after = &text[at..];
+                let address = if let Some((inside, _)) =
+                    after.strip_prefix('(').and_then(|t| link_end(t, rendered))
+                {
+                    if !rendered && inside.contains('\n') {
+                        continue;
+                    }
+                    at += inside.len() + 2;
+                    if rendered {
+                        let inside = inside.trim();
+                        let (dest, title) = inside
+                            .split_at(inside.find(char::is_whitespace).unwrap_or(inside.len()));
+                        let title = title.trim();
+                        if !title.is_empty()
+                            && !(title.len() >= 2
+                                && title.starts_with(['\'', '"'])
+                                && title.as_bytes().first() == title.as_bytes().last())
+                        {
+                            continue;
+                        }
+                        unbracket(dest)
+                    } else {
+                        inside
+                    }
+                } else if let Some(defs) = definitions {
+                    if defs.is_empty() {
+                        continue;
+                    }
+                    let id = after
+                        .strip_prefix('[')
+                        .and_then(|s| s.split_once(']'))
+                        .map(|(id, _)| id);
+                    let Some(dest) =
+                        defs.get(&normal_label(id.filter(|s| !s.is_empty()).unwrap_or(label)))
+                    else {
+                        continue;
+                    };
+                    if let Some(id) = id {
+                        at += id.len() + 2;
+                    }
+                    *dest
+                } else {
+                    continue;
+                };
+                if !rendered || !text[..open].ends_with('!') {
+                    visit(open + 1..start, address);
+                    opens.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn links_as_labels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    read_links(text, None, |label, address| {
+        let before = &text[from..label.start - 1];
+        out.push_str(before.strip_suffix('!').unwrap_or(before));
+        from = label.end + address.len() + 3;
+        out.push_str(&text[label]);
+    });
+    out.push_str(&text[from..]);
     out
 }
 
@@ -485,6 +759,11 @@ pub fn line_count(bytes: &[u8]) -> u64 {
 /// Why a file cannot be linked or read by its pin.
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
+    /// The body and list disagree about which keys the item uses.
+    #[error(
+        "{0}Add the missing links or references, or remove the unmatched ones. Write each reference in the plain form `[label](./ref/key)`."
+    )]
+    Mismatch(String),
     /// The commit holds only a Git LFS pointer, so the lines are not there.
     #[error("{path} is stored with Git LFS: Hylla can't pin its lines")]
     LfsPointer {
@@ -1273,6 +1552,45 @@ mod tests {
             let markdown = pair["markdown"].as_str().expect("markdown text");
             let plain = pair["plain"].as_str().expect("plain text");
             assert_eq!(plain_words(markdown), plain, "{markdown:?}");
+        }
+    }
+
+    #[test]
+    fn link_keys_match_the_page() {
+        let path = hylla_config::source_root::test_workspace_root()
+            .unwrap()
+            .join("app/src/modules/markdown/ref-vectors.json");
+        #[derive(Deserialize)]
+        struct Case {
+            markdown: String,
+            keys: Vec<String>,
+            #[serde(rename = "knownDifference")]
+            difference: Option<String>,
+            #[serde(default, rename = "rustKeys")]
+            rust_keys: Vec<String>,
+            #[serde(default)]
+            inline: bool,
+        }
+        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert!(!cases.is_empty());
+        for Case {
+            markdown,
+            keys,
+            difference,
+            rust_keys,
+            inline,
+        } in cases
+        {
+            let expected = if let Some(reason) = difference {
+                assert_ne!(keys, rust_keys, "retire the exception: {reason}");
+                rust_keys
+            } else {
+                keys
+            };
+            let headline = inline.then_some(markdown.as_str());
+            let body = if inline { "" } else { &markdown };
+            check_link_text(headline, body, expected.iter().map(String::as_str))
+                .unwrap_or_else(|e| panic!("{markdown:?}: {e}"));
         }
     }
 
