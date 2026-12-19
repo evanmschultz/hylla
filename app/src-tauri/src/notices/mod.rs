@@ -33,8 +33,8 @@ use std::sync::{Arc, LazyLock};
 
 use hylla_config::{Cascade, EnvThenLoginShell, Layer, NotifyConfig};
 use hylla_fe_api::WorkGraph;
-use hylla_mcp::notify::apns::{ApnsEndpoints, ApnsSender};
-use hylla_mcp::notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
+use hylla_notify::apns::{ApnsEndpoints, ApnsSender};
+use hylla_notify::{NotifyHeading, NotifyReceipt, QuestionSummary};
 use hylla_settings::{NoticeKind, Notices, SettingsDb};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -441,7 +441,7 @@ pub async fn push_to_phone_via(
             },
             Some(link),
         ) => match shell_pid(*session) {
-            Some(pid) => match hylla_mcp::notify::terminal_url(&link, *session, pid) {
+            Some(pid) => match hylla_notify::terminal_url(&link, *session, pid) {
                 Ok(url) => Some(url),
                 Err(e) => return failed(e.to_string()),
             },
@@ -463,7 +463,7 @@ pub async fn push_to_phone_via(
         Ok(push) => push,
         Err(e) => return failed(e.to_string()),
     };
-    match hylla_mcp::notify::notify_push_via(apns, &config, Some(settings), heading, &push).await {
+    match hylla_notify::notify_push_via(apns, &config, Some(settings), heading, &push).await {
         Ok(NotifyReceipt::Sent { .. }) => (PhoneRoute::Sent, None),
         Ok(NotifyReceipt::Disabled) => (PhoneRoute::SinkOff, None),
         Err(e) => failed(e.to_string()),

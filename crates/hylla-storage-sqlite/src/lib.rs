@@ -2940,6 +2940,36 @@ impl SqliteStorage {
             .expect("declare write contention");
         storage
     }
+
+    /// Tokio's Mutex promises FIFO for lock and lock_owned. Queue a witness
+    /// behind the operation, then leave the operation unpolled through commit.
+    /// The witness can only still be blocked if the operation took its place.
+    async fn queued_behind_transaction<F: Future>(
+        &self,
+        operation: F,
+        commit: impl Future<Output = ()>,
+    ) -> F::Output {
+        let mut operation = std::pin::pin!(operation);
+        assert!(
+            futures::poll!(&mut operation).is_pending(),
+            "operation finished inside the open transaction"
+        );
+        {
+            let mut witness = std::pin::pin!(self.conn.connection());
+            assert!(
+                futures::poll!(&mut witness).is_pending(),
+                "transaction holds the gate"
+            );
+            commit.await;
+            assert!(
+                futures::poll!(&mut witness).is_pending(),
+                "operation did not queue at the gate"
+            );
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), operation.as_mut())
+            .await
+            .expect("queued operation completes after commit")
+    }
 }
 
 #[cfg(test)]
@@ -3091,40 +3121,22 @@ mod tests {
             .expect("first transaction opens")
             .expect("first transaction announces open");
 
-        let (attempted_tx, attempted_rx) = oneshot::channel();
-        let second_task = tokio::spawn(async move {
-            attempted_tx.send(()).expect("announce second attempt");
-            let artifact = ArtifactRef::new("second", "main").expect("artifact");
-            let meta = ArtifactMeta {
-                display_name: "second".to_owned(),
-                latest_version: Snapshot::new(2),
-                split_label: None,
-                structural_only: false,
-            };
-            second.upsert_artifact(&artifact, &meta).await
-        });
-        timeout(Duration::from_secs(5), attempted_rx)
+        let artifact = ArtifactRef::new("second", "main").expect("artifact");
+        let meta = ArtifactMeta {
+            display_name: "second".to_owned(),
+            latest_version: Snapshot::new(2),
+            split_label: None,
+            structural_only: false,
+        };
+        storage
+            .queued_behind_transaction(second.upsert_artifact(&artifact, &meta), async {
+                release_tx.send(()).expect("release first writer");
+                timeout(Duration::from_secs(5), first_task)
+                    .await
+                    .expect("first writer completes")
+                    .expect("first writer task succeeds");
+            })
             .await
-            .expect("second task starts")
-            .expect("second task announces attempt");
-
-        let mut second_task = Box::pin(second_task);
-        assert!(
-            timeout(Duration::from_millis(100), second_task.as_mut())
-                .await
-                .is_err(),
-            "a clone write must remain behind the gate while the first transaction is open"
-        );
-
-        release_tx.send(()).expect("release first writer");
-        timeout(Duration::from_secs(5), first_task)
-            .await
-            .expect("first writer completes")
-            .expect("first writer task succeeds");
-        timeout(Duration::from_secs(5), second_task.as_mut())
-            .await
-            .expect("second writer completes after release")
-            .expect("second writer task succeeds")
             .expect("second write succeeds");
 
         let artifacts = storage.list_artifacts().await.expect("list artifacts");

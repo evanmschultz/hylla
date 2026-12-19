@@ -1,6 +1,6 @@
 //! A tapped push: iOS opens the app with `<scheme>://question?id=<node id>` or
 //! `<scheme>://terminal?id=<desktop session>&pid=<its shell's process id>`
-//! (`crates/hylla-mcp/src/notify.rs` builds both), or an Apple push carries one
+//! (`crates/hylla-notify/src/lib.rs` builds both), or an Apple push carries one
 //! of the two as its `link`, and the webview opens that question on the board
 //! or that desktop terminal.
 //!
@@ -25,7 +25,7 @@ pub const CONFIG_KEY: &str = "hylla-link";
 pub const EVENT: &str = "hylla://question-link";
 
 const QUESTION: &str = "question";
-/// `terminal_url` in `crates/hylla-mcp/src/notify.rs`: a desktop terminal.
+/// `terminal_url` in `crates/hylla-notify/src/lib.rs`: a desktop terminal.
 const TERMINAL: &str = "terminal";
 const ID: &str = "id";
 /// The shell process the terminal ran when the push was sent: it names the
@@ -606,7 +606,7 @@ mod tests {
         ));
     }
 
-    /// Exactly the form `question_url` in `crates/hylla-mcp/src/notify.rs` sends.
+    /// Exactly the form `question_url` in `crates/hylla-notify/src/lib.rs` sends.
     fn sent(scheme: &str) -> Url {
         url(&format!(
             "{scheme}://question?id=hylla-work%40main%2Fquestion%2F9f1c+a%26b%3Dc"
@@ -645,7 +645,7 @@ mod tests {
         }
     }
 
-    /// Exactly the form `terminal_url` in `crates/hylla-mcp/src/notify.rs`
+    /// Exactly the form `terminal_url` in `crates/hylla-notify/src/lib.rs`
     /// sends, for this build only.
     #[test]
     fn a_terminal_link_opens_that_desktop_session_on_its_own_build() {
