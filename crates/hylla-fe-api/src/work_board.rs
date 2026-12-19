@@ -801,6 +801,7 @@ pub fn card_writers(
         .collect();
     std::iter::once(maker)
         .chain(others)
+        .filter(|name| *name != hylla_config::BOARD_SYSTEM)
         .map(str::to_owned)
         .collect()
 }
@@ -1651,7 +1652,10 @@ async fn board_entry(
         .get(&id)
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
     // HEAD's author is whoever last moved or edited the card; its first version's wrote it.
-    let author = origin.node.author.as_str().to_owned();
+    let author = card
+        .effective_maker(&origin.node.author)
+        .as_str()
+        .to_owned();
     let created_at = origin.window.snapshot_start;
     // Shared with every other board reader, so "changed since" means one thing.
     let updated_seq = write_number(head.thread_latest(&id)?);
@@ -2377,17 +2381,16 @@ pub(crate) async fn card_writers_of(
     };
     // HEAD's author is whoever last moved or archived the card; its first
     // version's made it, as the board read names its maker.
-    let maker = work
+    let first = work
         .card_at(&id, fact.first_start)
         .await?
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?
         .node
-        .author
-        .as_str()
-        .to_owned();
+        .author;
     let head = work.card_thread_head_at(&id, at).await?;
+    let maker = head.node_ref(&id)?.effective_maker(&first);
     let thread = card_thread(&head, &id).await?;
-    Ok(thread.writers(&maker))
+    Ok(thread.writers(maker.as_str()))
 }
 
 /// Why a delete was refused. Each names what it refused; none closes anything.
@@ -2661,9 +2664,7 @@ pub enum CardChangeError {
     RecipientsWithText,
     /// Who may edit the card was changed in the same edit as anything else;
     /// each needs its own line in the thread.
-    #[error(
-        "Change who may edit the card on its own, not with its title, text, links or recipients. Nothing was changed."
-    )]
+    #[error("Change ownership or editors on its own, without any other edit. Nothing was changed.")]
     EditorsWithOther,
     /// Reading the declared columns failed.
     #[error(transparent)]

@@ -105,6 +105,21 @@ async fn card_edit_landing(
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let limits = &writers_limits(limits, &by);
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
+    if request.make_project_owned {
+        if request.title.is_some()
+            || request.body.is_some()
+            || request.links.is_some()
+            || request.to.is_some()
+            || request.editors.is_some()
+        {
+            return Err(CardChangeError::EditorsWithOther);
+        }
+        let adopted = Board::new(work, settings)
+            .make_project_owned(&card, &by)
+            .await
+            .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        return Ok(changed(&adopted));
+    }
     if let Some(editors) = request.editors {
         if request.title.is_some()
             || request.body.is_some()

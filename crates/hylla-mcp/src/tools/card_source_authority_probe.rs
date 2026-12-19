@@ -372,6 +372,7 @@ async fn case2_control_target_edit_in_the_pause_is_refused_by_cas() {
                     links: None,
                     to: None,
                     editors: None,
+                    make_project_owned: false,
                 })
                 .await
                 .expect("the rival's edit lands");
@@ -5744,6 +5745,7 @@ async fn write_route_every_listed_route_refuses_without_a_private_mark() {
                     links: None,
                     to: None,
                     editors: None,
+                    make_project_owned: false,
                 })
                 .await,
             ),
@@ -6900,6 +6902,7 @@ impl RacedWrite {
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         };
         let archive = CardArchiveParams {
             card_key: KEY.into(),
