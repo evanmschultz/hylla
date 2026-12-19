@@ -1584,6 +1584,7 @@ mod tests {
             links: None,
             to: Some(names),
             editors: None,
+            make_project_owned: false,
         };
         let send_to = async |names: Vec<String>| {
             crate::board_control::kanban_card_edit_with_locks(

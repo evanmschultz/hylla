@@ -1110,17 +1110,181 @@ async fn living_writer(
 }
 
 #[tokio::test]
+async fn project_owned_adoption_is_once_only_and_requires_a_live_orch_or_the_person() {
+    let s = stores().await;
+    s.settings.seed_default_agent_types().await.expect("types");
+    living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
+    living_writer(&s.settings, "bbbbbb", "scribe", "builder").await;
+    s.settings
+        .setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases":{"developer":"person"}}),
+        )
+        .await
+        .expect("rename");
+    let orch = Author::new("napier").unwrap();
+    let builder = Author::new("scribe").unwrap();
+    let person = Author::new("person").unwrap();
+    let held = hylla_settings::claim_board_name(s._dir.path(), "scribe").unwrap();
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "napier").unwrap();
+    let plain = Board::new(&s.work, &s.settings);
+    let live = Board::new(&s.work, &s.settings).with_claim(&claim);
+    let other = Board::new(&s.work, &s.settings).with_claim(&held);
+    for maker in [developer(), person.clone(), Author::new("system").unwrap()] {
+        let made = card_by(&s, maker.as_str(), "ready", maker.clone()).await;
+        for (board, by) in [(&plain, &person), (&live, &orch)] {
+            board
+                .make_project_owned(&made, by)
+                .await
+                .expect_err("not an agent card");
+        }
+        assert_eq!(now(&s, &made).await, made);
+    }
+    for (board, by) in [
+        (&plain, developer()),
+        (&plain, person),
+        (&live, orch.clone()),
+    ] {
+        let made = card_by(&s, &format!("by-{}", by.as_str()), "ready", builder.clone()).await;
+        for (caller, denied) in [
+            (&plain, &orch),
+            (&other, &orch),
+            (&other, &builder),
+            (&plain, &agent()),
+        ] {
+            caller
+                .make_project_owned(&made, denied)
+                .await
+                .expect_err("no authority");
+        }
+        let named = plain
+            .set_editors(&made, &builder, vec!["reader".into()])
+            .await
+            .unwrap();
+        assert!(
+            matches!(board.make_project_owned(&made, &by).await, Err(BoardControlError::Work(error)) if matches!(*error, WorkError::Drift { .. }))
+        );
+        let adopted = board.make_project_owned(&named, &by).await.expect("adopt");
+        assert!(adopted.project_owned && adopted.editors.is_empty());
+        board
+            .set_recipients(&adopted, &by, vec!["system".into()])
+            .await
+            .expect_err("system has no inbox");
+        assert!(s.work.maker(&made.id).await.unwrap().is_system());
+        board
+            .make_project_owned(&adopted, &by)
+            .await
+            .expect_err("already adopted");
+        let history = lines(&s, &made).await;
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().any(|line| line.author == by
+            && line.body == "Made this card the project's. Its maker is now system."
+            && line.change
+                == Some(BoardChange::Editors {
+                    added: vec![],
+                    removed: vec!["reader".into()]
+                })));
+    }
+}
+
+#[tokio::test]
+async fn project_owned_survives_revisions_and_reopen_without_rewriting_the_past() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let limits = WorkLimits::resolve(&cascade()).unwrap();
+    let parent = card(&s, "parent", "ready").await;
+    let made = card(&s, "terms", "ready").await;
+    assert!(!made.project_owned);
+    let linked = board
+        .edit_with_links(
+            &made,
+            &agent(),
+            None,
+            Some("[Parent](./ref/p)".into()),
+            Some(hylla_work::ItemLinks {
+                links: vec![hylla_work::NewLink {
+                    key: "p".into(),
+                    target: hylla_work::NewLinkTarget::Card(parent.id.clone()),
+                }],
+                ..Default::default()
+            }),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let before = s.work.history(&made.id).await.unwrap();
+    let adopted = board
+        .make_project_owned(&linked, &developer())
+        .await
+        .unwrap();
+    assert_eq!(
+        (&adopted.title, &adopted.body, &adopted.links),
+        (&linked.title, &linked.body, &linked.links)
+    );
+    board
+        .edit(&adopted, &agent(), None, Some("No".into()), &limits)
+        .await
+        .expect_err("old maker");
+    let moved = board
+        .place(&adopted, &agent(), "backlog", None)
+        .await
+        .unwrap();
+    let nested = board
+        .reparent(&moved, &agent(), Some(&parent.id))
+        .await
+        .unwrap();
+    let edited = board
+        .edit(
+            &nested,
+            &developer(),
+            Some("Glossary".into()),
+            None,
+            &limits,
+        )
+        .await
+        .unwrap();
+    let archived = board.archive(&edited, &agent(), true).await.unwrap();
+    let root = Utf8PathBuf::from_path_buf(s._dir.path().to_owned()).unwrap();
+    drop(s.work);
+    let work = WorkGraph::open_at(&root.join("work.db"), &cascade())
+        .await
+        .unwrap();
+    assert_eq!(work.node(&made.id).await.unwrap(), archived);
+    assert!(work.maker(&made.id).await.unwrap().is_system());
+    let history = work.history(&made.id).await.unwrap();
+    for (old, kept) in before.iter().zip(&history) {
+        assert_eq!(old.node, kept.node);
+    }
+    assert_eq!(history.len(), before.len() + 5);
+    assert!(history[before.len()..].iter().all(|v| v.node.project_owned));
+    assert_eq!(history[before.len()].node.author, developer());
+    assert_eq!(history.last().unwrap().node.author, agent());
+}
+
+async fn system_card(s: &Stores, key: &str, adopted: bool) -> WorkNode {
+    if adopted {
+        let made = card(s, key, "ready").await;
+        Board::new(&s.work, &s.settings)
+            .make_project_owned(&made, &developer())
+            .await
+            .unwrap()
+    } else {
+        card_by(s, key, "ready", Author::new("system").unwrap()).await
+    }
+}
+
+#[tokio::test]
 async fn system_card_patch_accepts_the_developer_before_and_after_a_rename() {
+    for adopted in [false, true] {
+        check_system_card_patch_accepts_the_developer_before_and_after_a_rename(adopted).await;
+    }
+}
+
+async fn check_system_card_patch_accepts_the_developer_before_and_after_a_rename(adopted: bool) {
     let s = stores().await;
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
     let board = Board::new(&s.work, &s.settings);
-    let made = card_by(
-        &s,
-        "glossary",
-        "ready",
-        Author::new("system").expect("system"),
-    )
-    .await;
+    let made = system_card(&s, "glossary", adopted).await;
     let patch = |body: &str| hylla_work::CardPatch {
         body: Some(body.into()),
         ..Default::default()
@@ -1151,18 +1315,18 @@ async fn system_card_patch_accepts_the_developer_before_and_after_a_rename() {
 
 #[tokio::test]
 async fn system_card_text_and_links_need_the_developer_or_a_live_orch_claim() {
+    for adopted in [false, true] {
+        check_system_card_text_and_links_need_the_developer_or_a_live_orch_claim(adopted).await;
+    }
+}
+
+async fn check_system_card_text_and_links_need_the_developer_or_a_live_orch_claim(adopted: bool) {
     let s = stores().await;
     s.settings.seed_default_agent_types().await.expect("types");
     living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
     living_writer(&s.settings, "bbbbbb", "scribe", "builder").await;
     let limits = WorkLimits::resolve(&cascade()).expect("limits");
-    let made = card_by(
-        &s,
-        "project",
-        "ready",
-        Author::new("system").expect("author"),
-    )
-    .await;
+    let made = system_card(&s, "project", adopted).await;
     let other = card(&s, "agent", "ready").await;
     let board = Board::new(&s.work, &s.settings);
     let edited = board
@@ -1209,6 +1373,12 @@ async fn system_card_text_and_links_need_the_developer_or_a_live_orch_claim() {
 
 #[tokio::test]
 async fn system_card_editors_grant_nothing_and_can_only_be_cleared() {
+    for adopted in [false, true] {
+        check_system_card_editors_grant_nothing_and_can_only_be_cleared(adopted).await;
+    }
+}
+
+async fn check_system_card_editors_grant_nothing_and_can_only_be_cleared(adopted: bool) {
     let s = stores().await;
     s.settings.seed_default_agent_types().await.expect("types");
     living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
@@ -1221,13 +1391,7 @@ async fn system_card_editors_grant_nothing_and_can_only_be_cleared() {
         .declared()
         .expect("declared");
     for by in [developer(), Author::new("napier").expect("orch")] {
-        let made = card_by(
-            &s,
-            by.as_str(),
-            "ready",
-            Author::new("system").expect("system"),
-        )
-        .await;
+        let made = system_card(&s, by.as_str(), adopted).await;
         let named = s
             .work
             .change_card(

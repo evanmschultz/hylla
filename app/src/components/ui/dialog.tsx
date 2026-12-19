@@ -1,11 +1,10 @@
-import * as React from "react";
-import { Dialog as DialogPrimitive } from "radix-ui";
-
-import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { CloseOnBack } from "@/components/ui/close-on-back";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import * as React from "react";
 
 function Dialog({
   ...props

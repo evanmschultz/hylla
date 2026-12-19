@@ -3,6 +3,7 @@
 import { MOD_PROP } from "@/lib/platform";
 import { useSecondaryWindowZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   cleanup,
   fireEvent,
@@ -10,7 +11,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShortcutsSection } from "./ShortcutsSection";
 import { type Call, settingsHost } from "./settingsHost.test-support";

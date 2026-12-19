@@ -1,7 +1,7 @@
 import { backendRoute } from "./backend";
 import { boardTile } from "./board-tile";
-import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**

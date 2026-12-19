@@ -17,6 +17,7 @@ import { TerminalTouchSelection } from "@/modules/terminal/components/TerminalTo
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
 import { trackTerminalPointer } from "@/modules/terminal/lib/pointerSelection";
 import { copyOnPhoneKey, wordCellsAt } from "@/modules/terminal/lib/textLayer";
+import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
 import {
   activeTouchSelection,
   type Cell,
@@ -25,7 +26,6 @@ import {
   gridOf,
   trackTerminalPress,
 } from "@/modules/terminal/lib/touchSelection";
-import { trackTouchScroll } from "@/modules/terminal/lib/touchScroll";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { createRoot } from "react-dom/client";

@@ -344,6 +344,38 @@ fn limits() -> hylla_work::WorkLimits {
     hylla_work::WorkLimits::resolve(&cascade).expect("limits")
 }
 
+#[tokio::test]
+async fn project_owned_edit_is_standalone_and_every_read_names_system() {
+    for format in BOARD_FORMATS {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, settings) = board(&dir, format).await;
+        let id = remarked_card(&work).await;
+        let by = Author::new("developer").unwrap();
+        let mut request: CardEditRequest = serde_json::from_value(serde_json::json!({
+            "card_id":id, "card_version":version(&work, &id).await, "make_project_owned":true
+        }))
+        .expect("adoption request");
+        request.editors = Some(vec![]);
+        kanban_card_edit(&work, &settings, &limits(), request.clone(), by.clone())
+            .await
+            .expect_err("mixed");
+        request.editors = None;
+        kanban_card_edit(&work, &settings, &limits(), request, by)
+            .await
+            .unwrap();
+        for read in every_read(&work, &settings, &id).await {
+            assert_eq!(read.author, "system");
+            assert_eq!(read.history[0].author, "developer");
+            assert!(
+                !read
+                    .writers
+                    .iter()
+                    .any(|name| name == "system" || name == "orch")
+            );
+        }
+    }
+}
+
 /// The person's edit of the card's title, text or links, as the app sends it.
 async fn edit_as_the_person(
     work: &WorkGraph,
@@ -361,6 +393,7 @@ async fn edit_as_the_person(
         links,
         to: None,
         editors: None,
+        make_project_owned: false,
     };
     kanban_card_edit(work, settings, &limits(), request, person())
         .await
@@ -476,6 +509,7 @@ impl OtherChange {
             links: None,
             to,
             editors,
+            make_project_owned: false,
         };
         let made = match self {
             Self::Reparent => {
@@ -577,6 +611,7 @@ async fn send_to(work: &WorkGraph, settings: &SettingsDb, card_id: &str, to: &[&
         links: None,
         to: Some(to.iter().map(|&n| n.to_owned()).collect()),
         editors: None,
+        make_project_owned: false,
     };
     kanban_card_edit(work, settings, &limits(), request, person())
         .await

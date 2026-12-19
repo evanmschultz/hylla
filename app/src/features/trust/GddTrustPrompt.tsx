@@ -10,8 +10,8 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   createHyllaClient,
-  HyllaClientError,
   type HyllaClient,
+  HyllaClientError,
 } from "@/lib/hylla";
 import * as React from "react";
 import { syncRequests } from "./gate";

@@ -611,7 +611,7 @@ impl Starter {
             }
             let (config, gate) = (self.config(), self.gate());
             let spawn = &mut self.spawn;
-            let pieces = registry(&self.socket);
+            let pieces = registry(&self.socket, self.fork_lock, self.sink);
             let started = panic::catch_unwind(AssertUnwindSafe(|| spawn(pieces, config, gate)));
             let error = match started {
                 Ok(Ok(host)) => {
@@ -695,10 +695,11 @@ impl Starter {
 /// The pieces the core's host runs, for the daemon that serves `socket`. Each piece of the core
 /// registers here. The audit retention needs the data root the socket sits in; a socket that is
 /// not a data root's gets none, and the hook has already said so.
-fn registry(socket: &Path) -> CoreRegistry {
+fn registry(socket: &Path, fork: &'static Mutex<()>, sink: fn(&str)) -> CoreRegistry {
     let mut registry = CoreRegistry::new();
     if let Ok(dirs) = DataDirs::of_terminal_sessions_socket(socket) {
         Arc::new(AuditRetention::in_data_root(&dirs)).register(&mut registry);
+        crate::board_notice::register(&mut registry, dirs, fork, move |line| sink(&log_line(line)));
     }
     registry
 }
@@ -826,6 +827,22 @@ mod tests {
     use hylla_runtime::core_host::PieceNote;
 
     use super::*;
+
+    #[tokio::test]
+    async fn board_watch_wakes_every_two_minutes_without_creating_settings() {
+        use hylla_runtime::core_host::TestHost;
+        use std::time::UNIX_EPOCH;
+        static FORK: Mutex<()> = Mutex::new(());
+        let root = tempfile::tempdir().expect("root");
+        let socket = root.path().join("sessions.sock");
+        let dirs = DataDirs::of_terminal_sessions_socket(&socket).expect("data root");
+        let mut host = TestHost::new(registry(&socket, &FORK, |_| panic!("no outage")));
+        let at = |seconds| UNIX_EPOCH + Duration::from_secs(seconds);
+        for (now, wake) in [(0, 120), (60, 120), (119, 120), (120, 240), (90, 210)] {
+            assert_eq!(host.tick(at(now)).await.earliest_wake(), Some(at(wake)));
+        }
+        assert!(!dirs.settings_db.path.exists());
+    }
 
     /// The socket the daemon of these lines serves.
     const SOCKET: &str = "/tmp/hc/s.sock";

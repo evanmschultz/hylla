@@ -1,10 +1,10 @@
 import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR } from "./backend";
 import { boardTile } from "./board-tile";
-import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { ownedLongCard } from "./owned-long-card";
 import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 

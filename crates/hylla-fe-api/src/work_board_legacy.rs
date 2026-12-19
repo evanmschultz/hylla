@@ -347,7 +347,10 @@ async fn read_board_entry(
     let origin = created
         .get(&id)
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?;
-    let author = origin.node.author.as_str().to_owned();
+    let author = card
+        .effective_maker(&origin.node.author)
+        .as_str()
+        .to_owned();
     let created_at = origin.window.snapshot_start;
     let card_touched = own_touched(work, scope, &id, card_at).await?;
     let seqs = |latest: Option<Snapshot>, touched: Option<Snapshot>| {

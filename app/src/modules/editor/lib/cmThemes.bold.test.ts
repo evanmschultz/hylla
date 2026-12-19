@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { forceParsing, syntaxTreeAvailable } from "@codemirror/language";
 import { markdown } from "@codemirror/lang-markdown";
+import { forceParsing, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";

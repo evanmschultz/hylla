@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { TEXT_ROLES } from "@/modules/settings/fontSettings";
+import { roleOf } from "@/styles/textRole.test-support";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -10,8 +12,6 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TEXT_ROLES } from "@/modules/settings/fontSettings";
-import { roleOf } from "@/styles/textRole.test-support";
 import { ExplorerSearch } from "./ExplorerSearch";
 
 // Only the desktop's command is answered here, at the Tauri boundary, in its

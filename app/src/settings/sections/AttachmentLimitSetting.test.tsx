@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { desktop } from "@/features/kanban/desktop.test-support";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -9,7 +10,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AttachmentLimitSetting } from "./AttachmentLimitSetting";
 

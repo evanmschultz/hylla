@@ -2026,6 +2026,9 @@ pub struct CardEditRequest {
     /// author names editors, and the person's own cards name none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editors: Option<Vec<String>>,
+    /// Give an agent card to the project permanently, on its own without other edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub make_project_owned: bool,
 }
 
 impl CardEditRequest {

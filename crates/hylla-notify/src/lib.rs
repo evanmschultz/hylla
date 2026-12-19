@@ -312,6 +312,10 @@ pub enum NotifyHeading {
     Attention,
     /// A long command ended.
     LongCommand,
+    /// One agent lost its board server.
+    BoardLost,
+    /// Several agents lost their board servers together.
+    BoardsLost,
 }
 
 impl NotifyHeading {
@@ -321,6 +325,8 @@ impl NotifyHeading {
             Self::Comment => "New comment on a card",
             Self::Attention => "A terminal needs you",
             Self::LongCommand => "A command finished",
+            Self::BoardLost => "An agent has had no board for 10 minutes",
+            Self::BoardsLost => "Several agents have had no board for 10 minutes",
         }
     }
 
@@ -329,7 +335,11 @@ impl NotifyHeading {
     fn apns_body(self) -> &'static str {
         match self {
             Self::Question => "A card needs you",
-            Self::Comment | Self::Attention | Self::LongCommand => self.text(),
+            Self::Comment
+            | Self::Attention
+            | Self::LongCommand
+            | Self::BoardLost
+            | Self::BoardsLost => self.text(),
         }
     }
 }
@@ -372,16 +382,7 @@ pub async fn notify_push_via(
     }
     if let Some(declared) = &sink.apns {
         let sent = match devices {
-            Some(devices) => {
-                apns.send(
-                    declared,
-                    timeouts,
-                    devices,
-                    heading.apns_body(),
-                    push.link(),
-                )
-                .await
-            }
+            Some(devices) => apns.send(declared, timeouts, devices, heading, push).await,
             None => Err(NotifyError::NoDeviceStore),
         };
         match sent {
@@ -493,4 +494,33 @@ async fn send_ntfy(
     Ok(SinkReceipt::Ntfy {
         status: status.as_u16(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_outage_apple_payload_has_no_names_count_or_link() {
+        for (heading, title, body) in [
+            (
+                NotifyHeading::BoardLost,
+                "ashoka2 has had no board for 10 minutes",
+                "An agent has had no board for 10 minutes",
+            ),
+            (
+                NotifyHeading::BoardsLost,
+                "2 agents have had no board for 10 minutes: ashoka2, aurelius3",
+                "Several agents have had no board for 10 minutes",
+            ),
+        ] {
+            let summary = QuestionSummary::new(title, None).expect("one line");
+            let bytes = apns::payload(heading, &summary);
+            let wire: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+            assert_eq!(
+                wire,
+                serde_json::json!({"aps":{"alert":{"title":"Hylla","body":body}}})
+            );
+        }
+    }
 }
