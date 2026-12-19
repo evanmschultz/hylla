@@ -975,7 +975,7 @@ describe("mobile entry", () => {
   // Pair again opens the pair screen with a clearly named way back to the
   // saved board. Nothing is forgotten until a new pairing starts: Back finds
   // the pairing, its removal and its board as they were.
-  it("Pair again offers Back to the saved board, forgets nothing until a new pairing starts", async () => {
+  it("Pair again offers Back to the saved board, forgets nothing until a new pairing succeeds", async () => {
     const disk: Record<string, unknown> = {
       "link.removed_by": PINNED.fingerprint,
     };
@@ -1047,188 +1047,169 @@ describe("mobile entry", () => {
         mark: PINNED.fingerprint,
       },
       backHome: { removed: true, forgot: false },
-      order: ["link_forget", "link_pair"],
+      order: ["link_pair"],
     });
     board.keepBoardCopiesIn(null);
   });
 
-  // The old pairing is dropped before its removal is cleared. A drop that
-  // throws leaves that pairing in place, so its mark must stay too: cleared
-  // first, the next launch dials a computer that already said no, and the
-  // phone says "Connecting" rather than that it was removed. The pairing is
-  // whole and readable, so the screen says what did not happen, in plain
-  // words, with the cause one tap away, and never calls the link damaged.
-  it("a new pairing from Pair again whose drop throws says so plainly, keeps Back, and keeps the phone marked removed", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const disk: Record<string, unknown> = {
-      "link.removed_by": PINNED.fingerprint,
-    };
+  it("a restart finishes replacement cleanup before opening even the same computer", async () => {
+    const disk = { "link.removed_by": PINNED.fingerprint };
     const link = new FakeNativeLink();
     link.paired = PINNED;
-    link.pairAnswer = PINNED;
-    const calls = mockPhoneShell({
+    link.previous = PINNED;
+    mockPhoneShell({
       files: { [PHONE_STORE]: disk },
       link,
       answer: (cmd) => {
         if (cmd === "link_open") return new Promise(() => {});
-        if (cmd === "plugin:app|name") return "Hylla Test";
-        if (cmd === "link_forget") throw new Error("keychain locked");
+        if (cmd === "markup_pending") return [];
         return undefined;
       },
     });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    await waitFor(() => expect(link.previous).toBeNull());
+    expect(recovery.records.size).toBe(0);
+    expect(disk["link.removed_by"]).toBeUndefined();
+    await screen.findByText(/connecting to the computer/i);
+  });
+
+  it("an interrupted promotion offers retry and confirmed Forget but not Back", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    let unavailable = true;
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: {} },
+      answer: (cmd) => {
+        if (cmd === "link_status" && unavailable) throw { kind: "recovering" };
+        if (cmd === "link_open") return new Promise(() => {});
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "finish saving the pairing",
+    );
+    expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /forget/i })).toBeTruthy();
+    unavailable = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText(/connecting to the computer/i);
+  });
+
+  it("a protected replay only prompts on Unlock, then finishes cleanup", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.previous = PINNED;
+    let prompts = 0;
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: {} },
+      answer: (cmd) => {
+        if (cmd === "link_status" && prompts === 0)
+          throw { kind: "recovery-locked" };
+        if (cmd === "phone_unlock") {
+          prompts++;
+          return { locked: false, enabled: true };
+        }
+        if (cmd === "link_open") return new Promise(() => {});
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    render(<App />);
+    const unlock = await screen.findByRole("button", { name: "Unlock" });
+    expect(prompts).toBe(0);
+    fireEvent.click(unlock);
+    await screen.findByText(/connecting to the computer/i);
+    expect(prompts).toBe(1);
+    expect(link.previous).toBeNull();
+  });
+
+  it("a missing recovery key still allows confirmed Forget and clears old drafts", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.previous = PINNED;
+    const disk = { "link.removed_by": PINNED.fingerprint };
+    mockPhoneShell({
+      link,
+      files: { [PHONE_STORE]: disk },
+      answer: (cmd) => {
+        if (cmd === "link_status") throw { kind: "recovery-locked" };
+        if (cmd === "phone_unlock") throw { kind: "device-key-gone" };
+        if (cmd === "markup_pending") return [];
+        return undefined;
+      },
+    });
+    const App = await freshMobileApp();
+    const { recovery } = await keptDraft();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unlock" }));
+    await screen.findByText(/couldn't unlock the saved pairing/);
+    expect(link.paired).toEqual(PINNED);
+    forgetDamagedLink();
+    await screen.findByRole("heading", { name: /pair with your computer/i });
+    expect(link.paired).toBeNull();
+    expect(link.previous).toBeNull();
+    expect(disk["link.removed_by"]).toBeUndefined();
+    expect(recovery.records.size).toBe(0);
+  });
+
+  it("a network failure after consent preserves the removal mark on relaunch", async () => {
+    const disk = { "link.removed_by": PINNED.fingerprint };
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    link.refusePair = { kind: "unreachable", message: "offline" };
+    mockPhone(disk, link);
     const App = await freshMobileApp();
     const first = render(<App />);
     fireEvent.click(
       await screen.findByRole("button", { name: /^pair again$/i }),
     );
-    await screen.findByTestId("pair-back");
     await pairWith(LINK);
     await confirmForget();
-    const alert = await screen.findByRole("alert");
-    const detail = within(alert).getByTestId("pair-error-detail");
-    const folded = {
-      line: alert.textContent?.includes(
-        "Couldn't let go of the old pairing. Try pairing again.",
-      ),
-      causeHidden:
-        within(alert).getByText("keychain locked").closest("[hidden]") !== null,
-    };
-    fireEvent.click(within(detail).getByRole("button"));
-    const opened =
-      within(alert).getByText("keychain locked").closest("[hidden]") === null;
-    const afterDrop = {
-      damaged: screen.queryByText(/damaged/i),
-      stuck: screen.queryByText(/didn't work either/i),
-      back: screen.queryByTestId("pair-back") !== null,
-      mark: disk["link.removed_by"],
-      paired: calls.some((c) => c.cmd === "link_pair"),
-      folded,
-      opened,
-    };
-
-    // The next launch still knows this computer removed the phone.
+    await screen.findByText(/Can't reach your computer/);
+    expect(screen.getByTestId("pair-back")).toBeTruthy();
+    expect(disk["link.removed_by"]).toBe(PINNED.fingerprint);
     first.unmount();
     const Relaunched = await freshMobileApp();
     render(<Relaunched />);
     await screen.findByRole("button", { name: /^pair again$/i });
-    const removedSaid = screen
-      .queryAllByRole("alert")
-      .some((n) =>
-        n.textContent?.includes("This computer removed this device"),
-      );
-
-    expect({ afterDrop, removedSaid }).toEqual({
-      afterDrop: {
-        damaged: null,
-        stuck: null,
-        back: true,
-        mark: PINNED.fingerprint,
-        paired: false,
-        folded: { line: true, causeHidden: true },
-        opened: true,
-      },
-      removedSaid: true,
-    });
   });
 
-  // The old pairing is gone but its removal mark would not clear. Nothing is
-  // pinned, so the mark is never read: the next launch dials nothing, shows
-  // the plain pair screen, and a pairing from it starts clean.
-  it("a drop that lands but whose removal mark will not clear relaunches to the plain pair screen, dialling nothing", async () => {
+  it("a cleanup failure after approval reports what stayed without dropping the new pin", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const disk: Record<string, unknown> = {
-      "link.removed_by": PINNED.fingerprint,
-    };
     const link = new FakeNativeLink();
     link.paired = PINNED;
-    link.pairAnswer = PINNED;
-    let opens = 0;
-    let markStuck = true;
-    const calls = mockPhoneShell({
-      files: { [PHONE_STORE]: disk },
+    link.pairAnswer = { ...PINNED, fingerprint: "new computer" };
+    mockPhoneShell({
+      files: { [PHONE_STORE]: { "link.removed_by": PINNED.fingerprint } },
       link,
       answer: (cmd, args) => {
-        if (cmd === "link_open") {
-          opens += 1;
-          return new Promise(() => {});
-        }
-        if (cmd === "plugin:app|name") return "Hylla Test";
+        if (cmd === "link_open") return new Promise(() => {});
         if (
-          markStuck &&
           cmd === "plugin:store|delete" &&
           (args as { key?: unknown }).key === "link.removed_by"
-        ) {
+        )
           throw new Error("store write refused");
-        }
         return undefined;
       },
     });
     const App = await freshMobileApp();
-    const first = render(<App />);
+    render(<App />);
     fireEvent.click(
       await screen.findByRole("button", { name: /^pair again$/i }),
     );
-    await screen.findByTestId("pair-back");
     await pairWith(LINK);
     await confirmForget();
-    const alert = (
-      await screen.findByText("Couldn't start pairing. Try again.")
-    ).closest("[role='alert']");
-    const atOnce = {
-      line: alert !== null,
-      // The drop landed, and the mark it could not delete is said too.
-      filesLeft:
-        within(await screen.findByTestId("left-files")).queryByText(
-          /That it removed this device: store write refused/,
-        ) !== null,
-      forgot: calls.some((c) => c.cmd === "link_forget"),
-      pinned: link.paired,
-      paired: calls.some((c) => c.cmd === "link_pair"),
-      back: screen.queryByTestId("pair-back") !== null,
-      mark: disk["link.removed_by"],
-    };
-
-    first.unmount();
-    opens = 0;
-    const Relaunched = await freshMobileApp();
-    render(<Relaunched />);
-    await screen.findByRole("heading", { name: /pair with your computer/i });
-    await new Promise((r) => setTimeout(r, 100));
-    const relaunched = {
-      alerts: screen.queryAllByRole("alert").length,
-      removed: screen.queryByText(/removed/i),
-      connecting: screen.queryByText(/connecting/i),
-      back: screen.queryByTestId("pair-back") !== null,
-      dials: opens,
-    };
-
-    markStuck = false;
-    await pairWith(LINK);
     await screen.findByText(/connecting to the computer/i);
-
-    expect({
-      atOnce,
-      relaunched,
-      afterPair: apartFromSavedBoards(disk),
-    }).toEqual({
-      atOnce: {
-        line: true,
-        filesLeft: true,
-        forgot: true,
-        pinned: null,
-        paired: false,
-        back: false,
-        mark: PINNED.fingerprint,
-      },
-      relaunched: {
-        alerts: 0,
-        removed: null,
-        connecting: null,
-        back: false,
-        dials: 0,
-      },
-      afterPair: {},
-    });
+    expect((await screen.findByTestId("left-files")).textContent).toContain(
+      "That it removed this device: store write refused",
+    );
+    expect(link.paired).toEqual(link.pairAnswer);
   });
 
   // The developer's sign-out ruling: text that could not be deleted is said
@@ -1502,7 +1483,7 @@ describe("mobile entry", () => {
       },
       cancelled: { cmds: [], kept: true, back: true, link: LINK },
       backHome: { cmds: [], kept: true },
-      confirmed: ["link_forget", "link_pair"],
+      confirmed: ["link_pair"],
       kept: false,
     });
   });
@@ -1568,18 +1549,10 @@ describe("mobile entry", () => {
     return { link, calls, recovery };
   }
 
-  it("a confirmed replacement refused by the desktop reports the refusal after clearing the old text", async () => {
-    const { calls, recovery } = await refusedReplacement();
-    await waitFor(() => expect(recovery.calls).toContain("purge"));
-    expect(calls.some((call) => call.cmd === "link_forget")).toBe(true);
-    expect(recovery.records.size).toBe(0);
-    expect(screen.queryByText(NOT_DELETED)).toBeNull();
-  });
-
-  // Turn back on and fix once atomic identity replacement is built; card 5b81e5c8-5591-4825-a495-3eea5f913ebe.
-  it.skip("a refused replacement keeps the old pairing, its draft and the way back", async () => {
+  it("a refused replacement keeps the old pairing, its draft and the way back", async () => {
     const { link, calls, recovery } = await refusedReplacement();
     expect(link.paired).toEqual(PINNED);
+    expect(screen.queryByText(NOT_DELETED)).toBeNull();
     expect(calls.some((call) => call.cmd === "link_forget")).toBe(false);
     expect(recovery.records.has("comment/c1")).toBe(true);
     fireEvent.click(screen.getByTestId("pair-back"));

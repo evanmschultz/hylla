@@ -34,6 +34,7 @@ const LOCAL_COMMANDS = new Set([
   // The phone's own sealed link: routed to the desktop, `link_send` would ride itself.
   "link_pair",
   "link_pair_cancel",
+  "link_pair_cleaned",
   "link_pair_validate",
   "link_open",
   "link_path",

@@ -136,6 +136,7 @@ export class FakeNativeLink {
   }[] = [];
   /** The pinned desktop `link_status` reports; `link_pair` sets it, `link_forget` clears it. */
   paired: FakePaired | null = null;
+  previous: FakePaired | null = null;
   /** What a successful `link_pair` pins. */
   pairAnswer: FakePaired = {
     host: "192.168.1.20:4953",
@@ -307,7 +308,12 @@ export class FakeNativeLink {
         return null;
       case "link_status":
         if (this.refuseStatus !== null) throw this.refuseStatus;
-        return this.paired;
+        return this.previous
+          ? { ...this.paired, previous: this.previous }
+          : this.paired;
+      case "link_pair_cleaned":
+        this.previous = null;
+        return null;
       case "link_pair": {
         // The channel is plumbing; `pairs` holds what the phone asked for.
         const { onCode, ...asked } = args as { onCode?: { id: number } };
@@ -333,8 +339,11 @@ export class FakeNativeLink {
               } satisfies FakeLinkError);
           });
         }
+        this.previous = this.paired;
         this.paired = this.pairAnswer;
-        return this.paired;
+        return this.previous
+          ? { ...this.paired, previous: this.previous }
+          : this.paired;
       }
       case "link_pair_cancel":
         this.cancelPair?.();
@@ -346,6 +355,7 @@ export class FakeNativeLink {
         for (const h of this.held.splice(0)) h.refuse();
         this.channel = null;
         this.paired = null;
+        this.previous = null;
         return null;
       default:
         throw `unanswered link command: ${cmd}`;
