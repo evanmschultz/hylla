@@ -126,7 +126,7 @@ pub(crate) fn address(
         if current == me {
             return Err(AddressError::ToSelf { name: name.clone() });
         }
-        if known(current) {
+        if current != hylla_config::BOARD_SYSTEM && known(current) {
             to.push(current.to_owned());
         } else {
             unknown.push(name.clone());
@@ -437,6 +437,21 @@ mod tests {
         )
         .expect("addressed");
         assert_eq!(to, ["orch", "planner"]);
+    }
+
+    #[test]
+    fn a_system_writer_is_not_an_address() {
+        assert!(matches!(
+            address_message(
+                &names(),
+                &list(&["system"]),
+                "developer",
+                &list(&["system"]),
+                SendTerms::default(),
+                |_| unreachable!("not a session")
+            ),
+            Err(AddressError::Unknown { .. })
+        ));
     }
 
     #[test]

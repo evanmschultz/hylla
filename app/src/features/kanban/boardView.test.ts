@@ -380,6 +380,12 @@ describe("filters", () => {
     expect(filtersOn(on)).toBe(1);
   });
 
+  it("filters a project card by system, not its original writer", () => {
+    const card = free("terms", { created_seq: 1, author: "system" });
+    expect(cardMatches(card, f({ author: "system" }))).toBe(true);
+    expect(cardMatches(card, f({ author: "orch" }))).toBe(false);
+  });
+
   it("column and author match exactly", () => {
     const card = free("k", {
       created_seq: 1,

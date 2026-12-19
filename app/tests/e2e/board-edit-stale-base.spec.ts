@@ -1,5 +1,5 @@
 import { boardTile } from "./board-tile";
-import { test, expect } from "./protocol-capture";
+import { expect, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 test("an edit from an already used version refuses without replacing words", async ({

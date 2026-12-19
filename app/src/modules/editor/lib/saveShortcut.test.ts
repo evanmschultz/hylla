@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from "vitest";
 import {
   saveActiveEditor,
   saveShortcutYieldsToTerminal,
 } from "@/modules/editor/lib/saveShortcut";
+import { describe, expect, it, vi } from "vitest";
 
 function editor(dirty: boolean) {
   return { needsSave: () => dirty, save: vi.fn(async () => true) };

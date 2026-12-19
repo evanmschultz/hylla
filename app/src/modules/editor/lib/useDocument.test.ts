@@ -1,4 +1,13 @@
 // @vitest-environment jsdom
+
+import {
+  acquireDocExtension,
+  type LspDocHandle,
+} from "@/modules/lsp/lib/sessionManager";
+import { fileUriToPath } from "@/modules/lsp/lib/uri";
+import type { AutoSaveMode } from "@/modules/settings/autoSaveMode";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 import {
@@ -12,14 +21,6 @@ import {
   type MockInstance,
   vi,
 } from "vitest";
-import {
-  acquireDocExtension,
-  type LspDocHandle,
-} from "@/modules/lsp/lib/sessionManager";
-import { fileUriToPath } from "@/modules/lsp/lib/uri";
-import type { AutoSaveMode } from "@/modules/settings/autoSaveMode";
-import { usePreferencesStore } from "@/modules/settings/preferences";
-import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
 import { createSingleFlightSave } from "./autoSave";
 import { saveActiveEditor } from "./saveShortcut";
 import { useDocument } from "./useDocument";

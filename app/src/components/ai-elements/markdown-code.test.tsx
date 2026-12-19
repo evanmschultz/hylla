@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-
 import { markdownCodeText } from "./markdown-code";
 
 describe("markdownCodeText", () => {

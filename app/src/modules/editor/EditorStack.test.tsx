@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import type { EditorTab } from "@/modules/tabs";
+import { ThemeProvider } from "@/modules/theme";
 import { EditorView } from "@codemirror/view";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeAll,
@@ -12,9 +15,6 @@ import {
   it,
   vi,
 } from "vitest";
-import { usePreferencesStore } from "@/modules/settings/preferences";
-import type { EditorTab } from "@/modules/tabs";
-import { ThemeProvider } from "@/modules/theme";
 import { EditorStack } from "./EditorStack";
 
 // The stack, its editors, their documents and the settings store run for
