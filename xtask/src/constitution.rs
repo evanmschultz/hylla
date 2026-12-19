@@ -1539,7 +1539,7 @@ mod tests {
             r#"{"document_digest":"old","files":{},"hook_digest":"old","board":{"source":"old"}}"#,
         )
         .unwrap();
-        let answer = session_start(Some(dir.path()), "HYLLA_AGENT_TYPE", Some("builder".into()));
+        let answer = session_start(Some(dir.path()), "agent type", Some("builder".into()));
         for field in [
             &answer["systemMessage"],
             &answer["hookSpecificOutput"]["additionalContext"],
