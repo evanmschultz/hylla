@@ -1,7 +1,28 @@
 #include "bindings/bindings.h"
 
+#import <LocalAuthentication/LocalAuthentication.h>
+#import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+
+// WHY: Skip hides protected matches. A noninteractive context instead returns
+// errSecInteractionNotAllowed if matching needs UI. Ask for no secret data.
+// https://developer.apple.com/documentation/localauthentication/lacontext/interactionnotallowed
+// https://developer.apple.com/documentation/security/ksecuseauthenticationuiskip
+extern "C" OSStatus hylla_key_presence(const char *service, const char *account) {
+    @autoreleasepool {
+        LAContext *context = [LAContext new];
+        context.interactionNotAllowed = YES;
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: [NSString stringWithUTF8String:service],
+            (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:account],
+            (__bridge id)kSecAttrSynchronizable: @NO,
+            (__bridge id)kSecUseAuthenticationContext: context,
+        };
+        return SecItemCopyMatching((__bridge CFDictionaryRef)query, nullptr);
+    }
+}
 
 // Tao 0.37.1 installs this delegate before UIApplicationMain. On upgrade,
 // recheck registration time, both method signatures, whether connect_scene

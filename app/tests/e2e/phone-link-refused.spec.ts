@@ -99,7 +99,7 @@ test.afterAll(stopPhoneVite);
  */
 async function openPhone(
   page: Page,
-  refusedAt: "every" | "last" | "paused" | "removed",
+  refusedAt: "every" | "last" | "paused" | "removed" | "recovering",
   store: Record<string, unknown> = SCHEDULE,
 ): Promise<{ dot: Locator; dials: () => Promise<number> }> {
   const origin = await phoneOrigin();
@@ -133,6 +133,10 @@ async function openPhone(
             ? [shipped[key], true]
             : [null, false];
         }
+        if (cmd === "link_status" && mode === "recovering")
+          throw { kind: "recovering" };
+        if (cmd === "link_pair_validate") return null;
+        if (cmd === "link_pair") throw { kind: "refused", code: 4009 };
         if (cmd === "link_open") {
           w.__dials += 1;
           // A dial a spec holds open, as a radio mid-handshake does.
@@ -168,6 +172,53 @@ async function openPhone(
 
 const PHONE_ONLY =
   "the phone build is judged at a phone's width in this one project";
+
+test("pairing recovery offers keyboard retry and a cancellable Forget", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+  const { dials } = await openPhone(page, "recovering");
+  await expect(page.getByRole("alert")).toContainText(
+    "couldn't finish saving the pairing",
+  );
+  await page.getByRole("button", { name: "Try again" }).press("Enter");
+  const forget = page.getByRole("button", {
+    name: "Forget link and pair again",
+  });
+  await forget.press("Enter");
+  const ask = page.getByRole("alertdialog");
+  await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(forget).toBeFocused();
+  expect(await dials()).toBe(0);
+});
+
+test("Pair again keeps Back and the saved computer after a decline", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+  const { dials } = await openPhone(page, "removed", {
+    ...SCHEDULE,
+    "link.removed_by": FINGERPRINT,
+  });
+  await page.getByRole("button", { name: "Pair again" }).click();
+  await page
+    .getByTestId("pair-more")
+    .getByRole("button", { name: "More" })
+    .click();
+  await page.getByLabel(/paste the pairing link/i).fill("valid scan");
+  await page.getByRole("button", { name: "Pair", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Forget computer" })
+    .click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Declined on the computer." }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /^Back/ }).press("Enter");
+  await expect(page.getByRole("button", { name: "Pair again" })).toBeVisible();
+  expect(await dials()).toBe(0);
+});
 
 test("a refused dial is redialled by itself, and named only once the declared redials are spent", async ({
   page,

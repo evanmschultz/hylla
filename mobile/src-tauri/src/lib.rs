@@ -92,7 +92,7 @@ fn shipped<R: tauri::Runtime>(
                 .open(data.as_deref().map_err(String::clone));
             boot(app.handle(), phone_lock::STORE)
         })
-        .manage(link_identity::Secrets(std::sync::Arc::new(
+        .manage(link_identity::Secrets::new(std::sync::Arc::new(
             link_identity::Keychain,
         )))
         .manage(link_commands::LinkSession::default())
@@ -112,6 +112,7 @@ fn shipped<R: tauri::Runtime>(
             link_identity::link_device_public_key,
             link_commands::link_pair,
             link_commands::link_pair_cancel,
+            link_commands::link_pair_cleaned,
             link_commands::link_pair_validate,
             link_commands::link_open,
             link_commands::link_path,
@@ -840,7 +841,7 @@ mod tests {
     /// handler list is a macro, so a name can only be checked against a second
     /// copy — which at least makes dropping one a two-site edit rather than the
     /// silent deletion of a screen's only route to the phone.
-    const COMMANDS: [&str; 25] = [
+    const COMMANDS: [&str; 26] = [
         "hylla_recovery_load",
         "hylla_recovery_write",
         "hylla_recovery_delete",
@@ -853,6 +854,7 @@ mod tests {
         "link_device_public_key",
         "link_pair",
         "link_pair_cancel",
+        "link_pair_cleaned",
         "link_pair_validate",
         "link_open",
         "link_path",
