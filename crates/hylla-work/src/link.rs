@@ -311,6 +311,7 @@ fn named_keys(headline: Option<&str>, text: &str) -> BTreeSet<String> {
     named
 }
 
+/// This rule deliberately applies to the person's board edits from every client.
 /// A text-only save is not a replacement link list. Leave old disagreements
 /// alone in both directions; only the last mention of a held key removes it.
 pub(crate) fn deleted_references(

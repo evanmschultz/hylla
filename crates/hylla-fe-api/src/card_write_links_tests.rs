@@ -541,6 +541,86 @@ async fn a_card_edit_carries_its_links() {
     );
 }
 
+/// A card with a reference in its body, ready for a text-only or title-only save.
+async fn linked_for_edit(w: &World) -> crate::dto::CardEditRequest {
+    w.open_project().await;
+    let mut edit = crate::dto::CardEditRequest {
+        card_id: w.card_id.clone(),
+        card_version: kanban_card(&w.work, &w.card_id)
+            .await
+            .unwrap()
+            .free_card
+            .unwrap()
+            .version,
+        body: Some("[file](./ref/plan)".into()),
+        links: Some(vec![w.file_link("plan", &w.path(FILE), (540, 585))]),
+        title: None,
+        to: None,
+        editors: None,
+        make_project_owned: false,
+    };
+    let saved = crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit.clone(),
+        person(),
+    )
+    .await
+    .unwrap();
+    edit.card_version = saved.version;
+    edit.links = None;
+    edit.body = None;
+    edit
+}
+
+#[tokio::test]
+async fn a_title_only_edit_keeps_the_body_link() {
+    let w = world().await;
+    let mut edit = linked_for_edit(&w).await;
+    edit.title = Some("Renamed".into());
+    let result =
+        crate::board_control::kanban_card_edit(&w.work, &w.settings, &limits(), edit, person())
+            .await
+            .unwrap();
+    assert!(result.dropped_links.is_empty());
+    let card = kanban_card(&w.work, &w.card_id)
+        .await
+        .unwrap()
+        .free_card
+        .unwrap();
+    assert_eq!(card.title, "Renamed");
+    assert_eq!(card.body, "[file](./ref/plan)");
+    assert_eq!(card.links.len(), 1);
+    assert_eq!(card.links[0].key, "plan");
+}
+
+#[tokio::test]
+async fn a_private_edit_names_the_removed_link_only_in_the_reply() {
+    let w = world().await;
+    let mut edit = linked_for_edit(&w).await;
+    w.settings
+        .board_column_set_private("todo", true)
+        .await
+        .unwrap();
+    edit.body = Some("Plain".into());
+    let result =
+        crate::board_control::kanban_card_edit(&w.work, &w.settings, &limits(), edit, person())
+            .await
+            .unwrap();
+    assert_eq!(result.dropped_links, ["plan"]);
+    let card = kanban_card(&w.work, &w.card_id)
+        .await
+        .unwrap()
+        .free_card
+        .unwrap();
+    assert!(card.links.is_empty());
+    assert_eq!(
+        card.history.last().unwrap().body,
+        "Edited the text while private."
+    );
+}
+
 /// A failed reference change is atomic. A successful one drops the link,
 /// not the attached file, and reports the key in the reply and history.
 #[tokio::test]
