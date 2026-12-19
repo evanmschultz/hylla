@@ -84,7 +84,7 @@ pub struct Plan {
     pub units: Vec<Unit>,
     /// Entries with no unit hash in their name; they are never touched.
     pub no_hash: usize,
-    nested_unknown: usize,
+    pub(super) nested_unknown: usize,
     recognized_nested: bool,
     recognized_legacy: bool,
     /// Symlinks met, never followed, counted or removed.
@@ -316,7 +316,7 @@ fn add_build_entry(
                 (!count_reads).then_some(fp.as_path()),
                 checkpoint,
             )?;
-        } else {
+        } else if !meta.is_dir() || !empty_output_placeholder(&dir) {
             unknown += 1;
         }
     }
@@ -327,6 +327,21 @@ fn add_build_entry(
     } else {
         add_entry(units, out, path, false, checkpoint)
     }
+}
+
+// Cargo can create just an empty out/ for a unit it never prepares. Leave it
+// alone. Any other entry, link or failed read keeps the folder unknown.
+fn empty_output_placeholder(dir: &Path) -> bool {
+    let Ok(mut entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let Some(Ok(entry)) = entries.next() else {
+        return false;
+    };
+    entry.file_name() == "out"
+        && entries.next().is_none()
+        && is_real_dir(&entry.path())
+        && fs::read_dir(entry.path()).is_ok_and(|mut children| children.next().is_none())
 }
 
 /// Adds one folder entry to the unit its name's hash names. A symlink is skipped; a name with no

@@ -3,7 +3,7 @@
 
 use super::{hold_cargo_locks, is_real_dir, not_a_build_folder, object_prune, unit_of};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -40,7 +40,11 @@ pub(super) fn trim(target: &Path, file: &Path, delete: bool, limits: &super::Lim
         }
     };
     if !delete {
-        println!("archive: would remove {} unused units", units.len());
+        println!(
+            "archive: would remove {} unused units, {} GiB",
+            units.len(),
+            super::gib(units.iter().map(|u| u.bytes).sum())
+        );
         return Ok(());
     }
     let result = object_prune::delete_units(&units);
@@ -77,31 +81,20 @@ fn plan(debug: &Path, marker: &Path, file: &Path) -> Result<(Vec<object_prune::U
         footer == Some(count.to_string().as_str()),
         "incomplete unit list ({count} names, reference {high})"
     );
-    let fingerprints = debug.join(".fingerprint");
-    ensure!(is_real_dir(&fingerprints), "missing fingerprint directory");
-    let mut keep = HashSet::new();
-    let mut trimmer = false;
+    let mut observed = HashMap::new();
     for entry in entries {
         let (name, hash) = unit_of(entry).context("invalid unit name")?;
         ensure!(
-            !entry.contains(['/', '\\', '.']) && keep.insert(hash),
+            !entry.contains(['/', '\\', '.']) && observed.insert(hash, name).is_none(),
             "invalid or duplicate unit"
         );
-        let fp = fingerprints.join(entry);
-        ensure!(is_real_dir(&fp), "missing observed fingerprint {entry}");
-        // nextest builds the normal binary as well as the test harness.
-        if name == "xtask" && fp.join("bin-xtask.json").is_file() {
-            trimmer = true;
-        }
     }
-    ensure!(trimmer, "archive did not prepare the xtask binary");
     let scan = object_prune::plan(debug, Duration::MAX, SystemTime::now());
     ensure!(scan.errors.is_empty(), "{}", scan.errors.join("; "));
-    ensure!(
-        scan.missing.is_empty(),
-        "missing folders: {:?}",
-        scan.missing
-    );
+    // The compiler version is in the cache key: a new save cannot inherit old
+    // layout leftovers. Only build/ is common to both layouts.
+    ensure!(!scan.missing.contains(&"build"), "missing build folder");
+    ensure!(scan.nested_unknown == 0, "incomplete or linked build unit");
     // A link *inside* an output tree is not traversed by the scanner or by
     // remove_dir_all. A linked scan root or unit, on the other hand, hides output.
     for link in &scan.skipped {
@@ -112,11 +105,24 @@ fn plan(debug: &Path, marker: &Path, file: &Path) -> Result<(Vec<object_prune::U
             link.display()
         );
     }
-    let mut remove: Vec<_> = scan
-        .units
-        .into_iter()
-        .filter(|u| !keep.contains(u.hash.as_str()) && !u.unreadable)
-        .collect();
+    let mut remove = Vec::new();
+    let mut trimmer = false;
+    for unit in scan.units {
+        let Some(name) = observed.remove(unit.hash.as_str()) else {
+            remove.push(unit);
+            continue;
+        };
+        ensure!(name == unit.name, "wrong package for {}", unit.hash);
+        let (fp, unknown) = super::shape(&unit);
+        ensure!(unknown.is_none(), "ambiguous observed unit {}", unit.hash);
+        let fp = fp.context("missing observed fingerprint")?;
+        // nextest builds the normal binary as well as the test harness.
+        if name == "xtask" && fp.join("bin-xtask.json").is_file() {
+            trimmer = true;
+        }
+    }
+    ensure!(observed.is_empty(), "missing observed units: {observed:?}");
+    ensure!(trimmer, "archive did not prepare the xtask binary");
     // Examples place their hashed outputs beside an unhashed alias, outside deps/.
     // Only attach them to a known unit. Keep the alias and any unknown entries.
     let examples = debug.join("examples");

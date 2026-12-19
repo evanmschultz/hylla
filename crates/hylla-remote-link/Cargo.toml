@@ -21,7 +21,7 @@ reasons = { "chacha20poly1305" = "named only to turn on its zeroize feature in t
 # WHY these features only: the suite is 25519/ChaChaPoly/BLAKE2s, so the default AES-GCM and
 # SHA-2 are code we would ship and never run. `std` only turns on its dependencies' std
 # features, and snow's Error is `core::error::Error` without it.
-snow = { version = "=0.10.2", default-features = false, features = [
+snow = { version = "=0.10.3", default-features = false, features = [
     "default-resolver",
     "use-curve25519",
     "use-chacha20poly1305",
@@ -33,7 +33,7 @@ snow = { version = "=0.10.2", default-features = false, features = [
 # are wiped after use. The pin moves with snow's.
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 # WHY: our own key types wipe their bytes on drop. The version chacha20poly1305 already resolves.
-zeroize = "=1.9.0"
+zeroize = "=1.9.2"
 thiserror = { workspace = true }
 # `client` feature: the phone-side WebSocket adapter. Off by default so the desktop, which
 # serves through axum, links none of it.
