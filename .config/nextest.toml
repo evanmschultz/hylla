@@ -544,13 +544,6 @@ package(hylla-foundation)
     | test(=tools::search::tests::published_graph_refuses_pending_vectors_before_and_after_embedding_but_not_keywords)
     | test(=tools::terminal::tests::the_orchestrator_lists_a_terminal_and_closing_it_ends_its_shell)
 )
-| package(=hylla-prompt) & (
-    test(=a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile)
-    | test(=one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched)
-)
-| package(=hylla-recovery) & (
-    test(=tests::a_purge_beside_a_write_never_takes_the_writes_own_file)
-)
 | package(=hylla-remote-link) & (
     test(/^client::[^:]+$/)
     | test(=test_responder::tests::release_wakes_a_held_write_and_a_held_flush_polled_by_two_tasks)
@@ -727,9 +720,6 @@ package(hylla-foundation)
     | test(=tests::a_caller_dropped_while_waiting_never_runs)
     | test(=tests::an_operation_asked_for_after_its_runtime_ended_reports_it_never_ran)
     | test(=tests::concurrent_callers_take_turns_and_none_is_lost)
-)
-| package(=hylla-stand-ins) & (
-    test(=recording_lsp_server::servers_sharing_one_dump_each_record_one_whole_line)
 )
 | package(=hylla-storage-sqlite) & (
     test(=conn::tests::a_read_answers_at_once_while_the_stores_own_write_waits_on_a_rivals_lock)
@@ -2429,19 +2419,6 @@ filter = '''package(=hylla-mcp) & (
 test-group = 'real-program'
 
 [[profile.default.overrides]]
-filter = '''package(=hylla-prompt) & (
-    test(=a_markdown_and_pdf_corpus_ingests_under_a_docs_only_profile)
-    | test(=one_rust_file_refuses_naming_the_kind_and_language_with_the_graph_untouched)
-)'''
-test-group = 'real-program'
-
-[[profile.default.overrides]]
-filter = '''package(=hylla-recovery) & (
-    test(=tests::a_purge_beside_a_write_never_takes_the_writes_own_file)
-)'''
-test-group = 'real-program'
-
-[[profile.default.overrides]]
 filter = '''package(=hylla-remote-link) & (
     test(/^client::[^:]+$/)
     | test(=test_responder::tests::release_wakes_a_held_write_and_a_held_flush_polled_by_two_tasks)
@@ -2630,12 +2607,6 @@ filter = '''package(=hylla-sqlite) & (
     | test(=tests::a_caller_dropped_while_waiting_never_runs)
     | test(=tests::an_operation_asked_for_after_its_runtime_ended_reports_it_never_ran)
     | test(=tests::concurrent_callers_take_turns_and_none_is_lost)
-)'''
-test-group = 'real-program'
-
-[[profile.default.overrides]]
-filter = '''package(=hylla-stand-ins) & (
-    test(=recording_lsp_server::servers_sharing_one_dump_each_record_one_whole_line)
 )'''
 test-group = 'real-program'
 
