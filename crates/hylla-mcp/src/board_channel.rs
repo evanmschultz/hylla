@@ -82,6 +82,13 @@ impl BoardChannel {
             && self.claim.as_ref().is_some_and(|c| c.name() == name)
     }
 
+    /// The live claim only when this unpinned channel speaks under its exact name.
+    pub(crate) fn live_claim(&self) -> Option<&hylla_settings::BoardNameClaim> {
+        self.claim
+            .as_deref()
+            .filter(|claim| self.holds_name(claim.name()))
+    }
+
     /// Whether this serve is one the queue's holders write through: it speaks as a
     /// current board name, not an alias, holds that name by its live lock
     /// ([`Self::holds_name`]), and `queue`'s `holds_by` matches it
