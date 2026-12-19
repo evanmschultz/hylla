@@ -24,10 +24,6 @@
 //! are the current rendering, because a stale section would load without a word.
 
 mod agents_section;
-mod board_export;
-mod board_folder;
-pub mod board_pipeline;
-pub mod board_source;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -40,9 +36,9 @@ use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use hylla_agent_launch::constitution::{
-    Budget, Constitution, DOCUMENT, Document, Rule, Skill, content_digest, document_defects,
-    is_slug, role_md, sha256, skill_md,
+use hylla_agent_launch::constitution::{
+    Budget, DOCUMENT, Document, content_digest, document_defects, is_slug, role_md, sha256,
+    skill_md,
 };
 use hylla_agent_launch::shared_md_light;
 /// The file Claude Code loads at every start; the install writes the shared rules into it between
@@ -73,8 +69,6 @@ struct Stamp {
     /// Checkout-relative path to the SHA-256 of what was written there.
     files: BTreeMap<String, String>,
     hook_digest: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    board: Option<BoardStamp>,
 }
 
 /// What an install in progress owns. It is written before the old stamp goes and removed after
@@ -91,25 +85,7 @@ struct Pending {
     copies: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct BoardStamp {
-    transport: board_export::Declaration,
-    source: String,
-    approval: String,
-    metadata: serde_json::Value,
-}
-
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
-    if args.first().is_some_and(|arg| arg == "board-propose") {
-        return board_export::run(&args[1..]);
-    }
-    if args.first().is_some_and(|arg| arg == "board-export") {
-        return board_export_document(&args[1..], default_root);
-    }
-    if args.first().is_some_and(|arg| arg == "board-install") {
-        return board_install(&args[1..], default_root);
-    }
     let (verb, root) = parse(args)?;
     if verb == "hook" {
         // The hook answers in JSON whatever happens; its root is the session's project.
@@ -169,43 +145,18 @@ fn tokens_estimate(chars: usize) -> u64 {
     chars.div_ceil(4) as u64
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct RoleCost {
+struct RoleCost {
     role: String,
     role_chars: usize,
     /// Everything the hook sends for the role, header included: what the hook cap applies to.
     context_chars: usize,
-    hook_char_margin: i128,
     /// A character-based cold-start estimate, not a measured token count.
     tokens: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CostReport {
-    budget: Budget,
-    token_cap: u64,
-    roles: Vec<RoleCost>,
-}
-
-fn cost_report(doc: &Document) -> CostReport {
-    cost_report_with_notice(doc, None)
-}
-
-fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
-    CostReport {
-        budget: doc.budget.clone(),
-        token_cap: token_cap(&doc.budget),
-        roles: costs_with_notice(doc, notice),
-    }
 }
 
 /// What each role costs at cold start: the shared rules in AGENTS.md, its hook context, and the
 /// skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
-    costs_with_notice(doc, None)
-}
-
-fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
     let shared = shared_md_light(doc).chars().count();
     let listing: usize = doc
         .skills
@@ -217,14 +168,11 @@ fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
         .map(|role| {
             let file = role_md(doc, role);
             let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
-            let context_chars = role_context_with_notice(role, file.as_deref(), notice)
-                .chars()
-                .count();
+            let context_chars = role_context(role, file.as_deref()).chars().count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
                 context_chars,
-                hook_char_margin: doc.budget.hook_char_cap as i128 - context_chars as i128,
                 tokens: tokens_estimate(shared + context_chars + listing),
             }
         })
@@ -240,14 +188,10 @@ fn token_cap(b: &Budget) -> u64 {
 
 /// Every role that would start over its budget or carry a role file over the hook cap, each named.
 fn over_budget(doc: &Document) -> Vec<String> {
-    over_budget_with_notice(doc, None)
-}
-
-fn over_budget_with_notice(doc: &Document, notice: Option<&str>) -> Vec<String> {
     let b = &doc.budget;
     let cap = token_cap(b);
     let mut over = Vec::new();
-    for c in costs_with_notice(doc, notice) {
+    for c in costs(doc) {
         if c.tokens > cap {
             over.push(format!(
                 "role {:?} starts at ~{} tokens, over its budget of {cap} (the lower of {} and {} of {})",
@@ -307,25 +251,8 @@ pub(crate) fn check(root: &Path) -> Result<()> {
         b.compact_window
     );
     within_budget(root)?;
-    agents_current(root, &doc, PLAIN_INSTALL)
+    agents_current(root, &doc)
 }
-
-/// Where a document came from and the install that writes it, for the words of a refusal.
-#[derive(Clone, Copy)]
-struct Origin {
-    from: &'static str,
-    install: &'static str,
-}
-
-const PLAIN_INSTALL: Origin = Origin {
-    from: DOCUMENT,
-    install: "cargo xtask constitution install",
-};
-
-const BOARD_INSTALL: Origin = Origin {
-    from: "the approved board generation",
-    install: "cargo xtask constitution board-install",
-};
 
 /// The text AGENTS.md must hold between its markers for `doc`.
 fn shared_section(doc: &Document) -> Result<String> {
@@ -334,8 +261,8 @@ fn shared_section(doc: &Document) -> Result<String> {
 }
 
 /// Proves AGENTS.md holds the shared rules of `doc` between its marker lines.
-fn agents_current(root: &Path, doc: &Document, origin: Origin) -> Result<()> {
-    let Origin { from, install } = origin;
+fn agents_current(root: &Path, doc: &Document) -> Result<()> {
+    let install = "cargo xtask constitution install";
     let path = root.join(AGENTS_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -348,7 +275,7 @@ fn agents_current(root: &Path, doc: &Document, origin: Origin) -> Result<()> {
         format!("{AGENTS_FILE}'s marker lines are refused: mend them, then run `{install}`")
     })?;
     if found != shared_section(doc)? {
-        bail!("{AGENTS_FILE}: its marked lines differ from {from}: run `{install}`");
+        bail!("{AGENTS_FILE}: its marked lines differ from {DOCUMENT}: run `{install}`");
     }
     Ok(())
 }
@@ -506,166 +433,10 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
     }
 }
 
-fn board_export_document(
-    args: &[String],
-    default_root: impl FnOnce() -> Result<PathBuf>,
-) -> Result<()> {
-    let mut options = BTreeMap::new();
-    for pair in args.chunks(2) {
-        if pair.len() != 2
-            || !matches!(
-                pair[0].as_str(),
-                "--root" | "--mcp" | "--source" | "--approval"
-            )
-            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
-        {
-            bail!(
-                "usage: constitution board-export --mcp declaration --source key --approval entry [--root dir]"
-            );
-        }
-    }
-    let transport = board_export::Declaration::read(Path::new(
-        options.get("--mcp").context("--mcp required")?,
-    ))?;
-    let source = *options.get("--source").context("--source required")?;
-    let approval = *options.get("--approval").context("--approval required")?;
-    let root = match options.get("--root") {
-        Some(root) => PathBuf::from(*root),
-        None => default_root()?,
-    };
-    let root = fs::canonicalize(root).context("resolving export root")?;
-    let mut reader = transport.connect().context("current board read failed")?;
-    let prepared = board_pipeline::prepare(&mut reader, source, approval)
-        .map_err(|e| anyhow::anyhow!("board export refused: {e:?}"))?;
-    export_approved(&root, &prepared, &mut reader, |from, to| {
-        fs::rename(from, to)
-    })?;
-    println!("constitution board-export: wrote {DOCUMENT}");
-    Ok(())
-}
-
-fn export_approved(
-    root: &Path,
-    prepared: &board_pipeline::ApprovedPrepared,
-    reader: &mut impl board_pipeline::BoardRead,
-    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-) -> Result<()> {
-    use std::io::Write;
-
-    let bytes = serde_json::to_string_pretty(&prepared.document)? + "\n";
-    let targets = BTreeSet::from([DOCUMENT]);
-    let before = target_state(root, &targets)?;
-    let target = root.join(DOCUMENT);
-    let staging = target.with_extension("tmp-export");
-    fs::create_dir_all(target.parent().context("export target has no parent")?)?;
-    // Exclusive staging preserves another export's work and refuses a planted symlink.
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)
-        .with_context(|| format!("creating {}", staging.display()))?;
-    let result = (|| -> Result<()> {
-        file.write_all(bytes.as_bytes())
-            .context("writing export staging file")?;
-        file.sync_all().context("syncing export staging file")?;
-        prepared
-            .revalidate(reader)
-            .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))?;
-        if target_state(root, &targets)? != before {
-            bail!("export target changed before publication");
-        }
-        publish(&staging, &target).context("publishing approved board document")?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(error) = result {
-        fs::remove_file(&staging).with_context(|| {
-            format!(
-                "export failed: {error:#}; cleanup failed for {}",
-                staging.display()
-            )
-        })?;
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
-    let mut options = BTreeMap::new();
-    for pair in args.chunks(2) {
-        if pair.len() != 2
-            || !matches!(
-                pair[0].as_str(),
-                "--root" | "--mcp" | "--source" | "--approval"
-            )
-            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
-        {
-            bail!(
-                "usage: constitution board-install --mcp declaration --source key --approval entry [--root dir]"
-            );
-        }
-    }
-    let transport = board_export::Declaration::read(Path::new(
-        options.get("--mcp").context("--mcp required")?,
-    ))?;
-    let source = *options.get("--source").context("--source required")?;
-    let approval = *options.get("--approval").context("--approval required")?;
-    let root = match options.get("--root") {
-        Some(r) => PathBuf::from(*r),
-        None => default_root()?,
-    };
-    let root = fs::canonicalize(root).context("resolving install root")?;
-    let mut reader = transport.connect().context("current board read failed")?;
-    let prepared = board_pipeline::prepare(&mut reader, source, approval).map_err(|e| match e {
-        board_pipeline::PipelineError::Approval(detail) => {
-            anyhow::anyhow!("board installation approval refused: {detail}")
-        }
-        other => anyhow::anyhow!("board installation refused: {other:?}"),
-    })?;
-    install_approved(
-        &root,
-        &mut std::io::stdin().lock(),
-        transport,
-        source,
-        approval,
-        &prepared,
-        &mut reader,
-    )
-}
-
-fn install_approved(
-    root: &Path,
-    answer: &mut impl BufRead,
-    transport: board_export::Declaration,
-    source: &str,
-    approval: &str,
-    prepared: &board_pipeline::ApprovedPrepared,
-    reader: &mut impl board_pipeline::BoardRead,
-) -> Result<()> {
-    let provenance = BoardStamp {
-        transport,
-        source: source.into(),
-        approval: approval.into(),
-        metadata: prepared.metadata(),
-    };
-    install_generation(
-        root,
-        answer,
-        &prepared.document,
-        prepared.files(),
-        Some(provenance),
-        || {
-            prepared
-                .revalidate(reader)
-                .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))
-        },
-    )
-}
-
 fn install(root: &Path, answer: &mut impl BufRead) -> Result<()> {
     let doc = within_budget(root)?;
     let files = plan(&doc);
-    install_generation(root, answer, &doc, &files, None, || {
+    install_generation(root, answer, &doc, &files, || {
         if within_budget(root)? != doc {
             bail!("document changed during install");
         }
@@ -678,28 +449,8 @@ fn install_generation(
     answer: &mut impl BufRead,
     doc: &Document,
     files: &BTreeMap<String, Vec<u8>>,
-    board: Option<BoardStamp>,
     mut revalidate: impl FnMut() -> Result<()>,
 ) -> Result<()> {
-    let notice = board.as_ref().and_then(|b| b.transport.notice.as_deref());
-    let over = over_budget_with_notice(doc, notice);
-    if !over.is_empty() {
-        bail!(
-            "constitution install refused; nothing written:\n  {}",
-            over.join("\n  ")
-        );
-    }
-    if notice.is_some() {
-        println!(
-            "constitution transport cost: {}",
-            serde_json::to_string(&cost_report_with_notice(doc, notice))?
-        );
-    }
-    let origin = if board.is_some() {
-        BOARD_INSTALL
-    } else {
-        PLAIN_INSTALL
-    };
     let old = read_stamp(root)?;
     let pending = read_pending(root)?;
     trusted(STAMP, old.iter().flat_map(|s| s.files.keys()), installable)?;
@@ -832,7 +583,6 @@ fn install_generation(
             .map(|(rel, bytes)| (rel.clone(), sha256(bytes)))
             .collect(),
         hook_digest: sha256(&exe_bytes),
-        board,
     };
     let stamp_bytes = (serde_json::to_string_pretty(&stamp)? + "\n").into_bytes();
     // Every temporary copy but AGENTS.md's, with the bytes this install writes through it.
@@ -1018,10 +768,10 @@ fn install_generation(
     )?;
     set_executable(&root.join(HOOK_BIN))?;
     verify_generation(root, files, &stamp.hook_digest)?;
-    agents_current(root, doc, origin)?;
+    agents_current(root, doc)?;
     revalidate()?;
     verify_generation(root, files, &stamp.hook_digest)?;
-    agents_current(root, doc, origin)?;
+    agents_current(root, doc)?;
     put(STAMP, tmp_beside(STAMP).as_str(), stamp_bytes.as_slice())?;
     remove_if_present(&root.join(PENDING))?;
     println!(
@@ -1384,11 +1134,6 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
         bail!("{selector} is empty");
     }
     let installed = read_stamp(&root)?;
-    if let Some(stamp) = &installed
-        && let Some(board) = &stamp.board
-    {
-        return board_hook_context(&root, selector, &role, stamp, board);
-    }
     let doc = valid(&root)?;
     if !doc.roles.contains(&role) {
         bail!(
@@ -1396,7 +1141,7 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
             doc.roles.join(", ")
         );
     }
-    let stamp = read_stamp(&root)?.with_context(|| {
+    let stamp = installed.with_context(|| {
         format!("no install: run `cargo xtask constitution install` ({STAMP} is missing)")
     })?;
     if stamp.document_digest != doc.digest {
@@ -1418,7 +1163,7 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
             );
         }
     }
-    agents_current(&root, &doc, PLAIN_INSTALL)?;
+    agents_current(&root, &doc)?;
     let rel = format!("{ROLES_DIR}/{role}.md");
     if !stamp.files.contains_key(&rel) {
         return Ok(role_context(&role, None));
@@ -1427,70 +1172,6 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
     // just proved this one is the file the install wrote.
     let text = fs::read_to_string(root.join(&rel)).with_context(|| format!("reading {rel}"))?;
     Ok(role_context(&role, Some(&text)))
-}
-
-fn board_hook_context(
-    root: &Path,
-    selector: &str,
-    role: &str,
-    stamp: &Stamp,
-    board: &BoardStamp,
-) -> Result<String> {
-    let mut reader = board
-        .transport
-        .connect()
-        .context("current board read failed")?;
-    let prepared =
-        board_pipeline::prepare(&mut reader, &board.source, &board.approval).map_err(|e| {
-            anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
-        })?;
-    if prepared.metadata() != board.metadata || prepared.document.digest != stamp.document_digest {
-        bail!(
-            "source/approval drift: installed board pins or metadata differ from current authorized reads"
-        );
-    }
-    let expected: BTreeMap<_, _> = prepared
-        .files()
-        .iter()
-        .map(|(p, b)| (p.clone(), sha256(b)))
-        .collect();
-    if expected != stamp.files {
-        bail!("artifact membership or hashes differ from required board generation");
-    }
-    if !prepared.document.roles.iter().any(|r| r == role) {
-        bail!("{selector}={role:?} is not a role the board declares");
-    }
-    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
-    let exe = std::env::current_exe()?;
-    if sha256(&fs::read(exe)?) != stamp.hook_digest {
-        bail!("hook binary is not the stamped binary");
-    }
-    prepared.revalidate(&mut reader).map_err(|e| {
-        anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
-    })?;
-    verify_generation(root, prepared.files(), &stamp.hook_digest)?;
-    agents_current(root, &prepared.document, BOARD_INSTALL)?;
-    let notice = board.transport.notice.as_deref();
-    let over = over_budget_with_notice(&prepared.document, notice);
-    if !over.is_empty() {
-        bail!("board hook refused:\n  {}", over.join("\n  "));
-    }
-    let rel = format!("{ROLES_DIR}/{role}.md");
-    let text = prepared
-        .files()
-        .get(&rel)
-        .map(|b| std::str::from_utf8(b))
-        .transpose()?;
-    Ok(role_context_with_notice(role, text, notice))
-}
-
-fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<&str>) -> String {
-    let mut context = role_context(role, role_file);
-    if let Some(notice) = notice {
-        context.push_str("\n\n");
-        context.push_str(notice);
-    }
-    context
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget
@@ -1509,6 +1190,7 @@ fn role_context(role: &str, role_file: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hylla_agent_launch::constitution::{Constitution, Rule, Skill};
 
     fn rule(id: &str) -> Rule {
         Rule {
@@ -1774,74 +1456,6 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
-    }
-
-    #[test]
-    fn notice_costs_match_independent_character_and_token_totals() {
-        let mut d = doc();
-        d.budget.hook_char_cap = 200;
-        // These literal totals keep the oracle independent of the cost arithmetic:
-        // shared 24, listing 16, orch context 112, builder context 83.
-        // The notice has two characters, plus two separator newlines.
-        assert_eq!(shared_md_light(&d), "# S\n\nI\n\n## T s-a\n\nB s-a\n");
-        assert_eq!(
-            costs_with_notice(&d, Some("鷺é")),
-            vec![
-                RoleCost {
-                    role: "orch".into(),
-                    role_chars: 35,
-                    context_chars: 112,
-                    hook_char_margin: 88,
-                    tokens: 38,
-                },
-                RoleCost {
-                    role: "builder".into(),
-                    role_chars: 0,
-                    context_chars: 83,
-                    hook_char_margin: 117,
-                    tokens: 31,
-                },
-            ]
-        );
-        // Removing the 16-character listing removes exactly four estimated tokens.
-        d.skills.clear();
-        let without_listing = costs_with_notice(&d, Some("鷺é"));
-        assert_eq!(without_listing[0].tokens, 34);
-        assert_eq!(without_listing[1].tokens, 27);
-        d.budget.hook_char_cap = 111;
-        let margins = costs_with_notice(&d, Some("鷺é"));
-        assert_eq!(margins[0].hook_char_margin, -1);
-        assert_eq!(margins[1].hook_char_margin, 28);
-    }
-
-    #[test]
-    fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
-        let mut d = doc();
-        d.budget.max_tokens = 38;
-        assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
-        d.budget.max_tokens = 37;
-        assert_eq!(
-            over_budget_with_notice(&d, Some("鷺é")),
-            vec![
-                "role \"orch\" starts at ~38 tokens, over its budget of 37 (the lower of 37 and 0.15 of 200000)"
-            ]
-        );
-    }
-
-    #[test]
-    fn cost_report_uses_renderer_costs_and_declared_caps() {
-        let mut d = doc();
-        d.budget.hook_char_cap = 12345;
-        let report = cost_report(&d);
-        assert_eq!(report.roles, costs(&d));
-        assert_eq!(report.budget, d.budget);
-        assert_eq!(report.token_cap, token_cap(&d.budget));
-        for role in &report.roles {
-            assert_eq!(role.hook_char_margin, 12345 - role.context_chars as i128);
-        }
-        let wire = serde_json::to_value(&report).unwrap();
-        assert_eq!(wire["budget"]["hook_char_cap"], 12345);
-        assert_eq!(wire["roles"].as_array().unwrap().len(), d.roles.len());
     }
 
     /// The budget's every edge: a role exactly at a cap fits, one token or character more does not.

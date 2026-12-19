@@ -7785,7 +7785,7 @@ GATE_FLAKES=/owned/flakes
             ("xtask/src/heavy_queue/command_runner/run_wide.rs", true),
             ("xtask/src/mutant_watch.rs", true),
             ("xtask/tests/support/heavy_issuer.rs", true),
-            ("xtask/tests/support/constitution_harness2.rs", false),
+            ("xtask/tests/constitution.rs", false),
             ("crates/hylla-mcp/src/tools/admin_agent_types.rs", false),
             ("crates/hylla-cli/tests/common/mod.rs", false),
             ("xtask/src/gate_proof.rs", false),
