@@ -58,11 +58,16 @@
 //! `relay` runs PROGRAM, passes both streams through, and sends NOTES after
 //! each message of PROGRAM's that holds TEXT, as gopls says more after its load.
 
-use std::io::{BufRead, BufReader};
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
-// Keep the binary's tests beside the private script types they exercise.
-include!("../lsp/scripted_replies.rs");
+#[path = "../lsp/scripted_replies.rs"]
+mod replies;
+use replies::{Script, Server, frame, notes, parse};
 
 fn start_load(server: Arc<Server>) {
     thread::spawn(move || server.load());
@@ -196,7 +201,9 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::replies::*;
     use super::*;
+    use std::sync::Mutex;
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| (*a).to_owned()).collect()

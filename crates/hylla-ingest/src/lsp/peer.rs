@@ -7,23 +7,16 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::sync::mpsc;
 
-mod named {
-    include!("scripted_replies.rs");
+#[path = "scripted_replies.rs"]
+mod named;
 
-    // Named replies are ready immediately. No worker or sleep, even for zero.
-    fn start_load(server: Arc<Server>) {
-        server.load();
-    }
+// Named replies are ready immediately. No worker or sleep, even for zero.
+fn start_load(server: std::sync::Arc<named::Server>) {
+    server.load();
+}
 
-    fn wait_for_load(delay: Duration) {
-        assert!(delay.is_zero());
-    }
-
-    pub(super) fn server(args: &[String], out: impl Write + Send + 'static) -> Arc<Server> {
-        let script = parse(args).expect("valid scripted replies");
-        assert!(script.load.is_zero() && script.reload.is_zero() && script.names.is_some());
-        Server::new(script, Box::new(out)).expect("open script log")
-    }
+fn wait_for_load(delay: std::time::Duration) {
+    assert!(delay.is_zero());
 }
 
 pub(crate) fn named_candidate(answers: &[&[String]]) -> ServerCandidate {
@@ -137,7 +130,11 @@ pub(super) fn captured_shutdown(captured: mpsc::Receiver<()>) -> Client {
 
 fn connect(script: Script, args: &[String], captured: Option<mpsc::Receiver<()>>) -> Client {
     let (frames, replies) = mpsc::channel();
-    let named = (script == Script::Named).then(|| named::server(args, ReplyFrames(frames.clone())));
+    let named = (script == Script::Named).then(|| {
+        let replies = named::parse(args).expect("valid scripted replies");
+        assert!(replies.load.is_zero() && replies.reload.is_zero() && replies.names.is_some());
+        named::Server::new(replies, Box::new(ReplyFrames(frames.clone()))).expect("open script log")
+    });
     Client::from_conn(
         PeerReader {
             frames: replies,

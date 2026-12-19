@@ -1,4 +1,5 @@
 // Shared by the scripted test binary and the in-memory test peer.
+use super::{start_load, wait_for_load};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Write};
@@ -11,80 +12,80 @@ use serde_json::{Value, json};
 
 /// What one run of the server is told on its command line.
 #[derive(Debug, Clone, PartialEq)]
-struct Script {
+pub(super) struct Script {
     /// How long the load takes once it starts.
-    load: Duration,
+    pub(super) load: Duration,
     /// The request method never answered; empty mutes nothing.
-    mute: String,
+    pub(super) mute: String,
     /// How long the one reload takes: rust-analyzer reloading its workspace
     /// mid-pass. Zero: the server never reloads, and answers
     /// `prepareCallHierarchy` whether or not its load has ended.
-    reload: Duration,
+    pub(super) reload: Duration,
     /// The request that starts the reload: its method, and text its asked
     /// line must hold (empty: any line), so one pass's question starts it and
     /// no earlier pass's does.
-    reload_on: String,
-    reload_at: String,
+    pub(super) reload_on: String,
+    pub(super) reload_at: String,
     /// The message whose first arrival starts the load, so a test can order
     /// the load after something the client does.
-    load_on: String,
+    pub(super) load_on: String,
     /// Notifications, each `{"method", "params"}`, sent in order once the load
     /// ends, as gopls says more after its own load message.
-    after_load: Vec<Value>,
+    pub(super) after_load: Vec<Value>,
     /// The request answered with an error instead: its method (empty: none)
     /// and the text its asked line must hold (empty: any line).
-    refuse_on: String,
-    refuse_at: String,
+    pub(super) refuse_on: String,
+    pub(super) refuse_at: String,
     /// The error message of that refusal.
-    refuse_with: String,
+    pub(super) refuse_with: String,
     /// The declared name-keyed answers; `None` keeps the server to the opened
     /// text and its one `caller`.
-    names: Option<Names>,
+    pub(super) names: Option<Names>,
     /// The file each message read is logged to; empty logs nothing.
-    log: String,
+    pub(super) log: String,
     /// The replies written a declared group at a time; `None` holds none.
-    hold: Option<Hold>,
+    pub(super) hold: Option<Hold>,
     /// The one reply held while a macro call expands; `None` holds none.
-    expand: Option<Expand>,
+    pub(super) expand: Option<Expand>,
 }
 
 /// Which reply stands for an ask into a big macro call, and how many
 /// further requests, read with no document message among them, end its
 /// expansion.
 #[derive(Debug, Clone, PartialEq)]
-struct Expand {
+pub(super) struct Expand {
     /// The method of the request whose reply is held.
-    method: String,
+    pub(super) method: String,
     /// Text the asked line must hold; empty: any line.
-    at: String,
+    pub(super) at: String,
     /// How many further requests end the expansion; above zero.
-    after: usize,
+    pub(super) after: usize,
 }
 
 /// Which replies are held back, and how many are written together.
 #[derive(Debug, Clone, PartialEq)]
-struct Hold {
+pub(super) struct Hold {
     /// The method of the requests whose replies are held.
-    method: String,
+    pub(super) method: String,
     /// Text the asked line must hold; empty: any line.
-    at: String,
+    pub(super) at: String,
     /// The size of each group, in order. A reply past the last group is
     /// written at once, so the requests a test does not count never wait.
-    groups: Vec<usize>,
+    pub(super) groups: Vec<usize>,
 }
 
 /// What a loaded server would answer, declared by name.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Names {
+pub(super) struct Names {
     /// Each caller's callees, in the order the server names them.
-    calls: BTreeMap<String, Vec<String>>,
+    pub(super) calls: BTreeMap<String, Vec<String>>,
     /// Each interface's or trait's implementors.
-    implementations: BTreeMap<String, Vec<String>>,
+    pub(super) implementations: BTreeMap<String, Vec<String>>,
     /// A use the server resolves to a declaration other than the first of
     /// its name: text the asked line holds, and that declaration.
-    resolve: BTreeMap<String, String>,
+    pub(super) resolve: BTreeMap<String, String>,
     /// Additional definition targets for a use on a matching line.
-    extra_definitions: BTreeMap<String, Vec<String>>,
+    pub(super) extra_definitions: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Script {
@@ -258,7 +259,7 @@ fn millis(value: &str) -> Result<Duration, String> {
 }
 
 /// A JSON array of `{"method", "params"}` notifications.
-fn notes(value: &str) -> Result<Vec<Value>, String> {
+pub(super) fn notes(value: &str) -> Result<Vec<Value>, String> {
     let notes: Vec<Value> =
         serde_json::from_str(value).map_err(|e| format!("{value:?} is no JSON array: {e}"))?;
     match notes.iter().find(|n| !n["method"].is_string()) {
@@ -267,7 +268,7 @@ fn notes(value: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-fn parse(args: &[String]) -> Result<Script, String> {
+pub(super) fn parse(args: &[String]) -> Result<Script, String> {
     let mut script = Script::default();
     let mut positionals = POSITIONALS.iter();
     let mut args = args.iter();
@@ -320,25 +321,25 @@ struct State {
     expanded: bool,
 }
 
-pub(crate) struct Server {
+pub(super) struct Server {
     script: Script,
     state: Mutex<State>,
     out: Mutex<Box<dyn Write + Send>>,
     log: Option<Mutex<File>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Appends `line` to `log` in one write, so two servers that share one log
 /// file interleave whole lines, never parts of one.
-fn log_line(log: &mut impl Write, line: &Value) -> io::Result<()> {
+pub(super) fn log_line(log: &mut impl Write, line: &Value) -> io::Result<()> {
     log.write_all(format!("{line}\n").as_bytes())
 }
 
 impl Server {
-    fn new(script: Script, out: Box<dyn Write + Send>) -> io::Result<Arc<Self>> {
+    pub(super) fn new(script: Script, out: Box<dyn Write + Send>) -> io::Result<Arc<Self>> {
         let log = if script.log.is_empty() {
             None
         } else {
@@ -357,7 +358,7 @@ impl Server {
     }
 
     /// Handles one message; false once the client said `exit`.
-    pub(crate) fn handle(self: &Arc<Self>, msg: &Value) -> io::Result<bool> {
+    pub(super) fn handle(self: &Arc<Self>, msg: &Value) -> io::Result<bool> {
         let method = msg.get("method").and_then(Value::as_str);
         let params = msg
             .get("params")
@@ -622,7 +623,7 @@ impl Server {
 
     /// The declared load: said not quiescent, then quiescent once it ends,
     /// then the declared notes.
-    fn load(self: Arc<Self>) {
+    pub(super) fn load(self: Arc<Self>) {
         self.status(false);
         wait_for_load(self.script.load);
         lock(&self.state).loaded = true;
@@ -704,7 +705,11 @@ fn asks_at(
         .is_some_and(|line| line.contains(at))
 }
 
-fn span(line: impl Into<Value>, start: impl Into<Value>, end: impl Into<Value>) -> Value {
+pub(super) fn span(
+    line: impl Into<Value>,
+    start: impl Into<Value>,
+    end: impl Into<Value>,
+) -> Value {
     let line = line.into();
     json!({"start": {"line": line.clone(), "character": start.into()},
            "end": {"line": line, "character": end.into()}})
@@ -716,7 +721,7 @@ fn column(line: &str, at: usize) -> usize {
 }
 
 /// The call-hierarchy item of `fn NAME(` in `text`, if it declares one.
-fn declaration(text: &str, uri: &str, name: &str) -> Option<Value> {
+pub(super) fn declaration(text: &str, uri: &str, name: &str) -> Option<Value> {
     let needle = format!("fn {name}(");
     text.split('\n').enumerate().find_map(|(number, line)| {
         let at = column(line, line.find(&needle)?) + 3;
@@ -726,13 +731,13 @@ fn declaration(text: &str, uri: &str, name: &str) -> Option<Value> {
 }
 
 /// The word touching `character` on `line` of `text`.
-fn name_at(text: &str, line: u64, character: u64) -> Option<String> {
+pub(super) fn name_at(text: &str, line: u64, character: u64) -> Option<String> {
     let line = text.split('\n').nth(usize::try_from(line).ok()?)?;
     word_at(line, usize::try_from(character).ok()?).map(|(_, word)| word)
 }
 
 /// `caller`'s one outgoing call: the first `callee()` outside a declaration.
-fn outgoing(text: &str, uri: &str) -> Value {
+pub(super) fn outgoing(text: &str, uri: &str) -> Value {
     for (number, line) in text.split('\n').enumerate() {
         if let Some(at) = line.find("callee()").filter(|_| !line.contains("fn ")) {
             let at = column(line, at);
@@ -784,11 +789,11 @@ const SOURCE: &[&str] = &["rs", "ts", "tsx", "js", "go"];
 
 /// One declaration's name, where it stands.
 #[derive(Debug, Clone, PartialEq)]
-struct Decl {
-    uri: String,
-    line: usize,
-    start: usize,
-    name: String,
+pub(super) struct Decl {
+    pub(super) uri: String,
+    pub(super) line: usize,
+    pub(super) start: usize,
+    pub(super) name: String,
 }
 
 impl Decl {
@@ -804,9 +809,9 @@ impl Decl {
 /// The project as a loaded server reads it: every source file under the
 /// workspace root and every document the client opened, the opened text
 /// winning, by URI.
-struct Project {
-    root: Option<PathBuf>,
-    files: BTreeMap<String, String>,
+pub(super) struct Project {
+    pub(super) root: Option<PathBuf>,
+    pub(super) files: BTreeMap<String, String>,
 }
 
 impl Project {
@@ -858,7 +863,7 @@ impl Project {
 
     /// The declaration `spec` names: `PATH#NAME` in that file, or a bare
     /// `NAME` in `near` first, then in the other files in path order.
-    fn locate(&self, spec: &str, near: &str) -> Option<Decl> {
+    pub(super) fn locate(&self, spec: &str, near: &str) -> Option<Decl> {
         if let Some((path, name)) = spec.split_once('#') {
             let uri = self.files.keys().find(|uri| self.relative(uri) == path)?;
             return self.declared_in(uri, name);
@@ -938,7 +943,7 @@ impl Project {
             .map_or(&[], Vec::as_slice)
     }
 
-    fn item(&self, decl: &Decl) -> Value {
+    pub(super) fn item(&self, decl: &Decl) -> Value {
         let (end_line, end) = extent(self.text(&decl.uri), decl);
         json!({
             "name": decl.name,
@@ -1048,7 +1053,7 @@ impl Project {
     /// The declared callees of the caller `item` names, each with every site
     /// in the caller's own span that calls it, outside the functions and
     /// classes declared inside that span.
-    fn outgoing(&self, names: &Names, item: &Value) -> Result<Value, String> {
+    pub(super) fn outgoing(&self, names: &Names, item: &Value) -> Result<Value, String> {
         let at = |pointer: &str| {
             item.pointer(pointer)
                 .and_then(Value::as_u64)
@@ -1123,7 +1128,7 @@ fn spec_name(spec: &str) -> &str {
 }
 
 /// Each word of `line` and the character column it starts at.
-fn words(line: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+pub(super) fn words(line: &str) -> impl Iterator<Item = (usize, String)> + '_ {
     let chars: Vec<char> = line.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut at = 0;
@@ -1148,7 +1153,7 @@ fn word_at(line: &str, character: usize) -> Option<(usize, String)> {
 /// a declaring keyword, or as a function, method or class does.
 /// `import type NAME` imports a name, and `const`, `let` and `var` declare
 /// only a name that an `=` or a type follows.
-fn is_declaration(line: &str, start: usize) -> bool {
+pub(super) fn is_declaration(line: &str, start: usize) -> bool {
     let Some(site) = Site::at(line, start) else {
         return false;
     };
@@ -1284,7 +1289,7 @@ impl Site {
 
 /// Where a declaration ends: after the brace that closes its body, or its
 /// `;` when it has none. A `;` inside brackets, as in `[u8; 4]`, ends nothing.
-fn extent(text: &str, decl: &Decl) -> (usize, usize) {
+pub(super) fn extent(text: &str, decl: &Decl) -> (usize, usize) {
     let mut depth = 0_u32;
     let mut bracket = 0_u32;
     let after_name = decl.start + decl.name.chars().count();
@@ -1317,7 +1322,7 @@ fn extent(text: &str, decl: &Decl) -> (usize, usize) {
 
 /// Where `line` calls `name`: each use of the word followed by `(`, its own
 /// declaration aside.
-fn call_sites<'l>(line: &'l str, name: &'l str) -> impl Iterator<Item = usize> + 'l {
+pub(super) fn call_sites<'l>(line: &'l str, name: &'l str) -> impl Iterator<Item = usize> + 'l {
     words(line).filter_map(move |(start, word)| {
         let after: String = line.chars().skip(start + word.chars().count()).collect();
         (word == name && after.trim_start().starts_with('(') && !is_declaration(line, start))
@@ -1326,7 +1331,7 @@ fn call_sites<'l>(line: &'l str, name: &'l str) -> impl Iterator<Item = usize> +
 }
 
 /// A path as a `file://` URI, escaped as the client escapes it.
-fn file_uri(path: &str) -> String {
+pub(super) fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
     for &b in path.as_bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/$&+,;=:@!'()*".contains(&b) {
@@ -1339,7 +1344,7 @@ fn file_uri(path: &str) -> String {
 }
 
 /// A `file://` URI's path, unescaped.
-fn uri_path(uri: &str) -> String {
+pub(super) fn uri_path(uri: &str) -> String {
     let path = uri.strip_prefix("file://").unwrap_or(uri).as_bytes();
     let mut out = Vec::with_capacity(path.len());
     let mut at = 0;
@@ -1360,7 +1365,7 @@ fn uri_path(uri: &str) -> String {
 }
 
 /// `body` framed for the wire.
-fn frame(body: &[u8]) -> Vec<u8> {
+pub(super) fn frame(body: &[u8]) -> Vec<u8> {
     let mut framed = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     framed.extend_from_slice(body);
     framed
