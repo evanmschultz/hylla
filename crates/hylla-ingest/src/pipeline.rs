@@ -11547,7 +11547,10 @@ mod tests {
         ];
         commit_files(&root, &fixture);
         // The calls rust-analyzer finds: `f` and `k` call `g`.
-        let server = warm_rust_server(&[&calls(&[("f", "g"), ("k", "g")])]);
+        let server = shipped_rust_declared(|real| crate::lsp::detect::ServerCandidate {
+            restart_on: real.restart_on,
+            ..quiescent_signal(Script::Calls(&[("f", "g"), ("k", "g")]).candidate())
+        });
         let (_ws, workspace) = workspace_base();
         let artifact = ArtifactRef::new("github.com/me/dependants", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
@@ -11593,8 +11596,9 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
+        // The pool counts starts even for a peer without a PID; one start proves reuse.
         assert_eq!(
-            pool.spawned().len(),
+            pool.starts(),
             1,
             "the warm server follows the new head: the second ingest started none"
         );
