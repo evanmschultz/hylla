@@ -69,6 +69,9 @@ struct Stamp {
     /// Checkout-relative path to the SHA-256 of what was written there.
     files: BTreeMap<String, String>,
     hook_digest: String,
+    // A plain reinstall can replace a legacy stamp, but the hook cannot verify its board rules.
+    #[serde(skip_serializing)]
+    board: Option<serde_json::Value>,
 }
 
 /// What an install in progress owns. It is written before the old stamp goes and removed after
@@ -583,6 +586,7 @@ fn install_generation(
             .map(|(rel, bytes)| (rel.clone(), sha256(bytes)))
             .collect(),
         hook_digest: sha256(&exe_bytes),
+        board: None,
     };
     let stamp_bytes = (serde_json::to_string_pretty(&stamp)? + "\n").into_bytes();
     // Every temporary copy but AGENTS.md's, with the bytes this install writes through it.
@@ -1083,8 +1087,17 @@ fn hook_answer() -> serde_json::Value {
         Some(value) => ("agent type (HYLLA_AGENT_TYPE)", Some(value)),
         None => (LEGACY_ROLE_ENV, std::env::var_os(LEGACY_ROLE_ENV)),
     };
+    let root = std::env::var_os(PROJECT_ENV).map(PathBuf::from);
+    session_start(root.as_deref(), selector, value)
+}
+
+fn session_start(
+    root: Option<&Path>,
+    selector: &str,
+    value: Option<std::ffi::OsString>,
+) -> serde_json::Value {
     let report = match value.as_deref().and_then(std::ffi::OsStr::to_str) {
-        _ if std::env::var_os(PROJECT_ENV).is_none_or(|p| p.is_empty()) => {
+        _ if root.is_none_or(|p| p.as_os_str().is_empty()) => {
             "Tell the person in this terminal only."
         }
         Some("orch") => {
@@ -1095,7 +1108,7 @@ fn hook_answer() -> serde_json::Value {
         }
         _ => "Tell the person in this terminal only.",
     };
-    let (context, warning) = match hook_context(selector, value) {
+    let (context, warning) = match hook_context(root, selector, value) {
         Ok(text) => (
             text,
             (selector == LEGACY_ROLE_ENV).then(|| {
@@ -1118,10 +1131,13 @@ fn hook_answer() -> serde_json::Value {
     answer
 }
 
-fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<String> {
-    let root = std::env::var_os(PROJECT_ENV)
-        .map(PathBuf::from)
-        .with_context(|| format!("{PROJECT_ENV} is not set, so the project is unknown"))?;
+fn hook_context(
+    root: Option<&Path>,
+    selector: &str,
+    value: Option<std::ffi::OsString>,
+) -> Result<String> {
+    let root =
+        root.with_context(|| format!("{PROJECT_ENV} is not set, so the project is unknown"))?;
     let role = value
         .with_context(|| {
             format!(
@@ -1133,8 +1149,16 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
     if role.is_empty() {
         bail!("{selector} is empty");
     }
-    let installed = read_stamp(&root)?;
-    let doc = valid(&root)?;
+    let installed = read_stamp(root)?;
+    if installed
+        .as_ref()
+        .is_some_and(|stamp| stamp.board.is_some())
+    {
+        bail!(
+            "rules installed from the board are no longer supported: run `cargo xtask constitution install` to load {DOCUMENT}"
+        );
+    }
+    let doc = valid(root)?;
     if !doc.roles.contains(&role) {
         bail!(
             "{selector}={role:?} is not a role {DOCUMENT} declares ({})",
@@ -1163,7 +1187,7 @@ fn hook_context(selector: &str, value: Option<std::ffi::OsString>) -> Result<Str
             );
         }
     }
-    agents_current(&root, &doc)?;
+    agents_current(root, &doc)?;
     let rel = format!("{ROLES_DIR}/{role}.md");
     if !stamp.files.contains_key(&rel) {
         return Ok(role_context(&role, None));
@@ -1503,6 +1527,30 @@ mod tests {
                 .any(|o| o.contains("\"orch\"") && o.contains("over the hook cap")),
             "{over:?}"
         );
+    }
+
+    #[test]
+    fn a_restored_board_stamp_warns_the_person_and_session_before_loading_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STAMP);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            r#"{"document_digest":"old","files":{},"hook_digest":"old","board":{"source":"old"}}"#,
+        )
+        .unwrap();
+        let answer = session_start(Some(dir.path()), "HYLLA_AGENT_TYPE", Some("builder".into()));
+        for field in [
+            &answer["systemMessage"],
+            &answer["hookSpecificOutput"]["additionalContext"],
+        ] {
+            let text = field.as_str().unwrap();
+            assert!(
+                text.contains("CONSTITUTION NOT LOADED: rules installed from the board"),
+                "{text}"
+            );
+            assert!(text.contains("cargo xtask constitution install"), "{text}");
+        }
     }
 
     #[test]
