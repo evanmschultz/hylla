@@ -1191,6 +1191,97 @@ fn every_unit_that_stored_a_hash_a_kept_unit_was_built_on_stays() {
 }
 
 #[test]
+fn scan_error_prevents_legacy_retirement() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::doc("new", 1).write_nested(&p, now, HOUR);
+    let old = Spec::script_run("old", 2).write(&p, now, 4 * HOUR);
+    fs::write(p.join("deps"), b"not a directory").unwrap();
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(
+        lines.iter().any(|s| s.contains("deps is not a folder")),
+        "{lines:?}"
+    );
+    assert!(all_exist(&old));
+}
+
+#[test]
+fn no_migration_line_if_every_candidate_is_needed() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("new", 1).deps(&[2]).write_nested(&p, now, HOUR);
+    let old = Spec::lib("needed", 2).write(&p, now, 4 * HOUR);
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(all_exist(&old));
+    assert!(
+        !lines.iter().any(|s| s.contains("old layout:")),
+        "{lines:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_example_file_or_directory_keeps_the_legacy_unit() {
+    for directory in [true, false] {
+        let t = build_folder();
+        let p = t.path().join("debug");
+        let now = SystemTime::now();
+        Spec::lib("new", 1).write_nested(&p, now, HOUR);
+        let old = Spec::new("app", "example-demo".into(), 2).write(&p, now, 4 * HOUR);
+        let outside = tempfile::tempdir().unwrap();
+        let name = format!("demo-{}", h(2));
+        let precious = outside.path().join(&name);
+        file(&precious, 8, now, 3 * HOUR);
+        let examples = p.join("examples");
+        if directory {
+            std::os::unix::fs::symlink(outside.path(), &examples).unwrap();
+        } else {
+            fs::create_dir(&examples).unwrap();
+            std::os::unix::fs::symlink(&precious, examples.join(&name)).unwrap();
+        }
+        let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+        assert!(
+            all_exist(&old) && precious.exists() && examples.join(name).exists(),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn only_matching_regular_legacy_example_outputs_retire_with_their_unit() {
+    let t = build_folder();
+    let p = t.path().join("debug");
+    let now = SystemTime::now();
+    Spec::lib("new", 1).write_nested(&p, now, 2 * HOUR);
+    let mut old = Spec::new("app", "example-demo".into(), 2).write(&p, now, 4 * HOUR);
+    let mut kept = Spec::new("app", "test-example-demo".into(), 3).write(&p, now, 4 * HOUR);
+    let examples = p.join("examples");
+    for name in [
+        format!("demo-{}", h(2)),
+        format!("libdemo-{}.rmeta", h(2)),
+        format!("demo-{}.a.rcgu.o", h(2)),
+    ] {
+        let path = examples.join(name);
+        file(&path, 4, now, 3 * HOUR);
+        old.push(path);
+    }
+    for name in [
+        "demo".into(),
+        format!("demo-{}.d", h(3)),
+        format!("other-{}", h(2)),
+        format!("demo-{}", h(9)),
+    ] {
+        let path = examples.join(name);
+        file(&path, 4, now, HOUR);
+        kept.push(path);
+    }
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(none_exist(&old) && all_exist(&kept), "{lines:?}");
+}
+
+#[test]
 fn confirmed_profile_retires_old_only_groups_and_counts_bytes_but_keeps_final_copies() {
     let t = build_folder();
     let p = t.path().join("debug");
@@ -1293,7 +1384,7 @@ fn never_built_under_new_layout_keeps_legacy_ranking_even_with_new_host() {
 }
 
 #[test]
-fn trim_ranks_nested_units_with_legacy_siblings_and_keeps_unreadable_records() {
+fn nested_ranking_keeps_the_latest_nested_unit_late_legacy_write_and_unreadable_record() {
     let t = build_folder();
     let profile = t.path().join("debug");
     let now = SystemTime::now();
