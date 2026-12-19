@@ -6095,6 +6095,8 @@ mod tests {
         )
         .await
         .expect("work.db");
+        // Match the on-disk board opened by hylla_work::open_sqlite_at.
+        storage.use_write_ahead_log().await.expect("work.db WAL");
         let work = WorkGraph::from_storage(std::sync::Arc::new(storage))
             .await
             .expect("schema");
