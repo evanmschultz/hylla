@@ -45,8 +45,14 @@ async fn a_serve_whose_start_fails_says_why_in_one_plain_line() {
     use tokio::io::AsyncWriteExt as _;
     for (bytes, cause) in [
         ("", "the client closed the connection"),
+        // A notification before the first request is ignored. EOF ends the wait.
         (
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "the client closed the connection",
+        ),
+        // An unsolicited reply, unlike a notification, is a bad handshake.
+        (
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
             "did not ask to start a session",
         ),
     ] {
