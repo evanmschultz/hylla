@@ -857,103 +857,6 @@ mod tests {
     use super::{LOCK_RETRY_MAX_ATTEMPTS, OpenClock};
     use crate::{SettingsDb, SettingsError};
 
-    #[tokio::test]
-    async fn observed_statement_retry_counts_real_lock_and_uncontended_zero() {
-        use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
-
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
-        let counts = RetryCounters::default();
-        let shared = counts.clone();
-        let mut calls = 0;
-        super::run_with_lock_retry_observed(
-            || {
-                calls += 1;
-                contender
-                    .conn()
-                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            },
-            |_| async { release_write_lock(&holder).await },
-            Some(&counts),
-        )
-        .await
-        .expect("released lock permits the real write");
-        assert_eq!(calls, 2);
-        assert_eq!(
-            shared.snapshot(),
-            RetrySnapshot {
-                lock_retries: 1,
-                ..RetrySnapshot::default()
-            }
-        );
-        let before = counts.snapshot();
-        super::run_with_lock_retry_observed(
-            || {
-                contender
-                    .conn()
-                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            },
-            |_| std::future::ready(()),
-            Some(&counts),
-        )
-        .await
-        .expect("normal write");
-        assert_eq!(counts.snapshot(), before);
-        assert_eq!(
-            RetryCounters::default().snapshot(),
-            RetrySnapshot::default()
-        );
-    }
-
-    #[tokio::test]
-    async fn observed_statement_retry_exhaustion_and_final_are_distinct() {
-        use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
-
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
-        let counts = RetryCounters::default();
-        let result = super::run_with_lock_retry_observed(
-            || {
-                contender
-                    .conn()
-                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            },
-            |_| std::future::ready(()),
-            Some(&counts),
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(SettingsError::LockRetryExhausted {
-                attempts: LOCK_RETRY_MAX_ATTEMPTS,
-                ..
-            })
-        ));
-        assert_eq!(
-            counts.snapshot(),
-            RetrySnapshot {
-                lock_retries: u64::from(LOCK_RETRY_MAX_ATTEMPTS - 1),
-                exhausted: 1,
-                ..RetrySnapshot::default()
-            }
-        );
-        let counts = RetryCounters::default();
-        let result = super::run_with_lock_retry_observed(
-            || std::future::ready(Err::<(), _>(constraint())),
-            |_| std::future::ready(()),
-            Some(&counts),
-        )
-        .await;
-        assert!(matches!(result, Err(SettingsError::Backend(_))));
-        assert_eq!(
-            counts.snapshot(),
-            RetrySnapshot {
-                final_failures: 1,
-                ..RetrySnapshot::default()
-            }
-        );
-    }
-
     /// The cap is RULED, not tuned: the storage-boundary rule binds the settings-DB write
     /// boundary to "a bounded eight-execution budget, then fails loud", so a
     /// different figure is a different contract with the operator.
@@ -964,52 +867,6 @@ mod tests {
     #[test]
     fn lock_retry_cap_is_the_ruled_eight() {
         assert_eq!(LOCK_RETRY_MAX_ATTEMPTS, 8);
-    }
-
-    /// `trust_acquire_first_write` runs its statements inside its OWN classify
-    /// loop, so a rival writer meets the FIRST of them; contention the caller did
-    /// not cause must still reach it as the typed exhausted budget.
-    ///
-    /// `Backend` here is the variant reserved for server faults, so a transport
-    /// above could not answer 503 for a lock that clears; `TrustReserveLost`
-    /// would be worse still — the classify loop reporting a rival binding for
-    /// what was only a busy file.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        holder
-            .trust_set(
-                "/tmp/contended-acquire",
-                crate::TrustKind::Dir,
-                crate::TrustDecision::Trusted,
-            )
-            .await
-            .expect("seed the trusted root");
-        hold_write_lock_forever(&holder).await;
-
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            contender.trust_acquire_first_write("/tmp/contended-acquire", "art"),
-        )
-        .await
-        .expect("the contended acquire must not hang");
-
-        match outcome {
-            Err(SettingsError::LockRetryExhausted {
-                attempts,
-                primary_code,
-            }) => {
-                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
-                assert!(
-                    matches!(primary_code, 5 | 6),
-                    "exhaustion must report the busy/locked family, got {primary_code}"
-                );
-            }
-            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
-            Ok(acquired) => {
-                panic!("expected LockRetryExhausted, got {acquired:?} out of a locked database")
-            }
-        }
     }
 
     /// One contended write, erased so rows of different repos share a table.
@@ -1129,83 +986,6 @@ mod tests {
                 })
             }),
         ]
-    }
-
-    /// Contention the caller did not cause must reach every write path as the
-    /// typed exhausted budget, never [`SettingsError::Backend`]: a transport
-    /// above cannot answer 503 for a variant reserved for server faults.
-    ///
-    /// Each row gets its own file and its own lock holder; the wait is bounded,
-    /// so a path with no budget FAILS on the variant instead of hanging.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn every_budgeted_write_exhausts_the_shared_cap_under_a_held_lock() {
-        for (name, write) in budgeted_writes() {
-            let (_dir, holder, contender) = open_contending_pair().await;
-            hold_write_lock_forever(&holder).await;
-
-            let outcome = tokio::time::timeout(Duration::from_secs(5), write(contender))
-                .await
-                .unwrap_or_else(|_| panic!("{name}: the contended write must not hang"));
-
-            match outcome {
-                Err(SettingsError::LockRetryExhausted { attempts, .. }) => assert_eq!(
-                    attempts, LOCK_RETRY_MAX_ATTEMPTS,
-                    "{name}: exhaustion must report the shared cap"
-                ),
-                other => panic!("{name}: expected LockRetryExhausted, got {other:?}"),
-            }
-        }
-    }
-
-    /// The v10 env harvest's settings upsert is a production write no
-    /// `budgeted_writes` row can reach: the table's rows take an already-open
-    /// handle, and this statement runs INSIDE `SettingsDb::open` on a v9 file.
-    ///
-    /// A rival process holding the write lock across that open must still get the
-    /// typed exhausted budget. Every other settings write is downstream of an
-    /// open, so `Backend` here would make a contended startup indistinguishable
-    /// from a corrupt file — and the caller would fail the whole process over a
-    /// lock that clears.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn migration_env_harvest_exhausts_the_cap_under_a_held_lock() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        crate::migrate::seed_v9_file_with_env(&path)
-            .await
-            .expect("seed a real v9 file");
-
-        // A RAW handle, never `SettingsDb::open`: opening would migrate the very
-        // file the contender must still find at v9.
-        let holder = crate::db::Connection::open(path.as_std_path())
-            .await
-            .expect("open holder");
-        holder
-            .raw_execute_batch("BEGIN IMMEDIATE")
-            .await
-            .expect("begin");
-        holder
-            .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            .await
-            .expect("take the reserved write lock");
-
-        let outcome = tokio::time::timeout(Duration::from_secs(5), SettingsDb::open(&path))
-            .await
-            .expect("the contended open must not hang");
-
-        match outcome {
-            Err(SettingsError::LockRetryExhausted {
-                attempts,
-                primary_code,
-            }) => {
-                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
-                assert!(
-                    matches!(primary_code, 5 | 6),
-                    "exhaustion must report the busy/locked family, got {primary_code}"
-                );
-            }
-            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
-            Ok(_) => panic!("expected LockRetryExhausted, got a migrated db out of a locked file"),
-        }
     }
 
     /// A current-schema `settings.db`, in the WAL every open sets, plus a RAW
@@ -1341,147 +1121,6 @@ mod tests {
             drop(self.rival.lock().expect("rival").take());
             tokio::time::sleep(wait)
         }
-    }
-
-    /// A second process opening a `settings.db` another holds mid-write must
-    /// WAIT for the lock inside its declared budget, not die at open — the CLI,
-    /// the desktop app and the MCP server all share the file. The handle is
-    /// USED afterwards.
-    ///
-    /// The rival is freed by the budget's first sleep, so the gap falls
-    /// between the first try and the second on every schedule. One sleep
-    /// proves the lock was met: a try is refused before every sleep.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_waits_out_a_held_lock_released_inside_the_declared_budget() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        drop(
-            SettingsDb::open(&path)
-                .await
-                .expect("migrate the file current"),
-        );
-        let rival = take_exclusive_hold(&path);
-        a_plain_read_is_refused(&path);
-        let clock = RecordingClock::new(Some(rival));
-
-        let db = SettingsDb::open_with_lock_budget_on(&path, budget(8, 5, 25), &clock)
-            .await
-            .expect("a lock released inside the budget must open");
-
-        assert_eq!(
-            clock.sleeps().len(),
-            1,
-            "refused once, then opened in the gap the first sleep made"
-        );
-        db.setting_set("k", &json!(1))
-            .await
-            .expect("the opened handle writes");
-    }
-
-    /// The same held lock NEVER released: the open fails loud with the typed
-    /// variant naming the lock family and the declared budget it spent, never
-    /// `Backend` — which reads as a corrupt file — and never a hang.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn open_fails_loud_naming_the_lock_and_budget_when_the_lock_outlasts_it() {
-        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
-
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(10),
-            SettingsDb::open_with_lock_budget(&path, budget(3, 5, 10)),
-        )
-        .await
-        .expect("the contended open must not hang");
-
-        let error = match outcome {
-            Err(error) => error,
-            Ok(_) => panic!("expected OpenLockContended, got an open db out of a locked file"),
-        };
-        match &error {
-            SettingsError::OpenLockContended {
-                attempts,
-                waited_ms,
-                primary_code,
-            } => {
-                assert_eq!(*attempts, 3, "the declared attempt count");
-                assert_eq!(*waited_ms, 5 + 10, "the declared backoff actually slept");
-                assert!(
-                    matches!(primary_code, 5 | 6),
-                    "busy/locked, got {primary_code}"
-                );
-            }
-            other => panic!("expected OpenLockContended, got {other:?}"),
-        }
-        let shown = error.to_string();
-        for needle in ["locked", "storage.write", "3 attempts", "15 ms"] {
-            assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
-        }
-    }
-
-    /// A declared in-statement wait must not stretch the OPEN: SQLite's wait
-    /// blocks the thread, so it would cost `max_attempts` times itself before
-    /// the typed refusal. The refusal spends the declared sleeps only.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_declared_busy_timeout_does_not_stretch_the_open_budget() {
-        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
-        let started = std::time::Instant::now();
-
-        let outcome = SettingsDb::open_with_lock_budget(
-            &path,
-            budget(3, 5, 10).with_busy_timeout(Duration::from_secs(10)),
-        )
-        .await;
-
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the open waited on SQLite's busy timeout: {:?}",
-            started.elapsed()
-        );
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::OpenLockContended {
-                    attempts: 3,
-                    waited_ms: 15,
-                    ..
-                })
-            ),
-            "expected OpenLockContended after the declared budget, got {:?}",
-            outcome.err()
-        );
-    }
-
-    /// The real edge under a gap that falls between two tries: SQLite waits,
-    /// inside one attempt, the whole pause the budget hands it, so the attempt
-    /// leaves nothing of that pause for the budget to sleep.
-    ///
-    /// Holds on any schedule: load only lengthens the attempt. An open that
-    /// did not hand its pause to SQLite would be refused at once and sleep the
-    /// whole pause afterwards.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_open_attempt_spends_its_pause_waiting_inside_sqlite() {
-        let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
-        let clock = RecordingClock::new(None);
-
-        let outcome =
-            SettingsDb::open_with_lock_budget_on(&path, budget(2, 200, 200), &clock).await;
-
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::OpenLockContended {
-                    attempts: 2,
-                    waited_ms: 200,
-                    ..
-                })
-            ),
-            "expected OpenLockContended, got {:?}",
-            outcome.err()
-        );
-        assert_eq!(
-            clock.sleeps(),
-            vec![Duration::ZERO],
-            "the first attempt must spend its 200 ms pause waiting inside SQLite"
-        );
     }
 
     /// A clock moved only by hand: what an attempt waits and what the budget
@@ -1632,35 +1271,6 @@ mod tests {
         failure(19)
     }
 
-    /// The row-returning shape exhausts the SAME budget as the affected-rows one
-    /// and reports the SAME typed variant: a caller cannot answer 503 for a
-    /// contention it cannot distinguish from a server fault, and the two shapes
-    /// answering differently would make the transport's mapping shape-dependent.
-    #[tokio::test]
-    async fn query_lock_retry_exhausts_the_shared_cap_with_the_typed_variant() {
-        let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::query_first_row_with_lock_retry(
-            || {
-                calls.set(calls.get() + 1);
-                std::future::ready(Err::<crate::db::Rows, _>(locked()))
-            },
-            |_| std::future::ready(()),
-        )
-        .await;
-
-        match outcome {
-            Err(SettingsError::LockRetryExhausted {
-                attempts,
-                primary_code,
-            }) => {
-                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
-                assert_eq!(primary_code, 5);
-            }
-            other => panic!("expected LockRetryExhausted, got {other:?}"),
-        }
-        assert_eq!(calls.get(), LOCK_RETRY_MAX_ATTEMPTS);
-    }
-
     /// A non-lock failure is the caller's, so it surfaces UNRETRIED as `Backend`:
     /// retrying a constraint violation burns the budget on an outcome that cannot
     /// change, and hides the real fault behind an exhaustion report.
@@ -1776,73 +1386,6 @@ mod tests {
             )),
             None
         );
-    }
-
-    /// THE PROOF that no failure arrives carrying a non-error code. One handle
-    /// serves readers and writers at once while a rival connection holds the
-    /// write lock: every writer is refused, and the readers keep running
-    /// statements on the same connection throughout. A driver that read a
-    /// failed call's code from the connection afterwards would hand a writer
-    /// the code a reader's statement left there (`SQLITE_OK`, `SQLITE_ROW` or
-    /// `SQLITE_DONE`), and that failure would surface here as `Backend`. Each
-    /// refusal instead names the lock, on every round.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-    async fn a_writer_refused_beside_same_handle_readers_always_names_the_lock() {
-        const ROUNDS: usize = 12;
-        const WRITERS: usize = 8;
-        const READERS: usize = 8;
-        // Unsplit: the readers must run on the writers' own connection.
-        let (_dir, holder, shared) = open_unsplit_contending_pair().await;
-        shared.setting_set("probe", &json!(1)).await.expect("seed");
-        hold_write_lock_forever(&holder).await;
-
-        let mut refusals = 0_usize;
-        let mut unexpected = Vec::new();
-        for round in 0..ROUNDS {
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let mut readers = Vec::new();
-            for _ in 0..READERS {
-                let db = shared.clone();
-                let stop = std::sync::Arc::clone(&stop);
-                readers.push(tokio::spawn(async move {
-                    let mut read = 0_usize;
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        // A reserved writer still admits readers, so these
-                        // succeed and leave their own codes on the connection.
-                        db.setting_get("probe").await.expect("read");
-                        db.setting_list(None).await.expect("list");
-                        read += 1;
-                        tokio::task::yield_now().await;
-                    }
-                    read
-                }));
-            }
-            let mut writers = Vec::new();
-            for writer in 0..WRITERS {
-                let db = shared.clone();
-                writers.push(tokio::spawn(async move {
-                    db.setting_set(&format!("w{writer}"), &json!(writer)).await
-                }));
-            }
-            for writer in writers {
-                match writer.await.expect("writer task") {
-                    Err(SettingsError::LockRetryExhausted {
-                        attempts,
-                        primary_code: 5,
-                    }) if attempts == LOCK_RETRY_MAX_ATTEMPTS => refusals += 1,
-                    other => unexpected.push(format!("round {round}: {other:?}")),
-                }
-            }
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            for reader in readers {
-                assert!(
-                    reader.await.expect("reader task") > 0,
-                    "round {round}: a reader ran no statement beside the writers"
-                );
-            }
-        }
-        assert!(unexpected.is_empty(), "{unexpected:#?}");
-        assert_eq!(refusals, ROUNDS * WRITERS);
     }
 
     /// One write whose answer is how many rows it changed: sets up a row keyed
@@ -2480,302 +2023,770 @@ mod tests {
           WHERE artifact_id = 'art' AND branch = 'main' AND band = 1
         RETURNING generation";
 
-    /// A row-returning write meets contention when it is STEPPED, and its steps
-    /// are inside the budget.
-    ///
-    /// A shape that handed back unstepped rows would resolve `Ok` on attempt one
-    /// and leak the lock as `Backend` — the variant reserved for server faults,
-    /// which no transport above can answer 503 for.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        seed_bound_session(&holder).await;
-        hold_write_lock_forever(&holder).await;
+    mod real_wait {
+        use super::*;
 
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            super::query_first_row_with_lock_retry(
-                || contender.conn().query(CLAIM_GENERATION_SQL, ()),
-                |_| std::future::ready(()),
-            ),
-        )
-        .await
-        .expect("the contended row-returning write must not hang");
+        #[tokio::test]
+        async fn observed_statement_retry_counts_real_lock_and_uncontended_zero() {
+            use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
 
-        match outcome {
-            Err(SettingsError::LockRetryExhausted {
-                attempts,
-                primary_code,
-            }) => {
-                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
-                assert!(
-                    matches!(primary_code, 5 | 6),
-                    "exhaustion must report the busy/locked family, got {primary_code}"
-                );
-            }
-            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
-            Ok(_) => panic!("expected LockRetryExhausted, got a row out of a locked database"),
-        }
-    }
-
-    /// A REAL lock that clears INSIDE the budget yields the row the caller acts
-    /// on — the whole point of the budget, and the arm a retry that classified
-    /// correctly but never recovered would still fail.
-    ///
-    /// The holder commits from `on_retry`, so the release is ordered by the
-    /// budget itself rather than by a sleep two tasks might reorder. The returned
-    /// value is read, because a shape handing back an unstepped cursor would
-    /// satisfy an `is_some` check while carrying nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn query_first_row_lock_retry_returns_the_row_once_a_real_lock_clears() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        seed_bound_session(&holder).await;
-        hold_write_lock_forever(&holder).await;
-
-        let retries = std::cell::Cell::new(0_u32);
-        let row = tokio::time::timeout(
-            Duration::from_secs(5),
-            super::query_first_row_with_lock_retry(
-                || contender.conn().query(CLAIM_GENERATION_SQL, ()),
-                |attempt| {
-                    retries.set(attempt);
-                    let holder = &holder;
-                    async move {
-                        if attempt == 2 {
-                            release_write_lock(holder).await;
-                        }
-                    }
-                },
-            ),
-        )
-        .await
-        .expect("the contended row-returning write must not hang")
-        .expect("a lock clearing inside the budget must succeed")
-        .expect("the matching RETURNING update must yield its row");
-
-        assert!(retries.get() >= 2, "the lock must really have been met");
-        assert_eq!(
-            row.get::<i64>(0).expect("generation"),
-            2,
-            "the row must carry the value the claim wrote"
-        );
-    }
-
-    /// An `IMMEDIATE` BEGIN takes the write lock, so a rival holder refuses the
-    /// ACQUISITION — and that refusal must arrive as the typed exhausted budget,
-    /// never [`SettingsError::Backend`]: every migration step opens one, so a
-    /// contended startup would otherwise read as a corrupt file.
-    ///
-    /// Asserted twice on ONE property: through the shape, and through
-    /// `migrate::begin_migration_tx`, the production route. The shape alone
-    /// cannot say the migration USES it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn begin_lock_retry_exhausts_the_cap_under_a_held_lock() {
-        for route in ["shape", "begin_migration_tx"] {
             let (_dir, holder, contender) = open_contending_pair().await;
             hold_write_lock_forever(&holder).await;
-
-            // The transaction a begin answers ends with its turn, so the turn
-            // reports only whether one opened.
-            let acquire = contender.conn().with_conn(move |conn| {
-                match route {
-                    "shape" => super::begin_with_lock_retry(
-                        conn,
-                        crate::db::TransactionBehavior::Immediate,
-                        |_| (),
-                    ),
-                    _ => crate::migrate::begin_migration_tx(conn),
+            let counts = RetryCounters::default();
+            let shared = counts.clone();
+            let mut calls = 0;
+            super::super::run_with_lock_retry_observed(
+                || {
+                    calls += 1;
+                    contender
+                        .conn()
+                        .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+                },
+                |_| async { release_write_lock(&holder).await },
+                Some(&counts),
+            )
+            .await
+            .expect("released lock permits the real write");
+            assert_eq!(calls, 2);
+            assert_eq!(
+                shared.snapshot(),
+                RetrySnapshot {
+                    lock_retries: 1,
+                    ..RetrySnapshot::default()
                 }
-                .map(|_opened| ())
-            });
-            let outcome = tokio::time::timeout(Duration::from_secs(5), acquire)
+            );
+            let before = counts.snapshot();
+            super::super::run_with_lock_retry_observed(
+                || {
+                    contender
+                        .conn()
+                        .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+                },
+                |_| std::future::ready(()),
+                Some(&counts),
+            )
+            .await
+            .expect("normal write");
+            assert_eq!(counts.snapshot(), before);
+            assert_eq!(
+                RetryCounters::default().snapshot(),
+                RetrySnapshot::default()
+            );
+        }
+
+        #[tokio::test]
+        async fn observed_statement_retry_exhaustion_and_final_are_distinct() {
+            use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
+
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+            let counts = RetryCounters::default();
+            let result = super::super::run_with_lock_retry_observed(
+                || {
+                    contender
+                        .conn()
+                        .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+                },
+                |_| std::future::ready(()),
+                Some(&counts),
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(SettingsError::LockRetryExhausted {
+                    attempts: LOCK_RETRY_MAX_ATTEMPTS,
+                    ..
+                })
+            ));
+            assert_eq!(
+                counts.snapshot(),
+                RetrySnapshot {
+                    lock_retries: u64::from(LOCK_RETRY_MAX_ATTEMPTS - 1),
+                    exhausted: 1,
+                    ..RetrySnapshot::default()
+                }
+            );
+            let counts = RetryCounters::default();
+            let result = super::super::run_with_lock_retry_observed(
+                || std::future::ready(Err::<(), _>(constraint())),
+                |_| std::future::ready(()),
+                Some(&counts),
+            )
+            .await;
+            assert!(matches!(result, Err(SettingsError::Backend(_))));
+            assert_eq!(
+                counts.snapshot(),
+                RetrySnapshot {
+                    final_failures: 1,
+                    ..RetrySnapshot::default()
+                }
+            );
+        }
+
+        /// `trust_acquire_first_write` runs its statements inside its OWN classify
+        /// loop, so a rival writer meets the FIRST of them; contention the caller did
+        /// not cause must still reach it as the typed exhausted budget.
+        ///
+        /// `Backend` here is the variant reserved for server faults, so a transport
+        /// above could not answer 503 for a lock that clears; `TrustReserveLost`
+        /// would be worse still — the classify loop reporting a rival binding for
+        /// what was only a busy file.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            holder
+                .trust_set(
+                    "/tmp/contended-acquire",
+                    crate::TrustKind::Dir,
+                    crate::TrustDecision::Trusted,
+                )
                 .await
-                .unwrap_or_else(|_| panic!("{route}: the contended begin must not hang"));
+                .expect("seed the trusted root");
+            hold_write_lock_forever(&holder).await;
+
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.trust_acquire_first_write("/tmp/contended-acquire", "art"),
+            )
+            .await
+            .expect("the contended acquire must not hang");
 
             match outcome {
                 Err(SettingsError::LockRetryExhausted {
                     attempts,
                     primary_code,
                 }) => {
-                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS, "{route}: the shared cap");
+                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
                     assert!(
                         matches!(primary_code, 5 | 6),
-                        "{route}: exhaustion must report the busy/locked family, got {primary_code}"
+                        "exhaustion must report the busy/locked family, got {primary_code}"
                     );
                 }
-                Err(other) => panic!("{route}: expected LockRetryExhausted, got {other:?}"),
-                Ok(_) => panic!("{route}: expected LockRetryExhausted, got an open transaction"),
+                Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+                Ok(acquired) => {
+                    panic!("expected LockRetryExhausted, got {acquired:?} out of a locked database")
+                }
             }
         }
-    }
 
-    /// A REAL lock clearing INSIDE the budget yields the open transaction — the
-    /// arm a classifier that never recovered would still fail. The transaction is
-    /// USED, because an acquisition that answers a handle holding no lock would
-    /// satisfy an `is_ok` check while carrying nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn begin_lock_retry_opens_the_transaction_once_a_real_lock_clears() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
+        /// Contention the caller did not cause must reach every write path as the
+        /// typed exhausted budget, never [`SettingsError::Backend`]: a transport
+        /// above cannot answer 503 for a variant reserved for server faults.
+        ///
+        /// Each row gets its own file and its own lock holder; the wait is bounded,
+        /// so a path with no budget FAILS on the variant instead of hanging.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn every_budgeted_write_exhausts_the_shared_cap_under_a_held_lock() {
+            for (name, write) in budgeted_writes() {
+                let (_dir, holder, contender) = open_contending_pair().await;
+                hold_write_lock_forever(&holder).await;
 
-        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let observed = std::sync::Arc::clone(&retries);
-        let rival = holder.clone();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            contender.conn().with_conn(move |conn| {
-                let tx = super::begin_with_lock_retry(
-                    conn,
-                    crate::db::TransactionBehavior::Immediate,
+                let outcome = tokio::time::timeout(Duration::from_secs(5), write(contender))
+                    .await
+                    .unwrap_or_else(|_| panic!("{name}: the contended write must not hang"));
+
+                match outcome {
+                    Err(SettingsError::LockRetryExhausted { attempts, .. }) => assert_eq!(
+                        attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                        "{name}: exhaustion must report the shared cap"
+                    ),
+                    other => panic!("{name}: expected LockRetryExhausted, got {other:?}"),
+                }
+            }
+        }
+
+        /// The v10 env harvest's settings upsert is a production write no
+        /// `budgeted_writes` row can reach: the table's rows take an already-open
+        /// handle, and this statement runs INSIDE `SettingsDb::open` on a v9 file.
+        ///
+        /// A rival process holding the write lock across that open must still get the
+        /// typed exhausted budget. Every other settings write is downstream of an
+        /// open, so `Backend` here would make a contended startup indistinguishable
+        /// from a corrupt file — and the caller would fail the whole process over a
+        /// lock that clears.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn migration_env_harvest_exhausts_the_cap_under_a_held_lock() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            crate::migrate::seed_v9_file_with_env(&path)
+                .await
+                .expect("seed a real v9 file");
+
+            // A RAW handle, never `SettingsDb::open`: opening would migrate the very
+            // file the contender must still find at v9.
+            let holder = crate::db::Connection::open(path.as_std_path())
+                .await
+                .expect("open holder");
+            holder
+                .raw_execute_batch("BEGIN IMMEDIATE")
+                .await
+                .expect("begin");
+            holder
+                .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+                .await
+                .expect("take the reserved write lock");
+
+            let outcome = tokio::time::timeout(Duration::from_secs(5), SettingsDb::open(&path))
+                .await
+                .expect("the contended open must not hang");
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+                Ok(_) => {
+                    panic!("expected LockRetryExhausted, got a migrated db out of a locked file")
+                }
+            }
+        }
+
+        /// A second process opening a `settings.db` another holds mid-write must
+        /// WAIT for the lock inside its declared budget, not die at open — the CLI,
+        /// the desktop app and the MCP server all share the file. The handle is
+        /// USED afterwards.
+        ///
+        /// The rival is freed by the budget's first sleep, so the gap falls
+        /// between the first try and the second on every schedule. One sleep
+        /// proves the lock was met: a try is refused before every sleep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn open_waits_out_a_held_lock_released_inside_the_declared_budget() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+            drop(
+                SettingsDb::open(&path)
+                    .await
+                    .expect("migrate the file current"),
+            );
+            let rival = take_exclusive_hold(&path);
+            a_plain_read_is_refused(&path);
+            let clock = RecordingClock::new(Some(rival));
+
+            let db = SettingsDb::open_with_lock_budget_on(&path, budget(8, 5, 25), &clock)
+                .await
+                .expect("a lock released inside the budget must open");
+
+            assert_eq!(
+                clock.sleeps().len(),
+                1,
+                "refused once, then opened in the gap the first sleep made"
+            );
+            db.setting_set("k", &json!(1))
+                .await
+                .expect("the opened handle writes");
+        }
+
+        /// The same held lock NEVER released: the open fails loud with the typed
+        /// variant naming the lock family and the declared budget it spent, never
+        /// `Backend` — which reads as a corrupt file — and never a hang.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn open_fails_loud_naming_the_lock_and_budget_when_the_lock_outlasts_it() {
+            let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(10),
+                SettingsDb::open_with_lock_budget(&path, budget(3, 5, 10)),
+            )
+            .await
+            .expect("the contended open must not hang");
+
+            let error = match outcome {
+                Err(error) => error,
+                Ok(_) => panic!("expected OpenLockContended, got an open db out of a locked file"),
+            };
+            match &error {
+                SettingsError::OpenLockContended {
+                    attempts,
+                    waited_ms,
+                    primary_code,
+                } => {
+                    assert_eq!(*attempts, 3, "the declared attempt count");
+                    assert_eq!(*waited_ms, 5 + 10, "the declared backoff actually slept");
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "busy/locked, got {primary_code}"
+                    );
+                }
+                other => panic!("expected OpenLockContended, got {other:?}"),
+            }
+            let shown = error.to_string();
+            for needle in ["locked", "storage.write", "3 attempts", "15 ms"] {
+                assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
+            }
+        }
+
+        /// A declared in-statement wait must not stretch the OPEN: SQLite's wait
+        /// blocks the thread, so it would cost `max_attempts` times itself before
+        /// the typed refusal. The refusal spends the declared sleeps only.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_declared_busy_timeout_does_not_stretch_the_open_budget() {
+            let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+            let started = std::time::Instant::now();
+
+            let outcome = SettingsDb::open_with_lock_budget(
+                &path,
+                budget(3, 5, 10).with_busy_timeout(Duration::from_secs(10)),
+            )
+            .await;
+
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the open waited on SQLite's busy timeout: {:?}",
+                started.elapsed()
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SettingsError::OpenLockContended {
+                        attempts: 3,
+                        waited_ms: 15,
+                        ..
+                    })
+                ),
+                "expected OpenLockContended after the declared budget, got {:?}",
+                outcome.err()
+            );
+        }
+
+        /// The real edge under a gap that falls between two tries: SQLite waits,
+        /// inside one attempt, the whole pause the budget hands it, so the attempt
+        /// leaves nothing of that pause for the budget to sleep.
+        ///
+        /// Holds on any schedule: load only lengthens the attempt. An open that
+        /// did not hand its pause to SQLite would be refused at once and sleep the
+        /// whole pause afterwards.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_open_attempt_spends_its_pause_waiting_inside_sqlite() {
+            let (_dir, path, _holder) = current_file_with_exclusive_holder().await;
+            let clock = RecordingClock::new(None);
+
+            let outcome =
+                SettingsDb::open_with_lock_budget_on(&path, budget(2, 200, 200), &clock).await;
+
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SettingsError::OpenLockContended {
+                        attempts: 2,
+                        waited_ms: 200,
+                        ..
+                    })
+                ),
+                "expected OpenLockContended, got {:?}",
+                outcome.err()
+            );
+            assert_eq!(
+                clock.sleeps(),
+                vec![Duration::ZERO],
+                "the first attempt must spend its 200 ms pause waiting inside SQLite"
+            );
+        }
+
+        /// The row-returning shape exhausts the SAME budget as the affected-rows one
+        /// and reports the SAME typed variant: a caller cannot answer 503 for a
+        /// contention it cannot distinguish from a server fault, and the two shapes
+        /// answering differently would make the transport's mapping shape-dependent.
+        #[tokio::test]
+        async fn query_lock_retry_exhausts_the_shared_cap_with_the_typed_variant() {
+            let calls = std::cell::Cell::new(0_u32);
+            let outcome = super::super::query_first_row_with_lock_retry(
+                || {
+                    calls.set(calls.get() + 1);
+                    std::future::ready(Err::<crate::db::Rows, _>(locked()))
+                },
+                |_| std::future::ready(()),
+            )
+            .await;
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                    assert_eq!(primary_code, 5);
+                }
+                other => panic!("expected LockRetryExhausted, got {other:?}"),
+            }
+            assert_eq!(calls.get(), LOCK_RETRY_MAX_ATTEMPTS);
+        }
+
+        /// THE PROOF that no failure arrives carrying a non-error code. One handle
+        /// serves readers and writers at once while a rival connection holds the
+        /// write lock: every writer is refused, and the readers keep running
+        /// statements on the same connection throughout. A driver that read a
+        /// failed call's code from the connection afterwards would hand a writer
+        /// the code a reader's statement left there (`SQLITE_OK`, `SQLITE_ROW` or
+        /// `SQLITE_DONE`), and that failure would surface here as `Backend`. Each
+        /// refusal instead names the lock, on every round.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn a_writer_refused_beside_same_handle_readers_always_names_the_lock() {
+            const ROUNDS: usize = 12;
+            const WRITERS: usize = 8;
+            const READERS: usize = 8;
+            // Unsplit: the readers must run on the writers' own connection.
+            let (_dir, holder, shared) = open_unsplit_contending_pair().await;
+            shared.setting_set("probe", &json!(1)).await.expect("seed");
+            hold_write_lock_forever(&holder).await;
+
+            let mut refusals = 0_usize;
+            let mut unexpected = Vec::new();
+            for round in 0..ROUNDS {
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let mut readers = Vec::new();
+                for _ in 0..READERS {
+                    let db = shared.clone();
+                    let stop = std::sync::Arc::clone(&stop);
+                    readers.push(tokio::spawn(async move {
+                        let mut read = 0_usize;
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            // A reserved writer still admits readers, so these
+                            // succeed and leave their own codes on the connection.
+                            db.setting_get("probe").await.expect("read");
+                            db.setting_list(None).await.expect("list");
+                            read += 1;
+                            tokio::task::yield_now().await;
+                        }
+                        read
+                    }));
+                }
+                let mut writers = Vec::new();
+                for writer in 0..WRITERS {
+                    let db = shared.clone();
+                    writers.push(tokio::spawn(async move {
+                        db.setting_set(&format!("w{writer}"), &json!(writer)).await
+                    }));
+                }
+                for writer in writers {
+                    match writer.await.expect("writer task") {
+                        Err(SettingsError::LockRetryExhausted {
+                            attempts,
+                            primary_code: 5,
+                        }) if attempts == LOCK_RETRY_MAX_ATTEMPTS => refusals += 1,
+                        other => unexpected.push(format!("round {round}: {other:?}")),
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                for reader in readers {
+                    assert!(
+                        reader.await.expect("reader task") > 0,
+                        "round {round}: a reader ran no statement beside the writers"
+                    );
+                }
+            }
+            assert!(unexpected.is_empty(), "{unexpected:#?}");
+            assert_eq!(refusals, ROUNDS * WRITERS);
+        }
+
+        /// A row-returning write meets contention when it is STEPPED, and its steps
+        /// are inside the budget.
+        ///
+        /// A shape that handed back unstepped rows would resolve `Ok` on attempt one
+        /// and leak the lock as `Backend` — the variant reserved for server faults,
+        /// which no transport above can answer 503 for.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            seed_bound_session(&holder).await;
+            hold_write_lock_forever(&holder).await;
+
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::super::query_first_row_with_lock_retry(
+                    || contender.conn().query(CLAIM_GENERATION_SQL, ()),
+                    |_| std::future::ready(()),
+                ),
+            )
+            .await
+            .expect("the contended row-returning write must not hang");
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+                Ok(_) => panic!("expected LockRetryExhausted, got a row out of a locked database"),
+            }
+        }
+
+        /// A REAL lock that clears INSIDE the budget yields the row the caller acts
+        /// on — the whole point of the budget, and the arm a retry that classified
+        /// correctly but never recovered would still fail.
+        ///
+        /// The holder commits from `on_retry`, so the release is ordered by the
+        /// budget itself rather than by a sleep two tasks might reorder. The returned
+        /// value is read, because a shape handing back an unstepped cursor would
+        /// satisfy an `is_some` check while carrying nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn query_first_row_lock_retry_returns_the_row_once_a_real_lock_clears() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            seed_bound_session(&holder).await;
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::cell::Cell::new(0_u32);
+            let row = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::super::query_first_row_with_lock_retry(
+                    || contender.conn().query(CLAIM_GENERATION_SQL, ()),
                     |attempt| {
-                        observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
-                        if attempt == 2 {
-                            // The begin waits on this turn's own thread, so the
-                            // rival is released from it.
-                            tokio::runtime::Handle::current().block_on(release_write_lock(&rival));
+                        retries.set(attempt);
+                        let holder = &holder;
+                        async move {
+                            if attempt == 2 {
+                                release_write_lock(holder).await;
+                            }
                         }
                     },
-                )?;
-                tx.execute(
-                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
-                     VALUES ('/tmp/begun', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
-                    (),
-                )
-                .expect("the returned transaction must hold a usable write lock");
-                super::commit_with_lock_retry(tx)
-            }),
-        )
-        .await
-        .expect("the contended begin must not hang")
-        .expect("a lock clearing inside the budget must open the transaction");
+                ),
+            )
+            .await
+            .expect("the contended row-returning write must not hang")
+            .expect("a lock clearing inside the budget must succeed")
+            .expect("the matching RETURNING update must yield its row");
 
-        assert!(
-            retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
-            "the lock must really have been met"
-        );
-        assert_eq!(
-            holder.trust_check("/tmp/begun").await.expect("read back"),
-            crate::TrustDecision::Trusted
-        );
-    }
+            assert!(retries.get() >= 2, "the lock must really have been met");
+            assert_eq!(
+                row.get::<i64>(0).expect("generation"),
+                2,
+                "the row must carry the value the claim wrote"
+            );
+        }
 
-    /// A COMMIT is a contended acquisition too: under the rollback journal (a
-    /// file not yet in WAL, until its migrations have committed) it
-    /// upgrades to EXCLUSIVE, which a reader holding SHARED refuses. A reader
-    /// that leaves INSIDE the budget lets the same transaction commit, and the
-    /// row it wrote is then stored.
-    ///
-    /// The reader is released from the retry observer, so the observed attempt
-    /// is the oracle: a stored row alone is satisfied by a commit that never
-    /// met the reader.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_commit_refused_by_a_reader_lands_once_the_reader_leaves() {
-        let (dir, _holder, contender) = open_rollback_journal_pair().await;
-        let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
-        // A deferred transaction takes SHARED at its first read and keeps it
-        // until the transaction ends.
-        reader.execute_batch("BEGIN").expect("open the read");
-        let tables: i64 = reader
-            .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
-                row.get(0)
-            })
-            .expect("read inside the transaction");
-        assert!(tables > 0, "the read touched the file, so SHARED is held");
+        /// An `IMMEDIATE` BEGIN takes the write lock, so a rival holder refuses the
+        /// ACQUISITION — and that refusal must arrive as the typed exhausted budget,
+        /// never [`SettingsError::Backend`]: every migration step opens one, so a
+        /// contended startup would otherwise read as a corrupt file.
+        ///
+        /// Asserted twice on ONE property: through the shape, and through
+        /// `migrate::begin_migration_tx`, the production route. The shape alone
+        /// cannot say the migration USES it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn begin_lock_retry_exhausts_the_cap_under_a_held_lock() {
+            for route in ["shape", "begin_migration_tx"] {
+                let (_dir, holder, contender) = open_contending_pair().await;
+                hold_write_lock_forever(&holder).await;
 
-        let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let observed = std::sync::Arc::clone(&retries);
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            contender.conn().with_conn(move |conn| {
-                let tx = super::begin_with_lock_retry(
-                    conn,
-                    crate::db::TransactionBehavior::Immediate,
-                    |_| (),
-                )?;
-                tx.execute(
-                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
-                     VALUES ('/tmp/committed', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
-                    (),
-                )
-                .expect("RESERVED coexists with the reader, so the write lands");
-                super::commit_observed(tx, |attempt| {
-                    observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
-                    if attempt == 2 {
-                        reader.execute_batch("ROLLBACK").expect("end the read");
+                // The transaction a begin answers ends with its turn, so the turn
+                // reports only whether one opened.
+                let acquire = contender.conn().with_conn(move |conn| {
+                    match route {
+                        "shape" => super::super::begin_with_lock_retry(
+                            conn,
+                            crate::db::TransactionBehavior::Immediate,
+                            |_| (),
+                        ),
+                        _ => crate::migrate::begin_migration_tx(conn),
                     }
+                    .map(|_opened| ())
+                });
+                let outcome = tokio::time::timeout(Duration::from_secs(5), acquire)
+                    .await
+                    .unwrap_or_else(|_| panic!("{route}: the contended begin must not hang"));
+
+                match outcome {
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts,
+                        primary_code,
+                    }) => {
+                        assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS, "{route}: the shared cap");
+                        assert!(
+                            matches!(primary_code, 5 | 6),
+                            "{route}: exhaustion must report the busy/locked family, got {primary_code}"
+                        );
+                    }
+                    Err(other) => panic!("{route}: expected LockRetryExhausted, got {other:?}"),
+                    Ok(_) => {
+                        panic!("{route}: expected LockRetryExhausted, got an open transaction")
+                    }
+                }
+            }
+        }
+
+        /// A REAL lock clearing INSIDE the budget yields the open transaction — the
+        /// arm a classifier that never recovered would still fail. The transaction is
+        /// USED, because an acquisition that answers a handle holding no lock would
+        /// satisfy an `is_ok` check while carrying nothing.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn begin_lock_retry_opens_the_transaction_once_a_real_lock_clears() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let observed = std::sync::Arc::clone(&retries);
+            let rival = holder.clone();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.conn().with_conn(move |conn| {
+                    let tx = super::super::begin_with_lock_retry(
+                        conn,
+                        crate::db::TransactionBehavior::Immediate,
+                        |attempt| {
+                            observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
+                            if attempt == 2 {
+                                // The begin waits on this turn's own thread, so the
+                                // rival is released from it.
+                                tokio::runtime::Handle::current()
+                                    .block_on(release_write_lock(&rival));
+                            }
+                        },
+                    )?;
+                    tx.execute(
+                        "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                         VALUES ('/tmp/begun', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                        (),
+                    )
+                    .expect("the returned transaction must hold a usable write lock");
+                    super::super::commit_with_lock_retry(tx)
+                }),
+            )
+            .await
+            .expect("the contended begin must not hang")
+            .expect("a lock clearing inside the budget must open the transaction");
+
+            assert!(
+                retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+                "the lock must really have been met"
+            );
+            assert_eq!(
+                holder.trust_check("/tmp/begun").await.expect("read back"),
+                crate::TrustDecision::Trusted
+            );
+        }
+
+        /// A COMMIT is a contended acquisition too: under the rollback journal (a
+        /// file not yet in WAL, until its migrations have committed) it
+        /// upgrades to EXCLUSIVE, which a reader holding SHARED refuses. A reader
+        /// that leaves INSIDE the budget lets the same transaction commit, and the
+        /// row it wrote is then stored.
+        ///
+        /// The reader is released from the retry observer, so the observed attempt
+        /// is the oracle: a stored row alone is satisfied by a commit that never
+        /// met the reader.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_commit_refused_by_a_reader_lands_once_the_reader_leaves() {
+            let (dir, _holder, contender) = open_rollback_journal_pair().await;
+            let reader =
+                rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
+            // A deferred transaction takes SHARED at its first read and keeps it
+            // until the transaction ends.
+            reader.execute_batch("BEGIN").expect("open the read");
+            let tables: i64 = reader
+                .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                    row.get(0)
                 })
-            }),
-        )
-        .await
-        .expect("the contended commit must not hang")
-        .expect("a reader leaving inside the budget must let the commit land");
+                .expect("read inside the transaction");
+            assert!(tables > 0, "the read touched the file, so SHARED is held");
 
-        assert!(
-            retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
-            "the commit must really have met the reader"
-        );
-        assert_eq!(
-            contender
-                .trust_check("/tmp/committed")
-                .await
-                .expect("read back"),
-            crate::TrustDecision::Trusted
-        );
-    }
+            let retries = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let observed = std::sync::Arc::clone(&retries);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.conn().with_conn(move |conn| {
+                    let tx = super::super::begin_with_lock_retry(
+                        conn,
+                        crate::db::TransactionBehavior::Immediate,
+                        |_| (),
+                    )?;
+                    tx.execute(
+                        "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                         VALUES ('/tmp/committed', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                        (),
+                    )
+                    .expect("RESERVED coexists with the reader, so the write lands");
+                    super::super::commit_observed(tx, |attempt| {
+                        observed.store(attempt, std::sync::atomic::Ordering::SeqCst);
+                        if attempt == 2 {
+                            reader.execute_batch("ROLLBACK").expect("end the read");
+                        }
+                    })
+                }),
+            )
+            .await
+            .expect("the contended commit must not hang")
+            .expect("a reader leaving inside the budget must let the commit land");
 
-    /// The same reader never leaving: the commit spends the whole budget, the
-    /// refusal is the typed exhaustion, and the transaction is rolled back, so
-    /// nothing it wrote is stored.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_commit_under_a_reader_that_stays_exhausts_the_cap_and_stores_nothing() {
-        let (dir, _holder, contender) = open_rollback_journal_pair().await;
-        let reader = rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
-        reader.execute_batch("BEGIN").expect("open the read");
-        let tables: i64 = reader
-            .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
-                row.get(0)
-            })
-            .expect("read inside the transaction");
-        assert!(tables > 0, "the read touched the file, so SHARED is held");
+            assert!(
+                retries.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+                "the commit must really have met the reader"
+            );
+            assert_eq!(
+                contender
+                    .trust_check("/tmp/committed")
+                    .await
+                    .expect("read back"),
+                crate::TrustDecision::Trusted
+            );
+        }
 
-        let outcome = tokio::time::timeout(
-            Duration::from_secs(5),
-            contender.conn().with_conn(|conn| {
-                let tx = super::begin_with_lock_retry(
-                    conn,
-                    crate::db::TransactionBehavior::Immediate,
-                    |_| (),
-                )?;
-                tx.execute(
-                    "INSERT INTO trusted_paths (path, kind, decision, decided_at)
-                     VALUES ('/tmp/refused', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
-                    (),
-                )
-                .expect("RESERVED coexists with the reader, so the write lands");
-                super::commit_with_lock_retry(tx)
-            }),
-        )
-        .await
-        .expect("the contended commit must not hang");
-
-        assert!(
-            matches!(
-                outcome,
-                Err(SettingsError::LockRetryExhausted {
-                    attempts: LOCK_RETRY_MAX_ATTEMPTS,
-                    primary_code: 5 | 6,
+        /// The same reader never leaving: the commit spends the whole budget, the
+        /// refusal is the typed exhaustion, and the transaction is rolled back, so
+        /// nothing it wrote is stored.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_commit_under_a_reader_that_stays_exhausts_the_cap_and_stores_nothing() {
+            let (dir, _holder, contender) = open_rollback_journal_pair().await;
+            let reader =
+                rusqlite::Connection::open(dir.path().join("settings.db")).expect("reader");
+            reader.execute_batch("BEGIN").expect("open the read");
+            let tables: i64 = reader
+                .query_row("SELECT count(name) FROM sqlite_master", (), |row| {
+                    row.get(0)
                 })
-            ),
-            "{outcome:?}"
-        );
-        reader.execute_batch("ROLLBACK").expect("end the read");
-        assert_eq!(
-            contender
-                .trust_check("/tmp/refused")
-                .await
-                .expect("read back"),
-            crate::TrustDecision::Unknown,
-            "a commit that never landed stored its row"
-        );
+                .expect("read inside the transaction");
+            assert!(tables > 0, "the read touched the file, so SHARED is held");
+
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.conn().with_conn(|conn| {
+                    let tx = super::super::begin_with_lock_retry(
+                        conn,
+                        crate::db::TransactionBehavior::Immediate,
+                        |_| (),
+                    )?;
+                    tx.execute(
+                        "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+                         VALUES ('/tmp/refused', 'dir', 'trusted', '2026-01-01T00:00:00Z')",
+                        (),
+                    )
+                    .expect("RESERVED coexists with the reader, so the write lands");
+                    super::super::commit_with_lock_retry(tx)
+                }),
+            )
+            .await
+            .expect("the contended commit must not hang");
+
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SettingsError::LockRetryExhausted {
+                        attempts: LOCK_RETRY_MAX_ATTEMPTS,
+                        primary_code: 5 | 6,
+                    })
+                ),
+                "{outcome:?}"
+            );
+            reader.execute_batch("ROLLBACK").expect("end the read");
+            assert_eq!(
+                contender
+                    .trust_check("/tmp/refused")
+                    .await
+                    .expect("read back"),
+                crate::TrustDecision::Unknown,
+                "a commit that never landed stored its row"
+            );
+        }
     }
 }
