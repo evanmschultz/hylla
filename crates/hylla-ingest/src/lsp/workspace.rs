@@ -422,6 +422,7 @@ impl Drop for LspWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::git_repo::GitRepo;
 
     fn dir_source(root: &Utf8Path) -> SourceTree {
         SourceTree::dir(root.to_owned())
@@ -515,39 +516,18 @@ mod tests {
     /// a directory the declaration does not name stays out.
     #[test]
     fn declared_dirs_are_linked_from_the_checkout_into_a_committed_copy() {
-        let origin = tempfile::tempdir().expect("tempdir");
-        let base = tempfile::tempdir().expect("tempdir");
-        let root = utf8(&origin);
-        for (path, body) in [
+        let (_origin, root, repo) = committed(&[
             ("web/app.ts", "export const a = 1;\n"),
             (".gitignore", "node_modules/\ntarget/\n"),
+        ]);
+        let base = tempfile::tempdir().expect("tempdir");
+        for (path, body) in [
             ("web/node_modules/react/index.d.ts", "export {};\n"),
             ("node_modules/left-pad/index.js", "module.exports = 1;\n"),
             ("target/debug/junk", "x"),
         ] {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().expect("parent").as_std_path()).expect("dirs");
-            std::fs::write(path.as_std_path(), body).expect("write");
+            repo.write_file(path, body.as_bytes());
         }
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(root.as_std_path())
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["add", "."]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "init",
-        ]);
         let source = SourceTree::open(&root, "main").expect("git source");
         assert!(source.is_committed_tree());
 
@@ -582,56 +562,17 @@ mod tests {
     }
 
     /// A repo on `main` holding `files`, committed and checked out.
-    fn committed(files: &[(&str, &str)]) -> (tempfile::TempDir, Utf8PathBuf) {
+    fn committed(files: &[(&str, &str)]) -> (tempfile::TempDir, Utf8PathBuf, GitRepo) {
         let origin = tempfile::tempdir().expect("tempdir");
         let root = utf8(&origin);
-        for (path, body) in files {
-            let path = root.join(path);
-            std::fs::create_dir_all(path.parent().expect("parent").as_std_path()).expect("dirs");
-            std::fs::write(path.as_std_path(), body).expect("write");
-        }
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(root.as_std_path())
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["add", "-A"]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "c",
-        ]);
-        (origin, root)
-    }
-
-    fn commit_all(root: &Utf8Path) {
-        for args in [
-            &["add", "-A"][..],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "next",
-            ],
-        ] {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(root.as_std_path())
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}: {out:?}");
-        }
+        let repo = GitRepo::init(origin.path());
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(path, body)| (path, body.as_bytes()))
+            .collect();
+        repo.commit("main", None, &files);
+        repo.checkout("main", &files);
+        (origin, root, repo)
     }
 
     fn mtime(path: &Utf8Path) -> std::time::SystemTime {
@@ -648,7 +589,8 @@ mod tests {
     /// beside the tracked files is left alone.
     #[test]
     fn a_keyed_copy_is_reused_and_only_what_the_branch_changed_is_rewritten() {
-        let (_origin, root) = committed(&[("a.rs", "a\n"), ("b.rs", "b\n"), ("gone.rs", "g\n")]);
+        let (_origin, root, repo) =
+            committed(&[("a.rs", "a\n"), ("b.rs", "b\n"), ("gone.rs", "g\n")]);
         let base = tempfile::tempdir().expect("tempdir");
         let first = LspWorkspace::open_keyed(
             &utf8(&base),
@@ -659,6 +601,11 @@ mod tests {
         .expect("open keyed");
         let tree = first.root().to_owned();
         std::fs::write(tree.join("server-wrote.txt").as_std_path(), "x").expect("server write");
+        // Any rewrite will lose this timestamp, even on a coarse filesystem.
+        std::fs::File::open(tree.join("a.rs"))
+            .expect("copied file")
+            .set_modified(std::time::UNIX_EPOCH)
+            .expect("backdate a.rs");
         let a_mtime = mtime(&tree.join("a.rs"));
         drop(first);
         assert!(
@@ -666,11 +613,14 @@ mod tests {
             "a keyed copy outlives its session"
         );
 
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(root.join("b.rs").as_std_path(), "b changed\n").expect("edit");
-        std::fs::remove_file(root.join("gone.rs").as_std_path()).expect("delete");
-        std::fs::write(root.join("new.rs").as_std_path(), "n\n").expect("add");
-        commit_all(&root);
+        let files: &[(&str, &[u8])] = &[
+            ("a.rs", b"a\n"),
+            ("b.rs", b"b changed\n"),
+            ("new.rs", b"n\n"),
+        ];
+        std::fs::remove_file(root.join("gone.rs")).expect("delete");
+        repo.commit("main", None, files);
+        repo.checkout("main", files);
         let second = LspWorkspace::open_keyed(
             &utf8(&base),
             "art-main",
@@ -696,7 +646,7 @@ mod tests {
     /// tree a running server reads.
     #[test]
     fn a_held_keyed_copy_refuses_a_second_open() {
-        let (_origin, root) = committed(&[("a.rs", "a\n")]);
+        let (_origin, root, _) = committed(&[("a.rs", "a\n")]);
         let base = tempfile::tempdir().expect("tempdir");
         let source = SourceTree::open(&root, "main").expect("source");
         let held = LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[]).expect("first");
@@ -711,7 +661,7 @@ mod tests {
     /// it, and outlive the session with it.
     #[test]
     fn a_keyed_copy_names_a_lasting_build_dir_outside_its_tree() {
-        let (_origin, root) = committed(&[("a.rs", "a\n")]);
+        let (_origin, root, _) = committed(&[("a.rs", "a\n")]);
         let base = tempfile::tempdir().expect("tempdir");
         let source = SourceTree::open(&root, "main").expect("source");
         let workspace = LspWorkspace::open_keyed(&utf8(&base), "k", &source, &[]).expect("open");
