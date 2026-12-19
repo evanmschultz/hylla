@@ -6,8 +6,8 @@ import {
   pairingDesktop,
 } from "@/features/pairing/desktop.test-support";
 import { DEFAULT_THEME_ID } from "@/modules/theme/types";
-import shippedNotices from "../../../../crates/hylla-settings/seed/notices.json";
 import shippedNoticeReadSync from "../../../../crates/hylla-settings/seed/notice_read_sync.json";
+import shippedNotices from "../../../../crates/hylla-settings/seed/notices.json";
 
 export type { Answer, Call };
 

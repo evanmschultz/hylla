@@ -6,8 +6,8 @@
  * recipe nor hosted CI. It is a local check.
  */
 
-import { describe, expect, it } from "vitest";
 import type { ModelSettingWire } from "@/lib/hylla/types";
+import { describe, expect, it } from "vitest";
 import { toDraft, toWire } from "./AlgoModelsPanel";
 
 describe("AlgoModelsPanel draft round trip", () => {

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { ThemeProvider } from "@/modules/theme";
-import { act, cleanup, render, screen } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Call,

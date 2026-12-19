@@ -2,11 +2,11 @@ import { REMOTE_PAUSED_EVENT } from "@/lib/remote/phoneLink";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act } from "react";
+import type { NetworkCheckView } from "./NetworkCheck";
 import type {
   PhoneLinkSettings,
   PhoneLinkSettingsView,
 } from "./PhoneLinkSettings";
-import type { NetworkCheckView } from "./NetworkCheck";
 import type { PhoneLinkRoutes, RoutesView } from "./RouteChoice";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */

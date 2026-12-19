@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+
+import { listBuiltinThemes } from "@/modules/theme";
 import catppuccinIcons from "@iconify-json/catppuccin/icons.json";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { listBuiltinThemes } from "@/modules/theme";
 import { EntryRow } from "../TreeRow";
 import * as fileIconsMod from "./fileIcons";
 import * as folderIconsMod from "./folderIcons";

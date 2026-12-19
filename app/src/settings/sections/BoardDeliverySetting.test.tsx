@@ -5,6 +5,7 @@ import type {
   HyllaClient,
   KanbanColumn,
 } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -12,7 +13,6 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, expect, it, vi } from "vitest";
 import { BoardDeliverySetting } from "./BoardDeliverySetting";
 

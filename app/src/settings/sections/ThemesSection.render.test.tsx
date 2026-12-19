@@ -4,6 +4,7 @@ import {
   LEGACY_THEME_FILE_EXT,
   THEME_IMPORT_ACCEPT,
 } from "@/modules/theme/themeFiles";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,7 +12,6 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsHost, themeAuthority } from "./settingsHost.test-support";
 import { ThemesSection } from "./ThemesSection";

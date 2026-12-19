@@ -2,6 +2,7 @@
 
 import { desktop } from "@/features/kanban/desktop.test-support";
 import type { FileTrustRow, TrustedPath } from "@/lib/hylla";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -9,7 +10,6 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TrustedFoldersSection } from "./TrustedFoldersSection";
 

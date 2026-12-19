@@ -28,9 +28,6 @@ const toast = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast }));
 
 import { useEditorDraft } from "@/modules/editor/lib/drafts";
-import { onPairingEndLeft } from "./pairingEndLeft";
-import purgeVectors from "./recovery-purge-vectors.json";
-import { endPairing } from "./remote/linkStatus";
 import {
   installedDeviceDrafts,
   OLDER_EDITOR_PREFIX,
@@ -40,6 +37,9 @@ import {
   useFieldDraft,
   writeFieldDraft,
 } from "./fieldDraft";
+import { onPairingEndLeft } from "./pairingEndLeft";
+import purgeVectors from "./recovery-purge-vectors.json";
+import { endPairing } from "./remote/linkStatus";
 
 /** A web view's storage, every key of it readable by the scan. */
 class WebStorage implements Storage {

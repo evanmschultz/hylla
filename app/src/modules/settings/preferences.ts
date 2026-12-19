@@ -1,5 +1,5 @@
-import { create } from "zustand";
 import { LOCAL_KEYS, readLocal, removeLocal } from "@/lib/storageNames";
+import { create } from "zustand";
 import {
   DEFAULT_PREFERENCES,
   loadPreferences,
