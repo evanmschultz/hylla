@@ -92,8 +92,8 @@ pub use head::{
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
-    carries_links, changes_since, check_link_keys, line_count, links_kept_by_key, mention_id,
-    people_on, person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
+    carries_links, changes_since, check_link_keys, check_link_text, line_count, links_kept_by_key,
+    mention_id, people_on, person_ids_on, pin_file, pin_file_reusing, plain_words, probe_link,
 };
 pub use names_offered::{NamesOffered, names_offered, names_offered_by};
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
@@ -480,6 +480,37 @@ impl Author {
     #[must_use]
     pub fn is_system(&self) -> bool {
         self.name == hylla_config::BOARD_SYSTEM
+    }
+
+    /// Apply the text/link rule to the writer, not the card's maker. Until
+    /// the page can drop a link with its words, keep the person's old behavior.
+    /// Look up aliases only on a mismatch; this never creates an identity.
+    ///
+    /// # Errors
+    /// The mismatch for an agent, or a failure reading board aliases.
+    pub async fn enforce_link_text(
+        &self,
+        settings: Option<&hylla_settings::SettingsDb>,
+        result: Result<(), LinkError>,
+    ) -> Result<(), WorkError> {
+        let Err(error) = result else { return Ok(()) };
+        if self.is_developer() {
+            return Ok(());
+        }
+        if let Some(settings) = settings {
+            let aliases = settings
+                .board_aliases()
+                .await
+                .map_err(|source| WorkError::AuthorId {
+                    name: self.name.clone(),
+                    source: Box::new(source),
+                })?;
+            let names = hylla_settings::BoardNames::new(aliases, Vec::new());
+            if names.current(self.as_str()) == names.current(DEVELOPER) {
+                return Ok(());
+            }
+        }
+        Err(error.into())
     }
 
     /// Whether this is the person the board notifies, who never needs telling
@@ -878,6 +909,20 @@ impl WorkNode {
         } else {
             first.clone()
         }
+    }
+
+    /// Only body or link edits must repair legacy mismatches.
+    fn check_changed_text(&self, body: &str, links: &[Link]) -> Result<(), LinkError> {
+        if carries_links(self.kind) && (body != self.body || links != self.links) {
+            check_link_text(
+                self.title
+                    .as_deref()
+                    .filter(|_| self.kind == WorkNodeKind::Question),
+                body,
+                links.iter().map(|l| l.key.as_str()),
+            )?;
+        }
+        Ok(())
     }
 
     /// A new node of `kind` carrying nothing but its text: every field a kind
@@ -4902,6 +4947,24 @@ impl WorkGraph {
             links: answer_links,
         } = answer;
         settle.columns.admit(settle.column)?;
+        answer
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                check_link_text(
+                    None,
+                    &answer.body,
+                    answer.links.iter().map(|l| l.key.as_str()),
+                ),
+            )
+            .await?;
+        answer
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                card.check_changed_text(&settle.body, &card.links),
+            )
+            .await?;
         let from = card
             .column
             .clone()
@@ -5183,6 +5246,27 @@ impl WorkGraph {
             }
         }
 
+        // Only the board's own question repeats its card verbatim, without a second
+        // copy of the card's targets. A follow-up is caused by another question.
+        let question = fresh.kind == WorkNodeKind::Question;
+        let mirror = question
+            && fresh.title.is_some()
+            && links.iter().any(|(kind, card)| {
+                *kind == WorkEdgeKind::On && links.contains(&(WorkEdgeKind::CausedBy, card.clone()))
+            });
+        if carries_links(fresh.kind) && !mirror {
+            fresh
+                .author
+                .enforce_link_text(
+                    self.author_ids.as_ref(),
+                    check_link_text(
+                        fresh.title.as_deref().filter(|_| question),
+                        &fresh.body,
+                        fresh.links.iter().map(|l| l.key.as_str()),
+                    ),
+                )
+                .await?;
+        }
         // Each writer's id is looked up, and a new one kept, only once every
         // check above has passed, so a refused write leaves settings.db as it
         // was.
@@ -6089,8 +6173,15 @@ impl WorkGraph {
             }
         }
 
-        let mut updated = read;
+        let mut updated = read.clone();
         change(&mut updated);
+        updated
+            .author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                read.check_changed_text(&updated.body, &updated.links),
+            )
+            .await?;
         updated.uuid = Uuid::new_v4();
         self.identify(&mut updated).await?;
         let mut mint = mint;
@@ -6515,6 +6606,7 @@ impl WorkGraph {
         for write in &orders {
             columns.admit(&write.column)?;
         }
+        let now = self.current(expected).await?;
         let own_to = change.to.as_deref().unwrap_or(&[]);
         let resolved = match links {
             Some(LinkChange::Replace(links)) => Some(
@@ -6529,7 +6621,7 @@ impl WorkGraph {
             ),
             Some(LinkChange::ByKey { add, remove }) => {
                 let kept = links_kept_by_key(
-                    &expected.links,
+                    &now.links,
                     add.links.iter().map(|l| l.key.as_str()),
                     &remove,
                 )?;
@@ -6540,23 +6632,24 @@ impl WorkGraph {
             }
             None => None,
         };
+        let final_links = resolved.as_ref().map_or(&now.links, |r| &r.links);
+        line.author
+            .enforce_link_text(
+                self.author_ids.as_ref(),
+                now.check_changed_text(change.body.as_deref().unwrap_or(&now.body), final_links),
+            )
+            .await?;
         // Links that resolve to what the card holds, with nothing else
         // changed, are no edit: no version, no thread line.
-        let mut read_now = None;
         if let Some(resolved) = &resolved
             && change.is_empty()
             && orders.is_empty()
             && resolved.riders.is_empty()
             && queue_parts.0.is_empty()
             && queue_parts.1.is_empty()
+            && now.links == resolved.links
         {
-            let now = self.current(expected).await?;
-            if now.links == resolved.links {
-                return Ok(now);
-            }
-            // The version the write copies: read once, since the write's own guard on
-            // `expected` refuses it if another writer moves the card after this read.
-            read_now = Some(now);
+            return Ok(now);
         }
         // Known by id once every check on the request has passed, so a refused
         // change keeps no new id, and before the card's next version is copied
@@ -6570,12 +6663,9 @@ impl WorkGraph {
         let mut revisions: Vec<(WorkNode, WorkNode)> = Vec::new();
         let mut moves = None;
         let card_after = if change.is_empty() && resolved.is_none() {
-            self.current(expected).await?
+            now
         } else {
-            let mut next = match read_now {
-                Some(now) => now,
-                None => self.current(expected).await?,
-            };
+            let mut next = now;
             if let Some(resolved) = resolved {
                 moves = Some(self.link_edge_moves(&next, &resolved.edges).await?);
                 next.links = resolved.links;
@@ -8117,6 +8207,125 @@ mod tests {
             second.node(&made.id).await,
             Err(WorkError::Storage(StorageError::NodeNotFound { .. }))
         ));
+    }
+
+    #[tokio::test]
+    async fn old_drift_survives_unrelated_writes_until_repaired() {
+        let work = WorkGraph::from_storage(Arc::new(open_in_memory().await.unwrap()))
+            .await
+            .unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let board = Board::new(&work, &settings);
+        let mut cascade = Cascade::new();
+        cascade
+            .push(hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let author = Author::new("orch").unwrap();
+        let id = work.id_for(WorkNodeKind::Card, "old").unwrap();
+        // Seed a pre-rule row through storage, without a bypass in the writer.
+        let mut old = WorkNode::fresh(
+            id.clone(),
+            WorkNodeKind::Card,
+            author.clone(),
+            "[lost](./ref/k)".into(),
+        );
+        old.title = Some("Old".into());
+        old.column = Some("backlog".into());
+        old.to = vec!["reader".into()];
+        work.land_forward(|at| {
+            Ok((
+                ChangeSet {
+                    scope: work.scope.clone(),
+                    evict_file_paths: vec![],
+                    nodes: vec![work.row(&old, "old", SnapshotWindow::open(at))?],
+                    edges: vec![],
+                },
+                CasExpectation {
+                    node_id: id.clone(),
+                    expected_snapshot_start: at,
+                    intent: CasIntent::InitializeContent {
+                        expected: InitializeContentExpected::Missing,
+                        requires_open: BTreeSet::new(),
+                    },
+                },
+            ))
+        })
+        .await
+        .unwrap()
+        .1
+        .unwrap();
+        let old = work.node(&id).await.unwrap();
+        let renamed = board
+            .edit(&old, &author, Some("Renamed".into()), None, &limits)
+            .await
+            .unwrap();
+        let named = board
+            .set_editors(&renamed, &author, vec!["scribe".into()])
+            .await
+            .unwrap();
+        let moved = work
+            .move_card(
+                &named,
+                author.clone(),
+                "waiting_on_human",
+                &DeclaredColumns::new(["backlog", "waiting_on_human"]).unwrap(),
+            )
+            .await
+            .unwrap();
+        let mirror = work
+            .ask_about_card(&moved, author.clone(), &limits, None)
+            .await
+            .unwrap();
+        assert_eq!(mirror.body, old.body);
+        let ordinary = NewQuestion {
+            key: "ordinary".into(),
+            author: author.clone(),
+            title: mirror.title.unwrap(),
+            body: mirror.body,
+            refs: vec![],
+            to: vec![],
+            terminal: None,
+        };
+        let err = work.ask(&id, ordinary, &limits, &[]).await.unwrap_err();
+        assert!(err.to_string().contains("Missing from links: k."), "{err}");
+        work.record_receipt(&id, &Author::new("reader").unwrap(), ReceiptStage::Received)
+            .await
+            .unwrap();
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "note".into(),
+                author: author.clone(),
+                body: "Normal".into(),
+                to: vec![],
+            },
+            &[(WorkEdgeKind::On, id.clone())],
+        )
+        .await
+        .unwrap();
+        let archived = work.archive_card(&moved, author.clone()).await.unwrap();
+        let restored = work
+            .unarchive_card(&archived, author.clone())
+            .await
+            .unwrap();
+        assert_eq!(restored.body, old.body);
+        let before = work.high_water().await.unwrap();
+        let err = board
+            .edit(
+                &restored,
+                &author,
+                None,
+                Some("still [lost](./ref/k)".into()),
+                &limits,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Missing from links: k."), "{err}");
+        assert_eq!(work.high_water().await.unwrap(), before);
+        board
+            .edit(&restored, &author, None, Some("repaired".into()), &limits)
+            .await
+            .unwrap();
     }
 
     /// A payload names no unknown-field refusal, so a build reads a row a

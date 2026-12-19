@@ -1230,7 +1230,7 @@ export interface KanbanEntry {
   receipts?: KanbanReceipt[];
   /** On the answer to a settings request, the person's decision. */
   settings_decision?: KanbanSettingsDecision;
-  /** What its text links to, by key; the text is never read for them. */
+  /** What its text links to, by key. The keys must match the references in the text. */
   links?: KanbanLink[];
 }
 

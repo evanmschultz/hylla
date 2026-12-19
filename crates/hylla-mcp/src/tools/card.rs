@@ -1907,9 +1907,9 @@ pub struct PatchLines {
 /// What `ops` means on `hylla_card_patch`.
 const PATCH_OPS_DOC: &str = "Changes to the text, applied together against the text as read, so line numbers never shift between ops. Each names a unit from hylla_card_outline by unit.region_hash, and unit.lines {start, end} when two units hold the same text. A unit is exactly its start_byte..end_byte, so a paragraph inside a list item is not the item. op replace puts text in place of those bytes; a unit that ends on its line break, as a paragraph or heading does, keeps one, added when the text lacks it, and a table row takes the text as given; insert_after and insert_before put text at the unit's end or start byte, on a line of its own; remove takes those bytes out, and a table row's line break with it, and takes no text. A hash no unit holds (its text changed) is refused as unit-conflict, one several units hold without lines as unit-ambiguous, and two ops on the same bytes as unit-overlap; any refusal writes nothing.";
 /// What `links_add` means.
-const LINKS_ADD_DOC: &str = "Links that join the card, each a key and target as links on hylla_card_edit takes them. A key the card keeps is refused as link-key-taken; every link not named in links_remove stays exactly as stored.";
+const LINKS_ADD_DOC: &str = "Links that join the card, each a key and target as links on hylla_card_edit takes them. A key the card keeps is refused as link-key-taken; every link not named in links_remove stays exactly as stored. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused.";
 /// What `links_remove` means.
-const LINKS_REMOVE_DOC: &str = "Keys of links that go. A key the card does not hold is refused as link-key-unknown. This is the way to drop a link to a card whose work is still open.";
+const LINKS_REMOVE_DOC: &str = "Keys of links that go. A key the card does not hold is refused as link-key-unknown. This is the way to drop a link to a card whose work is still open. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused.";
 
 /// `hylla_card_outline` output.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1942,7 +1942,7 @@ pub struct CardUnitDto {
 }
 
 /// What `links` means on `hylla_card_edit`.
-const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] removes them all, and omitted keeps them. Give each a key and write [label](./ref/<key>) in the text where it goes. target.kind is card (card_id: its key, the card_id hylla_board_get returns, as is the card_id hylla_card_get returns; a card may link itself), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named, and whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. Leaving out a link to a card whose work is still open, neither archived nor in a column board.settled declares, is refused as link-drop-open; drop such a link by its key with hylla_card_patch links_remove.";
+const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] removes them all, and omitted keeps them. Give each a key and write [label](./ref/<key>) in the text where it goes. target.kind is card (card_id: its key, the card_id hylla_board_get returns, as is the card_id hylla_card_get returns; a card may link itself), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named, and whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. Leaving out a link to a card whose work is still open, neither archived nor in a column board.settled declares, is refused as link-drop-open; drop such a link by its key with hylla_card_patch links_remove. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused.";
 
 /// `hylla_card_style` input.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3224,7 +3224,7 @@ impl CorpusRefWire {
 }
 
 /// One link an item carries beside its text: the text holds `[label](./ref/<key>)`, and this says
-/// what `key` points at. Nothing is ever read back out of the text.
+/// what `key` points at. The keys must match the references in the text.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkWire {
@@ -3334,7 +3334,7 @@ pub enum LinkTargetDto {
 }
 
 /// What `links` means on every board write that takes it, served as that argument's description.
-const LINKS_DOC: &str = "Links beside the text. Give each a key and write [label](./ref/<key>) in the text where it goes; the text is never read for links. target.kind is card (card_id: its key, and your own card's is the card_id hylla_card_get returns; a card may link itself once it is made), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named. So it always shows the lines linked; whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. A comment link reads back with the card_id of the card it is on. Every link is checked before anything is written.";
+const LINKS_DOC: &str = "Links beside the text. Give each a key and write [label](./ref/<key>) in the text where it goes. target.kind is card (card_id: its key, and your own card's is the card_id hylla_card_get returns; a card may link itself once it is made), comment (node_id of a comment, question, answer or outcome), file (path: absolute; lines: {start, end}, omitted for the whole file; branch: only when the folder's git HEAD is on no branch, naming the branch it is compared with) or person (name of someone on the card, or named in this item's to). A file link attaches the file to the card, pinned to the commit HEAD is at in its folder (or to its bytes when no commit holds it); no other commit can be named. So it always shows the lines linked; whoever opens it in Hylla is asked first whether they trust the file. A person link is a mention and sends nothing: only to sends. A comment link reads back with the card_id of the card it is on. Every link is checked before anything is written. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused.";
 
 /// What `ask` means on a create and on a move, served as that argument's description.
 /// The switch sits beside the rule it gates, a card entering a `needs_human` column
@@ -5794,6 +5794,9 @@ impl HyllaServer {
         };
         note.check_escalation()?;
         // Last, so a refusal above never leaves a copy made for a link.
+        if links.iter().any(is_mention) {
+            check_wire_text(tool, None, &note.body, &links)?;
+        }
         note.links = self.wire_links(tool, work, Some(&note.card), links).await?;
         self.write_note(work, note).await
     }
@@ -5833,6 +5836,9 @@ impl HyllaServer {
             links: WireLinks::default(),
         };
         // Last, so a refusal above never leaves a copy made for a link.
+        if params.links.iter().any(is_mention) {
+            check_wire_text(tool, None, &note.body, &params.links)?;
+        }
         note.links = self
             .wire_links(tool, work, Some(&note.card), params.links)
             .await?;
@@ -7182,6 +7188,9 @@ impl HyllaServer {
             .await?;
         // Probed before any write, so a bad path refuses with nothing written.
         step.files = self.probe_files(TOOL, params.attachments).await?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(TOOL, None, &step.new.body, &params.links)?;
+        }
         step.links = self.wire_links(TOOL, work, None, params.links).await?;
         self.apply_create(work, &mut plan, step).await
     }
@@ -8168,6 +8177,21 @@ impl HyllaServer {
                 ..card_state(key, changed.card, None)
             });
         }
+        if let Some(wire) = &params.links
+            && wire.iter().any(is_mention)
+        {
+            let names = self
+                .settings_db()
+                .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?
+                .board_names()
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, READING_NAMES, source))?;
+            // Resolving known people is read-only. Let the writer compare the
+            // resolved list, including a title edit that resends old links.
+            if wire.iter().any(|l| matches!(&l.target, LinkTargetWire::Person { name } if names.id_of(name).is_none())) {
+                check_wire_text(TOOL, None, params.body.as_deref().unwrap_or(&card.body), wire)?;
+            }
+        }
         let links = match params.links {
             Some(wire) => Some(
                 self.wire_links(TOOL, self.work_for(TOOL)?, Some(&card.id), wire)
@@ -8254,6 +8278,57 @@ impl HyllaServer {
         self.apply_patch(step).await
     }
 
+    fn patched_text(
+        tool: &'static str,
+        card: &WorkNode,
+        ops: &[PatchOpWire],
+        links_add: &[LinkWire],
+        links_remove: &[String],
+    ) -> Result<Option<String>, CardToolError> {
+        let ops: Vec<units::Op<'_>> = ops
+            .iter()
+            .map(|op| units::Op {
+                kind: match op.op {
+                    PatchOpKind::Replace => units::OpKind::Replace,
+                    PatchOpKind::InsertAfter => units::OpKind::InsertAfter,
+                    PatchOpKind::InsertBefore => units::OpKind::InsertBefore,
+                    PatchOpKind::Remove => units::OpKind::Remove,
+                },
+                hash: &op.unit.region_hash,
+                lines: op.unit.lines.map(|l| (l.start, l.end)),
+                text: op.text.as_deref(),
+            })
+            .collect();
+        let body = if ops.is_empty() {
+            None
+        } else {
+            Some(
+                units::patched(&card.body, &ops).map_err(|source| CardToolError::Unit {
+                    tool,
+                    source: Box::new(source),
+                })?,
+            )
+        };
+        let kept = hylla_work::links_kept_by_key(
+            &card.links,
+            links_add.iter().map(|l| l.key.as_str()),
+            links_remove,
+        )
+        .map_err(|source| CardToolError::refused_or_work(tool, WorkError::Link(source)))?;
+        if body.as_ref().is_some_and(|b| b != &card.body)
+            || !links_add.is_empty()
+            || !links_remove.is_empty()
+        {
+            let keys = kept
+                .iter()
+                .map(|l| l.key.as_str())
+                .chain(links_add.iter().map(|l| l.key.as_str()));
+            hylla_work::check_link_text(None, body.as_deref().unwrap_or(&card.body), keys)
+                .map_err(|source| CardToolError::refused_or_work(tool, WorkError::Link(source)))?;
+        }
+        Ok(body)
+    }
+
     /// Checks a patch whole before anything is written: the card at the version read, every
     /// op resolved to one unit of its text, every key named, then the links added resolved,
     /// last, so a refusal above never leaves a copy made for one.
@@ -8279,37 +8354,13 @@ impl HyllaServer {
         {
             return Err(CardToolError::EditAfterBatchItem { tool, card_id: key });
         }
-        let ops: Vec<units::Op<'_>> = request
-            .ops
-            .iter()
-            .map(|op| units::Op {
-                kind: match op.op {
-                    PatchOpKind::Replace => units::OpKind::Replace,
-                    PatchOpKind::InsertAfter => units::OpKind::InsertAfter,
-                    PatchOpKind::InsertBefore => units::OpKind::InsertBefore,
-                    PatchOpKind::Remove => units::OpKind::Remove,
-                },
-                hash: &op.unit.region_hash,
-                lines: op.unit.lines.map(|l| (l.start, l.end)),
-                text: op.text.as_deref(),
-            })
-            .collect();
-        let body = if ops.is_empty() {
-            None
-        } else {
-            Some(
-                units::patched(&card.body, &ops).map_err(|source| CardToolError::Unit {
-                    tool,
-                    source: Box::new(source),
-                })?,
-            )
-        };
-        hylla_work::links_kept_by_key(
-            &card.links,
-            request.links_add.iter().map(|l| l.key.as_str()),
+        let body = Self::patched_text(
+            tool,
+            &card,
+            &request.ops,
+            &request.links_add,
             &request.links_remove,
-        )
-        .map_err(|source| CardToolError::refused_or_work(tool, WorkError::Link(source)))?;
+        )?;
         let links = self
             .wire_links_in_plan(tool, work, Some(&card.id), request.links_add, planned)
             .await?;
@@ -8620,6 +8671,70 @@ impl HyllaServer {
         self.refuse_pinned(BOARD_BATCH)?;
         let work = self.work_for(BOARD_BATCH)?;
         let mut plan = BoardPlan::default();
+        // Only an earlier person link could mint an id before an edit's normal planning.
+        let mut may_mint = false;
+        // Check the whole batch before resolving even the first person link.
+        let has_mentions = params.items.iter().any(|item| match item {
+            BoardBatchItem::Create { links, .. }
+            | BoardBatchItem::Comment { links, .. }
+            | BoardBatchItem::Outcome { links, .. }
+            | BoardBatchItem::Ask { links, .. }
+            | BoardBatchItem::Edit {
+                links_add: links, ..
+            } => links.iter().any(is_mention),
+            _ => false,
+        });
+        for (index, item) in params.items.iter().enumerate() {
+            let (headline, body, links) = match item {
+                BoardBatchItem::Create { body, links, .. }
+                | BoardBatchItem::Comment { body, links, .. }
+                | BoardBatchItem::Outcome { body, links, .. } => (None, body, links),
+                BoardBatchItem::Ask {
+                    title, body, links, ..
+                } => (Some(title.as_str()), body, links),
+                BoardBatchItem::Edit {
+                    card_key,
+                    version,
+                    patch,
+                    links_add,
+                    links_remove,
+                    ..
+                } => {
+                    if may_mint {
+                        let tool = item.tool();
+                        let check = async {
+                            let (_, card, _) =
+                                self.board_card(tool, card_key, &params.author).await?;
+                            let card = work
+                                .as_shown(&card.id, version)
+                                .await
+                                .map_err(|source| CardToolError::refused_or_work(tool, source))?;
+                            Self::patched_text(tool, &card, patch, links_add, links_remove)
+                        }
+                        .await;
+                        check.map_err(|source| CardToolError::BatchItem {
+                            batch: BOARD_BATCH,
+                            index,
+                            source: Box::new(source),
+                        })?;
+                    }
+                    may_mint |= links_add.iter().any(is_mention);
+                    continue;
+                }
+                _ => continue,
+            };
+            may_mint |= links.iter().any(is_mention);
+            if !has_mentions {
+                continue;
+            }
+            check_wire_text(item.tool(), headline, body, links).map_err(|source| {
+                CardToolError::BatchItem {
+                    batch: BOARD_BATCH,
+                    index,
+                    source: Box::new(source),
+                }
+            })?;
+        }
         let mut steps = Vec::with_capacity(params.items.len());
         for (index, item) in params.items.into_iter().enumerate() {
             let tool = item.tool();
@@ -8656,6 +8771,16 @@ impl HyllaServer {
             .existing_card(work, CARD_BATCH, &params.card_id)
             .await?;
         let mut steps = Vec::with_capacity(params.items.len());
+        for (index, item) in params.items.iter().enumerate() {
+            let (tool, _, body, links) = item.parts();
+            check_wire_text(tool, None, body, links).map_err(|source| {
+                CardToolError::BatchItem {
+                    batch: CARD_BATCH,
+                    index,
+                    source: Box::new(source),
+                }
+            })?;
+        }
         let CardBatchParams {
             card_id,
             agent_id,
@@ -8753,6 +8878,30 @@ impl HyllaServer {
         plan: &mut BoardPlan,
         steps: Vec<(&'static str, serde_json::Value, Planned)>,
     ) -> Result<BatchOutput, CardToolError> {
+        // Non-mention targets have now passed their own checks. Keep their
+        // typed refusals, but refuse mismatches before the first audit/write.
+        for (index, (tool, _, step)) in steps.iter().enumerate() {
+            let (headline, body, links) = match step {
+                Planned::Board(BoardStep::Create(s)) => (None, &s.new.body, &s.links),
+                Planned::Board(BoardStep::Ask(s)) => {
+                    (Some(s.question.title.as_str()), &s.question.body, &s.links)
+                }
+                Planned::Board(BoardStep::Note(s)) | Planned::Note(s) => (None, &s.body, &s.links),
+                _ => continue,
+            };
+            if let Err(error) = hylla_work::check_link_text(
+                headline,
+                body,
+                links.links.links.iter().map(|l| l.key.as_str()),
+            ) {
+                discard_planned(steps.iter().map(|(_, _, step)| step));
+                return Err(CardToolError::BatchItem {
+                    batch,
+                    index,
+                    source: Box::new(CardToolError::refused_or_work(tool, WorkError::Link(error))),
+                });
+            }
+        }
         let audit = self.item_audit(batch)?;
         let mut items = Vec::with_capacity(steps.len());
         let mut stopped: Option<String> = None;
@@ -9591,6 +9740,14 @@ impl HyllaServer {
         let card = work
             .id_for(WorkNodeKind::Card, &step.card_key)
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(
+                TOOL,
+                Some(&step.question.title),
+                &step.question.body,
+                &params.links,
+            )?;
+        }
         step.links = self
             .wire_links(TOOL, work, Some(&card), params.links)
             .await?;
@@ -9657,6 +9814,14 @@ impl HyllaServer {
             to: asker,
             not_held,
         } = self.reply_to(TOOL, question.author.as_str()).await;
+        if params.links.iter().any(is_mention) {
+            check_wire_text(
+                TOOL,
+                params.follow_up.as_ref().map(|q| q.title.as_str()),
+                &params.body,
+                &params.links,
+            )?;
+        }
         let (reply, pushed, queue_push_failed) = match params.follow_up {
             None => {
                 limits.check_body("answer", &params.body).map_err(refuse)?;
@@ -9883,6 +10048,23 @@ impl LandedFiles {
             }
         }
     }
+}
+
+fn is_mention(link: &LinkWire) -> bool {
+    matches!(link.target, LinkTargetWire::Person { .. })
+}
+
+/// Ask the core before a batch can land an earlier item, or a mention can mint an id.
+fn check_wire_text(
+    tool: &'static str,
+    headline: Option<&str>,
+    body: &str,
+    links: &[LinkWire],
+) -> Result<(), CardToolError> {
+    let keys = links.iter().map(|l| l.key.as_str());
+    hylla_work::check_link_keys(keys.clone())
+        .and_then(|()| hylla_work::check_link_text(headline, body, keys))
+        .map_err(|e| CardToolError::refused_or_work(tool, WorkError::Link(e)))
 }
 
 /// An item's links made ready for its write, and the copies pinning them saved into the
@@ -10827,7 +11009,7 @@ impl HyllaServer {
     /// Comments on the card the caller reaches.
     #[tool(
         name = "hylla_card_comment",
-        description = "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The orchestrator may address it with to, e.g. [\"planner\"]: each named session gets it over its board channel, and the developer's phone is told only when to is omitted or names developer (notify says elsewhere). The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Adds a comment to a kanban card and notifies the developer as a question does, unless he wrote it or the card is archived, when notify says archived. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author, and with escalate true sends it as an escalation, which also puts the card back on top of its column; an escalation on an archived card, or written as developer, is refused. The orchestrator may address it with to, e.g. [\"planner\"]: each named session gets it over its board channel, and the developer's phone is told only when to is omitted or names developer (notify says elsewhere). The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_comment_tool(
         &self,
@@ -10885,7 +11067,7 @@ impl HyllaServer {
     /// Asks a question on the pinned card as the pinned agent.
     #[tool(
         name = "hylla_card_ask",
-        description = "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Raises a question on the pinned kanban card as the pinned agent. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_ask_tool(
         &self,
@@ -10900,7 +11082,7 @@ impl HyllaServer {
     /// Records an outcome on the card the caller reaches.
     #[tool(
         name = "hylla_card_outcome",
-        description = "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Records an outcome on a kanban card. A card-pinned agent writes on its pinned card as itself and can name no other card. The orchestrator names the card with card_key and the writer with author. The body is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_outcome_tool(
         &self,
@@ -10930,7 +11112,7 @@ impl HyllaServer {
     /// Posts a card to a declared column.
     #[tool(
         name = "hylla_card_create",
-        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question; ask false makes the card there without asking him. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns."
+        description = "Orch-only: posts a kanban card to a declared column, with a title, full text, optional refs to corpus nodes and work nodes, and an optional parent card. The text is Markdown, shown rendered. A column declared needs_human makes the card ask the developer once: a question from its title and text, pushed like any question; ask false makes the card there without asking him. to, e.g. [\"planner\"], sends the card to each named session over its board channel. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends), and on a new card whoever to names is on it; a card may link itself only once it is made, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_create_tool(
         &self,
@@ -11005,7 +11187,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. make_project_owned: true on its own permanently gives an agent's card to the project, clears editors and shows system as maker. Only an orch writing under its live name claim can do this here. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. make_project_owned: true on its own permanently gives an agent's card to the project, clears editors and shows system as maker. Only an orch writing under its live name claim can do this here. hylla_card_history keeps earlier text and who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. For partial edits use hylla_card_outline and hylla_card_patch. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -11035,7 +11217,7 @@ impl HyllaServer {
     /// Changes a board card's text by unit and its links by key.
     #[tool(
         name = "hylla_card_patch",
-        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Any refusal writes nothing."
+        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Any refusal writes nothing. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_patch_tool(
         &self,
@@ -11260,7 +11442,7 @@ impl HyllaServer {
     /// Asks the developer a question on a card.
     #[tool(
         name = "hylla_question_ask",
-        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_question_ask_tool(
         &self,
@@ -11275,7 +11457,7 @@ impl HyllaServer {
     /// Many board writes in one call, checked whole before any lands.
     #[tool(
         name = "hylla_board_batch",
-        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach, edit, ack), each with its single tool's arguments and checks; edit is hylla_card_patch's (version, title, patch, links_add, links_remove) and ack is hylla_card_ack's; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing; an edit of a card an earlier item in the batch names is refused as edit-after-batch-item, so put the edit first. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item that writes text (create, ask, comment, outcome) takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: applies many board writes in order (create, move, archive, unarchive, ask, comment, outcome, attach, edit, ack), each with its single tool's arguments and checks; edit is hylla_card_patch's (version, title, patch, links_add, links_remove) and ack is hylla_card_ack's; a comment notifies the developer as a question does unless its card is archived or its to names other sessions and not him, and escalate true also puts its card back on top of its column. Every item is checked before any is written, so one bad item writes nothing; an edit of a card an earlier item in the batch names is refused as edit-after-batch-item, so put the edit first. Each item gets its own audit row and outcome; a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item that writes text (create, ask, comment, outcome) takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_board_batch_tool(
         &self,
@@ -11290,7 +11472,7 @@ impl HyllaServer {
     /// Many writes onto the pinned card in one call.
     #[tool(
         name = "hylla_card_batch",
-        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Adds many comments, questions and outcomes to the pinned kanban card as the pinned agent, in order. Every item is checked before any is written; each gets its own audit row and outcome, and a write that fails midway stops the batch and the error lists which items landed. Card text in every item is Markdown, shown rendered. Each item takes links, which tie the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_card_batch_tool(
         &self,
@@ -11305,7 +11487,7 @@ impl HyllaServer {
     /// Answers a question, or records a clarifying question as its reply.
     #[tool(
         name = "hylla_question_answer",
-        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: answers a question (one answer each), or with follow_up records a clarifying question linked to it by caused_by; the original stays open. The reply is Markdown, shown rendered. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. Every link in the list must be named in the text. Every ./ref/ link in the text must have a key in the list. A write that breaks either rule is refused."
     )]
     async fn hylla_question_answer_tool(
         &self,

@@ -427,6 +427,15 @@ async fn each_edit_of_a_card_is_its_history_not_its_thread() {
     for format in BOARD_FORMATS {
         let dir = tempfile::tempdir().expect("dir");
         let (work, settings) = board(&dir, format).await;
+        // The fixture writes under the person's current name, not the reserved spelling.
+        settings
+            .setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": {"developer": person().as_str()}}),
+            )
+            .await
+            .expect("person alias");
+        let work = work.with_author_ids(settings.clone());
         let linked = remarked_card(&work).await;
         let card_id = remarked_card_by(&work, person(), "own", "Own card").await;
         let link = LinkRequest {
