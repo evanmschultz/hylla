@@ -590,6 +590,26 @@ fn an_emptied_profile_folder_keeps_its_locks_and_touches_nothing_beside_it() {
 }
 
 #[test]
+fn untagged_nested_output_needs_a_real_build_dir_and_cargo_build_lock() {
+    let arg = "/vol/gate/nested";
+    for profile in ["debug", "release"] {
+        let (d, open, place) = volume();
+        let root = format!("{arg}/{profile}");
+        let lock = format!("{root}/.cargo-build-lock");
+        d.dir(&format!("{root}/build/foo/0123456789abcdef/out"));
+        d.dir(&format!("{root}/build/foo/0123456789abcdef/fingerprint"));
+        one(&d, &open, &place, arg, true);
+        assert!(d.has(arg));
+        d.link(&lock, "/elsewhere/precious");
+        one(&d, &open, &place, arg, true);
+        assert!(d.has(arg));
+        d.file(&lock, 0);
+        let r = one(&d, &open, &place, arg, true);
+        assert!(!d.has(arg), "{:?}", r.lines);
+    }
+}
+
+#[test]
 fn a_claimed_folder_is_emptied_and_a_stray_removed_whole() {
     let cases = [
         (
