@@ -43,6 +43,7 @@ pub fn register(root: &Path) -> io::Result<()> {
         &std::env::current_exe()?,
         account.home.as_std_path(),
         root,
+        report,
         || {
             let owner = SystemProcesses
                 .instance(std::process::id())
@@ -58,9 +59,11 @@ fn register_gui(
     exe: &Path,
     home: &Path,
     root: &Path,
+    log: impl FnOnce(&str),
     identity: impl FnOnce() -> io::Result<(PathBuf, Instance)>,
 ) -> io::Result<()> {
     if exe != Path::new(PROGRAM) || root != home.join("Library/Application Support/io.hylla.app") {
+        log("not the installed app: no crash keeper for this copy");
         return Ok(());
     }
     let (state, owner) = identity()?;
@@ -381,11 +384,14 @@ mod tests {
         let identity = || Ok((dir.path().to_owned(), owner));
         let home = Path::new("/Users/example");
         let root = Path::new("/Users/example/Library/Application Support/io.hylla.app");
-        register_gui(Path::new("/tmp/Hylla"), home, root, identity).unwrap();
+        let mut lines = Vec::new();
+        let mut log = |line: &str| lines.push(line.to_owned());
+        register_gui(Path::new("/tmp/Hylla"), home, root, &mut log, identity).unwrap();
         register_gui(
             Path::new(PROGRAM),
             home,
             Path::new("/tmp/test-root"),
+            &mut log,
             identity,
         )
         .unwrap();
@@ -394,10 +400,15 @@ mod tests {
             Path::new("/Applications/Hylla.app/Contents/MacOS/Hylla"),
             home,
             root,
+            &mut log,
             identity,
         )
         .unwrap();
         assert_eq!(registered(dir.path()).unwrap(), owner);
+        assert_eq!(
+            lines,
+            ["not the installed app: no crash keeper for this copy"; 2]
+        );
     }
 
     #[test]

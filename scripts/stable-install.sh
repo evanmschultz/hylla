@@ -792,17 +792,23 @@ keeper_pause() {
   test ! -L "$HOME/Library" && test ! -L "$HOME/Library/LaunchAgents" || return 1
   if present "$plist"; then keeper_owned "$plist" || return 1; fi
   if ! present "$STATE/keeper-paused"; then mkdir -m 700 "$STATE/keeper-paused" || return 1; fi
+  keeper_warning 'cannot confirm watcher is unloaded'
   test -d "$STATE/keeper-paused" && test ! -L "$STATE/keeper-paused" || return 1
   keeper_say 'Crash keeper paused. If interrupted, check the app and run --recover.'
   # Like the nightly timer, wait for removal: bootout can return before it finishes.
   for ((n=0; n<=50; n++)); do
     if keeper_ctl print "$target" >/dev/null 2>&1; then
-      if test "$n" = 0; then keeper_owned "$plist" && keeper_ctl bootout "$target" || return 1
+      if test "$n" = 0; then
+        present "$plist" || { keeper_warning 'the job is loaded but its plist is missing'; return 1; }
+        keeper_owned "$plist" || return 1
+        keeper_ctl bootout "$target" || { keeper_warning 'could not unload the watcher'; return 1; }
+        keeper_warning 'watcher still loaded after bootout'
       else sleep 0.1; fi
     else
       rc=$?
       # Only service-not-found. A missing domain or any other error is not absence.
       test "$rc" = 113 || return 1
+      keeper_warning 'install stopped while the watcher was paused'
       return 0
     fi
   done
@@ -866,7 +872,8 @@ keeper_start() {
 keeper_unpause() {
   KEEPER_WHY="cannot clear $STATE/keeper-paused"
   rmdir "$STATE/keeper-paused/new-app" 2>/dev/null || ! present "$STATE/keeper-paused/new-app" || return 1
-  rmdir "$STATE/keeper-paused"
+  rmdir "$STATE/keeper-paused" || return 1
+  KEEPER_WARNING=''
 }
 
 # During the first upgrade the previous bundle has no watcher mode. A restart
@@ -892,6 +899,9 @@ keeper_resume() {
 
 lock_release() {
   if test "$LOCK_MINE" = 1; then
+    # Every post-pause exit, including signals and early recovery returns,
+    # reaches this trap. Only successful unpause clears the pending warning.
+    if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
     LOCK_MINE=0
     exec 9<&-
   fi
@@ -1922,6 +1932,7 @@ finish_reopen() {
 recover_entry() {
   backups_dir_resolve install || return 2
   lock_take || { printf '%s\n' "$WHY" >&2; return 7; }
+  if present "$STATE/keeper-paused"; then keeper_warning 'recovery did not finish'; fi
   JOURNAL="$STATE/.install-pending"
   if present "$JOURNAL"; then
     ! present "$STATE/.install-reopen" && recover_transaction || return 6
@@ -1929,8 +1940,7 @@ recover_entry() {
   if present "$STATE/.install-reopen"; then finish_reopen || return $?; fi
   if present "$STATE/keeper-paused"; then
     if ! app_observed; then keeper_warning 'confirm Hylla is running'
-    elif ! keeper_pause || ! keeper_restore; then keeper_warning 'could not reset the watcher'; fi
-    if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
+    elif keeper_pause; then keeper_restore || keeper_warning 'could not reset the watcher'; fi
   fi
   return 0
 }
@@ -2489,13 +2499,13 @@ install_main() {
   # whether the old app runs.
   reopen() {
     test "$plan" != cli || return 0
+    keeper_warning 'old app could not be confirmed running'
     if open -g "$APP"; then say "Opened the old app again"; else say "COULD NOT open the old app again"; return 1; fi
     sleep 5
     app_observed
     case $? in
       0) OLD_OPEN=1; say "The old app runs again"
-         keeper_restore || keeper_warning 'could not restore the watcher'
-         if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi ;;
+         keeper_restore || keeper_warning 'could not restore the watcher' ;;
       1) say "The old app is not seen running" ;;
       *) say "The old app's state cannot be read" ;;
     esac
@@ -2557,6 +2567,7 @@ install_main() {
       say "GAVE UP after ${limit}s; nothing done"
       # A second app must not start on the databases the old process may still be closing.
       if { app_state; test "$?" = 1; } && old_app_pid_runs; then
+        keeper_warning 'old app process may still be running'
         say "The app is not listed, but the old app's process may still run; it is not opened again"
         exit 3
       fi
@@ -2724,6 +2735,7 @@ install_main() {
   test "$plan" = cli || live_wait_past_swap
   finish_reopen || reopen_rc=$?
   if test "$reopen_rc" != 0; then
+    test "$plan" = cli || keeper_warning "reopen did not finish (code $reopen_rc)"
     local held=''
     test "$plan" = cli || held="the old app in $TX_APP/old"
     test "$plan" = app || held="${held:+$held, }the old program in $TX_CLI/old"
@@ -2752,7 +2764,7 @@ install_main() {
   # failure every folder stays, this install's backup is held when the check proved damage, and the
   # install still ends 0.
   if ! live_checks_all; then
-    keeper_say 'Crash keeper stays paused. Check the live databases before --recover.'
+    keeper_warning 'live check failed; check the live databases before recovery'
     live_failed "$backup_id"
     return 0
   fi
@@ -2824,7 +2836,6 @@ main() {
     "backup=$((swap_start-backup_start)) swap=$((live_start-swap_start)) live=$((cleanup_start-live_start))" \
     "cleanup=$((remove_start-cleanup_start)) remove=$((summary_start-remove_start)) summary=$((end-summary_start))" \
     "closed=$closed total=$((end-start)) $changes" || :
-  if test -n "$KEEPER_WARNING"; then keeper_say "$KEEPER_WARNING"; fi
 }
 
 # Sourcing (the tests do) defines the functions and runs nothing.

@@ -2685,6 +2685,11 @@ t_k_app_not_seen_running_holds_the_old_parts_and_removes_nothing() (
   run_install
   want_rc "$RC" 8
   want_stop_notice 'The update is installed, but Hylla could not be opened.'
+  want_keeper_off_last 'reopen did not finish'
+  local recovery_rc=0
+  (main --recover) > "$OUT" 2>&1 || recovery_rc=$?
+  want_rc "$recovery_rc" 8
+  want_keeper_off_last 'recovery did not finish'
   local app_old=("$CASE"/.hylla-update-*/old) cli_old=("$CASE"/.hylla-cli-update-*/old)
   test "$(<"${app_old[0]}/Contents/MacOS/Hylla")" = old-app || fail 'the old app is not held'
   test "$(<"${cli_old[0]}")" = old-cli || fail 'the old program is not held'
@@ -4641,6 +4646,42 @@ t_keeper_foreign_plist() (
   test "$(<"$plist")" = 'not ours' || fail 'overwrote another job'
 )
 
+want_keeper_off_last() {
+  local last
+  last=$(tail -n 1 "$OUT")
+  case "$last" in
+    "Crash keeper OFF: $1"*"scripts/stable-install.sh --recover") ;;
+    *) fail "missing final OFF warning for $1: $last" ;;
+  esac
+}
+
+t_keeper_loaded_without_plist() (
+  setup
+  install_fixture
+  signed_release 12
+  touch "$CASE/loaded"
+  run_install
+  want_rc "$RC" 2
+  want_here "$CASE/loaded"
+  want_gone "$CASE/opened"
+  want_keeper_off_last 'the job is loaded but its plist is missing'
+)
+
+t_keeper_wrong_program() (
+  setup
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  local plist="$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  /usr/bin/plutil -replace ProgramArguments.0 -string /other/program "$plist" || fail fixture
+  run_install
+  want_rc "$RC" 2
+  want_out "$plist"
+  want_here "$CASE/loaded"
+  want_gone "$CASE/opened"
+  test "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$plist")" = /other/program || fail 'overwrote foreign program'
+)
+
 t_keeper_lingering_job() (
   setup
   install_fixture
@@ -4648,6 +4689,7 @@ t_keeper_lingering_job() (
   keeper_loaded
   LINGER=1
   run_install
+  want_keeper_off_last 'watcher still loaded'
   want_rc "$RC" 2
   want_here "$CASE/running"
   want_gone "$CASE/opened"
@@ -4661,6 +4703,7 @@ t_keeper_bootout_failure() (
   keeper_loaded
   BOOTOUT_FAIL=1
   run_install
+  want_keeper_off_last 'could not unload the watcher'
   want_rc "$RC" 2
   want_here "$CASE/running"
   want_gone "$CASE/opened"
