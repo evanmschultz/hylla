@@ -706,12 +706,12 @@ fn recipients(
 /// Refuses a name `hylla serve --board-channel` could never take, so no write
 /// waits on a session that can never exist.
 fn channel_name(tool: &'static str, name: &str) -> Result<(), CardToolError> {
-    if Author::named(name).is_err() {
+    if let Some(reason) = hylla_config::board_name_refusal(name) {
         return Err(CardToolError::refused_or_work(
             tool,
             WorkError::BadRecipient {
                 name: name.to_owned(),
-                reason: "a --board-channel name holds only lowercase ASCII letters, digits, '-', '_' and '.'",
+                reason,
             },
         ));
     }
@@ -1053,6 +1053,7 @@ impl CardToolError {
             WorkError::RepeatedThreadEntry => "thread-entry-repeated",
             WorkError::ThreadNotAsRead => "thread-not-as-read",
             WorkError::StillReferenced { .. } => "still-referenced",
+            WorkError::SystemAuthor => "author-is-system",
             WorkError::EmptyAuthor
             | WorkError::AuthorCharset { .. }
             | WorkError::InvalidKey { .. }
@@ -1787,7 +1788,8 @@ pub struct CardEditParams {
     /// ["librarian"], replacing who could; `[]` names no one. Omitted:
     /// unchanged. Given on its own. Only the card's author names editors;
     /// an editor cannot name more, and the person's own cards name none. A
-    /// line in the thread says who changed what.
+    /// line in the thread says who changed what. On system cards only the
+    /// developer or a live orch can clear old names; none can be added.
     #[serde(default)]
     pub editors: Option<Vec<String>>,
 }
@@ -10932,7 +10934,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -10962,7 +10964,7 @@ impl HyllaServer {
     /// Changes a board card's text by unit and its links by key.
     #[tool(
         name = "hylla_card_patch",
-        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Any refusal writes nothing."
+        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Any refusal writes nothing."
     )]
     async fn hylla_card_patch_tool(
         &self,
@@ -17613,7 +17615,7 @@ mod tests {
         );
     }
 
-    /// No board tool writes as the person, however the name is spelled: the
+    /// No board tool writes as the system or the person. The
     /// person writes only in the app, on the phone or with the command line,
     /// so an agent's write never passes for theirs. Each call is refused
     /// with nothing written.
@@ -17639,7 +17641,12 @@ mod tests {
             .expect("ask");
         let work = orch.work_graph().expect("work");
         let before = work.high_water().await.expect("high water");
-        for person in ["developer", "Developer", " developer "] {
+        for (person, code) in [
+            ("system", "author-is-system"),
+            ("developer", "author-is-the-person"),
+            ("Developer", "author-is-the-person"),
+            (" developer ", "author-is-the-person"),
+        ] {
             let by = || person.to_owned();
             let note = || CardNoteParams {
                 card_key: Some("x".into()),
@@ -17814,7 +17821,7 @@ mod tests {
                 let err = call
                     .await
                     .expect_err(&format!("{tool} as {person:?} is refused"));
-                assert_eq!(err.code(), "author-is-the-person", "{tool}: {err}");
+                assert_eq!(err.code(), code, "{tool}: {err}");
             }
         }
         assert_eq!(

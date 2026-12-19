@@ -1110,6 +1110,142 @@ async fn living_writer(
 }
 
 #[tokio::test]
+async fn system_card_text_and_links_need_the_developer_or_a_live_orch_claim() {
+    let s = stores().await;
+    s.settings.seed_default_agent_types().await.expect("types");
+    living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
+    living_writer(&s.settings, "bbbbbb", "scribe", "builder").await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let made = card_by(
+        &s,
+        "project",
+        "ready",
+        Author::new("system").expect("author"),
+    )
+    .await;
+    let other = card(&s, "agent", "ready").await;
+    let board = Board::new(&s.work, &s.settings);
+    let edited = board
+        .edit(&made, &developer(), Some("Glossary".into()), None, &limits)
+        .await
+        .expect("developer edits system title");
+    assert_eq!(edited.title.as_deref(), Some("Glossary"));
+    let orch = Author::new("napier").expect("author");
+    let builder = Author::new("scribe").expect("author");
+    let held = hylla_settings::claim_board_name(s._dir.path(), "scribe").expect("builder claim");
+    let builder_board = Board::new(&s.work, &s.settings).with_claim(&held);
+    for (caller, by) in [(&board, &orch), (&builder_board, &builder)] {
+        let err = caller
+            .edit(&edited, by, None, Some("No".into()), &limits)
+            .await
+            .expect_err("not a live orch");
+        assert_eq!(
+            err.to_string(),
+            "Only the developer or an orch writing under its live name claim can change a system card's title, text or links. Add a comment instead. Nothing was changed"
+        );
+    }
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("orch claim");
+    let linked = board
+        .with_claim(&claim)
+        .edit_with_links(
+            &edited,
+            &orch,
+            None,
+            Some("See [other](./ref/a)".into()),
+            Some(hylla_work::ItemLinks {
+                links: vec![hylla_work::NewLink {
+                    key: "a".into(),
+                    target: hylla_work::NewLinkTarget::Card(other.id),
+                }],
+                ..Default::default()
+            }),
+            &limits,
+        )
+        .await
+        .expect("live orch edits system text and links");
+    assert_eq!(linked.links[0].key, "a");
+    assert_eq!(linked.body, "See [other](./ref/a)");
+}
+
+#[tokio::test]
+async fn system_card_editors_grant_nothing_and_can_only_be_cleared() {
+    let s = stores().await;
+    s.settings.seed_default_agent_types().await.expect("types");
+    living_writer(&s.settings, "aaaaaa", "napier", "orch").await;
+    let claim = hylla_settings::claim_board_name(s._dir.path(), "napier").expect("hold");
+    let board = Board::new(&s.work, &s.settings).with_claim(&claim);
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    let declared = board_columns(&s.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    for by in [developer(), Author::new("napier").expect("orch")] {
+        let made = card_by(
+            &s,
+            by.as_str(),
+            "ready",
+            Author::new("system").expect("system"),
+        )
+        .await;
+        let named = s
+            .work
+            .change_card(
+                &made,
+                CardChange {
+                    editors: Some(vec!["librarian".into()]),
+                    ..CardChange::default()
+                },
+                Vec::new(),
+                ChangeLine {
+                    author: agent(),
+                    body: "Old editor list".into(),
+                    change: BoardChange::Editors {
+                        added: vec!["librarian".into()],
+                        removed: Vec::new(),
+                    },
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("stored editor");
+        let before = s.work.high_water().await.expect("before");
+        let err = board
+            .edit(&named, &librarian(), None, Some("No".into()), &limits)
+            .await
+            .expect_err("no named grant");
+        assert!(!err.to_string().contains("librarian"));
+        let err = board
+            .set_editors(&named, &librarian(), Vec::new())
+            .await
+            .expect_err("not allowed to clear");
+        assert!(
+            err.to_string().contains("Only the developer or an orch"),
+            "{err}"
+        );
+        let err = board
+            .set_editors(&named, &by, vec!["reader".into()])
+            .await
+            .expect_err("cannot grant");
+        assert!(err.to_string().contains("cannot name editors"), "{err}");
+        assert_eq!(s.work.high_water().await.expect("after"), before);
+        let cleared = board
+            .set_editors(&named, &by, Vec::new())
+            .await
+            .expect("clear");
+        assert!(cleared.editors.is_empty());
+        let history = lines(&s, &made).await;
+        assert!(
+            history
+                .iter()
+                .any(|line| line.author == by
+                    && line.body == "Cleared the system card's editor list.")
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_current_orch_type_edits_an_ended_builders_card_under_its_own_name() {
     let s = stores().await;
     let db = &s.settings;
