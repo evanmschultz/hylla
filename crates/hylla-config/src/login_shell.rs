@@ -192,6 +192,36 @@ pub fn terminal_vars(shell: &str, names: &[&str]) -> Option<HashMap<String, Stri
     )
 }
 
+/// A daemon handover clears even HOME. Supply only the account and terminal identity,
+/// never this process's environment or any values being requested.
+#[cfg(unix)]
+fn login_command(account: &crate::Account, term: &str, names: &[&str]) -> Option<Command> {
+    let mut cmd = terminal_shell(account.shell.as_str(), &print_only(names)?);
+    cmd.env_clear()
+        .env("HOME", &account.home)
+        .env("USER", &account.user)
+        .env("LOGNAME", &account.user)
+        .env("SHELL", &account.shell)
+        .env("TERM", term);
+    Some(cmd)
+}
+
+/// Read the declared variables together in one login shell. The fork lock covers only
+/// spawn; one [`CAPTURE_TIMEOUT`] bounds the answer for the whole group.
+#[cfg(unix)]
+#[must_use]
+pub fn account_variables<const N: usize>(
+    account: &crate::Account,
+    term: &str,
+    names: [&EnvVarName; N],
+    fork_lock: &std::sync::Mutex<()>,
+) -> Option<[Option<String>; N]> {
+    let names = names.map(EnvVarName::as_str);
+    let mut cmd = login_command(account, term, &names)?;
+    let printed = env0_pairs(&between_markers_with(&mut cmd, Some(fork_lock))?);
+    Some(names.map(|name| printed.get(name).and_then(|value| present(value))))
+}
+
 /// The `PATH` a new terminal holds, read from `shell` started as a terminal starts it, with
 /// `env` as its whole environment. Nothing this process holds reaches the shell, so the
 /// answer is the startup files' own. `fork_lock` is held only while the shell starts, so a
@@ -555,6 +585,27 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+
+    mod daemon {
+        use super::*;
+
+        #[test]
+        fn login_command_has_only_the_five_account_variables() {
+            let account = crate::Account {
+                home: "/home/example".into(),
+                user: "example".into(),
+                shell: "/bin/sh".into(),
+            };
+            let cmd = login_command(&account, "xterm-256color", &["FIRST", "SECOND", "THIRD"])
+                .expect("command");
+            let mut names = cmd
+                .get_envs()
+                .map(|(key, _)| key.to_str().expect("ascii"))
+                .collect::<Vec<_>>();
+            names.sort_unstable();
+            assert_eq!(names, ["HOME", "LOGNAME", "SHELL", "TERM", "USER"]);
+        }
+    }
 
     #[test]
     fn output_without_both_markers_is_not_an_environment() {

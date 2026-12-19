@@ -797,15 +797,15 @@ impl SettingsDb {
     }
 
     /// Living agents with a terminal in this boot, keyed by the record, not the reusable name.
-    /// Without proof of this boot no agent qualifies.
+    /// `None` means the current boot could not be read.
     ///
     /// # Errors
     /// Contention, an invalid short id or a driver failure.
-    pub async fn living_terminals(&self) -> Result<Vec<(ShortId, String)>, SettingsError> {
+    pub async fn living_terminals(&self) -> Result<Option<Vec<(ShortId, String)>>, SettingsError> {
         use crate::agent_hosts::{SystemBoot, boot_now};
         match boot_now(&SystemBoot) {
-            Some(boot) => self.living_terminals_in_boot(&boot).await,
-            None => Ok(Vec::new()),
+            Some(boot) => self.living_terminals_in_boot(&boot).await.map(Some),
+            None => Ok(None),
         }
     }
 

@@ -1,6 +1,6 @@
 //! The daemon's watch for living terminals that have lost the board.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,27 @@ impl Probe for Path {
 }
 
 /// One message for all agents due on the same look.
-pub struct Outage(Vec<String>);
+pub struct Outage(Vec<(ShortId, String)>);
+
+/// What this look learned, including diagnostics only on the first failed read.
+#[derive(Default)]
+pub struct Scan {
+    /// Changes that the daemon should log.
+    pub lines: Vec<String>,
+    /// One grouped delivery, if due.
+    pub notice: Option<Outage>,
+}
+
+/// Result of one grouped attempt, applied before the next look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// At least one destination accepted it.
+    Accepted,
+    /// Log only, by configuration.
+    Disabled,
+    /// No destination accepted it.
+    Failed,
+}
 
 impl Outage {
     /// Whether the phone should use its fixed plural sentence.
@@ -41,10 +61,14 @@ impl Outage {
             format!(
                 "{} agents have had no board for 10 minutes: {}",
                 self.0.len(),
-                self.0.join(", ")
+                self.0
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         } else {
-            format!("{} has had no board for 10 minutes", self.0[0])
+            format!("{} has had no board for 10 minutes", self.0[0].1)
         }
     }
 }
@@ -52,32 +76,48 @@ impl Outage {
 #[derive(Clone, Copy)]
 enum Loss {
     Waiting(Duration),
-    Reported,
+    Due(u8),
+    Finished,
 }
 
 /// Only held in memory. A daemon restart starts the ten minutes again at its first look.
 #[derive(Default)]
-pub struct BoardWatch(BTreeMap<ShortId, Loss>);
+pub struct BoardWatch {
+    losses: BTreeMap<ShortId, Loss>,
+    unread: BTreeSet<ShortId>,
+    boot_unread: bool,
+}
 
 impl BoardWatch {
     /// Observe every spelling without taking any lock. `origin` stays fixed for this watch.
     pub fn check(
         &mut self,
-        records: &[(ShortId, String)],
+        records: Option<&[(ShortId, String)]>,
         names: &BoardNames,
         dir: &Path,
         origin: &Instant,
-    ) -> Option<Outage> {
+    ) -> Scan {
         self.observe(records, names, dir, origin)
     }
 
     fn observe(
         &mut self,
-        records: &[(ShortId, String)],
+        records: Option<&[(ShortId, String)]>,
         names: &BoardNames,
         probe: &(impl Probe + ?Sized),
         clock: &impl Clock,
-    ) -> Option<Outage> {
+    ) -> Scan {
+        let Some(records) = records else {
+            let mut scan = Scan::default();
+            if !self.boot_unread {
+                scan.lines
+                    .push("Board watch: cannot read the boot id".into());
+                self.boot_unread = true;
+                self.losses
+                    .retain(|_, loss| !matches!(loss, Loss::Waiting(_)));
+            }
+            return scan;
+        };
         let readings = records
             .iter()
             // Old records only required a nonempty name. Never show a path or free text.
@@ -95,32 +135,70 @@ impl BoardWatch {
         notice
     }
 
-    fn advance(
-        &self,
-        readings: Vec<(&ShortId, &str, NameLock)>,
-        now: Duration,
-    ) -> (Self, Option<Outage>) {
+    fn advance(&self, readings: Vec<(&ShortId, &str, NameLock)>, now: Duration) -> (Self, Scan) {
         let mut next = Self::default();
+        let mut scan = Scan::default();
         let mut due = Vec::new();
         for (id, name, lock) in readings {
-            let previous = self.0.get(id).copied();
-            // No file also means no holder (a first serve may never have connected).
-            // An unreadable lock cannot prove either continued loss or recovery.
-            let loss = match (lock, previous) {
-                (NameLock::Held, _) => continue,
-                (_, Some(Loss::Reported)) => Loss::Reported,
-                (NameLock::Unread(_), _) => continue,
-                (_, Some(Loss::Waiting(start)))
+            let previous = self.losses.get(id).copied();
+            // No file also means no holder. An unreadable lock cannot prove either
+            // continued loss or recovery. Preserve the retry budget across unknowns.
+            if let NameLock::Unread(_) = lock {
+                next.unread.insert(id.clone());
+                if !self.unread.contains(id) {
+                    scan.lines
+                        .push(format!("Board watch: cannot read the lock for {name}"));
+                }
+                if let Some(loss @ (Loss::Due(_) | Loss::Finished)) = previous {
+                    next.losses.insert(id.clone(), loss);
+                }
+                continue;
+            }
+            if lock == NameLock::Held {
+                continue;
+            }
+            let loss = match previous {
+                Some(Loss::Waiting(start))
                     if now.saturating_sub(start) >= Duration::from_secs(600) =>
                 {
-                    due.push(name.to_owned());
-                    Loss::Reported
+                    Loss::Due(0)
                 }
-                (_, waiting) => waiting.unwrap_or(Loss::Waiting(now)),
+                Some(loss) => loss,
+                None => Loss::Waiting(now),
             };
-            next.0.insert(id.clone(), loss);
+            if matches!(loss, Loss::Due(_)) {
+                due.push((id.clone(), name.to_owned()));
+            }
+            next.losses.insert(id.clone(), loss);
         }
-        (next, (!due.is_empty()).then_some(Outage(due)))
+        scan.notice = (!due.is_empty()).then_some(Outage(due));
+        (next, scan)
+    }
+
+    /// Apply one result per agent. A newcomer grouped with a retry has its own five tries.
+    #[must_use]
+    pub fn finish(&mut self, notice: Outage, delivery: Delivery) -> Option<String> {
+        let mut stopped = Vec::new();
+        for (id, name) in notice.0 {
+            let Some(loss) = self.losses.get_mut(&id) else {
+                continue;
+            };
+            let Loss::Due(failures) = *loss else { continue };
+            *loss = match delivery {
+                Delivery::Failed if failures < 4 => Loss::Due(failures + 1),
+                Delivery::Failed => {
+                    stopped.push(name);
+                    Loss::Finished
+                }
+                Delivery::Accepted | Delivery::Disabled => Loss::Finished,
+            };
+        }
+        (!stopped.is_empty()).then(|| {
+            format!(
+                "Board outage: stopped after 5 failed attempts for {}",
+                stopped.join(", ")
+            )
+        })
     }
 }
 
@@ -152,8 +230,126 @@ mod tests {
             records: &[(ShortId, String)],
         ) -> Option<String> {
             let look = Look(seconds, lock);
-            self.observe(records, &BoardNames::default(), &look, &look)
-                .map(|notice| notice.text())
+            let notice = self
+                .observe(Some(records), &BoardNames::default(), &look, &look)
+                .notice?;
+            let text = notice.text();
+            assert_eq!(self.finish(notice, Delivery::Accepted), None);
+            Some(text)
+        }
+    }
+
+    #[test]
+    fn retry_next_look_until_success_or_five_failures() {
+        for success in [true, false] {
+            let mut watch = BoardWatch::default();
+            let records = [agent()];
+            assert_eq!(watch.look(0, NameLock::Free, &records), None);
+            for attempt in 1..=6 {
+                let look = Look(480 + 120 * attempt, NameLock::Free);
+                let scan = watch.observe(Some(&records), &BoardNames::default(), &look, &look);
+                if attempt == 6 || (success && attempt > 2) {
+                    assert!(scan.notice.is_none());
+                    continue;
+                }
+                let notice = scan.notice.expect("due");
+                let stopped = watch.finish(
+                    notice,
+                    if success && attempt == 2 {
+                        Delivery::Accepted
+                    } else {
+                        Delivery::Failed
+                    },
+                );
+                if attempt == 5 {
+                    assert_eq!(
+                        stopped.as_deref(),
+                        Some("Board outage: stopped after 5 failed attempts for aurelius3")
+                    );
+                } else {
+                    assert_eq!(stopped, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_outage_grouped_with_the_last_retry_keeps_its_own_budget() {
+        let mut watch = BoardWatch::default();
+        let records = [
+            agent(),
+            (ShortId::parse("bbbbbb").expect("id"), "curie".into()),
+        ];
+        let names = BoardNames::default();
+        assert_eq!(watch.look(0, NameLock::Free, &records[..1]), None);
+        assert_eq!(watch.look(480, NameLock::Free, &records), None);
+        for t in [600, 720, 840, 960, 1080, 1200] {
+            let look = Look(t, NameLock::Free);
+            let notice = watch
+                .observe(Some(&records), &names, &look, &look)
+                .notice
+                .expect("due");
+            assert_eq!(notice.several(), t == 1080);
+            if t == 1200 {
+                assert_eq!(notice.text(), "curie has had no board for 10 minutes");
+            }
+            let stopped = watch.finish(notice, Delivery::Failed);
+            assert_eq!(
+                stopped.as_deref(),
+                (t == 1080)
+                    .then_some("Board outage: stopped after 5 failed attempts for aurelius3")
+            );
+        }
+    }
+
+    #[test]
+    fn boot_read_failure_breaks_waiting_but_does_not_rearm_log_only() {
+        let mut watch = BoardWatch::default();
+        let records = [agent()];
+        let names = BoardNames::default();
+        let look = Look(599, NameLock::Free);
+        assert_eq!(watch.look(0, NameLock::Free, &records), None);
+        assert!(watch.observe(None, &names, &look, &look).notice.is_none());
+        assert_eq!(watch.look(600, NameLock::Free, &records), None);
+        let look = Look(1200, NameLock::Free);
+        let notice = watch
+            .observe(Some(&records), &names, &look, &look)
+            .notice
+            .expect("due");
+        assert_eq!(watch.finish(notice, Delivery::Disabled), None);
+        assert!(watch.observe(None, &names, &look, &look).notice.is_none());
+        assert_eq!(watch.look(1320, NameLock::Free, &records), None);
+        assert_eq!(watch.look(1920, NameLock::Free, &records), None);
+    }
+
+    #[test]
+    fn unreadable_boot_and_lock_log_once_until_readable_again() {
+        let mut watch = BoardWatch::default();
+        let records = [agent()];
+        let unread = NameLock::Unread(hylla_work::queue_holder::HolderUnknown::IdentityChanged);
+        let mut scan = |boot: bool, lock| {
+            let look = Look(0, lock);
+            watch
+                .observe(
+                    boot.then_some(records.as_slice()),
+                    &BoardNames::default(),
+                    &look,
+                    &look,
+                )
+                .lines
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                scan(false, unread),
+                ["Board watch: cannot read the boot id"]
+            );
+            assert!(scan(false, unread).is_empty());
+            assert_eq!(
+                scan(true, unread),
+                ["Board watch: cannot read the lock for aurelius3"]
+            );
+            assert!(scan(true, unread).is_empty());
+            assert!(scan(true, NameLock::Held).is_empty());
         }
     }
 
