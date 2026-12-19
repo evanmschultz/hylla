@@ -52,7 +52,7 @@ LANE_TOOL="$(/usr/bin/perl -T -e '
   printf '%s\n' 'ABORT: /usr/bin/perl could not read the account home; nothing built' >&2
   exit 3
 }
-BUILD_VOLUMES='/Volumes/HyllaBuild /Volumes/HyllaGate'
+BUILD_VOLUMES='/Volumes/HyllaBuild /Volumes/Theseus'
 STABLE_LANE=wt-stabledda8
 
 say() { printf '%s\n' "$*"; }

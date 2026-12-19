@@ -4730,7 +4730,7 @@ mod tests {
     fn two_volumes() -> Config {
         let mut two = config();
         two.build_volumes = Some(
-            ["/Volumes/HyllaBuild", "/Volumes/HyllaGate"]
+            ["/Volumes/HyllaBuild", "/Volumes/FixtureDisk"]
                 .map(PathBuf::from)
                 .to_vec(),
         );
@@ -4742,7 +4742,7 @@ mod tests {
         let own = "the checkout's build folder is not this worktree's own build folder";
         for (config, folder, volume) in [
             (config(), "/Volumes/HyllaBuild", Some("/Volumes/HyllaBuild")),
-            (config(), "/Volumes/HyllaGate", None),
+            (config(), "/Volumes/FixtureDisk", None),
             (
                 two_volumes(),
                 "/Volumes/HyllaBuild",
@@ -4750,8 +4750,8 @@ mod tests {
             ),
             (
                 two_volumes(),
-                "/Volumes/HyllaGate",
-                Some("/Volumes/HyllaGate"),
+                "/Volumes/FixtureDisk",
+                Some("/Volumes/FixtureDisk"),
             ),
             (two_volumes(), "/Volumes/Other", None),
         ] {
@@ -4795,15 +4795,15 @@ mod tests {
         let (manifest, suffix) = TAURI_MANIFESTS[0];
         let argv = tauri_argv(&["build"], manifest, false);
         let facts = Facts {
-            build_folder: Some("/Volumes/HyllaGate/hylla-build-wt-ada".into()),
+            build_folder: Some("/Volumes/FixtureDisk/hylla-build-wt-ada".into()),
             ..facts()
         };
         let admitted = check(&two_volumes(), &tauri_request(&argv), &facts).unwrap();
         assert_eq!(
             admitted.env.get(TARGET_DIR_ENV),
-            Some(&format!("/Volumes/HyllaGate/hylla-build-wt-ada{suffix}"))
+            Some(&format!("/Volumes/FixtureDisk/hylla-build-wt-ada{suffix}"))
         );
-        assert_eq!(admitted.build_volume, PathBuf::from("/Volumes/HyllaGate"));
+        assert_eq!(admitted.build_volume, PathBuf::from("/Volumes/FixtureDisk"));
         // A sibling that is another worktree's own folder on any volume is refused.
         let facts = Facts {
             worktrees: [MAIN, ADA, BO, GATE]
