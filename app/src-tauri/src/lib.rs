@@ -2500,6 +2500,11 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
     };
 
+    #[cfg(target_os = "macos")]
+    if let Err(error) = hylla_core::keeper::register(data_root.as_std_path()) {
+        log::warn!("hylla: crash keeper registration failed: {error}");
+    }
+
     let retired = match desktop_settings::refuse_a_declaring_file(&data_root, SETTINGS_REFUSAL_FILE)
     {
         Ok(retired) => retired,
@@ -2761,7 +2766,11 @@ pub fn run() {
             tauri::RunEvent::ExitRequested {
                 code: None, api, ..
             } if LAUNCH_REFUSED.load(Ordering::SeqCst) => api.prevent_exit(),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::ExitRequested { .. } => hylla_core::keeper::quitting(),
             tauri::RunEvent::Exit => {
+                #[cfg(target_os = "macos")]
+                hylla_core::keeper::quitting();
                 if let Some(state) = app.try_state::<lsp::LspState>() {
                     state.kill_all();
                 }
