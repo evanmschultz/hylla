@@ -2393,16 +2393,6 @@ fn step(
             kept.display()
         );
     }
-    // Written before a clean step's reports go, so the run's evidence names every test that ran.
-    let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
-    let evidence = p
-        .kept
-        .as_ref()
-        .map_or(String::new(), |k| k.display().to_string());
-    crate::gate_run::write_inventory(
-        &p.run,
-        &crate::gate_run::step_inventory(suite.name(), &read, &first_reports, &flaked, &evidence),
-    )?;
     if settled.failed.is_empty() {
         if p.kept.is_none() {
             // A clean step's reports are scratch; only a timeout's are evidence. One that cannot
@@ -5332,14 +5322,6 @@ exit "$CODE"
             fake.calls()[1],
             "playwright test -c playwright.config.ts --retries=0 --reporter=list,json"
         );
-        // The step leaves its inventory in the run dir, every test it ran named.
-        let inv: crate::gate_run::StepInventory = serde_json::from_slice(
-            &std::fs::read(crate::gate_run::inventory_path(&fake.run_dir(), "e2e")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(inv.suite, "e2e");
-        assert!(!inv.tests.is_empty());
-        assert!(inv.report.complete, "{}", inv.report.why);
         super::run(fake.root(), &s(&["note", "--run", &run])).unwrap();
         for bad in [
             vec![],
