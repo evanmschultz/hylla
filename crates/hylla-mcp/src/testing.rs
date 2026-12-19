@@ -87,16 +87,28 @@ pub(crate) fn expected_vector() -> Vec<f32> {
     vec![LOOPBACK_COMPONENT; DIMENSION as usize]
 }
 
-/// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
-/// also EMBEDS, through Hylla's own client against a loopback model: an ingest
-/// executes the embedder, so a runtime that only constructs is not a usable
-/// fixture, and the client is Hylla's code, so it is never stood in for.
+/// Embed in memory with the same declaration and replies as the wire fixture.
 ///
 /// # Panics
 /// On a failure that can only be a defect in this file's own declared values —
 /// an unwired tokenizer, or a model/embedder mismatch.
 pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    loopback_declared(MODEL, dimension(), 8_192, FallbackPolicy::Reject).0
+    counted_runtime(MODEL, dimension()).0
+}
+
+/// Count batches at the same point where the client would post each request.
+pub(crate) fn counted_runtime(
+    model: &str,
+    width: NonZeroU32,
+) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
+    let (embedder, calls) = hylla_ingest::testing::counting_fixed_embedder(
+        model,
+        vec![LOOPBACK_COMPONENT; width.get() as usize],
+    );
+    (
+        declared_runtime(embedder, model, width, 8_192, FallbackPolicy::Reject),
+        calls,
+    )
 }
 
 /// A `split`-policy runtime capped at `max_input_tokens`, for the per-ingest
@@ -323,6 +335,16 @@ fn runtime_at(
         },
     )
     .expect("a loopback client builds");
+    declared_runtime(embedder, model, width, max_input_tokens, fallback)
+}
+
+fn declared_runtime(
+    embedder: hylla_llm::BoundedEmbedder,
+    model: &str,
+    width: NonZeroU32,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> ContentEmbeddingRuntime {
     ContentEmbeddingRuntime::new(
         embedder,
         GuardConfig {
@@ -1573,8 +1595,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn counted_embeddings_match_the_recorded_mcp_echo_batches() {
+        // fixture_server::write_echo_reply sent one row of 0.5 per input.
+        // One POST carried the whole batch, not one request per text.
+        let (runtime, requests) = counted_runtime("probe", dimension());
+        assert_eq!(runtime.model(), "probe");
+        assert_eq!(requests.load(SeqCst), 0);
+        let mut guard = *runtime.guard();
+        guard.batch.max_batch_items = NonZeroUsize::new(2);
+        let rows = hylla_llm::guard_embed(
+            runtime.embedder().as_ref(),
+            &["alpha", "", "β"],
+            &guard,
+            |text| runtime.token_counter().count(text),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            [(); 3].map(|()| hylla_llm::EmbedOutcome::Embedded(vec![0.5; 8]))
+        );
+        assert_eq!(requests.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn content_embedding_runtime_embeds_over_the_wire_at_the_declared_width() {
-        let runtime = content_embedding_runtime();
+        let (runtime, _) = loopback_runtime(MODEL, dimension());
 
         let vectors = runtime
             .embedder()

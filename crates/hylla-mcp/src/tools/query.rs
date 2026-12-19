@@ -1051,7 +1051,7 @@ mod tests {
         let launch = Snapshot::committed(1).unwrap();
         publish(&f.storage, launch).await;
         let (runtime, requests) =
-            crate::testing::loopback_runtime("query", crate::testing::dimension());
+            crate::testing::counted_runtime("query", crate::testing::dimension());
         let server = HyllaServer::with_ephemeral_gdd_wal(
             published_binding(launch),
             Arc::new(f.storage.clone()),
