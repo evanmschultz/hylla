@@ -2535,6 +2535,72 @@ mod tests {
         (artifact, plan)
     }
 
+    fn typescript_imports(
+        artifact: &ArtifactRef,
+        plan: &ImportsPlan,
+        mut client: Client,
+    ) -> ImportEdges {
+        client.initialize("file:///root").unwrap();
+        let root = Utf8Path::new("/root");
+        let output = plan.ask_session(
+            &SessionScope::language_wide("typescript"),
+            &mut client,
+            root,
+            &ReadyGates::default(),
+            FOUR,
+            &mut Deadlines::default(),
+        );
+        fold(
+            plan,
+            &HashMap::new(),
+            vec![SessionOutput {
+                language: "typescript".into(),
+                command: "test".into(),
+                install_hint: None,
+                query_bounds: None,
+                output,
+            }],
+            root,
+            artifact,
+            Snapshot::new(1),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn field_positions_round_trip_utf16_but_not_half_a_surrogate_pair() {
+        let (artifact, plan) = two_file_plan(
+            "typescript",
+            "lib.ts",
+            "/*é😀*/ interface Item {}\ninterface Packet {\n /*é😀*/ a: Item;\n /*é😀*/ b: Lost;\n}",
+            "other.ts",
+            "",
+        ).await;
+        // é😀 occupies three UTF-16 units, six bytes and two scalar values.
+        // On the declaration line the emoji spans columns 3..5.
+        const LOCAL: &str = "file:///root/lib.ts";
+        let client = crate::lsp::peer::Script::Definitions(&[
+            ((2, 12), (LOCAL, 0, 18)),
+            ((3, 12), (LOCAL, 0, 4)),
+        ])
+        .client(&[]);
+        let result = typescript_imports(&artifact, &plan, client);
+        let [edge] = result.edges.as_slice() else {
+            panic!("expected one field link: {:?}", result.edges)
+        };
+        assert_eq!(edge.relation_kind.as_deref(), Some("references"));
+        assert_eq!(edge.from.as_str(), "example/symbols@main/lib.ts/Packet");
+        assert_eq!(edge.to.as_str(), "example/symbols@main/lib.ts/Item");
+        let [gap] = result.unresolved.as_slice() else {
+            panic!("expected one bad position: {:?}", result.unresolved)
+        };
+        assert_eq!((gap.name.as_str(), gap.line), ("Lost", 4));
+        assert_eq!(
+            gap.reason.as_deref(),
+            Some("Field lookup failed: invalid definition position.")
+        );
+    }
+
     #[tokio::test]
     async fn typescript_field_imports_follow_one_hop_and_only_link_confirmed_targets() {
         use crate::lsp::peer::Script;
@@ -2567,7 +2633,7 @@ function ignore(x: Param): Result { throw 0; }
             "export interface A {}\nexport class C {}\nexport interface Other {}\nexport { Forwarded } from './other';\n",
         )
         .await;
-        let mut client = Script::Definitions(&[
+        let client = Script::Definitions(&[
             ((4, 4), (LOCAL, 0, 14)),
             ((0, 14), (TYPES, 0, 17)),
             ((5, 4), (LOCAL, 0, 17)),
@@ -2583,31 +2649,7 @@ function ignore(x: Param): Result { throw 0; }
             ((13, 4), (TYPES, 3, 9)),
         ])
         .client(&[]);
-        client.initialize("file:///root").unwrap();
-        let root = Utf8Path::new("/root");
-        let output = plan.ask_session(
-            &SessionScope::language_wide("typescript"),
-            &mut client,
-            root,
-            &ReadyGates::default(),
-            FOUR,
-            &mut Deadlines::default(),
-        );
-        let result = fold(
-            &plan,
-            &HashMap::new(),
-            vec![SessionOutput {
-                language: "typescript".into(),
-                command: "test".into(),
-                install_hint: None,
-                query_bounds: None,
-                output,
-            }],
-            root,
-            &artifact,
-            Snapshot::new(1),
-        )
-        .unwrap();
+        let result = typescript_imports(&artifact, &plan, client);
         assert_eq!(
             result.external,
             BTreeMap::from([
