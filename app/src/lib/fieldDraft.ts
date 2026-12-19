@@ -246,7 +246,15 @@ export async function forgetDeviceDrafts(): Promise<void> {
       : `Some of it stays on this device. ${[...new Set(left)].join(" ")}`;
   sayPairingEndLeft("drafts", description);
 }
-onPairingEnd(() => void forgetDeviceDrafts());
+let ending: Promise<void> = Promise.resolve();
+onPairingEnd(() => {
+  ending = forgetDeviceDrafts();
+});
+
+/** A replacement must not acknowledge cleanup before the draft purge settles. */
+export function deviceDraftsEnded(): Promise<void> {
+  return ending;
+}
 
 /** Keeps what is typed again, as a new pairing starts. */
 export function reopenDeviceDrafts(): void {
