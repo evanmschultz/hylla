@@ -517,7 +517,8 @@ async fn the_writer_not_the_maker_determines_whether_an_edit_must_match() {
                 .await
                 .unwrap();
             let by = Author::new(writer).unwrap();
-            let result = if maker == writer {
+            let board_edit = maker == writer || (maker == "developer" && writer == "owner");
+            let result = if board_edit {
                 Board::new(work, &s.settings)
                     .edit(
                         &made,
@@ -539,7 +540,15 @@ async fn the_writer_not_the_maker_determines_whether_an_edit_must_match() {
             } else {
                 let edited = result.expect("the person's text-only edit");
                 assert_eq!(edited.body, "plain");
-                assert_eq!(edited.links, made.links);
+                if board_edit {
+                    assert!(
+                        edited.links.is_empty(),
+                        "board save kept the deleted reference"
+                    );
+                } else {
+                    // Raw revisions do not go through the board editor.
+                    assert_eq!(edited.links, made.links);
+                }
             }
         }
     }

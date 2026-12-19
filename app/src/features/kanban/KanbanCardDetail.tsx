@@ -3675,9 +3675,11 @@ export function KanbanCardDetail({
   const detailsId = useId();
   const writesOffId = useId();
   // Keyed by card: a message belongs to the card it was sent from.
-  const [saved, setSaved] = useState<{ cardId: string; text: string } | null>(
-    null,
-  );
+  const [saved, setSaved] = useState<{
+    cardId: string;
+    text: string;
+    droppedLinks?: boolean;
+  } | null>(null);
   const board = card !== null && isBoardCard(card);
   const savedText =
     saved !== null && saved.cardId === card?.id ? saved.text : null;
@@ -4049,6 +4051,7 @@ export function KanbanCardDetail({
     });
     setSaved({
       cardId: card.id,
+      droppedLinks: (outcome.dropped_links?.length ?? 0) > 0,
       // An edit of who the card goes to can reach a name nobody holds.
       text: withNotHeld(
         words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
@@ -4815,7 +4818,7 @@ export function KanbanCardDetail({
             <p
               ref={statusRef}
               role="status"
-              tabIndex={-1}
+              tabIndex={savedText !== null && saved?.droppedLinks ? 0 : -1}
               data-testid="kanban-answer-status"
               // It can name an agent, whose id is often one long word. Focus
               // lands here, so its ring is drawn inside room the line keeps at
