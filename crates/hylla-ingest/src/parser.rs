@@ -246,6 +246,8 @@ pub struct FileFacts {
     /// Lexical scope tree: per-scope bindings + resolved value-identifier
     /// occurrences (bage `extract_scopes`). `None` = unsupported language.
     pub scopes: Option<ScopeTree>,
+    /// Rust named and tuple field types, in the same scope arena as values.
+    pub field_types: Vec<inspect::TypeOccurrence>,
     /// Every statement the language's declared rule reads as a re-export, in
     /// source order; empty when no rule is declared for the language.
     pub re_exports: Vec<ReExportSite>,
@@ -1405,7 +1407,18 @@ fn facts_of<'r>(
         Facts::Supported { imports, exports } => {
             // A language with facts but no scope model yields `None`, never an
             // empty tree a pass would misread as "resolved, zero occurrences".
-            let scopes = match inspect::extract_scopes(opened) {
+            let (scopes, mut field_types) = if lang == Lang::Rust {
+                inspect::extract_scopes_with_types(opened)
+            } else {
+                (inspect::extract_scopes(opened), Vec::new())
+            };
+            field_types.retain(|site| {
+                matches!(
+                    site.position,
+                    inspect::TypePosition::Field | inspect::TypePosition::TupleField
+                )
+            });
+            let scopes = match scopes {
                 Scopes::Supported(tree) => Some(tree),
                 Scopes::Unsupported { .. } => None,
             };
@@ -1417,6 +1430,7 @@ fn facts_of<'r>(
                     exports,
                 },
                 scopes,
+                field_types,
                 re_exports,
                 macro_calls: macro_calls(lang, &opened.tree.root),
             })
@@ -1432,6 +1446,7 @@ fn facts_of<'r>(
                 exports: Vec::new(),
             },
             scopes: None,
+            field_types: Vec::new(),
             re_exports,
             macro_calls: Vec::new(),
         }),

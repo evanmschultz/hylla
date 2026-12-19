@@ -6,9 +6,8 @@
 #
 # THE JOBS, and what each runs. Each calls the repository's own entry point where one exists, so a
 # hosted run and a local run do the same thing.
-#   changes     Pull requests use scripts/ci/scope.sh on the whole diff, with no carry.
-#               Changes to CI itself or an unreadable diff force every job. Main pushes
-#               still use the newest green push (THE PUSH below); manual runs do everything.
+#   changes     Pull requests use scripts/ci/scope.sh on the whole diff. Changes to CI itself,
+#               an unreadable diff, main pushes and manual runs select every job.
 #   quick       Test the path script. Check formatting and locked manifests for Rust changes
 #               and non-PR events. Run dependency scans when selected.
 #   lint        `ci-job lint-no-doc` on PRs and main pushes; full `ci-job lint` on demand.
@@ -18,19 +17,6 @@
 #   lsp-tools   gopls, built once beside the test build for every partition.
 #   frontend    `ci-job frontend-static` and `ci-job frontend-unit`.
 #   gate        The fan-in.
-# THE PUSH. A push to main runs only what changed since the newest push run of main that passed,
-# as a pull request runs what changed since its base. `gate-plan --since-green` reads, with the
-# same token, this workflow's completed push runs of main, newest first, at most twenty, and plans
-# from the head of the first whose own `gate` job passed on the run's first attempt and is an
-# ancestor of the pushed head (a run whose every job was skipped concludes `success` too, and a
-# rerun is named on landing). A red or cancelled run does not move that base, so a job red on
-# main, or a merge whose waiting run a newer push replaced, is judged again by the next run. When
-# that run started on an earlier UTC day, or its start cannot be read, lint and the dependency
-# scans run whatever the change reaches: lint fails an advisory ignore whose date has come, and
-# the scans judge advisories that change with the world. Any doubt runs every job: a `before`
-# that names no commit or is no ancestor (a force push), a failed API read, no green run among
-# the twenty, a change that cannot be measured. `gate` names the base in the run's summary.
-# xtask/src/gate_map/push_base.rs holds the rule and its tests.
 #
 # The macOS crate tests and Tauri suites run in nightly.yml, not in this workflow.
 # Not per pull request: the real-app and WebDriver suites, the browser suites (`e2e`), timing,
@@ -85,12 +71,8 @@ on:
 # No job writes to the repository; each job names the one read it needs.
 permissions: {}
 
-# A new push to a pull request cancels its older run: the newer run's plan holds the older run's
-# change (THE CARRY). A push to main never cancels a running run: main's runs take longer than the
-# time between merges, so cancelling would leave main with no verdict and no green base. Within
-# the group GitHub keeps one waiting run and replaces it with a newer one; the running one
-# finishes, and the waiting one plans from the last green run, so it covers every merge between
-# (THE PUSH). A run by hand has a group of its own.
+# Only a pull request cancels its older run. A main push can take longer than the
+# time between merges, so let it finish. Manual runs have their own group.
 concurrency:
     group: hosted-gate-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.event_name) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -115,8 +97,6 @@ jobs:
         timeout-minutes: 30
         permissions:
             contents: read
-            # A push reads main's earlier push runs.
-            actions: read
         outputs:
             lint: ${{ steps.plan.outputs.lint }}
             test: ${{ steps.plan.outputs.test }}
@@ -128,8 +108,6 @@ jobs:
             frontend_unit: ${{ steps.plan.outputs.frontend_unit }}
             frontend_selection: ${{ steps.plan.outputs.frontend_selection }}
             deps_security: ${{ steps.plan.outputs.deps_security }}
-            carried: ${{ steps.plan.outputs.carried }}
-            push_base: ${{ steps.plan.outputs.push_base }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,9 +158,6 @@ jobs:
               env:
                   EVENT: ${{ github.event_name }}
                   BASE_SHA: ${{ github.event.pull_request.base.sha }}
-                  # THE PUSH: the commit before the push is checked before trusting a green base.
-                  BEFORE_SHA: ${{ github.event.before }}
-                  GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
                   plan_code='^(\.github/|scripts/ci/)'
@@ -214,8 +189,6 @@ jobs:
                       fi
                   elif [ "$EVENT" = pull_request ]; then
                       bash scripts/ci/scope.sh <<< "$changed" > "$RUNNER_TEMP/plan"
-                  elif [ "$EVENT" = push ]; then
-                      cargo xtask gate-plan --github-output --event "$EVENT" --base "$BEFORE_SHA" --since-green > "$RUNNER_TEMP/plan"
                   else
                       cargo xtask gate-plan --github-output --event "$EVENT" > "$RUNNER_TEMP/plan"
                   fi
@@ -1149,16 +1122,10 @@ jobs:
 
             # Each runs even when the other failed.
             - name: Run selected frontend tests
-              id: unit
               if: ${{ !cancelled() && needs.changes.outputs.frontend_unit == 'true' }}
               env:
                   XTASK_CI_FRONTEND_SELECTION: ${{ needs.changes.outputs.frontend_selection }}
               run: cargo xtask ci-job frontend-unit
-
-            # Carry reads this step name. Only a complete run earns credit for the whole group.
-            - name: Frontend unit
-              if: ${{ steps.unit.outcome == 'success' && fromJSON(needs.changes.outputs.frontend_selection).app == 'full' && fromJSON(needs.changes.outputs.frontend_selection).mobile == 'full' && fromJSON(needs.changes.outputs.frontend_selection).real_programs }}
-              run: echo 'Both projects and the real-programs tests passed.'
 
     gate:
         name: gate
@@ -1171,8 +1138,7 @@ jobs:
         steps:
             # A job the map selected must have passed; a job it left out must be skipped or passed. A
             # selection that is missing counts as selected, so a failed `changes` never reads as "nothing
-            # needed". A carried job is one the map left out in this run; the summary names where it
-            # passed. On a push the summary names the green run of main the plan started from.
+            # needed".
             - name: Verdict
               env:
                   EVENT: ${{ github.event_name }}
@@ -1182,33 +1148,8 @@ jobs:
                   TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
                   FRONTEND_STATIC: ${{ needs.changes.outputs.frontend_static }}
                   FRONTEND_UNIT: ${{ needs.changes.outputs.frontend_unit }}
-                  CARRIED: ${{ needs.changes.outputs.carried }}
-                  PUSH_BASE: ${{ needs.changes.outputs.push_base }}
               run: |
                   set -euo pipefail
-                  # `<commit>:<run>` on a push planned from the newest green run of main; empty when
-                  # every job ran.
-                  if [ "$EVENT" = push ]; then
-                      if [ -n "${PUSH_BASE:-}" ]; then
-                          line="planned from ${PUSH_BASE%%:*}, the head of the newest green run of main, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${PUSH_BASE#*:}"
-                      else
-                          line="every job: no green run of main to plan from; the changes job's log says why"
-                      fi
-                      echo "push: $line"
-                      echo "### A push to main" >> "$GITHUB_STEP_SUMMARY"
-                      echo "- $line" >> "$GITHUB_STEP_SUMMARY"
-                  fi
-                  # `<job>:<commit>:<run>` per carried job, space-separated.
-                  if [ "$EVENT" = pull_request ] && [ -n "${CARRIED:-}" ]; then
-                      echo "### Carried from an earlier run of this pull request" >> "$GITHUB_STEP_SUMMARY"
-                      for item in $CARRIED; do
-                          job="${item%%:*}"
-                          rest="${item#*:}"
-                          line="$job: not selected in this run, green on ${rest%%:*} in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${rest#*:}"
-                          echo "carried: $line"
-                          echo "- $line" >> "$GITHUB_STEP_SUMMARY"
-                      done
-                  fi
                   selected() { if [ "$1" = false ]; then echo false; else echo true; fi; }
                   frontend=false
                   if [ "$(selected "$FRONTEND_STATIC")" = true ] || [ "$(selected "$FRONTEND_UNIT")" = true ]; then

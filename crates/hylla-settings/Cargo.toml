@@ -42,7 +42,7 @@ tokio = { workspace = true }
 # WHY held at 0.1.25: 0.1.26 moves to Unicode 18, and profile_name.rs holds three tables reviewed
 # against Unicode 17 that must be transcribed again first (board card 91b2789f-68e5-4ed3-a742-942b12c43a40).
 unicode-normalization = "=0.1.25"
-focaccia = "=2.0.0"
+focaccia = "=2.6.0"
 
 # The board sessions folder is held open, and each lock file read relative to it.
 [target.'cfg(unix)'.dependencies]
