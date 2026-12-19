@@ -9,14 +9,14 @@
 //! runs, and nothing here shows
 //! same-user immutability, production identity or a Ghostty speedup.
 //!
-//! The pinned rustc is `HQ_FIXTURE_RUSTC`: the exact installed 1.99.0 toolchain's `bin/rustc`,
+//! The pinned rustc is `HQ_FIXTURE_RUSTC`: the exact installed 1.100.1 toolchain's `bin/rustc`,
 //! never a rustup proxy, never searched for. It may lie inside one installed toolchain,
 //! `.rustup/toolchains/<name>`, a read-only compiler distribution, but in no other part of a rustup
 //! home and in no Cargo home. These tests are required: with it unset each one fails and says why.
 //! No default test run selects this target (`test = false`); the heavy queue's verification steps
 //! in `xtask/src/heavy_queue/mod.rs` run it by name after their preflight.
 //! It reaches the fixture only through the parsed service config's `fixture_rustc`
-//! key, the route the service takes; the fixture refuses any toolchain that is not 1.99.0. The
+//! key, the route the service takes; the fixture refuses any toolchain that is not 1.100.1. The
 //! reviewed digests come from `HQ_FIXTURE_RUSTC_SHA256` and `HQ_FIXTURE_CARGO_SHA256` when set,
 //! else the test computes them from the binaries it chose (the pinned rustc, and `bin/cargo` in
 //! that rustc's canonical sysroot, which is the cargo the fixture pins), so it is then its own
@@ -90,7 +90,7 @@ const RUSTC_VAR: &str = "HQ_FIXTURE_RUSTC";
 fn pinned_rustc() -> PathBuf {
     let rustc = PathBuf::from(std::env::var_os(RUSTC_VAR).unwrap_or_else(|| {
         panic!(
-            "{RUSTC_VAR} is not set: name the exact installed 1.99.0 toolchain's bin/rustc \
+            "{RUSTC_VAR} is not set: name the exact installed 1.100.1 toolchain's bin/rustc \
              (no rustup proxy); these fixture tests are required and never pass without it"
         )
     }));
@@ -1033,7 +1033,10 @@ fn benign_controls_under_the_profile() {
     let layout = prepared.layout();
 
     // C3: both pinned binaries start under the profile.
-    for (tool, want) in [(Tool::Rustc, "rustc 1.99.0"), (Tool::Cargo, "cargo 1.99.0")] {
+    for (tool, want) in [
+        (Tool::Rustc, "rustc 1.100.1"),
+        (Tool::Cargo, "cargo 1.100.1"),
+    ] {
         let out = job.sandboxed(tool, &["-V"]).unwrap().output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(

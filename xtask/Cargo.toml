@@ -8,6 +8,9 @@ publish = false
 # binaries beside it, cargo needs the default named.
 default-run = "xtask"
 
+[lints]
+workspace = true
+
 # The heavy queue's live fixture: it needs `HQ_FIXTURE_RUSTC`, so no default test run or product
 # gate selects it; its own verification runs it by name and requires all six cases (see
 # `src/heavy_queue/mod.rs`, "Verification").
