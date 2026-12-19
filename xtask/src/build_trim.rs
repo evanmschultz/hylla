@@ -23,7 +23,7 @@
 //! build) is ranked in its own group like any other.
 //!
 //! A unit is removed whole or kept whole. An entry with no unit hash, a unit of a shape this does
-//! not know, a unit built from an example (its output is in `<profile>/examples`, which this does
+//! not know, a legacy example (its output is in `<profile>/examples`, which this does
 //! not read), and a unit whose records or stored hashes cannot be read are kept, never ranked. Such
 //! a unit whose records can be read still keeps what it was built on; the others keep nothing, and
 //! what they were built on stays only by its own rank. An empty or missing stored hash is no
@@ -137,8 +137,7 @@ fn shape(unit: &Unit) -> (Option<PathBuf>, Option<String>) {
     (fingerprint, unknown)
 }
 
-/// Whether the record `stem` is of an example, built or tested: cargo puts its output in
-/// `<profile>/examples`.
+/// Only legacy examples lack their output inside the unit. Nested units include it in `out/`.
 fn names_example(stem: &str) -> bool {
     stem.strip_prefix("test-")
         .unwrap_or(stem)
@@ -312,7 +311,7 @@ pub struct OutputPlan {
     pub needed: usize,
     /// Older units kept because they were written at or after the run's start.
     pub fresh: usize,
-    /// Why each unit of unknown shape, of an example or of unreadable records is so: kept and
+    /// Why each unit of unknown shape, of a legacy example or of unreadable records is so: kept and
     /// never ranked. One whose records can be read keeps what it was built on.
     pub unknown: Vec<String>,
     /// Units an entry of which could not be read: kept, never ranked, and keeping nothing they
@@ -352,7 +351,7 @@ struct Ranked {
 }
 
 /// Ranks the units of `profile` in their groups: keeps the `keep` units of each written last and
-/// every unit written at or after `fresh_since`. A unit of unknown shape, of an example or of
+/// every unit written at or after `fresh_since`. A unit of unknown shape, of a legacy example or of
 /// unreadable records is kept, unranked; one whose records can be read is still walked from.
 /// Nothing is changed.
 fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked {
@@ -378,7 +377,13 @@ fn rank(profile: &Path, keep: usize, fresh_since: Option<SystemTime>) -> Ranked 
                 unknown.push(odd.unwrap_or(why));
                 kept.insert(unit.hash.clone());
             }
-            Ok(id) if odd.is_some() || id.label.split('+').any(names_example) => {
+            Ok(id)
+                if odd.is_some()
+                    || (fingerprint
+                        .as_ref()
+                        .is_some_and(|fp| !fp.ends_with("fingerprint"))
+                        && id.label.split('+').any(names_example)) =>
+            {
                 let why = odd.unwrap_or_else(|| {
                     let fp = fingerprint.as_deref().unwrap_or(Path::new("")).display();
                     format!("{fp} is of an example, whose output in examples/ this does not read")

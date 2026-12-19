@@ -1060,6 +1060,42 @@ fn a_kept_unit_of_unknown_shape_keeps_what_it_was_built_on() {
 }
 
 #[test]
+fn nested_examples_rank_with_their_outputs_and_release_old_dependencies() {
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let now = SystemTime::now();
+    let nested = |spec: Spec, age| {
+        let dir = debug.join("build").join(&spec.pkg).join(&spec.hash);
+        let out = dir.join("out");
+        spec.write(&debug, now, age * HOUR);
+        fs::create_dir_all(&out).unwrap();
+        fs::rename(spec.fingerprint(&debug), dir.join("fingerprint")).unwrap();
+        for name in spec.outputs {
+            fs::rename(debug.join("deps").join(&name), out.join(name)).unwrap();
+        }
+        dir
+    };
+    let mut old = vec![nested(Spec::lib("foo", 1), 5)];
+    let mut fresh = vec![nested(Spec::lib("foo", 2), 4)];
+    for (record, n) in [("example-demo", 10), ("test-example-demo", 20)] {
+        let example = |n, dep| {
+            let mut spec = Spec::new("app", record.into(), n).deps(&[dep]);
+            spec.outputs.push("demo".into());
+            spec
+        };
+        old.push(nested(example(n, 1), 3));
+        fresh.push(nested(example(n + 1, 2), 2));
+    }
+    let copy = debug.join("examples/demo");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "final").unwrap();
+    let lines = trim_folder(t.path(), &output_only(1), now, true, None);
+    assert!(old.iter().all(|p| !p.exists()), "{lines:?}");
+    assert!(all_exist(&fresh));
+    assert_eq!(fs::read_to_string(copy).unwrap(), "final");
+}
+
+#[test]
 fn an_example_unit_is_kept_and_counted_and_keeps_what_it_was_built_on() {
     let t = build_folder();
     let debug = t.path().join("debug");
