@@ -438,7 +438,9 @@ and runs only what it selects.
   the upstream, else `origin/main`: for a push, the pushed range. A lane sets `GATE_BASE=main`.
   An untracked file is never pushed, so it never widens the plan: each one is named as
   "untracked: … not pushed, not gated; commit it to gate it".
-- **How it selects:** `rules` in `.github/gate-map.json` maps path shapes to tiers. A path inside a Rust package selects it
+- **How it selects:** `rules` in `.github/gate-map.json` maps path shapes to tiers.
+  Write paths literally, without JSON escapes: the Rust reader borrows them from the file.
+  A path inside a Rust package selects it
   and every package that depends on it through a path dependency, in all three Cargo graphs
   (`cargo metadata`). `reads` adds the files a package's tests read from outside it, and
   `vitest_reads` the files an app test reads by path, in its own folder or another (a Rust file,

@@ -1966,6 +1966,7 @@ pub fn plan_with(
                 }
                 None => {
                     force(
+                        // Keep the printed plan stable. READS is `reads` in .github/gate-map.json.
                         format!("{path}: READS names {reader}, which holds no package"),
                         &mut everything,
                     );
@@ -3029,8 +3030,8 @@ const NOT_APP_READS: &[(&str, &str, &str)] = &[
 
 /// `(reader, entry, page)`: a build the reader runs starts at the entry, which the page the
 /// reader names by path loads, so no literal names the entry itself. Every file the entry's imports
-/// reach and the reader's own imports do not needs a `VITEST_READS` row: `vitest related` follows
-/// only the reader's imports.
+/// reach, but the reader's own imports miss, needs a `vitest_reads` row in `.github/gate-map.json`.
+/// `vitest related` follows only the reader's imports.
 const BUILT_FROM: &[(&str, &str, &str)] = &[(
     "app/src/mobile/MobileApp.test.tsx",
     "app/src/mobile/main.tsx",
@@ -3100,7 +3101,7 @@ fn import_closure(root: &Path, start: &str, tracked: &BTreeSet<String>) -> BTree
 /// What the app tests' folder walks and path reads, as the tree at `root` holds them, no longer
 /// match the map: a walker gone or not run by a file it walks, a test that lists a folder and is
 /// named in no table, a file an app test reads by path whose change does not run it, and a
-/// `WALKS`, `NOT_WALKS`, `VITEST_READS` or `NOT_APP_READS` row the tree no longer bears out.
+/// `WALKS`, `NOT_WALKS`, `vitest_reads` or `NOT_APP_READS` row the tree no longer bears out.
 /// `ci-job lint` asks it for every change that is not prose: a front-end change runs no xtask
 /// test, and a front-end change is what adds a walker or a read.
 pub fn app_test_problems(root: &Path) -> Vec<String> {
@@ -3203,9 +3204,9 @@ const APP_READ_ROOTS: [&str; 6] = [
 ];
 
 /// Every tracked file an app test names by path, and does not import from inside app/, runs
-/// that test: by `VITEST_READS`, a rule, or the whole app suite. A path is a double-quoted
+/// that test: by `vitest_reads`, a rule, or the whole app suite. A path is a double-quoted
 /// literal: a bare file name in the test's own folder, or a path relative to that folder
-/// (`./`, `../`) or to the root. Every `VITEST_READS` and `NOT_APP_READS` row is a literal the
+/// (`./`, `../`) or to the root. Every `vitest_reads` and `NOT_APP_READS` row is a literal the
 /// scan sees.
 fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -> Vec<String> {
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
@@ -3251,7 +3252,7 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
                 if !runs_app_test(&plan(pkgs, std::slice::from_ref(&target)), f) {
                     out.push(format!(
                         "{f}:{}: reads {target}, and a change to it does not run {f}: add a \
-                         VITEST_READS row, or a NOT_APP_READS row when it is no read \
+                         vitest_reads row (.github/gate-map.json), or a NOT_APP_READS row when it is no read \
                          (xtask/src/gate_map.rs)",
                         n + 1
                     ));
@@ -3262,7 +3263,9 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
     let mut built: BTreeSet<(String, String)> = BTreeSet::new();
     for (r, t, page) in BUILT_FROM {
         if !vitest_reads().contains(&(*r, *t)) {
-            out.push(format!("({r}, {t}) is no VITEST_READS row"));
+            out.push(format!(
+                "({r}, {t}) is missing from vitest_reads in .github/gate-map.json"
+            ));
         }
         let own = import_closure(root, r, tracked);
         for f in import_closure(root, t, tracked) {
@@ -3292,8 +3295,13 @@ fn app_read_problems(root: &Path, pkgs: &Packages, tracked: &BTreeSet<String>) -
         .chain(NOT_APP_READS.iter().map(|(r, t, _)| (*r, *t)))
     {
         if !seen.contains(&(r.to_owned(), t.to_owned())) {
+            let table = if vitest_reads().contains(&(r, t)) {
+                "vitest_reads (.github/gate-map.json)"
+            } else {
+                "NOT_APP_READS (xtask/src/gate_map.rs)"
+            };
             out.push(format!(
-                "({r}, {t}) is no read the scan sees: drop the row in xtask/src/gate_map.rs"
+                "({r}, {t}) is no read the scan sees: drop the row in {table}"
             ));
         }
     }
@@ -5330,7 +5338,7 @@ GATE_FLAKES=/owned/flakes
             assert_eq!(pkgs.0[i].name, owner);
         }
         assert!(pkgs.owner("crates/").is_none());
-        // README.md is prose by rule, and data to the tests READS names.
+        // README.md is prose by rule, and data to the tests `reads` names in `.github/gate-map.json`.
         assert!(is_prose(rule_for("README.md").unwrap()));
         assert!(is_front_end(rule_for("app/src/App.tsx").unwrap()));
         assert!(!is_front_end(
@@ -5339,7 +5347,7 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// Reads out of a package, found in its source, must reach the reader: through the
-    /// dependency closure of the file's owner, a `READS` entry, or a rule that runs everything.
+    /// dependency closure of the file's owner, a `reads` entry, or a rule that runs everything.
     /// A file that reaches up to the repository root reads paths the scan cannot resolve, so
     /// every literal in it that names a tracked file is held to the same rule.
     #[test]
@@ -5353,7 +5361,7 @@ GATE_FLAKES=/owned/flakes
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
-    /// Every `READS` row names a read the scan sees: a row whose reader reads no such file routes a
+    /// Every `reads` row names a read the scan sees: a row whose reader reads no such file routes a
     /// change to tests that do not look at it, and claims a coupling the code does not have. The
     /// scan does not follow a path joined to the workspace root, so those reads are listed here.
     #[test]
@@ -5378,12 +5386,18 @@ GATE_FLAKES=/owned/flakes
             .filter(|(dir, target)| !seen.contains(&((*dir).to_owned(), (*target).to_owned())))
             .filter(|row| !FROM_THE_WORKSPACE_ROOT.contains(row))
             .collect();
-        assert!(stale.is_empty(), "READS rows no read backs: {stale:#?}");
-        // A row the scan cannot see is still a real read: a READS row whose file name its
+        assert!(
+            stale.is_empty(),
+            "unmatched reads in .github/gate-map.json: {stale:#?}"
+        );
+        // A row the scan cannot see is still a real read: a `reads` row whose file name its
         // reader's sources name.
         for row in FROM_THE_WORKSPACE_ROOT {
             let (dir, target) = row;
-            assert!(reads().contains(row), "{row:?} is no READS row");
+            assert!(
+                reads().contains(row),
+                "{row:?} is missing from reads in .github/gate-map.json"
+            );
             let name = target.rsplit('/').next().unwrap();
             let mut sources = Vec::new();
             rs_files(&root().join(dir), &mut sources);
@@ -5396,7 +5410,7 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// The control on the scan above: without the `READS` table, the reads it declares are named.
+    /// The control on the scan above: without the `reads` table, the reads it declares are named.
     #[test]
     fn the_read_scan_names_a_read_the_map_does_not_route() {
         let pkgs = real();
@@ -5441,8 +5455,8 @@ GATE_FLAKES=/owned/flakes
     }
 
     /// A file compiled into a crate's shipped code changes every binary built from that crate.
-    /// `READS` routes a file to the reader's tests alone and says nothing to the prebuilt-backend
-    /// question, so such a file must be routed by a `RULES` entry: with `READS` emptied, a change
+    /// `reads` routes a file to the reader's tests alone and says nothing to the prebuilt-backend
+    /// question, so such a file must be routed by a `rules` entry: with `reads` emptied, a change
     /// to it still selects every dependent of the reader, and when a Tauri crate reads it, the
     /// prebuilt backend is refused.
     #[test]
@@ -5471,7 +5485,7 @@ GATE_FLAKES=/owned/flakes
                     .is_subset(&plan.reached);
             if !routed {
                 problems.push(format!(
-                    "{} compiles in {}, which only READS routes to {}",
+                    "{} compiles in {}, which only the reads table routes to {}",
                     r.at, r.target, p.name
                 ));
             }
@@ -5497,7 +5511,7 @@ GATE_FLAKES=/owned/flakes
             .collect()
     }
 
-    /// Every path a Tauri crate reads, as `READS` declares it, refuses the prebuilt backend: the
+    /// Every path a Tauri crate reads, as `reads` declares it, refuses the prebuilt backend: the
     /// binary under test would not be the one the reader's checks were held to.
     #[test]
     fn a_path_a_tauri_crate_reads_refuses_the_prebuilt_backend() {
@@ -5510,7 +5524,7 @@ GATE_FLAKES=/owned/flakes
                 assert!(got.is_err(), "{file}: {got:?}");
             }
         }
-        assert!(n >= 3, "only {n} READS entries name a Tauri crate");
+        assert!(n >= 3, "only {n} reads entries name a Tauri crate");
     }
 
     struct ScannedRead {
@@ -7042,10 +7056,12 @@ GATE_FLAKES=/owned/flakes
                 .args(batch)
                 .output()
                 .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            // A full fallback meets every minimum obligation without checking the map.
             assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
+                !stderr.lines().any(|line| line.starts_with("gate-map:")),
+                "{stderr}"
             );
             let plans = String::from_utf8(output.stdout).unwrap();
             let plans: Vec<_> = plans.split_terminator('\0').collect();
@@ -7193,7 +7209,7 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// Every tracked file an app test reads by path runs that test, and every `VITEST_READS` and
+    /// Every tracked file an app test reads by path runs that test, and every `vitest_reads` and
     /// `NOT_APP_READS` row is a read the scan sees; lint's front-end scans ask the same scan.
     /// Each case below is a test file in a scratch tree that reads a real tracked file.
     #[test]
@@ -7214,7 +7230,7 @@ GATE_FLAKES=/owned/flakes
                 lib,
                 true,
             ),
-            ("a VITEST_READS row", client, event, false),
+            ("a vitest_reads row", client, event, false),
             (
                 "an import from inside app/",
                 "app/src/lib/reads.test.ts",
@@ -7270,7 +7286,7 @@ GATE_FLAKES=/owned/flakes
                 true,
             ),
             (
-                "a file a VITEST_READS row routes",
+                "a file a vitest_reads row routes",
                 "import { MobileShell } from \"./MobileShell\";",
                 "app/src/mobile/MobileShell.tsx",
                 false,
