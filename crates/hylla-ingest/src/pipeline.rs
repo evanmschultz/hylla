@@ -8486,7 +8486,8 @@ mod tests {
     async fn a_plan_refusal_is_reported_after_the_parse_and_the_gate() {
         for kind in AFTER_START {
             let (_ws, workspace) = workspace_base();
-            let unbounded = server("sleep", &["3600"])
+            let unbounded = Script::Ready
+                .rust()
                 .in_workspace_root(workspace)
                 .with_session_pool_policy(warm(std::time::Duration::ZERO));
             let (error, pool) = refused_after_start(kind, unbounded, false).await;
@@ -8501,6 +8502,12 @@ mod tests {
             } else {
                 assert!(kind.reported(&error), "{kind:?}: {error:?}");
             }
+            // A peer has no PID. The pool counts attempts before it picks a transport.
+            assert_eq!(
+                pool.starts(),
+                0,
+                "{kind:?}: a refused plan attempted a start"
+            );
             assert!(
                 pool.spawned().is_empty(),
                 "{kind:?}: a refused plan started a server"
@@ -10927,6 +10934,84 @@ mod tests {
             Err(StorageError::ArtifactNotFound(_))
         ));
         error
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_field_definition_keeps_values_and_reaches_declared_bodies() {
+        let logs = TempDir::new().unwrap();
+        let log = utf8_root(&logs).join("requests.jsonl");
+        let mut candidate = crate::lsp::peer::named_candidate(&[
+            &calls(&[]),
+            &crate::testing::request_log(&log),
+            &crate::testing::refuse(
+                "textDocument/definition",
+                "bad: Broken",
+                "needed [compiler-tool] missing",
+            ),
+        ]);
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let servers = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let artifact = ArtifactRef::new("fixture/field-failure", "main").unwrap();
+        let src = "pub fn work() {}\nuse external::absent;\nstruct Packet {\n    bad: Broken,\n}\nfn run() {\n    work();\n    absent();\n}\nmod z;\n";
+        let (storage, outcome) = ingest_files_with_server(
+            &[("lib.rs", src), ("z.rs", "pub fn target() {}")],
+            servers,
+            session_bounds(std::time::Duration::from_secs(5)),
+            &artifact,
+        )
+        .await;
+        let report = outcome.expect("a failed type lookup must not stop the session");
+        let gaps: Vec<_> = report
+            .unresolved_imports
+            .iter()
+            .map(|g| (g.name.as_str(), g.reason.as_deref()))
+            .collect();
+        assert_eq!(
+            gaps,
+            [
+                ("Broken", Some("Field lookup failed: missing executable.")),
+                ("absent", None)
+            ]
+        );
+        let mut edges = storage.edges(hylla_model::EdgeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        });
+        let mut references = Vec::new();
+        while let Some(edge) = edges.next().await {
+            let edge = edge.unwrap();
+            if edge.relation_kind.as_deref() == Some("references") {
+                references.push((edge.from.to_string(), edge.to.to_string()));
+            }
+        }
+        assert!(
+            references
+                .iter()
+                .any(|(from, to)| from.ends_with("/run") && to.ends_with("/work")),
+            "{references:?}"
+        );
+        assert!(
+            references
+                .iter()
+                // The peer locates the module at byte zero, inside target.
+                .any(|(from, to)| from.ends_with("/z") && to.ends_with("/z.rs/target")),
+            "{references:?}"
+        );
+        // Only the two value uses, field use and module declaration, not
+        // readiness probes or the second hops at declaration names.
+        let lines: Vec<_> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|entry| entry["method"] == "textDocument/definition")
+            .filter_map(|entry| entry["position"]["line"].as_u64())
+            .filter(|line| matches!(line, 3 | 6 | 7 | 9))
+            .collect();
+        assert_eq!(lines, [6, 7, 7, 3, 9]);
     }
 
     /// A dependency failure in imports cannot become a generic query error.
