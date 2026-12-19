@@ -72,7 +72,7 @@
 //!              the saved-state size limit at its start (build_trim.rs)
 //!              --archive-units instead keeps the hosted archive's observed debug units
 //!   build-empty <folder>... [--delete] [--skip-busy] [--main-build]
-//!              free whole build folders on the two build volumes, or one top-level folder of
+//!              free whole build folders on /Volumes/HyllaBuild, or one top-level folder of
 //!              one: a lane's is emptied and keeps its owner marker, a stray one is removed;
 //!              refuses the tools', the stable build's and sccache's folders, open files and a
 //!              held cargo lock; a dry run unless `--delete`; exit 77 when any is refused;

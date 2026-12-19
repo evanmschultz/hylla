@@ -11,6 +11,13 @@ use super::*;
 
 const GIB: u64 = 1 << 30;
 
+#[test]
+fn manual_emptying_is_limited_to_hylla_build() {
+    assert_eq!(ROOTS.as_slice(), ["/Volumes/HyllaBuild"]);
+    let usage = run(&[]).unwrap_err().to_string();
+    assert!(usage.contains("directly on /Volumes/HyllaBuild, or its debug"));
+}
+
 #[derive(Clone, Debug)]
 enum Node {
     Dir,
@@ -225,7 +232,7 @@ const UPPER_NAMES: [&str; 10] = [
     "Hylla-Build-Main-Tauri",
     "HYLLA-BUILD-MAIN-MOBILE",
 ];
-const STRAY: &str = "/vol/gate/other-build";
+const STRAY: &str = "/vol/other/other-build";
 
 /// Two roots, with a lane, its sibling, the main checkout's folder, two strays, and every entry
 /// the command must refuse.
@@ -263,7 +270,7 @@ fn volume() -> (FakeDisk, FakeOpen, Place) {
     d.file(&format!("{STRAY}/CACHEDIR.TAG"), 1);
     d.file(&format!("{STRAY}/debug/deps/o.rlib"), 62 * GIB / 10);
     d.file(
-        "/vol/gate/stray-fingerprint/release/.fingerprint/x-1/lib-x",
+        "/vol/other/stray-fingerprint/release/.fingerprint/x-1/lib-x",
         3,
     );
     d.file("/vol/build/hylla-test-apps/app/thing", 9);
@@ -304,7 +311,7 @@ fn volume() -> (FakeDisk, FakeOpen, Place) {
         ),
     ]));
     let place = Place {
-        roots: vec![PathBuf::from("/vol/build"), PathBuf::from("/vol/gate")],
+        roots: vec![PathBuf::from("/vol/build"), PathBuf::from("/vol/other")],
         log: PathBuf::from("/vol/build/build-empty.log"),
         own_build: Some(PathBuf::from("/vol/build/hylla-build-wt-self")),
     };
@@ -380,12 +387,12 @@ fn each_allowed_shape_is_judged_and_sized_in_a_dry_run() {
         (
             "a stray with a tag",
             STRAY,
-            "would remove /vol/gate/other-build: 6.2 GiB (the whole folder)",
+            "would remove /vol/other/other-build: 6.2 GiB (the whole folder)",
         ),
         (
             "a stray with a fingerprint",
-            "/vol/gate/stray-fingerprint",
-            "would remove /vol/gate/stray-fingerprint: ",
+            "/vol/other/stray-fingerprint",
+            "would remove /vol/other/stray-fingerprint: ",
         ),
         (
             "'..' that stays inside",
@@ -406,7 +413,7 @@ fn each_allowed_shape_is_judged_and_sized_in_a_dry_run() {
 fn each_refusal_names_its_reason_and_removes_nothing() {
     let cases = [
         ("a root itself", "/vol/build", "a build volume's root"),
-        ("the other root", "/vol/gate/", "a build volume's root"),
+        ("the other root", "/vol/other/", "a build volume's root"),
         (
             "deeper than a top folder",
             "/vol/build/hylla-build-wt-a/debug/deps",
@@ -591,7 +598,7 @@ fn an_emptied_profile_folder_keeps_its_locks_and_touches_nothing_beside_it() {
 
 #[test]
 fn untagged_nested_output_needs_a_real_build_dir_and_cargo_build_lock() {
-    let arg = "/vol/gate/nested";
+    let arg = "/vol/other/nested";
     for profile in ["debug", "release"] {
         let (d, open, place) = volume();
         let root = format!("{arg}/{profile}");
@@ -621,7 +628,7 @@ fn a_claimed_folder_is_emptied_and_a_stray_removed_whole() {
         ("a stray with a tag", STRAY, "removed", false),
         (
             "a stray with a fingerprint",
-            "/vol/gate/stray-fingerprint",
+            "/vol/other/stray-fingerprint",
             "removed",
             false,
         ),
@@ -639,7 +646,7 @@ fn a_claimed_folder_is_emptied_and_a_stray_removed_whole() {
     }
     let (d, open, place) = volume();
     let r = one(&d, &open, &place, STRAY, true);
-    assert_eq!(r.lines[0], "removed /vol/gate/other-build: 6.2 GiB");
+    assert_eq!(r.lines[0], "removed /vol/other/other-build: 6.2 GiB");
     assert_eq!(*d.removed.borrow(), [PathBuf::from(STRAY)]);
 }
 
@@ -676,7 +683,7 @@ fn a_refused_folder_never_stops_the_others() {
     ];
     let r = run_with(&d, &open, &place, &args, del(true), 0);
     assert!(r.lines[0].starts_with("refused /vol/build/heavy-queue: "));
-    assert!(r.lines[1].starts_with("removed /vol/gate/other-build: "));
+    assert!(r.lines[1].starts_with("removed /vol/other/other-build: "));
     assert_eq!(r.lines[2], "freed 6.2 GiB in all");
     assert!(!d.has(STRAY));
     assert!(d.has("/vol/build/heavy-queue/runs/1/output.log"));
@@ -880,7 +887,7 @@ fn skip_busy_mixed_runs_end_by_what_was_refused() {
         ..Flags::default()
     };
     let r = run_with(&d, &open, &place, &args, flags, 0);
-    assert_eq!(r.lines[0], "removed /vol/gate/other-build: 6.2 GiB");
+    assert_eq!(r.lines[0], "removed /vol/other/other-build: 6.2 GiB");
     assert!(
         r.lines[1].starts_with("skipped /vol/build/hylla-build-wt-busy: a cargo build holds it"),
         "{:?}",
@@ -1324,11 +1331,11 @@ fn an_argument_with_a_control_character_refuses_the_whole_run() {
     let cases = [
         (
             "a newline",
-            "/vol/gate/other-build\n1970-01-01 00:00 UTC\t/x\t0\tremoved",
+            "/vol/other/other-build\n1970-01-01 00:00 UTC\t/x\t0\tremoved",
         ),
-        ("a tab", "/vol/gate/other\tbuild"),
-        ("an escape", "/vol/gate/other-build\u{1b}[2K"),
-        ("a carriage return", "/vol/gate/other-build\r"),
+        ("a tab", "/vol/other/other\tbuild"),
+        ("an escape", "/vol/other/other-build\u{1b}[2K"),
+        ("a carriage return", "/vol/other/other-build\r"),
     ];
     for (case, bad) in cases {
         for delete in [false, true] {
@@ -1338,7 +1345,7 @@ fn an_argument_with_a_control_character_refuses_the_whole_run() {
             assert_eq!(r.exit_code(), EXIT_REFUSED, "{case}: {:?}", r.lines);
             assert_eq!(r.lines.len(), 2, "{case}: {:?}", r.lines);
             assert!(
-                r.lines[0].starts_with("refused \"/vol/gate/other")
+                r.lines[0].starts_with("refused \"/vol/other/other")
                     && r.lines[0].contains("control character"),
                 "{case}: {:?}",
                 r.lines
@@ -1423,7 +1430,7 @@ fn a_folder_renamed_onto_its_name_during_the_shape_checks_is_refused() {
         (
             "a stray, swapped when its tag is read",
             STRAY,
-            "/vol/gate/other-build/CACHEDIR.TAG",
+            "/vol/other/other-build/CACHEDIR.TAG",
             STRAY,
         ),
         (
