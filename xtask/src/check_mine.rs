@@ -43,7 +43,7 @@ const RUNS_DIR: &str = "/Volumes/HyllaBuild/heavy-queue/runs";
 const DEFAULT_BASE: &str = "origin/main";
 const FOUNDATION: &str = "hylla-foundation";
 /// Workspace packages whose tests ask test support to build a stand-in program.
-const STAND_IN_CONSUMERS: [&str; 4] = ["hylla-cli", "hylla-core", "hylla-fe-api", "xtask"];
+const STAND_IN_CONSUMERS: [&str; 3] = ["hylla-cli", "hylla-core", "hylla-fe-api"];
 /// The holder name route 2's lock line carries for a check this command runs under the locks.
 const LOCK_HOLDER: &str = "check-mine";
 /// What a check run by route 2 says in its result line.
@@ -2956,7 +2956,7 @@ mod tests {
             ("hylla-cli", true),
             ("hylla-core", true),
             ("hylla-fe-api", true),
-            ("xtask", true),
+            ("xtask", false),
             ("unrelated", false),
         ] {
             // A whole-gate change tests only the locally changed package.
@@ -3079,7 +3079,6 @@ mod tests {
                         "warnings",
                     ],
                 ),
-                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3153,7 +3152,6 @@ mod tests {
                         "warnings",
                     ],
                 ),
-                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3263,7 +3261,6 @@ mod tests {
                         "warnings",
                     ],
                 ),
-                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -3332,7 +3329,6 @@ mod tests {
                         "warnings",
                     ],
                 ),
-                ("stand-ins", &["cargo", "xtask", "stand-ins"]),
                 (
                     "tests",
                     &[
@@ -4333,7 +4329,15 @@ mod tests {
     #[test]
     fn failed_stand_ins_skip_dependent_tests() {
         let lane = checkout(true);
-        let mut plan = derived(&["xtask/src/gate_map.rs"], None);
+        let mut packages = pkgs();
+        packages.0.push(pkg("hylla-cli", "crates/hylla-cli/", &[]));
+        let mut plan = derived_with(
+            &packages,
+            &["crates/hylla-cli/src/lib.rs"],
+            None,
+            &[],
+            |_| {},
+        );
         keep_only(&mut plan, &strings(&["tests"])).expect("tests selected");
         let mut fake = Fake {
             ready: true,
@@ -4360,7 +4364,7 @@ mod tests {
                 (Some(0), strings(&["heavy: r1 ok exit 0"])),
                 (Some(0), strings(&["heavy: r2 ok exit 0"])),
             ],
-            locked_answers: vec![(0, String::new()); 2],
+            locked_answers: vec![(0, String::new())],
             ..Fake::default()
         };
         let (code, out) = ran_in(&mut fake, &d, lane.path());
@@ -4377,7 +4381,7 @@ mod tests {
             .collect();
         assert_eq!(
             heavy,
-            ["cm-clippy-s1", "locked", "cm-tests-s1", "locked"],
+            ["cm-clippy-s1", "cm-tests-s1", "locked"],
             "{:?}",
             fake.calls
         );

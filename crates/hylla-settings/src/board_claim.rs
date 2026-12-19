@@ -1719,28 +1719,6 @@ mod tests {
         both_let_go(dir.path(), "evan");
     }
 
-    /// While the board's names are being changed for the whole wait, a bind
-    /// is refused by name, never made; once they are not, it binds.
-    #[tokio::test]
-    async fn a_bind_that_waits_out_its_bound_is_refused_by_name() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let changing = hold_names_changing(dir.path()).expect("admission");
-        match claim_living_board_name(&db, dir.path(), "orch", "orch").await {
-            Err(BoardNameClaimError::NamesChanging { path }) => {
-                assert_eq!(path, dir.path().join(ADMISSION_FILE));
-            }
-            other => panic!("expected NamesChanging, got {other:?}"),
-        }
-        drop(claim_board_name(dir.path(), "orch").expect("no name lock kept"));
-        drop(changing);
-        drop(
-            claim_living_board_name(&db, dir.path(), "orch", "orch")
-                .await
-                .expect("binds once the names are not changing"),
-        );
-    }
-
     /// A name one serve holds is refused to the next, which is told who
     /// holds it, and its session cannot be taken off the board, which keeps
     /// it; once the holder lets go, the name is free again. A name no file
@@ -1785,44 +1763,70 @@ mod tests {
         ));
     }
 
-    /// A claim made while the person holds the name to take its session off
-    /// the board waits the removal out instead of being refused. Fails when
-    /// a claim looks at a held name only once.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_claim_waits_out_a_removal() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        db.board_identity_bind("orch", "u-orch")
-            .await
-            .expect("bind");
-        let dir = tempfile::tempdir().expect("tempdir");
-        type Waiting = std::thread::JoinHandle<Result<BoardNameClaim, BoardNameClaimError>>;
-        let waiting: Arc<std::sync::Mutex<Option<Waiting>>> = Arc::default();
-        let inside = {
-            let (path, waiting) = (dir.path().to_path_buf(), Arc::clone(&waiting));
-            move || async move {
-                let claim = std::thread::spawn(move || claim_board_name(&path, "orch"));
-                *waiting.lock().expect("waiting") = Some(claim);
-                tokio::task::spawn_blocking(|| std::thread::sleep(RETRY_GAP * 3))
-                    .await
-                    .expect("join");
+    mod real_wait {
+        use super::*;
+
+        /// While the board's names are being changed for the whole wait, a bind
+        /// is refused by name, never made; once they are not, it binds.
+        #[tokio::test]
+        async fn a_bind_that_waits_out_its_bound_is_refused_by_name() {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let changing = hold_names_changing(dir.path()).expect("admission");
+            match claim_living_board_name(&db, dir.path(), "orch", "orch").await {
+                Err(BoardNameClaimError::NamesChanging { path }) => {
+                    assert_eq!(path, dir.path().join(ADMISSION_FILE));
+                }
+                other => panic!("expected NamesChanging, got {other:?}"),
             }
-        };
-        remove_free_living_with(&db, dir.path(), "orch", inside)
-            .await
-            .expect("removed")
-            .expect("a bound session");
-        let claim = waiting
-            .lock()
-            .expect("waiting")
-            .take()
-            .expect("a claim waited");
-        drop(
-            claim
-                .join()
-                .expect("join")
-                .expect("claimed once the removal ended"),
-        );
+            drop(claim_board_name(dir.path(), "orch").expect("no name lock kept"));
+            drop(changing);
+            drop(
+                claim_living_board_name(&db, dir.path(), "orch", "orch")
+                    .await
+                    .expect("binds once the names are not changing"),
+            );
+        }
+
+        /// A claim made while the person holds the name to take its session off
+        /// the board waits the removal out instead of being refused. Fails when
+        /// a claim looks at a held name only once.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_claim_waits_out_a_removal() {
+            let db = SettingsDb::open_in_memory().await.expect("open");
+            db.board_identity_bind("orch", "u-orch")
+                .await
+                .expect("bind");
+            let dir = tempfile::tempdir().expect("tempdir");
+            type Waiting = std::thread::JoinHandle<Result<BoardNameClaim, BoardNameClaimError>>;
+            let waiting: Arc<std::sync::Mutex<Option<Waiting>>> = Arc::default();
+            let inside = {
+                let (path, waiting) = (dir.path().to_path_buf(), Arc::clone(&waiting));
+                move || async move {
+                    let claim = std::thread::spawn(move || claim_board_name(&path, "orch"));
+                    *waiting.lock().expect("waiting") = Some(claim);
+                    tokio::task::spawn_blocking(|| std::thread::sleep(RETRY_GAP * 3))
+                        .await
+                        .expect("join");
+                }
+            };
+            remove_free_living_with(&db, dir.path(), "orch", inside)
+                .await
+                .expect("removed")
+                .expect("a bound session");
+            let claim = waiting
+                .lock()
+                .expect("waiting")
+                .take()
+                .expect("a claim waited");
+            drop(
+                claim
+                    .join()
+                    .expect("join")
+                    .expect("claimed once the removal ended"),
+            );
+        }
     }
 
     /// Whether `name`'s identity row and its writer's id row are stored.

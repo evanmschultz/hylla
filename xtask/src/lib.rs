@@ -8,6 +8,10 @@ pub mod heavy_run;
 #[cfg(target_os = "macos")]
 pub mod mutant_watch;
 
+// The gate checkout and heavy queue identify a process by pid and start time.
+#[cfg(target_os = "macos")]
+pub mod proc_probe;
+
 // The heavy-run queue service and its client, for the `heavy` binary.
 pub mod heavy_queue;
 

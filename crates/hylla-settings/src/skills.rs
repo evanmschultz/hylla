@@ -128,42 +128,46 @@ mod tests {
         hold_write_lock_forever, open_contending_pair, release_write_lock,
     };
 
-    /// A contended `skills_set` lands its row only BECAUSE it retried.
-    ///
-    /// The holder is released from INSIDE `on_retry`, so the observed count is
-    /// the oracle: a landed row alone is satisfied by an uncontended first try,
-    /// which is what an unbudgeted path would also produce whenever the race is
-    /// lost. Ordering the release by the budget removes the race entirely.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn skills_set_retries_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        hold_write_lock_forever(&holder).await;
+    mod real_wait {
+        use super::*;
 
-        let retries = std::cell::Cell::new(0_u32);
-        contender
-            .skills_set_with_retry_observer("onboarding", "# body", |attempt| {
-                retries.set(retries.get() + 1);
-                let holder = &holder;
-                // Only the FIRST: a second COMMIT on a connection whose
-                // transaction already closed is not a lock error, so it would
-                // panic in the helper and hide the count this test asserts.
-                async move {
-                    if attempt == 1 {
-                        release_write_lock(holder).await;
+        /// A contended `skills_set` lands its row only BECAUSE it retried.
+        ///
+        /// The holder is released from INSIDE `on_retry`, so the observed count is
+        /// the oracle: a landed row alone is satisfied by an uncontended first try,
+        /// which is what an unbudgeted path would also produce whenever the race is
+        /// lost. Ordering the release by the budget removes the race entirely.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn skills_set_retries_a_real_second_connection_lock() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+
+            let retries = std::cell::Cell::new(0_u32);
+            contender
+                .skills_set_with_retry_observer("onboarding", "# body", |attempt| {
+                    retries.set(retries.get() + 1);
+                    let holder = &holder;
+                    // Only the FIRST: a second COMMIT on a connection whose
+                    // transaction already closed is not a lock error, so it would
+                    // panic in the helper and hide the count this test asserts.
+                    async move {
+                        if attempt == 1 {
+                            release_write_lock(holder).await;
+                        }
                     }
-                }
-            })
-            .await
-            .expect("a lock clearing inside the budget must land the row");
-
-        assert_eq!(retries.get(), 1, "the write must really have met the lock");
-        assert!(
-            holder
-                .skills_get("onboarding")
+                })
                 .await
-                .expect("read back")
-                .is_some()
-        );
+                .expect("a lock clearing inside the budget must land the row");
+
+            assert_eq!(retries.get(), 1, "the write must really have met the lock");
+            assert!(
+                holder
+                    .skills_get("onboarding")
+                    .await
+                    .expect("read back")
+                    .is_some()
+            );
+        }
     }
 
     /// Acceptance (e): set then get returns the exact content, byte-for-byte (incl. markdown

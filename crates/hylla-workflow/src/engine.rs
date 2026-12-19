@@ -3278,239 +3278,6 @@ mod tests {
         def("wf-chain", Graph { nodes, edges })
     }
 
-    /// Each spawn request carries the prompt key ITS step declared — including a
-    /// step nested in a container — never a sibling's and never none.
-    #[tokio::test]
-    async fn each_spawn_request_carries_its_own_steps_declared_prompt_key() {
-        let d = def(
-            "wf-prompt",
-            Graph {
-                nodes: vec![
-                    agent("top", "enrichment", Inputs::new()),
-                    Node::Pipeline {
-                        id: "pipe".into(),
-                        body: Graph {
-                            nodes: vec![agent("inner", "critic", Inputs::new())],
-                            edges: vec![],
-                        },
-                    },
-                ],
-                edges: vec![],
-            },
-        );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let received = fake.received.clone();
-        let (_tmp, cache) = cache_dir();
-        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
-        let report = engine
-            .run(spec("run-prompt", d), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(report.status, RunStatus::Completed);
-
-        let mut seen: Vec<(String, Option<PromptKey>)> = received
-            .lock()
-            .expect("received")
-            .iter()
-            .map(|r| (r.step_key.clone(), r.prompt.clone()))
-            .collect();
-        seen.sort();
-        assert_eq!(
-            seen,
-            vec![
-                (
-                    "pipe/inner".to_string(),
-                    Some(PromptKey::new("g", "critic", "act"))
-                ),
-                (
-                    "top".to_string(),
-                    Some(PromptKey::new("g", "enrichment", "act"))
-                ),
-            ]
-        );
-    }
-
-    // ---- AC1: fan-out ordering + concurrency cap vs the fake-harness subprocess ----
-
-    #[tokio::test]
-    async fn ac1_fanout_is_bounded_by_max_concurrency() {
-        // Root graph = 5 INDEPENDENT agent nodes (no edges) → all ready at once.
-        let nodes: Vec<Node> = (0..5)
-            .map(|i| agent(&format!("f{i}"), "enrichment", Inputs::new()))
-            .collect();
-        let d = def(
-            "wf-fanout",
-            Graph {
-                nodes,
-                edges: vec![],
-            },
-        );
-
-        // Every step is held until the test releases it, so the two steps the cap admits are
-        // in flight together on any machine.
-        let hold = Hold::new();
-        let held = hold.clone();
-        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
-        let spawns = fake.spawns.clone();
-        let max_live = fake.max_live.clone();
-
-        let (_tmp, cache) = cache_dir();
-        let emitter = emitter().await;
-        let mut live = emitter.subscribe();
-        let engine = Engine::new(fake, cache, emitter, 2, RetryPolicy::none());
-        let run = engine.run(spec("run-fanout", d), CancelToken::new());
-        let drive = async {
-            // Two steps are held and all five have started: the other three wait on the cap
-            // while the first two cannot end.
-            hold.started(2).await;
-            await_events(&mut live, EventName::StepStarted, 5).await;
-            hold.release(5);
-        };
-        let (report, ()) = tokio::join!(run, drive);
-        let report = report.expect("run");
-
-        assert_eq!(report.status, RunStatus::Completed);
-        assert_eq!(spawns.load(Ordering::SeqCst), 5, "every step spawned once");
-        let peak = max_live.load(Ordering::SeqCst);
-        assert!(peak <= 2, "concurrency cap breached: peak {peak} > 2");
-        assert!(peak >= 2, "fan-out never overlapped: peak {peak} < 2");
-    }
-
-    // ---- AC2: resume replays cached steps with ZERO harness spawns ----
-
-    #[tokio::test]
-    async fn ac2_resume_replays_cache_zero_respawns() {
-        // Fail step s3 on the FIRST run so s0..s2 cache but the run fails at s3.
-        let (_tmp, cache) = cache_dir();
-        let fake1 = FakeHarness::new(|req| {
-            if req.step_key == "s3" {
-                Behavior::Fail
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let spawns1 = fake1.spawns.clone();
-        let engine1 = Engine::new(
-            fake1,
-            cache.clone(),
-            emitter().await,
-            4,
-            RetryPolicy::none(),
-        );
-        let r1 = engine1
-            .run(spec("run-resume", chain_def(5)), CancelToken::new())
-            .await
-            .expect("run1");
-        assert_eq!(r1.status, RunStatus::Failed);
-        // s0,s1,s2 succeeded + s3 attempted (failed) = 4 spawns.
-        assert_eq!(spawns1.load(Ordering::SeqCst), 4, "run1 spawn count");
-
-        // Resume: SAME run_id + cache dir, spawner now succeeds everywhere.
-        let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let spawns2 = fake2.spawns.clone();
-        let received2 = fake2.received.clone();
-        let engine2 = Engine::new(
-            fake2,
-            cache.clone(),
-            emitter().await,
-            4,
-            RetryPolicy::none(),
-        );
-        let r2 = engine2
-            .run(spec("run-resume", chain_def(5)), CancelToken::new())
-            .await
-            .expect("run2");
-        assert_eq!(r2.status, RunStatus::Completed);
-        // ONLY s3 + s4 re-run; s0..s2 are cache hits.
-        assert_eq!(spawns2.load(Ordering::SeqCst), 2, "resume respawn count");
-        let keys: Vec<String> = received2
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["s3".to_string(), "s4".to_string()]);
-    }
-
-    // ---- AC3: upstream input mutation ⇒ cache miss ----
-
-    #[tokio::test]
-    async fn ac3_upstream_mutation_is_a_cache_miss() {
-        // Two-step chain a→b (b reads a.v). Run 1 with a.agent_type="alpha";
-        // resume with a.agent_type="beta" (a's step_def_hash + output change) ⇒
-        // a misses + re-spawns, and b's resolved input (a's output) changes ⇒ b
-        // misses + re-spawns too.
-        let (_tmp, cache) = cache_dir();
-
-        fn two_step(a_ty: &str, a_out: i64) -> (WorkflowDefinition, i64) {
-            let g = Graph {
-                nodes: vec![
-                    agent("a", a_ty, Inputs::new()),
-                    agent(
-                        "b",
-                        "enrichment",
-                        BTreeMap::from([("src".to_string(), sel("a", Some("v")))]),
-                    ),
-                ],
-                edges: vec![Edge {
-                    from: "a".into(),
-                    to: "b".into(),
-                }],
-            };
-            (def("wf-mut", g), a_out)
-        }
-
-        // Run 1: a outputs {v:1}.
-        let (d1, _) = two_step("alpha", 1);
-        let fake1 = FakeHarness::new(|req| {
-            let v = if req.step_key == "a" { 1 } else { 9 };
-            Behavior::Ok(json!({ "v": v }), 0)
-        });
-        let spawns1 = fake1.spawns.clone();
-        let e1 = Engine::new(
-            fake1,
-            cache.clone(),
-            emitter().await,
-            2,
-            RetryPolicy::none(),
-        );
-        e1.run(spec("run-mut", d1), CancelToken::new())
-            .await
-            .expect("r1");
-        assert_eq!(spawns1.load(Ordering::SeqCst), 2, "run1 spawns a+b");
-
-        // Run 2 (same run_id): a's def changed → a output {v:2}; both must miss.
-        let (d2, _) = two_step("beta", 2);
-        let fake2 = FakeHarness::new(|req| {
-            let v = if req.step_key == "a" { 2 } else { 99 };
-            Behavior::Ok(json!({ "v": v }), 0)
-        });
-        let spawns2 = fake2.spawns.clone();
-        let received2 = fake2.received.clone();
-        let e2 = Engine::new(
-            fake2,
-            cache.clone(),
-            emitter().await,
-            2,
-            RetryPolicy::none(),
-        );
-        e2.run(spec("run-mut", d2), CancelToken::new())
-            .await
-            .expect("r2");
-        assert_eq!(
-            spawns2.load(Ordering::SeqCst),
-            2,
-            "both re-spawn on mutation"
-        );
-        let keys: Vec<String> = received2
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert!(keys.contains(&"a".to_string()) && keys.contains(&"b".to_string()));
-    }
-
     /// Cache-level miss on a different `input_hash` (structural key sensitivity).
     #[tokio::test]
     async fn cache_key_input_hash_sensitivity() {
@@ -3523,155 +3290,6 @@ mod tests {
         assert_eq!(cache.get("run", "s0", 111).await.expect("get"), Some(r));
         assert_eq!(cache.get("run", "s0", 222).await.expect("get"), None);
         assert_eq!(cache.get("run", "s9", 111).await.expect("get"), None);
-    }
-
-    // ---- AC4: crash → fresh engine over durable cache resumes ----
-
-    #[tokio::test]
-    async fn ac4_crash_recovery_from_durable_cache() {
-        // A `kill -9` loses ALL in-memory state but keeps fsync'd cache files.
-        // Model it: engine1 completes s0,s1 then FAILS s2 (durable s0,s1); build a
-        // BRAND-NEW engine (fresh spawner, fresh emitter/db) over the SAME cache
-        // dir and resume — s0,s1 are hits (zero respawn), s2+ run.
-        let (_tmp, cache) = cache_dir();
-        let fake1 = FakeHarness::new(|req| {
-            if req.step_key == "s2" {
-                Behavior::Fail
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let spawns1 = fake1.spawns.clone();
-        let engine1 = Engine::new(
-            fake1,
-            cache.clone(),
-            emitter().await,
-            4,
-            RetryPolicy::none(),
-        );
-        let r1 = engine1
-            .run(spec("run-crash", chain_def(4)), CancelToken::new())
-            .await
-            .expect("run1");
-        assert_eq!(r1.status, RunStatus::Failed);
-        assert_eq!(spawns1.load(Ordering::SeqCst), 3, "s0,s1 ok + s2 fail");
-        drop(engine1); // simulate process death.
-
-        // Fresh process: new engine, new spawner, new event db, same cache dir.
-        let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let spawns2 = fake2.spawns.clone();
-        let received2 = fake2.received.clone();
-        let engine2 = Engine::new(
-            fake2,
-            cache.clone(),
-            emitter().await,
-            4,
-            RetryPolicy::none(),
-        );
-        let r2 = engine2
-            .run(spec("run-crash", chain_def(4)), CancelToken::new())
-            .await
-            .expect("run2");
-        assert_eq!(r2.status, RunStatus::Completed);
-        assert_eq!(spawns2.load(Ordering::SeqCst), 2, "only s2,s3 after crash");
-        let keys: Vec<String> = received2
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
-    }
-
-    // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept hold no
-    // direct spawn path ----
-
-    #[tokio::test]
-    async fn ac5_every_spawn_pins_branch_and_snapshot() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let received = fake.received.clone();
-        // agent_types cover the internal-agent kinds the spawner seam binds.
-        let g = Graph {
-            nodes: vec![
-                agent("e", "enrichment", Inputs::new()),
-                agent("c", "concept_map", Inputs::new()),
-            ],
-            edges: vec![],
-        };
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        engine
-            .run(
-                RunSpec {
-                    run_id: "run-pin".into(),
-                    definition: def("wf-pin", g),
-                    artifact_id: "github.com/acme/pinned".into(),
-                    branch: "feature/x".into(),
-                    snapshot: 42,
-                    hook_seed: 1,
-                    caused_by: None,
-                },
-                CancelToken::new(),
-            )
-            .await
-            .expect("run");
-        let reqs = received.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        // AC4: EVERY spawn receives the SAME frozen workflow/artifact/branch/
-        // snapshot authority — the run's identity, not a per-step invention.
-        let want_authority = SpawnAuthority {
-            workflow_id: "wf-pin".into(),
-            artifact_id: "github.com/acme/pinned".into(),
-        };
-        for r in reqs.iter() {
-            assert_eq!(r.branch, "feature/x", "every spawn pins the run branch");
-            assert_eq!(r.snapshot, 42, "every spawn pins the run snapshot");
-            assert_eq!(
-                r.authority, want_authority,
-                "every spawn carries the run's frozen workflow+artifact authority"
-            );
-        }
-    }
-
-    /// AC3 (success leg): a spawn returning a promoted audit run id ⇒ EXACTLY ONE
-    /// `agent_promoted_to_audit` in the durable log, carrying that id; a plain
-    /// success (no promotion) emits NONE.
-    #[tokio::test]
-    async fn ac3_promoted_success_emits_one_audit_event() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
-            if req.step_key == "p" {
-                Behavior::OkAudit(json!({ "v": 1 }), "audit-p".into())
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let g = Graph {
-            nodes: vec![
-                agent("p", "enrichment", Inputs::new()),
-                agent("q", "enrichment", Inputs::new()),
-            ],
-            edges: vec![],
-        };
-        let db = SettingsDb::open_in_memory().await.expect("db");
-        let emitter = Arc::new(EventEmitter::new(db, 4096));
-        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
-        engine
-            .run(spec("run-promo", def("wf-promo", g)), CancelToken::new())
-            .await
-            .expect("run");
-        let evs = emitter
-            .events_after(Some("0"), Some("run-promo"), None)
-            .await
-            .expect("evs");
-        let promos: Vec<&Event> = evs
-            .items
-            .iter()
-            .filter(|e| e.name == EventName::AgentPromotedToAudit)
-            .collect();
-        assert_eq!(promos.len(), 1, "exactly one promotion event (only step p)");
-        assert_eq!(promos[0].step_key.as_deref(), Some("p"));
-        assert_eq!(promos[0].payload["audit_run_id"], json!("audit-p"));
     }
 
     /// AC3 (failure leg): a TERMINAL promoted failure still emits exactly one
@@ -3824,115 +3442,6 @@ mod tests {
         }
     }
 
-    // ---- AC6: the def snapshot is pinned at run start ----
-
-    #[tokio::test]
-    async fn ac6_run_pins_the_def_snapshot() {
-        // The engine runs the def VALUE it was handed; a different def persisted
-        // to settings.db mid-run is irrelevant (never re-read). Assert the run
-        // executed the passed def (its unique node) + stamped its content_hash.
-        let (_tmp, cache) = cache_dir();
-        let db = SettingsDb::open_in_memory().await.expect("db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-
-        let passed = def(
-            "wf-pin6",
-            Graph {
-                nodes: vec![agent("only_in_passed", "enrichment", Inputs::new())],
-                edges: vec![],
-            },
-        );
-        // Persist a DIFFERENT def under the same id, to prove it is ignored.
-        let stored = def(
-            "wf-pin6",
-            Graph {
-                nodes: vec![agent("only_in_stored", "enrichment", Inputs::new())],
-                edges: vec![],
-            },
-        );
-        stored.persist(&db).await.expect("persist stored");
-
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
-        let report = engine
-            .run(spec("run-pin6", passed.clone()), CancelToken::new())
-            .await
-            .expect("run");
-
-        assert_eq!(report.status, RunStatus::Completed);
-        assert_eq!(
-            report.content_hash,
-            format!("{:016x}", passed.content_hash())
-        );
-        let keys: Vec<String> = received
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(
-            keys,
-            vec!["only_in_passed".to_string()],
-            "ran the PASSED def"
-        );
-
-        // The run_started event carries the pinned content_hash.
-        let evs = emitter
-            .events_after(Some("0"), Some("run-pin6"), None)
-            .await
-            .expect("evs");
-        let started = evs
-            .items
-            .iter()
-            .find(|e| e.name == EventName::RunStarted)
-            .expect("run_started");
-        assert_eq!(started.payload["content_hash"], json!(report.content_hash));
-    }
-
-    // ---- loop bound + conditional fail-loud + cancel + board fold ----
-
-    #[tokio::test]
-    async fn loop_runs_exactly_max_iterations() {
-        let (_tmp, cache) = cache_dir();
-        let body = Graph {
-            nodes: vec![agent("w", "enrichment", Inputs::new())],
-            edges: vec![],
-        };
-        let d = def(
-            "wf-loop",
-            Graph {
-                nodes: vec![Node::Loop {
-                    id: "l".into(),
-                    body,
-                    max_iterations: Some(3),
-                }],
-                edges: vec![],
-            },
-        );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let spawns = fake.spawns.clone();
-        let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
-        let r = engine
-            .run(spec("run-loop", d), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            3,
-            "bounded loop = 3 iterations"
-        );
-        let keys: Vec<String> = received
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["l#0/w", "l#1/w", "l#2/w"]);
-    }
-
     // ---- W9-D: conditional predicate execution ----
 
     /// A conditional arm gating a single-agent body `<id>`.
@@ -3973,54 +3482,6 @@ mod tests {
             hook_seed: seed,
             caused_by: None,
         }
-    }
-
-    /// AC3: the FIRST arm whose predicate is `true` wins; ONLY its body spawns.
-    #[tokio::test]
-    async fn conditional_true_arm_selected() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let d = cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let r = engine
-            .run(seeded_spec("r", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
-    }
-
-    /// A hook kind NO compiled list carries steers a real run, because the
-    /// DEFINITION declared it — the production path, not a unit probe.
-    #[tokio::test]
-    async fn declared_hook_kind_steers_a_real_run() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let keys_src = fake.received.clone();
-        let mut d = cond_def(
-            Inputs::new(),
-            vec![
-                Arm {
-                    predicate: Some("false".into()),
-                    hook_kind: Some("gate_check".into()),
-                    ..arm(None, "t")
-                },
-                arm(None, "d"),
-            ],
-        );
-        d.hook_kinds = vec![HookKindDecl::new("gate_check", &[JsonShape::Boolean])];
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let r = engine
-            .run(seeded_spec("r", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
-        let keys: Vec<String> = keys_src
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["c/d"], "the declared kind evaluated to false");
     }
 
     /// An arm naming an UNDECLARED kind refuses the run at the door, naming the
@@ -4179,105 +3640,6 @@ mod tests {
         assert!(keys_src.lock().unwrap().is_empty(), "no step may spawn");
     }
 
-    /// AC3: a `false` predicate falls through; the FINAL default arm runs.
-    #[tokio::test]
-    async fn conditional_false_falls_to_default() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let keys_src = fake.received.clone();
-        let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        engine
-            .run(seeded_spec("r", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        let keys: Vec<String> = keys_src
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["c/d"], "only the default arm body spawned");
-    }
-
-    /// AC3: declaration-order — a LATER `true` arm never runs once an earlier one
-    /// matches, and neither does the default. First-true-wins.
-    #[tokio::test]
-    async fn conditional_first_true_wins_ordering() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let keys_src = fake.received.clone();
-        let d = cond_def(
-            Inputs::new(),
-            vec![
-                arm(Some("false"), "t0"),
-                arm(Some("true"), "t1"),
-                arm(Some("true"), "t2"),
-                arm(None, "d"),
-            ],
-        );
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        engine
-            .run(seeded_spec("r", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        let keys: Vec<String> = keys_src
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["c/t1"], "only the first true arm (t1) ran");
-    }
-
-    /// AC3 (selector input): the conditional's explicit `inputs` feed the
-    /// predicate as `hylla.input` — a predicate reading an upstream field steers
-    /// the branch. Upstream `up` → edge → conditional reading `up.n`.
-    #[tokio::test]
-    async fn conditional_selector_input_feeds_predicate() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
-            if req.step_key == "up" {
-                Behavior::Ok(json!({ "n": 5 }), 0)
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let keys_src = fake.received.clone();
-        let d = def(
-            "wf-cond",
-            Graph {
-                nodes: vec![
-                    agent("up", "enrichment", Inputs::new()),
-                    Node::Conditional {
-                        id: "c".into(),
-                        inputs: BTreeMap::from([("up".into(), sel("up", None))]),
-                        arms: vec![
-                            arm(Some("hylla.input.up.n === 5"), "hit"),
-                            arm(None, "miss"),
-                        ],
-                    },
-                ],
-                edges: vec![Edge {
-                    from: "up".into(),
-                    to: "c".into(),
-                }],
-            },
-        );
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        engine
-            .run(seeded_spec("r", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        let keys: Vec<String> = keys_src
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["up".to_string(), "c/hit".to_string()]);
-    }
-
     /// AC4 (invalid result shape): a predicate returning a NON-boolean is a typed
     /// [`EngineError::ConditionalHook`] carrying the step key + arm index — never
     /// a silent fall-through to the default.
@@ -4427,155 +3789,6 @@ mod tests {
         );
     }
 
-    /// A conditional logs `conditional_evaluating` once per predicate check,
-    /// before the `gate_passed` naming its arm; a completion-cache hit checks
-    /// no predicate and logs none.
-    #[tokio::test]
-    async fn conditional_evaluating_is_logged_per_check_and_not_on_a_cache_hit() {
-        let (_tmp, cache) = cache_dir();
-        let emitter = emitter().await;
-        let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
-        for (case, fake) in [
-            (
-                "a miss checks",
-                FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
-            ),
-            (
-                "a hit checks nothing",
-                FakeHarness::new(|_| panic!("a hit runs no arm")),
-            ),
-        ] {
-            Engine::new(fake, cache.clone(), emitter.clone(), 4, RetryPolicy::none())
-                .run(seeded_spec("r", d(), 1), CancelToken::new())
-                .await
-                .unwrap_or_else(|e| panic!("{case}: {e}"));
-        }
-        let at_c: Vec<String> = emitter
-            .events_after(Some("0"), Some("r"), None)
-            .await
-            .expect("evs")
-            .items
-            .into_iter()
-            .filter(|e| e.step_key.as_deref() == Some("c"))
-            .map(|e| e.name.wire().to_owned())
-            .filter(|n| n == "conditional_evaluating" || n == "gate_passed")
-            .collect();
-        assert_eq!(at_c, ["conditional_evaluating", "gate_passed"]);
-    }
-
-    /// AC6/AC7 (same-seed byte replay): two fresh runs (distinct run ids, distinct
-    /// caches) with the SAME seed pick the SAME rng-driven arm and produce
-    /// byte-identical output — deterministic replay.
-    #[tokio::test]
-    async fn conditional_same_seed_byte_replay() {
-        let run_once = |run_id: &'static str, seed: u64| async move {
-            let (_tmp, cache) = cache_dir();
-            let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
-                // Distinct per-arm outputs so a different branch = different bytes.
-                Behavior::Ok(json!({ "arm": req.step_key }), 0)
-            });
-            let keys = fake.received.clone();
-            let d = cond_def(
-                Inputs::new(),
-                vec![arm(Some("Math.random() < 0.5"), "lo"), arm(None, "hi")],
-            );
-            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-            let r = engine
-                .run(seeded_spec(run_id, d, seed), CancelToken::new())
-                .await
-                .expect("run");
-            let branch: Vec<String> = keys
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|q| q.step_key.clone())
-                .collect();
-            (serde_json::to_string(&r.output).unwrap(), branch)
-        };
-        let (out_a, branch_a) = run_once("ra", 0xABCD).await;
-        let (out_b, branch_b) = run_once("rb", 0xABCD).await;
-        assert_eq!(branch_a, branch_b, "same seed ⇒ same arm selected");
-        assert_eq!(out_a, out_b, "same seed ⇒ byte-identical output");
-    }
-
-    /// AC6/AC7 (seed = conditional cache identity): the folded `hook_seed` gates
-    /// the CONDITIONAL-completion cache. Same (run_id, def, seed) re-run HITS the
-    /// completion cache (predicate NOT re-evaluated ⇒ no new `GatePassed`); a
-    /// DIFFERENT seed MISSES it (predicate re-evaluated ⇒ a new `GatePassed`), so a
-    /// re-seeded run can never reuse a prior branch's cached completion. Observed
-    /// via the durable `GatePassed` (arm-selection) event — not inner leaf
-    /// respawns, which are seed-independent by design (a resume must not re-spend
-    /// tokens on an already-cached arm-body leaf).
-    #[tokio::test]
-    async fn conditional_seed_is_cache_identity() {
-        let (_tmp, cache) = cache_dir();
-        let db = SettingsDb::open_in_memory().await.expect("db");
-        let emitter = Arc::new(EventEmitter::new(db, 4096));
-        let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
-        async fn gate_count(emitter: &EventEmitter) -> usize {
-            emitter
-                .events_after(Some("0"), Some("r"), None)
-                .await
-                .expect("evs")
-                .items
-                .iter()
-                .filter(|e| e.name == EventName::GatePassed)
-                .count()
-        }
-
-        // Run 1 (seed 1): conditional runs, arm selected once ⇒ 1 GatePassed.
-        let fake1 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        Engine::new(
-            fake1,
-            cache.clone(),
-            emitter.clone(),
-            4,
-            RetryPolicy::none(),
-        )
-        .run(seeded_spec("r", d(), 1), CancelToken::new())
-        .await
-        .expect("run1");
-        assert_eq!(gate_count(&emitter).await, 1, "arm selected once");
-
-        // Run 2 (SAME seed, SAME run_id/cache): conditional completion HIT — the
-        // predicate is NOT re-evaluated (the spawner would panic if the body ran).
-        let fake2 = FakeHarness::new(|_| panic!("same-seed resume must hit cache"));
-        Engine::new(
-            fake2,
-            cache.clone(),
-            emitter.clone(),
-            4,
-            RetryPolicy::none(),
-        )
-        .run(seeded_spec("r", d(), 1), CancelToken::new())
-        .await
-        .expect("run2");
-        assert_eq!(
-            gate_count(&emitter).await,
-            1,
-            "same seed ⇒ no re-eval (cache hit)"
-        );
-
-        // Run 3 (DIFFERENT seed): the folded seed changes the completion cache
-        // identity ⇒ MISS ⇒ predicate re-evaluated ⇒ a second GatePassed.
-        let fake3 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        Engine::new(
-            fake3,
-            cache.clone(),
-            emitter.clone(),
-            4,
-            RetryPolicy::none(),
-        )
-        .run(seeded_spec("r", d(), 2), CancelToken::new())
-        .await
-        .expect("run3");
-        assert_eq!(
-            gate_count(&emitter).await,
-            2,
-            "different seed ⇒ cache miss re-evaluates predicate"
-        );
-    }
-
     /// AC0 (W9-C rider): the engine door fail-louds on an empty `artifact_id` or
     /// empty `branch` BEFORE any step executes — the ArtifactRef mandatory-
     /// non-empty invariant surfaces at the engine, not only the harness.
@@ -4720,45 +3933,6 @@ mod tests {
         assert_eq!(terminals, 1, "exactly one terminal run event");
     }
 
-    #[tokio::test]
-    async fn retry_then_success() {
-        // First attempt fails, retry succeeds → the step (and run) completes.
-        let (_tmp, cache) = cache_dir();
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let a2 = attempts.clone();
-        let fake = FakeHarness::new(move |_| {
-            if a2.fetch_add(1, Ordering::SeqCst) == 0 {
-                Behavior::Fail
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let d = def(
-            "wf-retry",
-            Graph {
-                nodes: vec![agent("s", "enrichment", Inputs::new())],
-                edges: vec![],
-            },
-        );
-        let engine = Engine::new(
-            fake,
-            cache,
-            emitter().await,
-            2,
-            RetryPolicy {
-                max_retries: 2,
-                base_backoff_ms: 1,
-                max_backoff_ms: 4,
-            },
-        );
-        let r = engine
-            .run(spec("run-retry", d), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
-        assert_eq!(attempts.load(Ordering::SeqCst), 2, "one fail + one success");
-    }
-
     /// Returns an unknown end on every call, firing the run's own cancel token first when
     /// `cancel_first` is set, and counts its calls.
     struct EndUnknownSpawner {
@@ -4857,54 +4031,6 @@ mod tests {
             .find(|e| e.name == EventName::StepFailed)
             .expect("step_failed emitted");
         assert_eq!(failed.payload["end_unknown"], json!(true));
-    }
-
-    /// Control: an ordinary failure with retries left is retried. Fails if the unknown-end path
-    /// also catches ordinary errors: the spawner is called once and the run fails.
-    #[tokio::test]
-    async fn an_ordinary_failure_is_still_retried() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Fail);
-        let spawns = fake.spawns.clone();
-        let d = def(
-            "wf-retry-count",
-            Graph {
-                nodes: vec![agent("s", "enrichment", Inputs::new())],
-                edges: vec![],
-            },
-        );
-        let emitter = emitter().await;
-        let engine = Engine::new(
-            fake,
-            cache,
-            emitter.clone(),
-            2,
-            RetryPolicy {
-                max_retries: 2,
-                base_backoff_ms: 1,
-                max_backoff_ms: 4,
-            },
-        );
-        let r = engine
-            .run(spec("run-retry-count", d), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Failed);
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            3,
-            "one attempt plus two retries"
-        );
-        let evs = emitter
-            .events_after(Some("0"), Some("run-retry-count"), None)
-            .await
-            .expect("evs");
-        let failed = evs
-            .items
-            .iter()
-            .find(|e| e.name == EventName::StepFailed)
-            .expect("step_failed emitted");
-        assert_eq!(failed.payload.get("end_unknown"), None);
     }
 
     // ---- A run with an agent of unknown end is never driven again ----
@@ -5042,231 +4168,6 @@ mod tests {
         );
     }
 
-    /// A refused resume leaves the waiting gate and its answer unspent. Fails without the
-    /// refusal in `drive_resume`: the answer is logged as `human_gate_resumed` and the gate row
-    /// is settled `answered`, although the drive after it is refused.
-    #[tokio::test]
-    async fn a_refused_resume_does_not_spend_the_waiting_gate() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-unknown-end-resume";
-        let definition = gate_def(600_000, GateExpiry::Fail);
-        let first = stores
-            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-        stores
-            .mark_unknown_end(run_id, &definition.id, "elsewhere")
-            .await;
-        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
-        assert_eq!(
-            gate_before.as_ref().map(|g| g.status),
-            Some(GateStatus::Waiting)
-        );
-
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
-        let spawns = fake.spawns.clone();
-        let refused = stores
-            .engine(fake, 0)
-            .drive_resume(
-                spec(run_id, definition),
-                "ask",
-                json!("ship it"),
-                CancelToken::new(),
-            )
-            .await;
-        assert_eq!(refused.start, RunStart::NotStarted);
-        assert!(
-            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
-            "{:?}",
-            refused.result
-        );
-        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
-        assert_eq!(gate_after, gate_before, "the gate row is untouched");
-        let gate_after = gate_after.expect("the gate row stays");
-        assert_eq!(gate_after.answer, None);
-        assert_eq!(gate_after.settled_event, None);
-        assert_eq!(
-            stores.counts(run_id, &["human_gate_resumed"]).await,
-            [0_usize]
-        );
-        assert_eq!(spawns.load(Ordering::SeqCst), 0);
-    }
-
-    /// A refused plain drive does not expire a gate past its deadline. Fails without the
-    /// refusal in `drive_inner`: the drive reaches the gate, logs `human_gate_expired` and
-    /// settles the row `expired`.
-    #[tokio::test]
-    async fn a_refused_drive_does_not_expire_the_waiting_gate() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-unknown-end-expiry";
-        let definition = gate_def(600_000, GateExpiry::Fail);
-        let clock = FakeClock::new();
-        let first = stores
-            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
-            .with_clock(clock.clock())
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-        stores
-            .mark_unknown_end(run_id, &definition.id, "elsewhere")
-            .await;
-        clock.advance(600_001);
-        let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
-        assert_eq!(
-            gate_before.as_ref().map(|g| g.status),
-            Some(GateStatus::Waiting)
-        );
-
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
-        let spawns = fake.spawns.clone();
-        let refused = stores
-            .engine(fake, 0)
-            .with_clock(clock.clock())
-            .drive(spec(run_id, definition), CancelToken::new())
-            .await;
-        assert_eq!(refused.start, RunStart::NotStarted);
-        assert!(
-            matches!(refused.result, Err(EngineError::EndUnknown { .. })),
-            "{:?}",
-            refused.result
-        );
-        let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
-        assert_eq!(gate_after, gate_before, "the gate row is untouched");
-        assert_eq!(
-            stores.counts(run_id, &["human_gate_expired"]).await,
-            [0_usize]
-        );
-        assert_eq!(spawns.load(Ordering::SeqCst), 0);
-    }
-
-    /// Control: a run that failed in the ordinary way is driven again and spawns again. Fails if
-    /// the refusal catches every `step_failed`: the second drive is refused unstarted.
-    #[tokio::test]
-    async fn a_run_that_failed_in_the_ordinary_way_is_driven_again() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-ordinary-failure-again";
-        let first_fake = FakeHarness::new(|_| Behavior::Fail);
-        let first_spawns = first_fake.spawns.clone();
-        let first = stores
-            .engine(first_fake, 0)
-            .run(
-                spec(run_id, one_step_def("wf-ordinary")),
-                CancelToken::new(),
-            )
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Failed);
-        assert_eq!(first_spawns.load(Ordering::SeqCst), 1);
-
-        let second_fake = FakeHarness::new(|_| Behavior::Fail);
-        let second_spawns = second_fake.spawns.clone();
-        let second = stores
-            .engine(second_fake, 0)
-            .drive(
-                spec(run_id, one_step_def("wf-ordinary")),
-                CancelToken::new(),
-            )
-            .await;
-        assert!(
-            matches!(second.start, RunStart::Started(_)),
-            "{:?}",
-            second.result
-        );
-        let report = second.result.expect("the second drive runs");
-        assert_eq!(report.status, RunStatus::Failed);
-        assert_eq!(
-            second_spawns.load(Ordering::SeqCst),
-            1,
-            "the step spawns again"
-        );
-    }
-
-    /// Control: on the same shared stores, a resume of an unmarked waiting gate settles it
-    /// `answered` and drives the run on. Fails if the refusal fires without a marked row.
-    #[tokio::test]
-    async fn an_unmarked_waiting_gate_still_resumes() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-unmarked-resume";
-        let definition = gate_def(600_000, GateExpiry::Fail);
-        let first = stores
-            .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
-        let spawns = fake.spawns.clone();
-        let resumed = stores
-            .engine(fake, 0)
-            .drive_resume(
-                spec(run_id, definition),
-                "ask",
-                json!("ship it"),
-                CancelToken::new(),
-            )
-            .await;
-        assert!(
-            matches!(resumed.start, RunStart::Started(_)),
-            "{:?}",
-            resumed.result
-        );
-        let report = resumed.result.expect("the resume drives the run");
-        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-        let gate = stores
-            .db
-            .gate_get(run_id, "ask")
-            .await
-            .expect("get")
-            .expect("row");
-        assert_eq!(gate.status, GateStatus::Answered);
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            1,
-            "only the step after the gate"
-        );
-    }
-
-    #[tokio::test]
-    async fn cancel_stops_the_run() {
-        // Four held steps; cancel while all four are in flight → the run reports Cancelled and
-        // drains (join-all-only, no orphaned tasks). A held step ends only on the cancel.
-        let (_tmp, cache) = cache_dir();
-        let nodes: Vec<Node> = (0..4)
-            .map(|i| agent(&format!("s{i}"), "enrichment", Inputs::new()))
-            .collect();
-        let d = def(
-            "wf-cancel",
-            Graph {
-                nodes,
-                edges: vec![],
-            },
-        );
-        let hold = Hold::new();
-        let held = hold.clone();
-        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
-        let spawns = fake.spawns.clone();
-        let live = fake.live.clone();
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let cancel = CancelToken::new();
-        let run = engine.run(spec("run-cancel", d), cancel.clone());
-        let drive = async {
-            hold.started(4).await;
-            cancel.cancel();
-        };
-        let (r, ()) = tokio::join!(run, drive);
-        assert_eq!(r.expect("run").status, RunStatus::Cancelled);
-        assert_eq!(spawns.load(Ordering::SeqCst), 4, "every step was in flight");
-        assert_eq!(
-            live.load(Ordering::SeqCst),
-            0,
-            "every in-flight step returned before the run did"
-        );
-    }
-
     #[tokio::test]
     async fn loop_body_cycle_is_unexecutable_residue() {
         // The validator sanctions a back-edge cycle INSIDE a loop body ("the loop
@@ -5321,198 +4222,6 @@ mod tests {
             spawns.load(Ordering::SeqCst),
             0,
             "no body step ever ran (fail-loud before any spawn)"
-        );
-    }
-
-    #[tokio::test]
-    async fn cancel_aborts_retry_backoff_promptly() {
-        // A retrying step in its backoff sleep must abort on cancel at once, not
-        // stall the whole run up to `max_backoff_ms` (every task
-        // cancellable). Always-fail spawn + 5s backoff; cancel once the step is
-        // retrying, so the cancel lands in the backoff.
-        let (_tmp, cache) = cache_dir();
-        let d = def(
-            "wf-cancel-backoff",
-            Graph {
-                nodes: vec![agent("s", "enrichment", Inputs::new())],
-                edges: vec![],
-            },
-        );
-        let fake = FakeHarness::new(|_| Behavior::Fail);
-        let emitter = emitter().await;
-        let mut live = emitter.subscribe();
-        let engine = Engine::new(
-            fake,
-            cache,
-            emitter,
-            2,
-            RetryPolicy {
-                max_retries: 5,
-                base_backoff_ms: 5_000,
-                max_backoff_ms: 5_000,
-            },
-        );
-        let cancel = CancelToken::new();
-        let c2 = cancel.clone();
-        let handle =
-            tokio::spawn(async move { engine.run(spec("run-cancel-backoff", d), c2).await });
-        await_events(&mut live, EventName::StepRetrying, 1).await;
-        cancel.cancel();
-        // Far below the 5s backoff: a backoff that ignores the cancel fails here.
-        let r = tokio::time::timeout(Duration::from_secs(2), handle)
-            .await
-            .expect("the cancel ended the 5s backoff at once")
-            .expect("join")
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Cancelled);
-    }
-
-    #[tokio::test]
-    async fn engine_events_fold_into_board() {
-        // The W4 kanban board is a pure fold of the engine's emitted events.
-        let (_tmp, cache) = cache_dir();
-        let db = SettingsDb::open_in_memory().await.expect("db");
-        let emitter = Arc::new(EventEmitter::new(db, 4096));
-        let d = chain_def(3);
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
-        engine
-            .run(spec("run-board", d), CancelToken::new())
-            .await
-            .expect("run");
-
-        let evs = emitter
-            .events_after(Some("0"), Some("run-board"), None)
-            .await
-            .expect("evs");
-        let board = Board::fold(&evs.items);
-        for step in ["s0", "s1", "s2"] {
-            assert_eq!(board.column_of(step), Some(Column::Done), "{step} not Done");
-        }
-    }
-
-    // ---- W5-fix: a step QUEUED on a full semaphore when cancel fires must not
-    // wake, take the freed permit, and spawn its agent (post-cancel spawn) ----
-
-    #[tokio::test]
-    async fn cancel_while_queued_on_permit_never_spawns() {
-        // cap=1 + two held steps: one holds the only permit + runs, the other
-        // BLOCKS on `acquire_owned`. Cancel once both have started; the held step
-        // ends only on that cancel, so its permit frees after it. The queued step
-        // must abort WITHOUT spawning — pre-fix it woke on the freed permit and
-        // launched a real agent AFTER cancel (spends tokens + writes audit rows).
-        let (_tmp, cache) = cache_dir();
-        let db = SettingsDb::open_in_memory().await.expect("db");
-        let emitter = Arc::new(EventEmitter::new(db, 4096));
-        let d = def(
-            "wf-cancel-permit",
-            Graph {
-                nodes: vec![
-                    agent("s0", "enrichment", Inputs::new()),
-                    agent("s1", "enrichment", Inputs::new()),
-                ],
-                edges: vec![],
-            },
-        );
-        let hold = Hold::new();
-        let held = hold.clone();
-        let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
-        let spawns = fake.spawns.clone();
-        let mut live = emitter.subscribe();
-        let engine = Engine::new(fake, cache, emitter.clone(), 1, RetryPolicy::none());
-        let cancel = CancelToken::new();
-        let run = engine.run(spec("run-cancel-permit", d), cancel.clone());
-        let drive = async {
-            hold.started(1).await;
-            await_events(&mut live, EventName::StepStarted, 2).await;
-            cancel.cancel();
-        };
-        let (r, ()) = tokio::join!(run, drive);
-        let r = r.expect("run");
-        assert_eq!(r.status, RunStatus::Cancelled);
-        // Exactly ONE step ever reached the spawner (the permit holder); the
-        // queued sibling never spawned post-cancel.
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            1,
-            "a step queued on the permit must not spawn after cancel"
-        );
-
-        // Durable-log proof: exactly one `agent_spawned`, and none AFTER the
-        // terminal `run_cancelled`.
-        let evs = emitter
-            .events_after(Some("0"), Some("run-cancel-permit"), None)
-            .await
-            .expect("evs");
-        let spawned_idxs: Vec<usize> = evs
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.name == EventName::AgentSpawned)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(
-            spawned_idxs.len(),
-            1,
-            "exactly one agent_spawned in the durable log"
-        );
-        let cancelled_at = evs
-            .items
-            .iter()
-            .position(|e| e.name == EventName::RunCancelled)
-            .expect("run_cancelled emitted");
-        assert!(
-            spawned_idxs.iter().all(|&i| i < cancelled_at),
-            "no agent_spawned after run_cancelled"
-        );
-    }
-
-    // ---- W5-fix: a pipeline with a PARTIAL edge set stays a total order ----
-
-    #[tokio::test]
-    async fn pipeline_with_partial_edges_stays_sequential() {
-        // Pipeline `[a,b,c]` declaring ONLY `a->b`. Pre-fix `effective_edges`
-        // returned the declared edges verbatim (chain synthesized only when
-        // edges were EMPTY), so `c` had in-degree 0 and ran concurrent with `a`
-        // (peak 2) — violating def.rs `Pipeline` = "Sequential sub-DAG". The
-        // engine now unions the declaration chain, so peak concurrency == 1.
-        let (_tmp, cache) = cache_dir();
-        let pipeline = Node::Pipeline {
-            id: "p".into(),
-            body: Graph {
-                nodes: vec![
-                    agent("a", "enrichment", Inputs::new()),
-                    agent("b", "enrichment", Inputs::new()),
-                    agent("c", "enrichment", Inputs::new()),
-                ],
-                edges: vec![Edge {
-                    from: "a".into(),
-                    to: "b".into(),
-                }],
-            },
-        };
-        let d = def(
-            "wf-pipeline-partial",
-            Graph {
-                nodes: vec![pipeline],
-                edges: vec![],
-            },
-        );
-        // cap=4 so the concurrency cap cannot MASK a sequencing bug.
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 150));
-        let spawns = fake.spawns.clone();
-        let max_live = fake.max_live.clone();
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let r = engine
-            .run(spec("run-pipeline-partial", d), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
-        assert_eq!(spawns.load(Ordering::SeqCst), 3, "all three body steps ran");
-        assert_eq!(
-            max_live.load(Ordering::SeqCst),
-            1,
-            "pipeline peak intra-concurrency must be 1 (total order)"
         );
     }
 
@@ -5970,69 +4679,6 @@ mod tests {
         assert_unknown_end_then_refused(&stores, &counts, run_id, 1, legacy).await;
     }
 
-    #[tokio::test]
-    async fn recovery_after_an_interrupted_typed_start_reports_unknown_without_restarting() {
-        use tokio::sync::{mpsc, oneshot};
-        use tokio::time::timeout;
-
-        struct InterruptedStart {
-            counts: OfTypeCounts,
-            calls: mpsc::UnboundedSender<oneshot::Sender<AgentOutcome>>,
-        }
-
-        impl AgentSpawner for InterruptedStart {
-            async fn spawn(
-                &self,
-                _: AgentSpawnRequest,
-                _: CancelToken,
-            ) -> Result<AgentOutcome, AgentSpawnError> {
-                panic!("typed step called the route spawner")
-            }
-
-            async fn start_of_type(
-                &self,
-                _: AgentSpawnRequest,
-                _: CancelToken,
-            ) -> Result<AgentOutcome, AgentSpawnError> {
-                self.counts.starts.fetch_add(1, Ordering::SeqCst);
-                let (reply, result) = oneshot::channel();
-                self.calls.send(reply).expect("observer still present");
-                Ok(result.await.expect("no result before interruption"))
-            }
-        }
-
-        let stores = SharedStores::new().await;
-        let counts = OfTypeCounts::default();
-        let run_id = "run-interrupted-typed-start";
-        let (calls, mut observed) = mpsc::unbounded_channel();
-        let limit = Duration::from_secs(10);
-        let mut reply = {
-            let spawner = InterruptedStart {
-                counts: counts.clone(),
-                calls,
-            };
-            let engine = stores.engine(spawner, 0);
-            let drive = engine.drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new());
-            tokio::select! {
-                driven = drive => panic!("first drive returned before interruption: {:?}", driven.result),
-                call = timeout(limit, observed.recv()) => call.expect("typed start timed out").expect("typed start"),
-            }
-        };
-        // Dropping the drive aborts its JoinSet. Wait for the leaf to drop its result receiver
-        // before recovery, so the first engine cannot still finish the step.
-        timeout(limit, reply.closed()).await.expect("leaf stopped");
-
-        let recovered = timeout(limit, drive_of_type(&stores, &counts, run_id))
-            .await
-            .expect("recovery returned");
-        assert_eq!(counts.starts(), 1, "recovery started a second agent");
-        assert_eq!(counts.spawns(), 0, "recovery called the route spawner");
-        assert_driven(&recovered, RunStatus::Failed);
-        let rows = all_rows(&stores.db, run_id).await;
-        let failed = row_for(&rows, "step_failed", "build");
-        assert_eq!(failed.payload[END_UNKNOWN_KEY], json!(true), "{failed:?}");
-    }
-
     /// An open start whose result reached the cache (an engine stopped after the cache write and
     /// before `step_completed`) replays that result: nothing starts, the step completes cached,
     /// and the run is not refused after. Once the cache entry is gone the finished task is not
@@ -6248,68 +4894,6 @@ mod tests {
         }
     }
 
-    /// A run cancelled while an agent of a type waits for its permit leaves that step started
-    /// with no `agent_spawned`, and a second drive of the run is not refused for it: both steps
-    /// start again. Fails if a cancel before the port leaves an open attempt: the second drive
-    /// fails that step as an unknown end.
-    #[tokio::test]
-    async fn a_run_cancelled_before_the_port_can_be_driven_again() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-of-type-cancel-before-port";
-        let d = || {
-            def(
-                "wf-of-type",
-                Graph {
-                    nodes: vec![Node::Parallel {
-                        id: "p".into(),
-                        body: Graph {
-                            nodes: vec![of_type("a", "builder"), of_type("b", "builder")],
-                            edges: vec![],
-                        },
-                    }],
-                    edges: vec![],
-                },
-            )
-        };
-        let starts = Arc::new(AtomicUsize::new(0));
-        let spawner = CancelBeforePortSpawner {
-            events: Mutex::new(Some(stores.emitter.subscribe())),
-            starts: starts.clone(),
-        };
-        let one_permit = Engine::new(
-            spawner,
-            stores.cache.clone(),
-            stores.emitter.clone(),
-            1,
-            RetryPolicy::none(),
-        );
-        let first = one_permit
-            .run(spec(run_id, d()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Cancelled, "{first:?}");
-        assert_eq!(starts.load(Ordering::SeqCst), 1, "one port call only");
-        let rows = all_rows(&stores.db, run_id).await;
-        let spawned: Vec<_> = rows.iter().filter(|r| r.name == "agent_spawned").collect();
-        assert_eq!(spawned.len(), 1, "{rows:?}");
-        let ran = spawned[0].step_key.as_deref().expect("step key");
-        let waited = if ran == "p/a" { "p/b" } else { "p/a" };
-        let started = row_for(&rows, "step_started", waited);
-        assert_eq!(started.payload["kind"], json!(AGENT_OF_TYPE_KIND));
-        assert_eq!(
-            row_for(&rows, "step_failed", ran).payload["cancelled"],
-            json!(true)
-        );
-
-        let counts = OfTypeCounts::default();
-        let again = stores
-            .engine(counts.spawner(false), 0)
-            .drive(spec(run_id, d()), CancelToken::new())
-            .await;
-        assert_driven(&again, RunStatus::Completed);
-        assert_eq!(counts.starts(), 2, "both steps start again");
-    }
-
     /// Gives a cache folder back its write permission when dropped, so a failed assert does not
     /// leave a read-only folder behind for the temporary folder's removal.
     #[cfg(unix)]
@@ -6509,66 +5093,6 @@ mod tests {
         }
     }
 
-    /// A sibling's failure cancels an agent of a type in flight. Its port returned, so its end
-    /// is known and logged, and the run can be driven again. Fails without the `step_failed` on
-    /// the cancelled path: the attempt of `p/build` stays open, and the next drive fails that
-    /// step as an unknown end and starts nothing.
-    #[tokio::test]
-    async fn a_cancelled_agent_of_type_logs_its_end_and_the_run_can_be_driven_again() {
-        let stores = SharedStores::new().await;
-        let run_id = "run-of-type-sibling-fails";
-        let d = || {
-            def(
-                "wf-of-type-sibling",
-                Graph {
-                    nodes: vec![Node::Parallel {
-                        id: "p".into(),
-                        body: Graph {
-                            nodes: vec![
-                                agent("route", "enrichment", Inputs::new()),
-                                of_type("build", "builder"),
-                            ],
-                            edges: vec![],
-                        },
-                    }],
-                    edges: vec![],
-                },
-            )
-        };
-        let starts = Arc::new(AtomicUsize::new(0));
-        let spawner = SiblingFailSpawner {
-            running: Arc::new(tokio::sync::Notify::new()),
-            starts: starts.clone(),
-        };
-        let report = stores
-            .engine(spawner, 0)
-            .run(spec(run_id, d()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(report.status, RunStatus::Failed, "{report:?}");
-        assert_eq!(starts.load(Ordering::SeqCst), 1);
-        let rows = all_rows(&stores.db, run_id).await;
-        let failed = row_for(&rows, "step_failed", "p/build");
-        assert_eq!(failed.payload["cancelled"], json!(true));
-        assert_eq!(failed.payload.get(END_UNKNOWN_KEY), None);
-
-        let counts = OfTypeCounts::default();
-        let again = stores
-            .engine(counts.spawner(false), 0)
-            .drive(spec(run_id, d()), CancelToken::new())
-            .await;
-        assert!(
-            matches!(again.start, RunStart::Started(_)),
-            "{:?}",
-            again.result
-        );
-        assert_eq!(
-            counts.starts(),
-            1,
-            "the known end lets the step start again"
-        );
-    }
-
     // ---- W5-fix / AC4 (real kill): re-exec self as a child, SIGKILL it mid-run
     // after early steps fsync, then resume EXACTLY the remaining steps ----
 
@@ -6613,106 +5137,6 @@ mod tests {
         let mut n = 0;
         rec(base, &mut n);
         n
-    }
-
-    #[tokio::test]
-    async fn ac4_real_sigkill_crash_recovery() {
-        // CHILD role (re-exec'd with the marker env): run a 4-chain over the
-        // SHARED cache dir; s0,s1 fsync then s2 parks → the parent SIGKILLs us.
-        if std::env::var("HYLLA_WF_CRASH_CHILD").is_ok() {
-            // Orphan self-reap: if the parent dies before SIGKILLing us (or a
-            // test harness loses track of this re-exec'd process), a detached
-            // watchdog thread hard-exits so we never hold an inherited output
-            // pipe open — the CI-hang failure mode nextest cannot reap for us.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(60));
-                std::process::exit(70);
-            });
-            let base = PathBuf::from(std::env::var("HYLLA_WF_CRASH_CACHE").expect("cache env"));
-            let run_id = std::env::var("HYLLA_WF_CRASH_RUNID").expect("runid env");
-            let cache = StepCache::new(base);
-            let db = SettingsDb::open_in_memory().await.expect("child db");
-            let emitter = Arc::new(EventEmitter::new(db, 4096));
-            let engine = Engine::new(BlockingChildSpawner, cache, emitter, 4, RetryPolicy::none());
-            let spec = RunSpec {
-                run_id,
-                definition: chain_def(4),
-                artifact_id: "github.com/acme/repo".into(),
-                branch: "main".into(),
-                snapshot: 7,
-                hook_seed: 0x00C0_FFEE,
-                caused_by: None,
-            };
-            // Blocks in s2 until the parent SIGKILLs this process.
-            let _ = engine.run(spec, CancelToken::new()).await;
-            return;
-        }
-
-        // PARENT role: a shared cache dir the child writes to (kept alive here).
-        let tmp = TmpDir::new();
-        let base = tmp.0.clone();
-        let run_id = "run-crash-real";
-        let exe = std::env::current_exe().expect("current_exe");
-        let mut child = std::process::Command::new(exe)
-            .env("HYLLA_WF_CRASH_CHILD", "1")
-            .env("HYLLA_WF_CRASH_CACHE", &base)
-            .env("HYLLA_WF_CRASH_RUNID", run_id)
-            .args([
-                "--exact",
-                "engine::tests::ac4_real_sigkill_crash_recovery",
-                "--nocapture",
-            ])
-            // Detach the child's std streams from OUR inherited handles. Under
-            // nextest the parent test's stdout is a captured pipe; an inherited
-            // child that outlives its reap keeps that pipe open and the harness
-            // blocks reading it forever (the CI "Run tests" hang, 2026-07-14).
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn child test process");
-
-        // Wait until s0 AND s1 are durably fsync'd (2 cache files), then SIGKILL
-        // the child mid-run (parked in s2). Bounded poll — never hangs CI.
-        let start = std::time::Instant::now();
-        loop {
-            if count_cache_files(&base) >= 2 {
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(30) {
-                let _ = child.kill();
-                panic!("child never durably cached s0,s1 within 30s");
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        child.kill().expect("SIGKILL child"); // real SIGKILL on Unix
-        let status = child.wait().expect("reap child");
-        assert!(!status.success(), "child was killed, not a clean exit");
-
-        // FRESH engine, SAME cache dir (= a new process after the crash). Resume
-        // must HIT s0,s1 (zero respawn) and run EXACTLY the remaining s2,s3.
-        let cache = StepCache::new(base);
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let spawns = fake.spawns.clone();
-        let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let r = engine
-            .run(spec(run_id, chain_def(4)), CancelToken::new())
-            .await
-            .expect("resume");
-        assert_eq!(r.status, RunStatus::Completed);
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            2,
-            "only s2,s3 re-run after the SIGKILL"
-        );
-        let keys: Vec<String> = received
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
     }
 
     /// Child-role spawner for the conditional crash test: parks on the
@@ -6764,105 +5188,6 @@ mod tests {
                 edges: vec![],
             },
         )
-    }
-
-    /// AC7 (crash/resume INSIDE a selected arm): SIGKILL the process while a
-    /// predicate-selected arm body is mid-run (s0,s1 durably cached, s2 parked).
-    /// A fresh engine over the same cache resumes: the predicate re-selects the
-    /// SAME arm (deterministic under the pinned seed), the completed arm leaves are
-    /// HITS (zero respawn), and EXACTLY s2,s3 re-run — extends the real-SIGKILL
-    /// fixture over a conditional.
-    #[tokio::test]
-    async fn ac7_sigkill_inside_conditional_arm() {
-        // CHILD role: run the conditional-chain over the SHARED cache; the arm
-        // body's s0,s1 fsync then c/s2 parks → the parent SIGKILLs us.
-        if std::env::var("HYLLA_WF_COND_CRASH_CHILD").is_ok() {
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(60));
-                std::process::exit(70);
-            });
-            let base =
-                PathBuf::from(std::env::var("HYLLA_WF_COND_CRASH_CACHE").expect("cache env"));
-            let run_id = std::env::var("HYLLA_WF_COND_CRASH_RUNID").expect("runid env");
-            let cache = StepCache::new(base);
-            let db = SettingsDb::open_in_memory().await.expect("child db");
-            let emitter = Arc::new(EventEmitter::new(db, 4096));
-            let engine = Engine::new(
-                CondBlockingChildSpawner,
-                cache,
-                emitter,
-                4,
-                RetryPolicy::none(),
-            );
-            // `spec` pins a fixed hook_seed → the child + parent select the same arm.
-            let _ = engine
-                .run(spec(&run_id, cond_chain_def()), CancelToken::new())
-                .await;
-            return;
-        }
-
-        // PARENT role.
-        let tmp = TmpDir::new();
-        let base = tmp.0.clone();
-        let run_id = "run-cond-crash-real";
-        let exe = std::env::current_exe().expect("current_exe");
-        let mut child = std::process::Command::new(exe)
-            .env("HYLLA_WF_COND_CRASH_CHILD", "1")
-            .env("HYLLA_WF_COND_CRASH_CACHE", &base)
-            .env("HYLLA_WF_COND_CRASH_RUNID", run_id)
-            .args([
-                "--exact",
-                "engine::tests::ac7_sigkill_inside_conditional_arm",
-                "--nocapture",
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn child test process");
-
-        // Wait until the arm body's c/s0 AND c/s1 are durably fsync'd (2 cache
-        // files) — the conditional `c` itself is NOT cached yet (body incomplete).
-        let start = std::time::Instant::now();
-        loop {
-            if count_cache_files(&base) >= 2 {
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(30) {
-                let _ = child.kill();
-                panic!("child never durably cached c/s0,c/s1 within 30s");
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        child.kill().expect("SIGKILL child");
-        let status = child.wait().expect("reap child");
-        assert!(!status.success(), "child was killed, not a clean exit");
-
-        // FRESH engine, SAME cache dir: resume re-evaluates the predicate (same
-        // seed ⇒ same arm), HITS c/s0,c/s1, runs EXACTLY c/s2,c/s3, then caches the
-        // conditional completion.
-        let cache = StepCache::new(base);
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let spawns = fake.spawns.clone();
-        let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let r = engine
-            .run(spec(run_id, cond_chain_def()), CancelToken::new())
-            .await
-            .expect("resume");
-        assert_eq!(r.status, RunStatus::Completed);
-        assert_eq!(
-            spawns.load(Ordering::SeqCst),
-            2,
-            "only c/s2,c/s3 re-run after the SIGKILL"
-        );
-        let keys: Vec<String> = received
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.step_key.clone())
-            .collect();
-        assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
     }
 
     // ---- Every activation durably records the event that caused it ----
@@ -6959,79 +5284,6 @@ mod tests {
         (db, answer, neighbour, rows)
     }
 
-    /// THE ORACLE: the step the answer re-activated records the answer's id, in
-    /// the durable row, and the caused-by query on that id returns it.
-    #[tokio::test]
-    async fn resumed_step_started_records_the_answer_event_as_its_cause() {
-        let (db, answer, _neighbour, rows) = fail_answer_neighbour_resume("run-cause").await;
-
-        let started = row_for(&rows, "step_started", "s1");
-        assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
-
-        let caused: Vec<String> = db
-            .events_caused_by(answer.id.as_str())
-            .await
-            .expect("caused-by query")
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
-        assert!(
-            caused.contains(&started.id),
-            "caused-by({}) = {caused:?} lacks the resumed step_started {}",
-            answer.id.as_str(),
-            started.id
-        );
-    }
-
-    /// Ordering is not causality: the event logged BETWEEN the answer and the
-    /// resume immediately precedes every resumed row, yet caused none of them,
-    /// and the typed caused-by query on the answer does not return it.
-    #[tokio::test]
-    async fn an_ordering_only_neighbour_is_not_returned_as_caused() {
-        let (db, answer, neighbour, rows) = fail_answer_neighbour_resume("run-neighbour").await;
-        assert!(
-            answer.id < neighbour.id,
-            "the neighbour sits after the answer"
-        );
-        assert!(
-            rows.iter().all(|r| r.id > neighbour.id.0),
-            "every resumed row follows the neighbour"
-        );
-
-        assert!(
-            db.events_caused_by(neighbour.id.as_str())
-                .await
-                .expect("query")
-                .is_empty(),
-            "the neighbour caused nothing"
-        );
-
-        let emitter = EventEmitter::new(db, 16);
-        let caused = emitter.caused_by(&answer.id).await.expect("typed query");
-        assert!(!caused.is_empty(), "the answer caused the resume");
-        assert!(
-            caused.iter().all(|e| e.id != neighbour.id),
-            "the ordering-only neighbour came back as caused: {caused:?}"
-        );
-        assert!(
-            caused
-                .iter()
-                .all(|e| e.caused_by.as_ref() == Some(&answer.id)),
-            "every returned event names the answer: {caused:?}"
-        );
-    }
-
-    /// A step made ready by an upstream step's completion records THAT
-    /// completion, not the answer that resumed the run and not its neighbour.
-    #[tokio::test]
-    async fn a_step_started_by_an_upstream_completion_records_that_completion() {
-        let (_db, answer, _neighbour, rows) = fail_answer_neighbour_resume("run-upstream").await;
-        let completed = row_for(&rows, "step_completed", "s1");
-        let started = row_for(&rows, "step_started", "s2");
-        assert_eq!(started.caused_by.as_deref(), Some(completed.id.as_str()));
-        assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
-    }
-
     // ---- A declared human gate suspends, survives a restart,
     // and resumes on an answer or its declared expiry ----
 
@@ -7102,183 +5354,6 @@ mod tests {
             .items
     }
 
-    /// THE ORACLE (a): a gated run suspends and says so durably; after a
-    /// restart — engine, emitter and settings handle all dropped, settings.db
-    /// reopened from its file — the answer resumes it: the step after the gate
-    /// receives the answer as its declared input and records the answer event
-    /// as its cause, and no step before the gate spawns again.
-    #[tokio::test]
-    async fn a_gated_run_suspends_survives_a_restart_and_resumes_on_the_answer() {
-        let tmp = TmpDir::new();
-        let db_path = tmp
-            .0
-            .join("settings.db")
-            .to_str()
-            .expect("utf8")
-            .to_string();
-        let cache_root = tmp.0.join("cache");
-        let run_id = "run-gate";
-        let definition = gate_def(600_000, GateExpiry::Fail);
-
-        let waiting_event = {
-            let db = SettingsDb::open(&db_path).await.expect("open settings.db");
-            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-            let spawns = fake.spawns.clone();
-            let engine = Engine::new(
-                fake,
-                StepCache::new(cache_root.clone()),
-                emitter,
-                4,
-                RetryPolicy::none(),
-            );
-            let report = engine
-                .run(spec(run_id, definition.clone()), CancelToken::new())
-                .await
-                .expect("first drive");
-            assert_eq!(report.status, RunStatus::Suspended);
-            let gate = report.suspended.expect("the suspended gate is reported");
-            assert_eq!(gate.step_key, "ask");
-            assert_eq!(gate.recipient, "developer");
-            assert_eq!(spawns.load(Ordering::SeqCst), 2, "s0 and ask ran");
-
-            let rows = all_rows(&db, run_id).await;
-            let waiting = row_for(&rows, "human_gate_waiting", "ask");
-            assert_eq!(waiting.id, gate.waiting_event.0);
-            let ask_done = row_for(&rows, "step_completed", "ask");
-            assert_eq!(waiting.caused_by.as_deref(), Some(ask_done.id.as_str()));
-            assert!(
-                rows.iter().all(|r| !matches!(
-                    r.name.as_str(),
-                    "workflow_completed" | "run_failed" | "run_cancelled"
-                )),
-                "a suspended run is not terminal"
-            );
-            gate.waiting_event
-        };
-        let db = SettingsDb::open(&db_path)
-            .await
-            .expect("reopen settings.db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
-        let spawns = fake.spawns.clone();
-        let received = fake.received.clone();
-        let engine = Engine::new(
-            fake,
-            StepCache::new(cache_root),
-            emitter,
-            4,
-            RetryPolicy::none(),
-        );
-
-        let still = engine
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("re-drive before any answer");
-        assert_eq!(still.status, RunStatus::Suspended);
-        assert_eq!(
-            still.suspended.map(|g| g.waiting_event),
-            Some(waiting_event),
-            "the restarted process finds the same gate"
-        );
-        assert_eq!(spawns.load(Ordering::SeqCst), 0);
-
-        let resumed = engine
-            .resume(
-                spec(run_id, definition),
-                "ask",
-                json!("ship it"),
-                CancelToken::new(),
-            )
-            .await
-            .expect("resume");
-        assert_eq!(resumed.status, RunStatus::Completed, "{:?}", resumed.error);
-
-        let requests = received.lock().expect("received").clone();
-        let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
-        assert_eq!(keys, ["next"], "steps before the gate spawn zero times");
-        assert_eq!(requests[0].inputs, json!({ "answer": "ship it" }));
-
-        let rows = all_rows(&db, run_id).await;
-        let answer = row_for(&rows, "human_gate_resumed", "ask");
-        assert_eq!(answer.payload, json!({ "answer": "ship it" }));
-        let started = row_for(&rows, "step_started", "next");
-        assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
-        row_for(&rows, "human_gate_waiting", "ask");
-    }
-
-    /// Two resumes race for one gate. Each drive reports only what IT did: the one whose answer
-    /// settled the gate started the run, under a `run_started` caused by its own answer; the one
-    /// that lost reports it never started, although the log now holds the winner's
-    /// `run_started`.
-    #[tokio::test]
-    async fn a_resume_that_loses_its_gate_to_another_reports_it_never_started() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-        let run_id = "run-gate-race";
-        let definition = gate_def(600_000, GateExpiry::Fail);
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
-        let first = engine
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-
-        let (a, b) = tokio::join!(
-            engine.drive_resume(
-                spec(run_id, definition.clone()),
-                "ask",
-                json!("from a"),
-                CancelToken::new()
-            ),
-            engine.drive_resume(
-                spec(run_id, definition),
-                "ask",
-                json!("from b"),
-                CancelToken::new()
-            ),
-        );
-        let (won, lost) = match (&a.start, &b.start) {
-            (RunStart::Started(_), RunStart::NotStarted) => (a, b),
-            (RunStart::NotStarted, RunStart::Started(_)) => (b, a),
-            other => panic!("exactly one drive starts the run: {other:?}"),
-        };
-        assert!(
-            matches!(lost.result, Err(EngineError::GateNotWaiting { .. })),
-            "{:?}",
-            lost.result
-        );
-        let report = won.result.expect("the winner drives the run");
-        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-
-        let RunStart::Started(started) = won.start else {
-            unreachable!("matched above")
-        };
-        let rows = all_rows(&db, run_id).await;
-        let logged = rows
-            .iter()
-            .find(|r| r.id == started.0)
-            .expect("the reported run_started is logged");
-        assert_eq!(logged.name, "run_started");
-        let settled = db
-            .gate_get(run_id, "ask")
-            .await
-            .expect("read the gate")
-            .expect("the gate row stays");
-        let answer = rows
-            .iter()
-            .find(|r| Some(r.id.as_str()) == logged.caused_by.as_deref())
-            .expect("the winner's run_started names its cause");
-        assert_eq!(answer.name, "human_gate_resumed");
-        assert_eq!(
-            Some(answer.id.as_str()),
-            settled.settled_event.as_deref(),
-            "the cause is the answer that settled the gate"
-        );
-    }
-
     /// A drive whose `run_started` append fails cannot say whether the log holds it, and says
     /// exactly that; a drive refused before the append says it never started.
     #[tokio::test]
@@ -7312,106 +5387,6 @@ mod tests {
             matches!(refused.result, Err(EngineError::GateNotWaiting { .. })),
             "{:?}",
             refused.result
-        );
-    }
-
-    /// THE ORACLE (b): a gate whose declared timeout lapses unanswered
-    /// fires its declared `on_expiry` step, which stands in for the recipient:
-    /// its output is the answer the next step receives, and it records the
-    /// expiry event as its cause. A late answer is refused.
-    #[tokio::test]
-    async fn an_unanswered_gate_fires_its_declared_expiry_step_after_the_timeout() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-        let run_id = "run-expiry";
-        let definition = gate_def(600_000, GateExpiry::Step("fallback".into()));
-        let fake = FakeHarness::new(|req| {
-            if req.step_key == "fallback" {
-                Behavior::Ok(json!("auto-approved"), 0)
-            } else {
-                Behavior::Ok(json!({ "v": 1 }), 0)
-            }
-        });
-        let received = fake.received.clone();
-        let clock = FakeClock::new();
-        let engine =
-            Engine::new(fake, cache, emitter, 4, RetryPolicy::none()).with_clock(clock.clock());
-
-        let first = engine
-            .run(spec(run_id, definition.clone()), CancelToken::new())
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-        clock.advance(600_000);
-
-        let late = engine
-            .resume(
-                spec(run_id, definition.clone()),
-                "ask",
-                json!("too late"),
-                CancelToken::new(),
-            )
-            .await;
-        assert!(
-            matches!(late, Err(EngineError::GateExpired { .. })),
-            "{late:?}"
-        );
-
-        received.lock().expect("received").clear();
-        let driven = engine
-            .run(spec(run_id, definition), CancelToken::new())
-            .await
-            .expect("re-drive past the deadline");
-        assert_eq!(driven.status, RunStatus::Completed, "{:?}", driven.error);
-
-        let requests = received.lock().expect("received").clone();
-        let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
-        assert_eq!(keys, ["fallback", "next"]);
-        assert_eq!(requests[1].inputs, json!({ "answer": "auto-approved" }));
-
-        let rows = all_rows(&db, run_id).await;
-        let expired = row_for(&rows, "human_gate_expired", "ask");
-        let started = row_for(&rows, "step_started", "fallback");
-        assert_eq!(started.caused_by.as_deref(), Some(expired.id.as_str()));
-        let gate = db.gate_get(run_id, "ask").await.expect("get").expect("row");
-        assert_eq!(gate.status, GateStatus::Expired);
-        assert_eq!(gate.settled_event.as_deref(), Some(expired.id.as_str()));
-    }
-
-    /// A gate declaring `on_expiry: fail` fails the run, naming the gate, once
-    /// its timeout lapses unanswered.
-    #[tokio::test]
-    async fn an_unanswered_fail_gate_fails_the_run_after_the_timeout() {
-        let (_tmp, cache) = cache_dir();
-        let clock = FakeClock::new();
-        let engine = Engine::new(
-            FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
-            cache,
-            emitter().await,
-            4,
-            RetryPolicy::none(),
-        )
-        .with_clock(clock.clock());
-        let definition = gate_def(600_000, GateExpiry::Fail);
-        let first = engine
-            .run(
-                spec("run-fail-gate", definition.clone()),
-                CancelToken::new(),
-            )
-            .await
-            .expect("first drive");
-        assert_eq!(first.status, RunStatus::Suspended);
-        clock.advance(600_000);
-        let driven = engine
-            .run(spec("run-fail-gate", definition), CancelToken::new())
-            .await
-            .expect("re-drive");
-        assert_eq!(driven.status, RunStatus::Failed);
-        let error = driven.error.expect("failure detail");
-        assert!(
-            error.contains("ask") && error.contains("developer"),
-            "{error}"
         );
     }
 
@@ -7449,126 +5424,6 @@ mod tests {
         )
     }
 
-    /// THE ORACLE for "ordering is not causality". Two events are logged before
-    /// the run: the one the subscription names, and then a NON-matching one
-    /// strictly after it. The activation follows BOTH — so log position cannot
-    /// tell them apart — and the recorded cause names the MATCH, in the durable
-    /// row and in the caused-by query, in both directions.
-    #[tokio::test]
-    async fn a_subscribed_activation_records_the_matched_event_not_the_later_one() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-
-        let matched = emitter
-            .emit(
-                EventName::HumanGateResumed,
-                Some("run-sub".into()),
-                Some("wf-sub".into()),
-                None,
-                json!({ "answer": "go" }),
-            )
-            .await
-            .expect("matched");
-        let later = emitter
-            .emit(
-                EventName::AuditDiscrepancy,
-                Some("run-sub".into()),
-                None,
-                None,
-                json!({}),
-            )
-            .await
-            .expect("later");
-        assert!(matched.id < later.id, "the non-match is logged LATER");
-
-        let report = ok_engine(emitter, cache)
-            .run(
-                spec("run-sub", sub_def(&["human_gate_resumed"])),
-                CancelToken::new(),
-            )
-            .await
-            .expect("run");
-        assert_eq!(report.status, RunStatus::Completed);
-
-        let rows = rows_after(&db, &later.id, "run-sub").await;
-        let started = row_for(&rows, "step_started", "handler");
-        assert!(
-            started.id > later.id.0,
-            "the activation must FOLLOW the non-matching event for this to prove anything"
-        );
-        assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
-        assert_ne!(started.caused_by.as_deref(), Some(later.id.as_str()));
-
-        let caused: Vec<String> = db
-            .events_caused_by(matched.id.as_str())
-            .await
-            .expect("caused-by")
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
-        assert!(
-            caused.contains(&started.id),
-            "caused-by({}) = {caused:?} lacks the activation {}",
-            matched.id.as_str(),
-            started.id
-        );
-        assert!(
-            db.events_caused_by(later.id.as_str())
-                .await
-                .expect("caused-by")
-                .is_empty(),
-            "the immediately-preceding non-match caused nothing"
-        );
-    }
-
-    /// The positive control on the matcher: the same definition, the same run,
-    /// the SAME non-matching event — and with no match logged the handler never
-    /// activates. Without this the test above would pass on a subscriber that
-    /// activates on everything.
-    #[tokio::test]
-    async fn an_unmatched_event_activates_nothing() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-
-        emitter
-            .emit(
-                EventName::AuditDiscrepancy,
-                Some("run-nomatch".into()),
-                None,
-                None,
-                json!({}),
-            )
-            .await
-            .expect("non-match");
-
-        let report = ok_engine(emitter, cache)
-            .run(
-                spec("run-nomatch", sub_def(&["human_gate_resumed"])),
-                CancelToken::new(),
-            )
-            .await
-            .expect("run");
-        assert_eq!(report.status, RunStatus::Completed);
-
-        let rows = db
-            .events_after(None, Some("run-nomatch"), None)
-            .await
-            .expect("read back")
-            .items;
-        assert!(
-            rows.iter().any(|r| r.step_key.as_deref() == Some("s0")),
-            "the scheduled step did run"
-        );
-        assert!(
-            rows.iter()
-                .all(|r| r.step_key.as_deref() != Some("handler")),
-            "a dormant handler with no match must never activate: {:?}",
-            rows.iter().map(|r| &r.name).collect::<Vec<_>>()
-        );
-    }
-
     /// An undeclared event name is refused LOUDLY, naming the subscription and
     /// the name, BEFORE the run starts — so nothing reaches the log.
     #[tokio::test]
@@ -7600,83 +5455,6 @@ mod tests {
                 .is_empty(),
             "a refused run must log nothing, not even run_started"
         );
-    }
-
-    /// A name that IS declared but was never seeded — the open registry — works
-    /// exactly like a seeded one. Nothing about the engine knows either name.
-    #[tokio::test]
-    async fn a_user_declared_event_name_drives_a_subscription() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-
-        let name = emitter
-            .declare_event("tillsyn_escalated", EventScope::Verification, None)
-            .await
-            .expect("declare");
-        let matched = emitter
-            .emit(name, Some("run-open".into()), None, None, json!({}))
-            .await
-            .expect("emit");
-
-        let report = ok_engine(emitter, cache)
-            .run(
-                spec("run-open", sub_def(&["tillsyn_escalated"])),
-                CancelToken::new(),
-            )
-            .await
-            .expect("run");
-        assert_eq!(report.status, RunStatus::Completed);
-
-        let rows = rows_after(&db, &matched.id, "run-open").await;
-        let started = row_for(&rows, "step_started", "handler");
-        assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
-    }
-
-    /// Two matching events logged before the run: the handler is one step, so
-    /// it spawns ONCE, caused by the first match — never two racing spawns of
-    /// one step key.
-    #[tokio::test]
-    async fn two_matching_events_activate_the_handler_once() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-        let mut ids = Vec::new();
-        for answer in ["go", "go again"] {
-            let e = emitter
-                .emit(
-                    EventName::HumanGateResumed,
-                    Some("run-twice".into()),
-                    Some("wf-sub".into()),
-                    None,
-                    json!({ "answer": answer }),
-                )
-                .await
-                .expect("matched");
-            ids.push(e.id);
-        }
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 30));
-        let received = fake.received.clone();
-        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
-        let report = engine
-            .run(
-                spec("run-twice", sub_def(&["human_gate_resumed"])),
-                CancelToken::new(),
-            )
-            .await
-            .expect("run");
-        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-
-        let handler_spawns = received
-            .lock()
-            .expect("received")
-            .iter()
-            .filter(|r| r.step_key == "handler")
-            .count();
-        assert_eq!(handler_spawns, 1, "one handler step, one spawn");
-        let rows = rows_after(&db, &ids[1], "run-twice").await;
-        let started = row_for(&rows, "step_started", "handler");
-        assert_eq!(started.caused_by.as_deref(), Some(ids[0].as_str()));
     }
 
     /// Many writers of ONE cache entry at once all succeed and leave exactly
@@ -7812,43 +5590,2276 @@ mod tests {
         .await;
     }
 
-    /// Each step an unselected arm declares is logged `step_skipped`, caused by
-    /// the selection, and folds to the Skipped column; the selected arm's step
-    /// is never logged skipped.
-    #[tokio::test]
-    async fn an_unselected_arms_steps_are_logged_skipped() {
-        let db = SettingsDb::open_in_memory().await.expect("settings db");
-        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
-        let (_tmp, cache) = cache_dir();
-        let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
-        let r = engine
-            .run(seeded_spec("run-skip", d, 1), CancelToken::new())
-            .await
-            .expect("run");
-        assert_eq!(r.status, RunStatus::Completed);
+    mod real_wait {
+        use super::*;
 
-        let rows = all_rows(&db, "run-skip").await;
-        let gate = row_for(&rows, "gate_passed", "c");
-        let skipped = row_for(&rows, "step_skipped", "c/t");
-        assert_eq!(skipped.caused_by.as_deref(), Some(gate.id.as_str()));
-        assert_eq!(
-            skipped.payload,
-            json!({ "arm_index": 0, "selected_arm": 1 })
-        );
-        assert!(
-            rows.iter()
-                .all(|r| !(r.name == "step_skipped" && r.step_key.as_deref() == Some("c/d"))),
-            "the selected arm's step is not skipped"
-        );
+        // ---- AC1: fan-out ordering + concurrency cap with held steps ----
 
-        let evs = emitter
-            .events_after(None, Some("run-skip"), None)
+        #[tokio::test]
+        async fn ac1_fanout_is_bounded_by_max_concurrency() {
+            // Root graph = 5 INDEPENDENT agent nodes (no edges) → all ready at once.
+            let nodes: Vec<Node> = (0..5)
+                .map(|i| agent(&format!("f{i}"), "enrichment", Inputs::new()))
+                .collect();
+            let d = def(
+                "wf-fanout",
+                Graph {
+                    nodes,
+                    edges: vec![],
+                },
+            );
+
+            // Every step is held until the test releases it, so the two steps the cap admits are
+            // in flight together on any machine.
+            let hold = Hold::new();
+            let held = hold.clone();
+            let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
+            let spawns = fake.spawns.clone();
+            let max_live = fake.max_live.clone();
+
+            let (_tmp, cache) = cache_dir();
+            let emitter = emitter().await;
+            let mut live = emitter.subscribe();
+            let engine = Engine::new(fake, cache, emitter, 2, RetryPolicy::none());
+            let run = engine.run(spec("run-fanout", d), CancelToken::new());
+            let drive = async {
+                // Two steps are held and all five have started: the other three wait on the cap
+                // while the first two cannot end.
+                hold.started(2).await;
+                await_events(&mut live, EventName::StepStarted, 5).await;
+                hold.release(5);
+            };
+            let (report, ()) = tokio::join!(run, drive);
+            let report = report.expect("run");
+
+            assert_eq!(report.status, RunStatus::Completed);
+            assert_eq!(spawns.load(Ordering::SeqCst), 5, "every step spawned once");
+            let peak = max_live.load(Ordering::SeqCst);
+            assert!(peak <= 2, "concurrency cap breached: peak {peak} > 2");
+            assert!(peak >= 2, "fan-out never overlapped: peak {peak} < 2");
+        }
+
+        #[tokio::test]
+        async fn cancel_stops_the_run() {
+            // Four held steps; cancel while all four are in flight → the run reports Cancelled and
+            // drains (join-all-only, no orphaned tasks). A held step ends only on the cancel.
+            let (_tmp, cache) = cache_dir();
+            let nodes: Vec<Node> = (0..4)
+                .map(|i| agent(&format!("s{i}"), "enrichment", Inputs::new()))
+                .collect();
+            let d = def(
+                "wf-cancel",
+                Graph {
+                    nodes,
+                    edges: vec![],
+                },
+            );
+            let hold = Hold::new();
+            let held = hold.clone();
+            let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
+            let spawns = fake.spawns.clone();
+            let live = fake.live.clone();
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let cancel = CancelToken::new();
+            let run = engine.run(spec("run-cancel", d), cancel.clone());
+            let drive = async {
+                hold.started(4).await;
+                cancel.cancel();
+            };
+            let (r, ()) = tokio::join!(run, drive);
+            assert_eq!(r.expect("run").status, RunStatus::Cancelled);
+            assert_eq!(spawns.load(Ordering::SeqCst), 4, "every step was in flight");
+            assert_eq!(
+                live.load(Ordering::SeqCst),
+                0,
+                "every in-flight step returned before the run did"
+            );
+        }
+
+        // ---- W5-fix: a step QUEUED on a full semaphore when cancel fires must not
+        // wake, take the freed permit, and spawn its agent (post-cancel spawn) ----
+
+        #[tokio::test]
+        async fn cancel_while_queued_on_permit_never_spawns() {
+            // cap=1 + two held steps: one holds the only permit + runs, the other
+            // BLOCKS on `acquire_owned`. Cancel once both have started; the held step
+            // ends only on that cancel, so its permit frees after it. The queued step
+            // must abort WITHOUT spawning — pre-fix it woke on the freed permit and
+            // launched a real agent AFTER cancel (spends tokens + writes audit rows).
+            let (_tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let d = def(
+                "wf-cancel-permit",
+                Graph {
+                    nodes: vec![
+                        agent("s0", "enrichment", Inputs::new()),
+                        agent("s1", "enrichment", Inputs::new()),
+                    ],
+                    edges: vec![],
+                },
+            );
+            let hold = Hold::new();
+            let held = hold.clone();
+            let fake = FakeHarness::new(move |_| Behavior::Held(json!({ "v": 1 }), held.clone()));
+            let spawns = fake.spawns.clone();
+            let mut live = emitter.subscribe();
+            let engine = Engine::new(fake, cache, emitter.clone(), 1, RetryPolicy::none());
+            let cancel = CancelToken::new();
+            let run = engine.run(spec("run-cancel-permit", d), cancel.clone());
+            let drive = async {
+                hold.started(1).await;
+                await_events(&mut live, EventName::StepStarted, 2).await;
+                cancel.cancel();
+            };
+            let (r, ()) = tokio::join!(run, drive);
+            let r = r.expect("run");
+            assert_eq!(r.status, RunStatus::Cancelled);
+            // Exactly ONE step ever reached the spawner (the permit holder); the
+            // queued sibling never spawned post-cancel.
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                1,
+                "a step queued on the permit must not spawn after cancel"
+            );
+
+            // Durable-log proof: exactly one `agent_spawned`, and none AFTER the
+            // terminal `run_cancelled`.
+            let evs = emitter
+                .events_after(Some("0"), Some("run-cancel-permit"), None)
+                .await
+                .expect("evs");
+            let spawned_idxs: Vec<usize> = evs
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name == EventName::AgentSpawned)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(
+                spawned_idxs.len(),
+                1,
+                "exactly one agent_spawned in the durable log"
+            );
+            let cancelled_at = evs
+                .items
+                .iter()
+                .position(|e| e.name == EventName::RunCancelled)
+                .expect("run_cancelled emitted");
+            assert!(
+                spawned_idxs.iter().all(|&i| i < cancelled_at),
+                "no agent_spawned after run_cancelled"
+            );
+        }
+
+        #[tokio::test]
+        async fn recovery_after_an_interrupted_typed_start_reports_unknown_without_restarting() {
+            use tokio::sync::{mpsc, oneshot};
+            use tokio::time::timeout;
+
+            struct InterruptedStart {
+                counts: OfTypeCounts,
+                calls: mpsc::UnboundedSender<oneshot::Sender<AgentOutcome>>,
+            }
+
+            impl AgentSpawner for InterruptedStart {
+                async fn spawn(
+                    &self,
+                    _: AgentSpawnRequest,
+                    _: CancelToken,
+                ) -> Result<AgentOutcome, AgentSpawnError> {
+                    panic!("typed step called the route spawner")
+                }
+
+                async fn start_of_type(
+                    &self,
+                    _: AgentSpawnRequest,
+                    _: CancelToken,
+                ) -> Result<AgentOutcome, AgentSpawnError> {
+                    self.counts.starts.fetch_add(1, Ordering::SeqCst);
+                    let (reply, result) = oneshot::channel();
+                    self.calls.send(reply).expect("observer still present");
+                    Ok(result.await.expect("no result before interruption"))
+                }
+            }
+
+            let stores = SharedStores::new().await;
+            let counts = OfTypeCounts::default();
+            let run_id = "run-interrupted-typed-start";
+            let (calls, mut observed) = mpsc::unbounded_channel();
+            let limit = Duration::from_secs(10);
+            let mut reply = {
+                let spawner = InterruptedStart {
+                    counts: counts.clone(),
+                    calls,
+                };
+                let engine = stores.engine(spawner, 0);
+                let drive =
+                    engine.drive(spec(run_id, of_type_def("wf-of-type")), CancelToken::new());
+                tokio::select! {
+                    driven = drive => panic!("first drive returned before interruption: {:?}", driven.result),
+                    call = timeout(limit, observed.recv()) => call.expect("typed start timed out").expect("typed start"),
+                }
+            };
+            // Dropping the drive aborts its JoinSet. Wait for the leaf to drop its result receiver
+            // before recovery, so the first engine cannot still finish the step.
+            timeout(limit, reply.closed()).await.expect("leaf stopped");
+
+            let recovered = timeout(limit, drive_of_type(&stores, &counts, run_id))
+                .await
+                .expect("recovery returned");
+            assert_eq!(counts.starts(), 1, "recovery started a second agent");
+            assert_eq!(counts.spawns(), 0, "recovery called the route spawner");
+            assert_driven(&recovered, RunStatus::Failed);
+            let rows = all_rows(&stores.db, run_id).await;
+            let failed = row_for(&rows, "step_failed", "build");
+            assert_eq!(failed.payload[END_UNKNOWN_KEY], json!(true), "{failed:?}");
+        }
+
+        /// A run cancelled while an agent of a type waits for its permit leaves that step started
+        /// with no `agent_spawned`, and a second drive of the run is not refused for it: both steps
+        /// start again. Fails if a cancel before the port leaves an open attempt: the second drive
+        /// fails that step as an unknown end.
+        #[tokio::test]
+        async fn a_run_cancelled_before_the_port_can_be_driven_again() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-of-type-cancel-before-port";
+            let d = || {
+                def(
+                    "wf-of-type",
+                    Graph {
+                        nodes: vec![Node::Parallel {
+                            id: "p".into(),
+                            body: Graph {
+                                nodes: vec![of_type("a", "builder"), of_type("b", "builder")],
+                                edges: vec![],
+                            },
+                        }],
+                        edges: vec![],
+                    },
+                )
+            };
+            let starts = Arc::new(AtomicUsize::new(0));
+            let spawner = CancelBeforePortSpawner {
+                events: Mutex::new(Some(stores.emitter.subscribe())),
+                starts: starts.clone(),
+            };
+            let one_permit = Engine::new(
+                spawner,
+                stores.cache.clone(),
+                stores.emitter.clone(),
+                1,
+                RetryPolicy::none(),
+            );
+            let first = one_permit
+                .run(spec(run_id, d()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Cancelled, "{first:?}");
+            assert_eq!(starts.load(Ordering::SeqCst), 1, "one port call only");
+            let rows = all_rows(&stores.db, run_id).await;
+            let spawned: Vec<_> = rows.iter().filter(|r| r.name == "agent_spawned").collect();
+            assert_eq!(spawned.len(), 1, "{rows:?}");
+            let ran = spawned[0].step_key.as_deref().expect("step key");
+            let waited = if ran == "p/a" { "p/b" } else { "p/a" };
+            let started = row_for(&rows, "step_started", waited);
+            assert_eq!(started.payload["kind"], json!(AGENT_OF_TYPE_KIND));
+            assert_eq!(
+                row_for(&rows, "step_failed", ran).payload["cancelled"],
+                json!(true)
+            );
+
+            let counts = OfTypeCounts::default();
+            let again = stores
+                .engine(counts.spawner(false), 0)
+                .drive(spec(run_id, d()), CancelToken::new())
+                .await;
+            assert_driven(&again, RunStatus::Completed);
+            assert_eq!(counts.starts(), 2, "both steps start again");
+        }
+
+        /// A sibling's failure cancels an agent of a type in flight. Its port returned, so its end
+        /// is known and logged, and the run can be driven again. Fails without the `step_failed` on
+        /// the cancelled path: the attempt of `p/build` stays open, and the next drive fails that
+        /// step as an unknown end and starts nothing.
+        #[tokio::test]
+        async fn a_cancelled_agent_of_type_logs_its_end_and_the_run_can_be_driven_again() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-of-type-sibling-fails";
+            let d = || {
+                def(
+                    "wf-of-type-sibling",
+                    Graph {
+                        nodes: vec![Node::Parallel {
+                            id: "p".into(),
+                            body: Graph {
+                                nodes: vec![
+                                    agent("route", "enrichment", Inputs::new()),
+                                    of_type("build", "builder"),
+                                ],
+                                edges: vec![],
+                            },
+                        }],
+                        edges: vec![],
+                    },
+                )
+            };
+            let starts = Arc::new(AtomicUsize::new(0));
+            let spawner = SiblingFailSpawner {
+                running: Arc::new(tokio::sync::Notify::new()),
+                starts: starts.clone(),
+            };
+            let report = stores
+                .engine(spawner, 0)
+                .run(spec(run_id, d()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(report.status, RunStatus::Failed, "{report:?}");
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            let rows = all_rows(&stores.db, run_id).await;
+            let failed = row_for(&rows, "step_failed", "p/build");
+            assert_eq!(failed.payload["cancelled"], json!(true));
+            assert_eq!(failed.payload.get(END_UNKNOWN_KEY), None);
+
+            let counts = OfTypeCounts::default();
+            let again = stores
+                .engine(counts.spawner(false), 0)
+                .drive(spec(run_id, d()), CancelToken::new())
+                .await;
+            assert!(
+                matches!(again.start, RunStart::Started(_)),
+                "{:?}",
+                again.result
+            );
+            assert_eq!(
+                counts.starts(),
+                1,
+                "the known end lets the step start again"
+            );
+        }
+    }
+
+    mod real_program {
+        use super::*;
+
+        /// Each spawn request carries the prompt key ITS step declared — including a
+        /// step nested in a container — never a sibling's and never none.
+        #[tokio::test]
+        async fn each_spawn_request_carries_its_own_steps_declared_prompt_key() {
+            let d = def(
+                "wf-prompt",
+                Graph {
+                    nodes: vec![
+                        agent("top", "enrichment", Inputs::new()),
+                        Node::Pipeline {
+                            id: "pipe".into(),
+                            body: Graph {
+                                nodes: vec![agent("inner", "critic", Inputs::new())],
+                                edges: vec![],
+                            },
+                        },
+                    ],
+                    edges: vec![],
+                },
+            );
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let received = fake.received.clone();
+            let (_tmp, cache) = cache_dir();
+            let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+            let report = engine
+                .run(spec("run-prompt", d), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(report.status, RunStatus::Completed);
+
+            let mut seen: Vec<(String, Option<PromptKey>)> = received
+                .lock()
+                .expect("received")
+                .iter()
+                .map(|r| (r.step_key.clone(), r.prompt.clone()))
+                .collect();
+            seen.sort();
+            assert_eq!(
+                seen,
+                vec![
+                    (
+                        "pipe/inner".to_string(),
+                        Some(PromptKey::new("g", "critic", "act"))
+                    ),
+                    (
+                        "top".to_string(),
+                        Some(PromptKey::new("g", "enrichment", "act"))
+                    ),
+                ]
+            );
+        }
+
+        // ---- AC2: resume replays cached steps with ZERO harness spawns ----
+
+        #[tokio::test]
+        async fn ac2_resume_replays_cache_zero_respawns() {
+            // Fail step s3 on the FIRST run so s0..s2 cache but the run fails at s3.
+            let (_tmp, cache) = cache_dir();
+            let fake1 = FakeHarness::new(|req| {
+                if req.step_key == "s3" {
+                    Behavior::Fail
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let spawns1 = fake1.spawns.clone();
+            let engine1 = Engine::new(
+                fake1,
+                cache.clone(),
+                emitter().await,
+                4,
+                RetryPolicy::none(),
+            );
+            let r1 = engine1
+                .run(spec("run-resume", chain_def(5)), CancelToken::new())
+                .await
+                .expect("run1");
+            assert_eq!(r1.status, RunStatus::Failed);
+            // s0,s1,s2 succeeded + s3 attempted (failed) = 4 spawns.
+            assert_eq!(spawns1.load(Ordering::SeqCst), 4, "run1 spawn count");
+
+            // Resume: SAME run_id + cache dir, spawner now succeeds everywhere.
+            let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns2 = fake2.spawns.clone();
+            let received2 = fake2.received.clone();
+            let engine2 = Engine::new(
+                fake2,
+                cache.clone(),
+                emitter().await,
+                4,
+                RetryPolicy::none(),
+            );
+            let r2 = engine2
+                .run(spec("run-resume", chain_def(5)), CancelToken::new())
+                .await
+                .expect("run2");
+            assert_eq!(r2.status, RunStatus::Completed);
+            // ONLY s3 + s4 re-run; s0..s2 are cache hits.
+            assert_eq!(spawns2.load(Ordering::SeqCst), 2, "resume respawn count");
+            let keys: Vec<String> = received2
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["s3".to_string(), "s4".to_string()]);
+        }
+
+        // ---- AC3: upstream input mutation ⇒ cache miss ----
+
+        #[tokio::test]
+        async fn ac3_upstream_mutation_is_a_cache_miss() {
+            // Two-step chain a→b (b reads a.v). Run 1 with a.agent_type="alpha";
+            // resume with a.agent_type="beta" (a's step_def_hash + output change) ⇒
+            // a misses + re-spawns, and b's resolved input (a's output) changes ⇒ b
+            // misses + re-spawns too.
+            let (_tmp, cache) = cache_dir();
+
+            fn two_step(a_ty: &str, a_out: i64) -> (WorkflowDefinition, i64) {
+                let g = Graph {
+                    nodes: vec![
+                        agent("a", a_ty, Inputs::new()),
+                        agent(
+                            "b",
+                            "enrichment",
+                            BTreeMap::from([("src".to_string(), sel("a", Some("v")))]),
+                        ),
+                    ],
+                    edges: vec![Edge {
+                        from: "a".into(),
+                        to: "b".into(),
+                    }],
+                };
+                (def("wf-mut", g), a_out)
+            }
+
+            // Run 1: a outputs {v:1}.
+            let (d1, _) = two_step("alpha", 1);
+            let fake1 = FakeHarness::new(|req| {
+                let v = if req.step_key == "a" { 1 } else { 9 };
+                Behavior::Ok(json!({ "v": v }), 0)
+            });
+            let spawns1 = fake1.spawns.clone();
+            let e1 = Engine::new(
+                fake1,
+                cache.clone(),
+                emitter().await,
+                2,
+                RetryPolicy::none(),
+            );
+            e1.run(spec("run-mut", d1), CancelToken::new())
+                .await
+                .expect("r1");
+            assert_eq!(spawns1.load(Ordering::SeqCst), 2, "run1 spawns a+b");
+
+            // Run 2 (same run_id): a's def changed → a output {v:2}; both must miss.
+            let (d2, _) = two_step("beta", 2);
+            let fake2 = FakeHarness::new(|req| {
+                let v = if req.step_key == "a" { 2 } else { 99 };
+                Behavior::Ok(json!({ "v": v }), 0)
+            });
+            let spawns2 = fake2.spawns.clone();
+            let received2 = fake2.received.clone();
+            let e2 = Engine::new(
+                fake2,
+                cache.clone(),
+                emitter().await,
+                2,
+                RetryPolicy::none(),
+            );
+            e2.run(spec("run-mut", d2), CancelToken::new())
+                .await
+                .expect("r2");
+            assert_eq!(
+                spawns2.load(Ordering::SeqCst),
+                2,
+                "both re-spawn on mutation"
+            );
+            let keys: Vec<String> = received2
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert!(keys.contains(&"a".to_string()) && keys.contains(&"b".to_string()));
+        }
+
+        // ---- AC4: crash → fresh engine over durable cache resumes ----
+
+        #[tokio::test]
+        async fn ac4_crash_recovery_from_durable_cache() {
+            // A `kill -9` loses ALL in-memory state but keeps fsync'd cache files.
+            // Model it: engine1 completes s0,s1 then FAILS s2 (durable s0,s1); build a
+            // BRAND-NEW engine (fresh spawner, fresh emitter/db) over the SAME cache
+            // dir and resume — s0,s1 are hits (zero respawn), s2+ run.
+            let (_tmp, cache) = cache_dir();
+            let fake1 = FakeHarness::new(|req| {
+                if req.step_key == "s2" {
+                    Behavior::Fail
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let spawns1 = fake1.spawns.clone();
+            let engine1 = Engine::new(
+                fake1,
+                cache.clone(),
+                emitter().await,
+                4,
+                RetryPolicy::none(),
+            );
+            let r1 = engine1
+                .run(spec("run-crash", chain_def(4)), CancelToken::new())
+                .await
+                .expect("run1");
+            assert_eq!(r1.status, RunStatus::Failed);
+            assert_eq!(spawns1.load(Ordering::SeqCst), 3, "s0,s1 ok + s2 fail");
+            drop(engine1); // simulate process death.
+
+            // Fresh process: new engine, new spawner, new event db, same cache dir.
+            let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns2 = fake2.spawns.clone();
+            let received2 = fake2.received.clone();
+            let engine2 = Engine::new(
+                fake2,
+                cache.clone(),
+                emitter().await,
+                4,
+                RetryPolicy::none(),
+            );
+            let r2 = engine2
+                .run(spec("run-crash", chain_def(4)), CancelToken::new())
+                .await
+                .expect("run2");
+            assert_eq!(r2.status, RunStatus::Completed);
+            assert_eq!(spawns2.load(Ordering::SeqCst), 2, "only s2,s3 after crash");
+            let keys: Vec<String> = received2
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
+        }
+
+        // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept hold no
+        // direct spawn path ----
+
+        #[tokio::test]
+        async fn ac5_every_spawn_pins_branch_and_snapshot() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let received = fake.received.clone();
+            // agent_types cover the internal-agent kinds the spawner seam binds.
+            let g = Graph {
+                nodes: vec![
+                    agent("e", "enrichment", Inputs::new()),
+                    agent("c", "concept_map", Inputs::new()),
+                ],
+                edges: vec![],
+            };
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            engine
+                .run(
+                    RunSpec {
+                        run_id: "run-pin".into(),
+                        definition: def("wf-pin", g),
+                        artifact_id: "github.com/acme/pinned".into(),
+                        branch: "feature/x".into(),
+                        snapshot: 42,
+                        hook_seed: 1,
+                        caused_by: None,
+                    },
+                    CancelToken::new(),
+                )
+                .await
+                .expect("run");
+            let reqs = received.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            // AC4: EVERY spawn receives the SAME frozen workflow/artifact/branch/
+            // snapshot authority — the run's identity, not a per-step invention.
+            let want_authority = SpawnAuthority {
+                workflow_id: "wf-pin".into(),
+                artifact_id: "github.com/acme/pinned".into(),
+            };
+            for r in reqs.iter() {
+                assert_eq!(r.branch, "feature/x", "every spawn pins the run branch");
+                assert_eq!(r.snapshot, 42, "every spawn pins the run snapshot");
+                assert_eq!(
+                    r.authority, want_authority,
+                    "every spawn carries the run's frozen workflow+artifact authority"
+                );
+            }
+        }
+
+        /// AC3 (success leg): a spawn returning a promoted audit run id ⇒ EXACTLY ONE
+        /// `agent_promoted_to_audit` in the durable log, carrying that id; a plain
+        /// success (no promotion) emits NONE.
+        #[tokio::test]
+        async fn ac3_promoted_success_emits_one_audit_event() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+                if req.step_key == "p" {
+                    Behavior::OkAudit(json!({ "v": 1 }), "audit-p".into())
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let g = Graph {
+                nodes: vec![
+                    agent("p", "enrichment", Inputs::new()),
+                    agent("q", "enrichment", Inputs::new()),
+                ],
+                edges: vec![],
+            };
+            let db = SettingsDb::open_in_memory().await.expect("db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+            engine
+                .run(spec("run-promo", def("wf-promo", g)), CancelToken::new())
+                .await
+                .expect("run");
+            let evs = emitter
+                .events_after(Some("0"), Some("run-promo"), None)
+                .await
+                .expect("evs");
+            let promos: Vec<&Event> = evs
+                .items
+                .iter()
+                .filter(|e| e.name == EventName::AgentPromotedToAudit)
+                .collect();
+            assert_eq!(promos.len(), 1, "exactly one promotion event (only step p)");
+            assert_eq!(promos[0].step_key.as_deref(), Some("p"));
+            assert_eq!(promos[0].payload["audit_run_id"], json!("audit-p"));
+        }
+
+        // ---- AC6: the def snapshot is pinned at run start ----
+
+        #[tokio::test]
+        async fn ac6_run_pins_the_def_snapshot() {
+            // The engine runs the def VALUE it was handed; a different def persisted
+            // to settings.db mid-run is irrelevant (never re-read). Assert the run
+            // executed the passed def (its unique node) + stamped its content_hash.
+            let (_tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+
+            let passed = def(
+                "wf-pin6",
+                Graph {
+                    nodes: vec![agent("only_in_passed", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            );
+            // Persist a DIFFERENT def under the same id, to prove it is ignored.
+            let stored = def(
+                "wf-pin6",
+                Graph {
+                    nodes: vec![agent("only_in_stored", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            );
+            stored.persist(&db).await.expect("persist stored");
+
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let received = fake.received.clone();
+            let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
+            let report = engine
+                .run(spec("run-pin6", passed.clone()), CancelToken::new())
+                .await
+                .expect("run");
+
+            assert_eq!(report.status, RunStatus::Completed);
+            assert_eq!(
+                report.content_hash,
+                format!("{:016x}", passed.content_hash())
+            );
+            let keys: Vec<String> = received
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(
+                keys,
+                vec!["only_in_passed".to_string()],
+                "ran the PASSED def"
+            );
+
+            // The run_started event carries the pinned content_hash.
+            let evs = emitter
+                .events_after(Some("0"), Some("run-pin6"), None)
+                .await
+                .expect("evs");
+            let started = evs
+                .items
+                .iter()
+                .find(|e| e.name == EventName::RunStarted)
+                .expect("run_started");
+            assert_eq!(started.payload["content_hash"], json!(report.content_hash));
+        }
+
+        // ---- loop bound + conditional fail-loud + cancel + board fold ----
+
+        #[tokio::test]
+        async fn loop_runs_exactly_max_iterations() {
+            let (_tmp, cache) = cache_dir();
+            let body = Graph {
+                nodes: vec![agent("w", "enrichment", Inputs::new())],
+                edges: vec![],
+            };
+            let d = def(
+                "wf-loop",
+                Graph {
+                    nodes: vec![Node::Loop {
+                        id: "l".into(),
+                        body,
+                        max_iterations: Some(3),
+                    }],
+                    edges: vec![],
+                },
+            );
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns = fake.spawns.clone();
+            let received = fake.received.clone();
+            let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+            let r = engine
+                .run(spec("run-loop", d), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                3,
+                "bounded loop = 3 iterations"
+            );
+            let keys: Vec<String> = received
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["l#0/w", "l#1/w", "l#2/w"]);
+        }
+
+        /// AC3: the FIRST arm whose predicate is `true` wins; ONLY its body spawns.
+        #[tokio::test]
+        async fn conditional_true_arm_selected() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let d = cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(seeded_spec("r", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+        }
+
+        /// A hook kind NO compiled list carries steers a real run, because the
+        /// DEFINITION declared it — the production path, not a unit probe.
+        #[tokio::test]
+        async fn declared_hook_kind_steers_a_real_run() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let keys_src = fake.received.clone();
+            let mut d = cond_def(
+                Inputs::new(),
+                vec![
+                    Arm {
+                        predicate: Some("false".into()),
+                        hook_kind: Some("gate_check".into()),
+                        ..arm(None, "t")
+                    },
+                    arm(None, "d"),
+                ],
+            );
+            d.hook_kinds = vec![HookKindDecl::new("gate_check", &[JsonShape::Boolean])];
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(seeded_spec("r", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+            let keys: Vec<String> = keys_src
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["c/d"], "the declared kind evaluated to false");
+        }
+
+        /// AC3: a `false` predicate falls through; the FINAL default arm runs.
+        #[tokio::test]
+        async fn conditional_false_falls_to_default() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let keys_src = fake.received.clone();
+            let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            engine
+                .run(seeded_spec("r", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            let keys: Vec<String> = keys_src
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["c/d"], "only the default arm body spawned");
+        }
+
+        /// AC3: declaration-order — a LATER `true` arm never runs once an earlier one
+        /// matches, and neither does the default. First-true-wins.
+        #[tokio::test]
+        async fn conditional_first_true_wins_ordering() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let keys_src = fake.received.clone();
+            let d = cond_def(
+                Inputs::new(),
+                vec![
+                    arm(Some("false"), "t0"),
+                    arm(Some("true"), "t1"),
+                    arm(Some("true"), "t2"),
+                    arm(None, "d"),
+                ],
+            );
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            engine
+                .run(seeded_spec("r", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            let keys: Vec<String> = keys_src
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["c/t1"], "only the first true arm (t1) ran");
+        }
+
+        /// AC3 (selector input): the conditional's explicit `inputs` feed the
+        /// predicate as `hylla.input` — a predicate reading an upstream field steers
+        /// the branch. Upstream `up` → edge → conditional reading `up.n`.
+        #[tokio::test]
+        async fn conditional_selector_input_feeds_predicate() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+                if req.step_key == "up" {
+                    Behavior::Ok(json!({ "n": 5 }), 0)
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let keys_src = fake.received.clone();
+            let d = def(
+                "wf-cond",
+                Graph {
+                    nodes: vec![
+                        agent("up", "enrichment", Inputs::new()),
+                        Node::Conditional {
+                            id: "c".into(),
+                            inputs: BTreeMap::from([("up".into(), sel("up", None))]),
+                            arms: vec![
+                                arm(Some("hylla.input.up.n === 5"), "hit"),
+                                arm(None, "miss"),
+                            ],
+                        },
+                    ],
+                    edges: vec![Edge {
+                        from: "up".into(),
+                        to: "c".into(),
+                    }],
+                },
+            );
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            engine
+                .run(seeded_spec("r", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            let keys: Vec<String> = keys_src
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["up".to_string(), "c/hit".to_string()]);
+        }
+
+        /// A conditional logs `conditional_evaluating` once per predicate check,
+        /// before the `gate_passed` naming its arm; a completion-cache hit checks
+        /// no predicate and logs none.
+        #[tokio::test]
+        async fn conditional_evaluating_is_logged_per_check_and_not_on_a_cache_hit() {
+            let (_tmp, cache) = cache_dir();
+            let emitter = emitter().await;
+            let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+            for (case, fake) in [
+                (
+                    "a miss checks",
+                    FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
+                ),
+                (
+                    "a hit checks nothing",
+                    FakeHarness::new(|_| panic!("a hit runs no arm")),
+                ),
+            ] {
+                Engine::new(fake, cache.clone(), emitter.clone(), 4, RetryPolicy::none())
+                    .run(seeded_spec("r", d(), 1), CancelToken::new())
+                    .await
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+            }
+            let at_c: Vec<String> = emitter
+                .events_after(Some("0"), Some("r"), None)
+                .await
+                .expect("evs")
+                .items
+                .into_iter()
+                .filter(|e| e.step_key.as_deref() == Some("c"))
+                .map(|e| e.name.wire().to_owned())
+                .filter(|n| n == "conditional_evaluating" || n == "gate_passed")
+                .collect();
+            assert_eq!(at_c, ["conditional_evaluating", "gate_passed"]);
+        }
+
+        /// AC6/AC7 (same-seed byte replay): two fresh runs (distinct run ids, distinct
+        /// caches) with the SAME seed pick the SAME rng-driven arm and produce
+        /// byte-identical output — deterministic replay.
+        #[tokio::test]
+        async fn conditional_same_seed_byte_replay() {
+            let run_once = |run_id: &'static str, seed: u64| async move {
+                let (_tmp, cache) = cache_dir();
+                let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+                    // Distinct per-arm outputs so a different branch = different bytes.
+                    Behavior::Ok(json!({ "arm": req.step_key }), 0)
+                });
+                let keys = fake.received.clone();
+                let d = cond_def(
+                    Inputs::new(),
+                    vec![arm(Some("Math.random() < 0.5"), "lo"), arm(None, "hi")],
+                );
+                let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+                let r = engine
+                    .run(seeded_spec(run_id, d, seed), CancelToken::new())
+                    .await
+                    .expect("run");
+                let branch: Vec<String> = keys
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|q| q.step_key.clone())
+                    .collect();
+                (serde_json::to_string(&r.output).unwrap(), branch)
+            };
+            let (out_a, branch_a) = run_once("ra", 0xABCD).await;
+            let (out_b, branch_b) = run_once("rb", 0xABCD).await;
+            assert_eq!(branch_a, branch_b, "same seed ⇒ same arm selected");
+            assert_eq!(out_a, out_b, "same seed ⇒ byte-identical output");
+        }
+
+        /// AC6/AC7 (seed = conditional cache identity): the folded `hook_seed` gates
+        /// the CONDITIONAL-completion cache. Same (run_id, def, seed) re-run HITS the
+        /// completion cache (predicate NOT re-evaluated ⇒ no new `GatePassed`); a
+        /// DIFFERENT seed MISSES it (predicate re-evaluated ⇒ a new `GatePassed`), so a
+        /// re-seeded run can never reuse a prior branch's cached completion. Observed
+        /// via the durable `GatePassed` (arm-selection) event — not inner leaf
+        /// respawns, which are seed-independent by design (a resume must not re-spend
+        /// tokens on an already-cached arm-body leaf).
+        #[tokio::test]
+        async fn conditional_seed_is_cache_identity() {
+            let (_tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+            async fn gate_count(emitter: &EventEmitter) -> usize {
+                emitter
+                    .events_after(Some("0"), Some("r"), None)
+                    .await
+                    .expect("evs")
+                    .items
+                    .iter()
+                    .filter(|e| e.name == EventName::GatePassed)
+                    .count()
+            }
+
+            // Run 1 (seed 1): conditional runs, arm selected once ⇒ 1 GatePassed.
+            let fake1 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            Engine::new(
+                fake1,
+                cache.clone(),
+                emitter.clone(),
+                4,
+                RetryPolicy::none(),
+            )
+            .run(seeded_spec("r", d(), 1), CancelToken::new())
             .await
-            .expect("evs");
-        let board = Board::fold(&evs.items);
-        assert_eq!(board.column_of("c/t"), Some(Column::Skipped));
-        assert_eq!(board.column_of("c/d"), Some(Column::Done));
+            .expect("run1");
+            assert_eq!(gate_count(&emitter).await, 1, "arm selected once");
+
+            // Run 2 (SAME seed, SAME run_id/cache): conditional completion HIT — the
+            // predicate is NOT re-evaluated (the spawner would panic if the body ran).
+            let fake2 = FakeHarness::new(|_| panic!("same-seed resume must hit cache"));
+            Engine::new(
+                fake2,
+                cache.clone(),
+                emitter.clone(),
+                4,
+                RetryPolicy::none(),
+            )
+            .run(seeded_spec("r", d(), 1), CancelToken::new())
+            .await
+            .expect("run2");
+            assert_eq!(
+                gate_count(&emitter).await,
+                1,
+                "same seed ⇒ no re-eval (cache hit)"
+            );
+
+            // Run 3 (DIFFERENT seed): the folded seed changes the completion cache
+            // identity ⇒ MISS ⇒ predicate re-evaluated ⇒ a second GatePassed.
+            let fake3 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            Engine::new(
+                fake3,
+                cache.clone(),
+                emitter.clone(),
+                4,
+                RetryPolicy::none(),
+            )
+            .run(seeded_spec("r", d(), 2), CancelToken::new())
+            .await
+            .expect("run3");
+            assert_eq!(
+                gate_count(&emitter).await,
+                2,
+                "different seed ⇒ cache miss re-evaluates predicate"
+            );
+        }
+
+        #[tokio::test]
+        async fn retry_then_success() {
+            // First attempt fails, retry succeeds → the step (and run) completes.
+            let (_tmp, cache) = cache_dir();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let a2 = attempts.clone();
+            let fake = FakeHarness::new(move |_| {
+                if a2.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Behavior::Fail
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let d = def(
+                "wf-retry",
+                Graph {
+                    nodes: vec![agent("s", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            );
+            let engine = Engine::new(
+                fake,
+                cache,
+                emitter().await,
+                2,
+                RetryPolicy {
+                    max_retries: 2,
+                    base_backoff_ms: 1,
+                    max_backoff_ms: 4,
+                },
+            );
+            let r = engine
+                .run(spec("run-retry", d), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+            assert_eq!(attempts.load(Ordering::SeqCst), 2, "one fail + one success");
+        }
+
+        /// Control: an ordinary failure with retries left is retried. Fails if the unknown-end path
+        /// also catches ordinary errors: the spawner is called once and the run fails.
+        #[tokio::test]
+        async fn an_ordinary_failure_is_still_retried() {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Fail);
+            let spawns = fake.spawns.clone();
+            let d = def(
+                "wf-retry-count",
+                Graph {
+                    nodes: vec![agent("s", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            );
+            let emitter = emitter().await;
+            let engine = Engine::new(
+                fake,
+                cache,
+                emitter.clone(),
+                2,
+                RetryPolicy {
+                    max_retries: 2,
+                    base_backoff_ms: 1,
+                    max_backoff_ms: 4,
+                },
+            );
+            let r = engine
+                .run(spec("run-retry-count", d), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Failed);
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                3,
+                "one attempt plus two retries"
+            );
+            let evs = emitter
+                .events_after(Some("0"), Some("run-retry-count"), None)
+                .await
+                .expect("evs");
+            let failed = evs
+                .items
+                .iter()
+                .find(|e| e.name == EventName::StepFailed)
+                .expect("step_failed emitted");
+            assert_eq!(failed.payload.get("end_unknown"), None);
+        }
+
+        /// A refused resume leaves the waiting gate and its answer unspent. Fails without the
+        /// refusal in `drive_resume`: the answer is logged as `human_gate_resumed` and the gate row
+        /// is settled `answered`, although the drive after it is refused.
+        #[tokio::test]
+        async fn a_refused_resume_does_not_spend_the_waiting_gate() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-unknown-end-resume";
+            let definition = gate_def(600_000, GateExpiry::Fail);
+            let first = stores
+                .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+            stores
+                .mark_unknown_end(run_id, &definition.id, "elsewhere")
+                .await;
+            let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+            assert_eq!(
+                gate_before.as_ref().map(|g| g.status),
+                Some(GateStatus::Waiting)
+            );
+
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+            let spawns = fake.spawns.clone();
+            let refused = stores
+                .engine(fake, 0)
+                .drive_resume(
+                    spec(run_id, definition),
+                    "ask",
+                    json!("ship it"),
+                    CancelToken::new(),
+                )
+                .await;
+            assert_eq!(refused.start, RunStart::NotStarted);
+            assert!(
+                matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+                "{:?}",
+                refused.result
+            );
+            let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+            assert_eq!(gate_after, gate_before, "the gate row is untouched");
+            let gate_after = gate_after.expect("the gate row stays");
+            assert_eq!(gate_after.answer, None);
+            assert_eq!(gate_after.settled_event, None);
+            assert_eq!(
+                stores.counts(run_id, &["human_gate_resumed"]).await,
+                [0_usize]
+            );
+            assert_eq!(spawns.load(Ordering::SeqCst), 0);
+        }
+
+        /// A refused plain drive does not expire a gate past its deadline. Fails without the
+        /// refusal in `drive_inner`: the drive reaches the gate, logs `human_gate_expired` and
+        /// settles the row `expired`.
+        #[tokio::test]
+        async fn a_refused_drive_does_not_expire_the_waiting_gate() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-unknown-end-expiry";
+            let definition = gate_def(600_000, GateExpiry::Fail);
+            let clock = FakeClock::new();
+            let first = stores
+                .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+                .with_clock(clock.clock())
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+            stores
+                .mark_unknown_end(run_id, &definition.id, "elsewhere")
+                .await;
+            clock.advance(600_001);
+            let gate_before = stores.db.gate_get(run_id, "ask").await.expect("get");
+            assert_eq!(
+                gate_before.as_ref().map(|g| g.status),
+                Some(GateStatus::Waiting)
+            );
+
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+            let spawns = fake.spawns.clone();
+            let refused = stores
+                .engine(fake, 0)
+                .with_clock(clock.clock())
+                .drive(spec(run_id, definition), CancelToken::new())
+                .await;
+            assert_eq!(refused.start, RunStart::NotStarted);
+            assert!(
+                matches!(refused.result, Err(EngineError::EndUnknown { .. })),
+                "{:?}",
+                refused.result
+            );
+            let gate_after = stores.db.gate_get(run_id, "ask").await.expect("get");
+            assert_eq!(gate_after, gate_before, "the gate row is untouched");
+            assert_eq!(
+                stores.counts(run_id, &["human_gate_expired"]).await,
+                [0_usize]
+            );
+            assert_eq!(spawns.load(Ordering::SeqCst), 0);
+        }
+
+        /// Control: a run that failed in the ordinary way is driven again and spawns again. Fails if
+        /// the refusal catches every `step_failed`: the second drive is refused unstarted.
+        #[tokio::test]
+        async fn a_run_that_failed_in_the_ordinary_way_is_driven_again() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-ordinary-failure-again";
+            let first_fake = FakeHarness::new(|_| Behavior::Fail);
+            let first_spawns = first_fake.spawns.clone();
+            let first = stores
+                .engine(first_fake, 0)
+                .run(
+                    spec(run_id, one_step_def("wf-ordinary")),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Failed);
+            assert_eq!(first_spawns.load(Ordering::SeqCst), 1);
+
+            let second_fake = FakeHarness::new(|_| Behavior::Fail);
+            let second_spawns = second_fake.spawns.clone();
+            let second = stores
+                .engine(second_fake, 0)
+                .drive(
+                    spec(run_id, one_step_def("wf-ordinary")),
+                    CancelToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(second.start, RunStart::Started(_)),
+                "{:?}",
+                second.result
+            );
+            let report = second.result.expect("the second drive runs");
+            assert_eq!(report.status, RunStatus::Failed);
+            assert_eq!(
+                second_spawns.load(Ordering::SeqCst),
+                1,
+                "the step spawns again"
+            );
+        }
+
+        /// Control: on the same shared stores, a resume of an unmarked waiting gate settles it
+        /// `answered` and drives the run on. Fails if the refusal fires without a marked row.
+        #[tokio::test]
+        async fn an_unmarked_waiting_gate_still_resumes() {
+            let stores = SharedStores::new().await;
+            let run_id = "run-unmarked-resume";
+            let definition = gate_def(600_000, GateExpiry::Fail);
+            let first = stores
+                .engine(FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)), 0)
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+            let spawns = fake.spawns.clone();
+            let resumed = stores
+                .engine(fake, 0)
+                .drive_resume(
+                    spec(run_id, definition),
+                    "ask",
+                    json!("ship it"),
+                    CancelToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(resumed.start, RunStart::Started(_)),
+                "{:?}",
+                resumed.result
+            );
+            let report = resumed.result.expect("the resume drives the run");
+            assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+            let gate = stores
+                .db
+                .gate_get(run_id, "ask")
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(gate.status, GateStatus::Answered);
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                1,
+                "only the step after the gate"
+            );
+        }
+
+        #[tokio::test]
+        async fn cancel_aborts_retry_backoff_promptly() {
+            // A retrying step in its backoff sleep must abort on cancel at once, not
+            // stall the whole run up to `max_backoff_ms` (every task
+            // cancellable). Always-fail spawn + 5s backoff; cancel once the step is
+            // retrying, so the cancel lands in the backoff.
+            let (_tmp, cache) = cache_dir();
+            let d = def(
+                "wf-cancel-backoff",
+                Graph {
+                    nodes: vec![agent("s", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            );
+            let fake = FakeHarness::new(|_| Behavior::Fail);
+            let emitter = emitter().await;
+            let mut live = emitter.subscribe();
+            let engine = Engine::new(
+                fake,
+                cache,
+                emitter,
+                2,
+                RetryPolicy {
+                    max_retries: 5,
+                    base_backoff_ms: 5_000,
+                    max_backoff_ms: 5_000,
+                },
+            );
+            let cancel = CancelToken::new();
+            let c2 = cancel.clone();
+            let handle =
+                tokio::spawn(async move { engine.run(spec("run-cancel-backoff", d), c2).await });
+            await_events(&mut live, EventName::StepRetrying, 1).await;
+            cancel.cancel();
+            // Far below the 5s backoff: a backoff that ignores the cancel fails here.
+            let r = tokio::time::timeout(Duration::from_secs(2), handle)
+                .await
+                .expect("the cancel ended the 5s backoff at once")
+                .expect("join")
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Cancelled);
+        }
+
+        #[tokio::test]
+        async fn engine_events_fold_into_board() {
+            // The W4 kanban board is a pure fold of the engine's emitted events.
+            let (_tmp, cache) = cache_dir();
+            let db = SettingsDb::open_in_memory().await.expect("db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let d = chain_def(3);
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
+            engine
+                .run(spec("run-board", d), CancelToken::new())
+                .await
+                .expect("run");
+
+            let evs = emitter
+                .events_after(Some("0"), Some("run-board"), None)
+                .await
+                .expect("evs");
+            let board = Board::fold(&evs.items);
+            for step in ["s0", "s1", "s2"] {
+                assert_eq!(board.column_of(step), Some(Column::Done), "{step} not Done");
+            }
+        }
+
+        // ---- W5-fix: a pipeline with a PARTIAL edge set stays a total order ----
+
+        #[tokio::test]
+        async fn pipeline_with_partial_edges_stays_sequential() {
+            // Pipeline `[a,b,c]` declaring ONLY `a->b`. Pre-fix `effective_edges`
+            // returned the declared edges verbatim (chain synthesized only when
+            // edges were EMPTY), so `c` had in-degree 0 and ran concurrent with `a`
+            // (peak 2) — violating def.rs `Pipeline` = "Sequential sub-DAG". The
+            // engine now unions the declaration chain, so peak concurrency == 1.
+            let (_tmp, cache) = cache_dir();
+            let pipeline = Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![
+                        agent("a", "enrichment", Inputs::new()),
+                        agent("b", "enrichment", Inputs::new()),
+                        agent("c", "enrichment", Inputs::new()),
+                    ],
+                    edges: vec![Edge {
+                        from: "a".into(),
+                        to: "b".into(),
+                    }],
+                },
+            };
+            let d = def(
+                "wf-pipeline-partial",
+                Graph {
+                    nodes: vec![pipeline],
+                    edges: vec![],
+                },
+            );
+            // cap=4 so the concurrency cap cannot MASK a sequencing bug.
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 150));
+            let spawns = fake.spawns.clone();
+            let max_live = fake.max_live.clone();
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(spec("run-pipeline-partial", d), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+            assert_eq!(spawns.load(Ordering::SeqCst), 3, "all three body steps ran");
+            assert_eq!(
+                max_live.load(Ordering::SeqCst),
+                1,
+                "pipeline peak intra-concurrency must be 1 (total order)"
+            );
+        }
+
+        #[tokio::test]
+        async fn ac4_real_sigkill_crash_recovery() {
+            // CHILD role (re-exec'd with the marker env): run a 4-chain over the
+            // SHARED cache dir; s0,s1 fsync then s2 parks → the parent SIGKILLs us.
+            if std::env::var("HYLLA_WF_CRASH_CHILD").is_ok() {
+                // Orphan self-reap: if the parent dies before SIGKILLing us (or a
+                // test harness loses track of this re-exec'd process), a detached
+                // watchdog thread hard-exits so we never hold an inherited output
+                // pipe open — the CI-hang failure mode nextest cannot reap for us.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(60));
+                    std::process::exit(70);
+                });
+                let base = PathBuf::from(std::env::var("HYLLA_WF_CRASH_CACHE").expect("cache env"));
+                let run_id = std::env::var("HYLLA_WF_CRASH_RUNID").expect("runid env");
+                let cache = StepCache::new(base);
+                let db = SettingsDb::open_in_memory().await.expect("child db");
+                let emitter = Arc::new(EventEmitter::new(db, 4096));
+                let engine =
+                    Engine::new(BlockingChildSpawner, cache, emitter, 4, RetryPolicy::none());
+                let spec = RunSpec {
+                    run_id,
+                    definition: chain_def(4),
+                    artifact_id: "github.com/acme/repo".into(),
+                    branch: "main".into(),
+                    snapshot: 7,
+                    hook_seed: 0x00C0_FFEE,
+                    caused_by: None,
+                };
+                // Blocks in s2 until the parent SIGKILLs this process.
+                let _ = engine.run(spec, CancelToken::new()).await;
+                return;
+            }
+
+            // PARENT role: a shared cache dir the child writes to (kept alive here).
+            let tmp = TmpDir::new();
+            let base = tmp.0.clone();
+            let run_id = "run-crash-real";
+            let exe = std::env::current_exe().expect("current_exe");
+            let mut child = std::process::Command::new(exe)
+                .env("HYLLA_WF_CRASH_CHILD", "1")
+                .env("HYLLA_WF_CRASH_CACHE", &base)
+                .env("HYLLA_WF_CRASH_RUNID", run_id)
+                .args([
+                    "--exact",
+                    "engine::tests::real_program::ac4_real_sigkill_crash_recovery",
+                    "--nocapture",
+                ])
+                // Detach the child's std streams from OUR inherited handles. Under
+                // nextest the parent test's stdout is a captured pipe; an inherited
+                // child that outlives its reap keeps that pipe open and the harness
+                // blocks reading it forever (the CI "Run tests" hang, 2026-07-14).
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn child test process");
+
+            // Wait until s0 AND s1 are durably fsync'd (2 cache files), then SIGKILL
+            // the child mid-run (parked in s2). Bounded poll — never hangs CI.
+            let start = std::time::Instant::now();
+            loop {
+                if count_cache_files(&base) >= 2 {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(30) {
+                    let _ = child.kill();
+                    panic!("child never durably cached s0,s1 within 30s");
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            child.kill().expect("SIGKILL child"); // real SIGKILL on Unix
+            let status = child.wait().expect("reap child");
+            assert!(!status.success(), "child was killed, not a clean exit");
+
+            // FRESH engine, SAME cache dir (= a new process after the crash). Resume
+            // must HIT s0,s1 (zero respawn) and run EXACTLY the remaining s2,s3.
+            let cache = StepCache::new(base);
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns = fake.spawns.clone();
+            let received = fake.received.clone();
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(spec(run_id, chain_def(4)), CancelToken::new())
+                .await
+                .expect("resume");
+            assert_eq!(r.status, RunStatus::Completed);
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                2,
+                "only s2,s3 re-run after the SIGKILL"
+            );
+            let keys: Vec<String> = received
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
+        }
+
+        /// AC7 (crash/resume INSIDE a selected arm): SIGKILL the process while a
+        /// predicate-selected arm body is mid-run (s0,s1 durably cached, s2 parked).
+        /// A fresh engine over the same cache resumes: the predicate re-selects the
+        /// SAME arm (deterministic under the pinned seed), the completed arm leaves are
+        /// HITS (zero respawn), and EXACTLY s2,s3 re-run — extends the real-SIGKILL
+        /// fixture over a conditional.
+        #[tokio::test]
+        async fn ac7_sigkill_inside_conditional_arm() {
+            // CHILD role: run the conditional-chain over the SHARED cache; the arm
+            // body's s0,s1 fsync then c/s2 parks → the parent SIGKILLs us.
+            if std::env::var("HYLLA_WF_COND_CRASH_CHILD").is_ok() {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(60));
+                    std::process::exit(70);
+                });
+                let base =
+                    PathBuf::from(std::env::var("HYLLA_WF_COND_CRASH_CACHE").expect("cache env"));
+                let run_id = std::env::var("HYLLA_WF_COND_CRASH_RUNID").expect("runid env");
+                let cache = StepCache::new(base);
+                let db = SettingsDb::open_in_memory().await.expect("child db");
+                let emitter = Arc::new(EventEmitter::new(db, 4096));
+                let engine = Engine::new(
+                    CondBlockingChildSpawner,
+                    cache,
+                    emitter,
+                    4,
+                    RetryPolicy::none(),
+                );
+                // `spec` pins a fixed hook_seed → the child + parent select the same arm.
+                let _ = engine
+                    .run(spec(&run_id, cond_chain_def()), CancelToken::new())
+                    .await;
+                return;
+            }
+
+            // PARENT role.
+            let tmp = TmpDir::new();
+            let base = tmp.0.clone();
+            let run_id = "run-cond-crash-real";
+            let exe = std::env::current_exe().expect("current_exe");
+            let mut child = std::process::Command::new(exe)
+                .env("HYLLA_WF_COND_CRASH_CHILD", "1")
+                .env("HYLLA_WF_COND_CRASH_CACHE", &base)
+                .env("HYLLA_WF_COND_CRASH_RUNID", run_id)
+                .args([
+                    "--exact",
+                    "engine::tests::real_program::ac7_sigkill_inside_conditional_arm",
+                    "--nocapture",
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn child test process");
+
+            // Wait until the arm body's c/s0 AND c/s1 are durably fsync'd (2 cache
+            // files) — the conditional `c` itself is NOT cached yet (body incomplete).
+            let start = std::time::Instant::now();
+            loop {
+                if count_cache_files(&base) >= 2 {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(30) {
+                    let _ = child.kill();
+                    panic!("child never durably cached c/s0,c/s1 within 30s");
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            child.kill().expect("SIGKILL child");
+            let status = child.wait().expect("reap child");
+            assert!(!status.success(), "child was killed, not a clean exit");
+
+            // FRESH engine, SAME cache dir: resume re-evaluates the predicate (same
+            // seed ⇒ same arm), HITS c/s0,c/s1, runs EXACTLY c/s2,c/s3, then caches the
+            // conditional completion.
+            let cache = StepCache::new(base);
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns = fake.spawns.clone();
+            let received = fake.received.clone();
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(spec(run_id, cond_chain_def()), CancelToken::new())
+                .await
+                .expect("resume");
+            assert_eq!(r.status, RunStatus::Completed);
+            assert_eq!(
+                spawns.load(Ordering::SeqCst),
+                2,
+                "only c/s2,c/s3 re-run after the SIGKILL"
+            );
+            let keys: Vec<String> = received
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r.step_key.clone())
+                .collect();
+            assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
+        }
+
+        /// THE ORACLE: the step the answer re-activated records the answer's id, in
+        /// the durable row, and the caused-by query on that id returns it.
+        #[tokio::test]
+        async fn resumed_step_started_records_the_answer_event_as_its_cause() {
+            let (db, answer, _neighbour, rows) = fail_answer_neighbour_resume("run-cause").await;
+
+            let started = row_for(&rows, "step_started", "s1");
+            assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+
+            let caused: Vec<String> = db
+                .events_caused_by(answer.id.as_str())
+                .await
+                .expect("caused-by query")
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert!(
+                caused.contains(&started.id),
+                "caused-by({}) = {caused:?} lacks the resumed step_started {}",
+                answer.id.as_str(),
+                started.id
+            );
+        }
+
+        /// Ordering is not causality: the event logged BETWEEN the answer and the
+        /// resume immediately precedes every resumed row, yet caused none of them,
+        /// and the typed caused-by query on the answer does not return it.
+        #[tokio::test]
+        async fn an_ordering_only_neighbour_is_not_returned_as_caused() {
+            let (db, answer, neighbour, rows) = fail_answer_neighbour_resume("run-neighbour").await;
+            assert!(
+                answer.id < neighbour.id,
+                "the neighbour sits after the answer"
+            );
+            assert!(
+                rows.iter().all(|r| r.id > neighbour.id.0),
+                "every resumed row follows the neighbour"
+            );
+
+            assert!(
+                db.events_caused_by(neighbour.id.as_str())
+                    .await
+                    .expect("query")
+                    .is_empty(),
+                "the neighbour caused nothing"
+            );
+
+            let emitter = EventEmitter::new(db, 16);
+            let caused = emitter.caused_by(&answer.id).await.expect("typed query");
+            assert!(!caused.is_empty(), "the answer caused the resume");
+            assert!(
+                caused.iter().all(|e| e.id != neighbour.id),
+                "the ordering-only neighbour came back as caused: {caused:?}"
+            );
+            assert!(
+                caused
+                    .iter()
+                    .all(|e| e.caused_by.as_ref() == Some(&answer.id)),
+                "every returned event names the answer: {caused:?}"
+            );
+        }
+
+        /// A step made ready by an upstream step's completion records THAT
+        /// completion, not the answer that resumed the run and not its neighbour.
+        #[tokio::test]
+        async fn a_step_started_by_an_upstream_completion_records_that_completion() {
+            let (_db, answer, _neighbour, rows) =
+                fail_answer_neighbour_resume("run-upstream").await;
+            let completed = row_for(&rows, "step_completed", "s1");
+            let started = row_for(&rows, "step_started", "s2");
+            assert_eq!(started.caused_by.as_deref(), Some(completed.id.as_str()));
+            assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+        }
+
+        /// THE ORACLE (a): a gated run suspends and says so durably; after a
+        /// restart — engine, emitter and settings handle all dropped, settings.db
+        /// reopened from its file — the answer resumes it: the step after the gate
+        /// receives the answer as its declared input and records the answer event
+        /// as its cause, and no step before the gate spawns again.
+        #[tokio::test]
+        async fn a_gated_run_suspends_survives_a_restart_and_resumes_on_the_answer() {
+            let tmp = TmpDir::new();
+            let db_path = tmp
+                .0
+                .join("settings.db")
+                .to_str()
+                .expect("utf8")
+                .to_string();
+            let cache_root = tmp.0.join("cache");
+            let run_id = "run-gate";
+            let definition = gate_def(600_000, GateExpiry::Fail);
+
+            let waiting_event = {
+                let db = SettingsDb::open(&db_path).await.expect("open settings.db");
+                let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+                let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+                let spawns = fake.spawns.clone();
+                let engine = Engine::new(
+                    fake,
+                    StepCache::new(cache_root.clone()),
+                    emitter,
+                    4,
+                    RetryPolicy::none(),
+                );
+                let report = engine
+                    .run(spec(run_id, definition.clone()), CancelToken::new())
+                    .await
+                    .expect("first drive");
+                assert_eq!(report.status, RunStatus::Suspended);
+                let gate = report.suspended.expect("the suspended gate is reported");
+                assert_eq!(gate.step_key, "ask");
+                assert_eq!(gate.recipient, "developer");
+                assert_eq!(spawns.load(Ordering::SeqCst), 2, "s0 and ask ran");
+
+                let rows = all_rows(&db, run_id).await;
+                let waiting = row_for(&rows, "human_gate_waiting", "ask");
+                assert_eq!(waiting.id, gate.waiting_event.0);
+                let ask_done = row_for(&rows, "step_completed", "ask");
+                assert_eq!(waiting.caused_by.as_deref(), Some(ask_done.id.as_str()));
+                assert!(
+                    rows.iter().all(|r| !matches!(
+                        r.name.as_str(),
+                        "workflow_completed" | "run_failed" | "run_cancelled"
+                    )),
+                    "a suspended run is not terminal"
+                );
+                gate.waiting_event
+            };
+            let db = SettingsDb::open(&db_path)
+                .await
+                .expect("reopen settings.db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+            let spawns = fake.spawns.clone();
+            let received = fake.received.clone();
+            let engine = Engine::new(
+                fake,
+                StepCache::new(cache_root),
+                emitter,
+                4,
+                RetryPolicy::none(),
+            );
+
+            let still = engine
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("re-drive before any answer");
+            assert_eq!(still.status, RunStatus::Suspended);
+            assert_eq!(
+                still.suspended.map(|g| g.waiting_event),
+                Some(waiting_event),
+                "the restarted process finds the same gate"
+            );
+            assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+            let resumed = engine
+                .resume(
+                    spec(run_id, definition),
+                    "ask",
+                    json!("ship it"),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("resume");
+            assert_eq!(resumed.status, RunStatus::Completed, "{:?}", resumed.error);
+
+            let requests = received.lock().expect("received").clone();
+            let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
+            assert_eq!(keys, ["next"], "steps before the gate spawn zero times");
+            assert_eq!(requests[0].inputs, json!({ "answer": "ship it" }));
+
+            let rows = all_rows(&db, run_id).await;
+            let answer = row_for(&rows, "human_gate_resumed", "ask");
+            assert_eq!(answer.payload, json!({ "answer": "ship it" }));
+            let started = row_for(&rows, "step_started", "next");
+            assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+            row_for(&rows, "human_gate_waiting", "ask");
+        }
+
+        /// Two resumes race for one gate. Each drive reports only what IT did: the one whose answer
+        /// settled the gate started the run, under a `run_started` caused by its own answer; the one
+        /// that lost reports it never started, although the log now holds the winner's
+        /// `run_started`.
+        #[tokio::test]
+        async fn a_resume_that_loses_its_gate_to_another_reports_it_never_started() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+            let run_id = "run-gate-race";
+            let definition = gate_def(600_000, GateExpiry::Fail);
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+            let first = engine
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+
+            let (a, b) = tokio::join!(
+                engine.drive_resume(
+                    spec(run_id, definition.clone()),
+                    "ask",
+                    json!("from a"),
+                    CancelToken::new()
+                ),
+                engine.drive_resume(
+                    spec(run_id, definition),
+                    "ask",
+                    json!("from b"),
+                    CancelToken::new()
+                ),
+            );
+            let (won, lost) = match (&a.start, &b.start) {
+                (RunStart::Started(_), RunStart::NotStarted) => (a, b),
+                (RunStart::NotStarted, RunStart::Started(_)) => (b, a),
+                other => panic!("exactly one drive starts the run: {other:?}"),
+            };
+            assert!(
+                matches!(lost.result, Err(EngineError::GateNotWaiting { .. })),
+                "{:?}",
+                lost.result
+            );
+            let report = won.result.expect("the winner drives the run");
+            assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+            let RunStart::Started(started) = won.start else {
+                unreachable!("matched above")
+            };
+            let rows = all_rows(&db, run_id).await;
+            let logged = rows
+                .iter()
+                .find(|r| r.id == started.0)
+                .expect("the reported run_started is logged");
+            assert_eq!(logged.name, "run_started");
+            let settled = db
+                .gate_get(run_id, "ask")
+                .await
+                .expect("read the gate")
+                .expect("the gate row stays");
+            let answer = rows
+                .iter()
+                .find(|r| Some(r.id.as_str()) == logged.caused_by.as_deref())
+                .expect("the winner's run_started names its cause");
+            assert_eq!(answer.name, "human_gate_resumed");
+            assert_eq!(
+                Some(answer.id.as_str()),
+                settled.settled_event.as_deref(),
+                "the cause is the answer that settled the gate"
+            );
+        }
+
+        /// THE ORACLE (b): a gate whose declared timeout lapses unanswered
+        /// fires its declared `on_expiry` step, which stands in for the recipient:
+        /// its output is the answer the next step receives, and it records the
+        /// expiry event as its cause. A late answer is refused.
+        #[tokio::test]
+        async fn an_unanswered_gate_fires_its_declared_expiry_step_after_the_timeout() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+            let run_id = "run-expiry";
+            let definition = gate_def(600_000, GateExpiry::Step("fallback".into()));
+            let fake = FakeHarness::new(|req| {
+                if req.step_key == "fallback" {
+                    Behavior::Ok(json!("auto-approved"), 0)
+                } else {
+                    Behavior::Ok(json!({ "v": 1 }), 0)
+                }
+            });
+            let received = fake.received.clone();
+            let clock = FakeClock::new();
+            let engine =
+                Engine::new(fake, cache, emitter, 4, RetryPolicy::none()).with_clock(clock.clock());
+
+            let first = engine
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+            clock.advance(600_000);
+
+            let late = engine
+                .resume(
+                    spec(run_id, definition.clone()),
+                    "ask",
+                    json!("too late"),
+                    CancelToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(late, Err(EngineError::GateExpired { .. })),
+                "{late:?}"
+            );
+
+            received.lock().expect("received").clear();
+            let driven = engine
+                .run(spec(run_id, definition), CancelToken::new())
+                .await
+                .expect("re-drive past the deadline");
+            assert_eq!(driven.status, RunStatus::Completed, "{:?}", driven.error);
+
+            let requests = received.lock().expect("received").clone();
+            let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
+            assert_eq!(keys, ["fallback", "next"]);
+            assert_eq!(requests[1].inputs, json!({ "answer": "auto-approved" }));
+
+            let rows = all_rows(&db, run_id).await;
+            let expired = row_for(&rows, "human_gate_expired", "ask");
+            let started = row_for(&rows, "step_started", "fallback");
+            assert_eq!(started.caused_by.as_deref(), Some(expired.id.as_str()));
+            let gate = db.gate_get(run_id, "ask").await.expect("get").expect("row");
+            assert_eq!(gate.status, GateStatus::Expired);
+            assert_eq!(gate.settled_event.as_deref(), Some(expired.id.as_str()));
+        }
+
+        /// A gate declaring `on_expiry: fail` fails the run, naming the gate, once
+        /// its timeout lapses unanswered.
+        #[tokio::test]
+        async fn an_unanswered_fail_gate_fails_the_run_after_the_timeout() {
+            let (_tmp, cache) = cache_dir();
+            let clock = FakeClock::new();
+            let engine = Engine::new(
+                FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
+                cache,
+                emitter().await,
+                4,
+                RetryPolicy::none(),
+            )
+            .with_clock(clock.clock());
+            let definition = gate_def(600_000, GateExpiry::Fail);
+            let first = engine
+                .run(
+                    spec("run-fail-gate", definition.clone()),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("first drive");
+            assert_eq!(first.status, RunStatus::Suspended);
+            clock.advance(600_000);
+            let driven = engine
+                .run(spec("run-fail-gate", definition), CancelToken::new())
+                .await
+                .expect("re-drive");
+            assert_eq!(driven.status, RunStatus::Failed);
+            let error = driven.error.expect("failure detail");
+            assert!(
+                error.contains("ask") && error.contains("developer"),
+                "{error}"
+            );
+        }
+
+        /// THE ORACLE for "ordering is not causality". Two events are logged before
+        /// the run: the one the subscription names, and then a NON-matching one
+        /// strictly after it. The activation follows BOTH — so log position cannot
+        /// tell them apart — and the recorded cause names the MATCH, in the durable
+        /// row and in the caused-by query, in both directions.
+        #[tokio::test]
+        async fn a_subscribed_activation_records_the_matched_event_not_the_later_one() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+
+            let matched = emitter
+                .emit(
+                    EventName::HumanGateResumed,
+                    Some("run-sub".into()),
+                    Some("wf-sub".into()),
+                    None,
+                    json!({ "answer": "go" }),
+                )
+                .await
+                .expect("matched");
+            let later = emitter
+                .emit(
+                    EventName::AuditDiscrepancy,
+                    Some("run-sub".into()),
+                    None,
+                    None,
+                    json!({}),
+                )
+                .await
+                .expect("later");
+            assert!(matched.id < later.id, "the non-match is logged LATER");
+
+            let report = ok_engine(emitter, cache)
+                .run(
+                    spec("run-sub", sub_def(&["human_gate_resumed"])),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("run");
+            assert_eq!(report.status, RunStatus::Completed);
+
+            let rows = rows_after(&db, &later.id, "run-sub").await;
+            let started = row_for(&rows, "step_started", "handler");
+            assert!(
+                started.id > later.id.0,
+                "the activation must FOLLOW the non-matching event for this to prove anything"
+            );
+            assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
+            assert_ne!(started.caused_by.as_deref(), Some(later.id.as_str()));
+
+            let caused: Vec<String> = db
+                .events_caused_by(matched.id.as_str())
+                .await
+                .expect("caused-by")
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            assert!(
+                caused.contains(&started.id),
+                "caused-by({}) = {caused:?} lacks the activation {}",
+                matched.id.as_str(),
+                started.id
+            );
+            assert!(
+                db.events_caused_by(later.id.as_str())
+                    .await
+                    .expect("caused-by")
+                    .is_empty(),
+                "the immediately-preceding non-match caused nothing"
+            );
+        }
+
+        /// The positive control on the matcher: the same definition, the same run,
+        /// the SAME non-matching event — and with no match logged the handler never
+        /// activates. Without this the test above would pass on a subscriber that
+        /// activates on everything.
+        #[tokio::test]
+        async fn an_unmatched_event_activates_nothing() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+
+            emitter
+                .emit(
+                    EventName::AuditDiscrepancy,
+                    Some("run-nomatch".into()),
+                    None,
+                    None,
+                    json!({}),
+                )
+                .await
+                .expect("non-match");
+
+            let report = ok_engine(emitter, cache)
+                .run(
+                    spec("run-nomatch", sub_def(&["human_gate_resumed"])),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("run");
+            assert_eq!(report.status, RunStatus::Completed);
+
+            let rows = db
+                .events_after(None, Some("run-nomatch"), None)
+                .await
+                .expect("read back")
+                .items;
+            assert!(
+                rows.iter().any(|r| r.step_key.as_deref() == Some("s0")),
+                "the scheduled step did run"
+            );
+            assert!(
+                rows.iter()
+                    .all(|r| r.step_key.as_deref() != Some("handler")),
+                "a dormant handler with no match must never activate: {:?}",
+                rows.iter().map(|r| &r.name).collect::<Vec<_>>()
+            );
+        }
+
+        /// A name that IS declared but was never seeded — the open registry — works
+        /// exactly like a seeded one. Nothing about the engine knows either name.
+        #[tokio::test]
+        async fn a_user_declared_event_name_drives_a_subscription() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+
+            let name = emitter
+                .declare_event("tillsyn_escalated", EventScope::Verification, None)
+                .await
+                .expect("declare");
+            let matched = emitter
+                .emit(name, Some("run-open".into()), None, None, json!({}))
+                .await
+                .expect("emit");
+
+            let report = ok_engine(emitter, cache)
+                .run(
+                    spec("run-open", sub_def(&["tillsyn_escalated"])),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("run");
+            assert_eq!(report.status, RunStatus::Completed);
+
+            let rows = rows_after(&db, &matched.id, "run-open").await;
+            let started = row_for(&rows, "step_started", "handler");
+            assert_eq!(started.caused_by.as_deref(), Some(matched.id.as_str()));
+        }
+
+        /// Two matching events logged before the run: the handler is one step, so
+        /// it spawns ONCE, caused by the first match — never two racing spawns of
+        /// one step key.
+        #[tokio::test]
+        async fn two_matching_events_activate_the_handler_once() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+            let mut ids = Vec::new();
+            for answer in ["go", "go again"] {
+                let e = emitter
+                    .emit(
+                        EventName::HumanGateResumed,
+                        Some("run-twice".into()),
+                        Some("wf-sub".into()),
+                        None,
+                        json!({ "answer": answer }),
+                    )
+                    .await
+                    .expect("matched");
+                ids.push(e.id);
+            }
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 30));
+            let received = fake.received.clone();
+            let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+            let report = engine
+                .run(
+                    spec("run-twice", sub_def(&["human_gate_resumed"])),
+                    CancelToken::new(),
+                )
+                .await
+                .expect("run");
+            assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+            let handler_spawns = received
+                .lock()
+                .expect("received")
+                .iter()
+                .filter(|r| r.step_key == "handler")
+                .count();
+            assert_eq!(handler_spawns, 1, "one handler step, one spawn");
+            let rows = rows_after(&db, &ids[1], "run-twice").await;
+            let started = row_for(&rows, "step_started", "handler");
+            assert_eq!(started.caused_by.as_deref(), Some(ids[0].as_str()));
+        }
+
+        /// Each step an unselected arm declares is logged `step_skipped`, caused by
+        /// the selection, and folds to the Skipped column; the selected arm's step
+        /// is never logged skipped.
+        #[tokio::test]
+        async fn an_unselected_arms_steps_are_logged_skipped() {
+            let db = SettingsDb::open_in_memory().await.expect("settings db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let (_tmp, cache) = cache_dir();
+            let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+            let r = engine
+                .run(seeded_spec("run-skip", d, 1), CancelToken::new())
+                .await
+                .expect("run");
+            assert_eq!(r.status, RunStatus::Completed);
+
+            let rows = all_rows(&db, "run-skip").await;
+            let gate = row_for(&rows, "gate_passed", "c");
+            let skipped = row_for(&rows, "step_skipped", "c/t");
+            assert_eq!(skipped.caused_by.as_deref(), Some(gate.id.as_str()));
+            assert_eq!(
+                skipped.payload,
+                json!({ "arm_index": 0, "selected_arm": 1 })
+            );
+            assert!(
+                rows.iter()
+                    .all(|r| !(r.name == "step_skipped" && r.step_key.as_deref() == Some("c/d"))),
+                "the selected arm's step is not skipped"
+            );
+
+            let evs = emitter
+                .events_after(None, Some("run-skip"), None)
+                .await
+                .expect("evs");
+            let board = Board::fold(&evs.items);
+            assert_eq!(board.column_of("c/t"), Some(Column::Skipped));
+            assert_eq!(board.column_of("c/d"), Some(Column::Done));
+        }
     }
 }

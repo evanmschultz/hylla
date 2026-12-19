@@ -12,9 +12,6 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-#[path = "support/constitution_board.rs"]
-mod board_install;
-
 /// The launch-line variable naming the session's role.
 const ROLE_VAR: &str = "HYLLA_AGENT_TYPE";
 const LEGACY_ROLE_VAR: &str = "XTASK_ROLE";
