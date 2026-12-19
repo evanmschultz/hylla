@@ -1383,6 +1383,28 @@ mod tests {
         );
     }
 
+    /// Unicode 17 added the U+A7CE → U+A7CF fold. It extends denials, not grants.
+    #[tokio::test]
+    async fn new_case_pair_matches_only_a_denied_prefix() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for (decision, variant) in [
+            (TrustDecision::Denied, TrustDecision::Denied),
+            (TrustDecision::Trusted, TrustDecision::Unknown),
+        ] {
+            db.trust_set("/w/\u{a7ce}", TrustKind::Dir, decision)
+                .await
+                .expect("set");
+            assert_eq!(
+                db.trust_check("/w/\u{a7ce}/x").await.expect("exact"),
+                decision
+            );
+            assert_eq!(
+                db.trust_check("/w/\u{a7cf}/x").await.expect("variant"),
+                variant
+            );
+        }
+    }
+
     /// Documented behavior — Kelvin sign `K` (U+212A) folds to ASCII `k`,
     /// so a denied `kelvin` also denies a `Kelvin`-sign spelling.
     #[tokio::test]
