@@ -4,7 +4,11 @@ import { forgetPhoneMarkups } from "@/features/kanban/markup/phoneMarkup";
 import { forgetAllSeen } from "@/features/kanban/seen";
 import { forgetExpandedSubCards } from "@/features/kanban/subCardExpanded";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
-import { NOT_DELETED_TITLE, reopenDeviceDrafts } from "@/lib/fieldDraft";
+import {
+  deviceDraftsEnded,
+  NOT_DELETED_TITLE,
+  reopenDeviceDrafts,
+} from "@/lib/fieldDraft";
 import {
   LEFT_KINDS,
   type LeftKind,
@@ -77,18 +81,17 @@ async function linkStatus(): Promise<Paired | null> {
   const status = await invoke<unknown>("link_status");
   if (status === null) return null;
   if (!isPaired(status)) {
-    throw new Error(
-      `link_status answered neither a pinned desktop nor null: ${JSON.stringify(status)}`,
-    );
+    throw new Error("link_status answered neither a pinned desktop nor null");
   }
   return status;
 }
 
 type State =
+  | { kind: "recovering" }
   | { kind: "loading" }
   /**
    * `back`: the pairing this screen was opened from with Pair again. It is
-   * still pinned, and its saved board still kept, until a new pairing starts,
+   * still pinned, and its saved board still kept, until a new pairing succeeds,
    * so the screen offers the way back to it.
    */
   | { kind: "unpaired"; error: string | null; detail?: string; back?: Back }
@@ -100,6 +103,15 @@ type State =
 /** The pairing Pair again left in place, and whether a board of it is saved here. */
 type Back = { desktop: Paired; saved: boolean };
 
+function recovering(e: unknown): boolean {
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    "kind" in e &&
+    e.kind === "recovering"
+  );
+}
+
 /**
  * The stored pairing itself is what failed, so the fault text names internals
  * — byte counts of an unreadable pin — that no user can act on, and the only
@@ -107,6 +119,7 @@ type Back = { desktop: Paired; saved: boolean };
  * developer reads it, and never onto the screen.
  */
 function failed(e: unknown, stuck = false): State {
+  if (recovering(e)) return { kind: "recovering" };
   console.error(
     "hylla: this device's stored pairing is unreadable:",
     message(e),
@@ -361,6 +374,10 @@ function keepBoardOf(desktop: Paired | null): void {
  */
 async function dropPairing(desktop: Paired | null): Promise<void> {
   await invoke("link_forget");
+  await cleanOldComputer(desktop);
+}
+
+async function cleanOldComputer(desktop: Paired | null): Promise<void> {
   // After, never before: a forget that failed leaves the pairing, and the
   // typing it lost is still the reader's to see. Every store that holds the
   // computer's text forgets it on this signal; `forgetComputerFiles` does
@@ -372,6 +389,16 @@ async function dropPairing(desktop: Paired | null): Promise<void> {
   sayPairingEndLeft("board", boards.stays);
   sayPairingEndLeft("boardUnsure", boards.mayStay);
   sayPairingEndLeft("files", await forgetComputerFiles());
+}
+
+/** A crash after promotion leaves the old public pin on the native journal.
+ * Never offer Back to it: the replacement is already the live identity. */
+async function finishReplacement(desktop: Paired): Promise<boolean> {
+  if (!("previous" in desktop) || !isPaired(desktop.previous)) return false;
+  await cleanOldComputer(desktop.previous);
+  await deviceDraftsEnded();
+  await invoke("link_pair_cleaned");
+  return true;
 }
 
 /**
@@ -498,6 +525,7 @@ export function MobileApp({
   /** A new pairing from Pair again waits on the same ask; this answers it. */
   const answerPairAsk = React.useRef<((yes: boolean) => void) | null>(null);
   const [askingPair, setAskingPair] = React.useState(false);
+  const loading = state.kind === "loading";
   const [left, setLeft] = React.useState<Left>({});
 
   // Some stores answer after the screen has changed. Each deletion says what
@@ -512,16 +540,27 @@ export function MobileApp({
   );
 
   React.useEffect(() => {
+    if (!loading) return;
     let live = true;
     Promise.all([linkStatus(), dropLegacyPairing()]).then(
       async ([desktop]) => {
+        if (!live) return;
+        let replaced = false;
+        try {
+          replaced = desktop !== null && (await finishReplacement(desktop));
+          if (replaced) reopenDeviceDrafts();
+        } catch {
+          if (live) setState({ kind: "recovering" });
+          return;
+        }
         // Before the board is first read: what the owner declared this phone
         // keeps of that desktop's board, so a saved one shows at once,
         // labelled as saved.
         keepBoardOf(desktop);
         // Before the first paint of the paired screen, so a removed phone
         // never shows "Connecting" on the way to saying so.
-        const removed = desktop ? await removedBy(desktop.fingerprint) : false;
+        const removed =
+          desktop && !replaced ? await removedBy(desktop.fingerprint) : false;
         // Before the first paint too: the lock screen and the first screen
         // name the computer as it named itself.
         if (desktop) await loadKeptComputerName(desktop.fingerprint);
@@ -539,7 +578,7 @@ export function MobileApp({
     return () => {
       live = false;
     };
-  }, []);
+  }, [loading]);
 
   function dismissOffer(handle: string) {
     clearCameraOffer?.(handle);
@@ -561,27 +600,11 @@ export function MobileApp({
       setState({ kind: "unpaired", error: V1_LINK_MESSAGE, back });
       return;
     }
-    // Back preserves the old computer until the replacement link has parsed and the person consents.
-    if (back !== undefined) {
-      if (typeof link !== "string") return;
-      try {
-        await dropPairing(back.desktop);
-      } catch (e) {
-        // A failed forget is not a broken link: keep Back and the old removal mark.
-        console.error("hylla: the old pairing could not be let go:", e);
-        setState({
-          kind: "unpaired",
-          error: "Couldn't let go of the old pairing. Try pairing again.",
-          detail: message(e),
-          back,
-        });
-        return;
-      }
-    }
-    // Scans keep their preflight. An external offer has not yet had native
-    // consent. Native code saves the cleared mark before it writes the pin.
+    // Only a confirmed scan can replace a pairing. Its removal mark still
+    // belongs to the saved board until native promotion succeeds.
+    if (back && typeof link !== "string") return;
     try {
-      if (typeof link === "string") await clearRemoved();
+      if (!back && typeof link === "string") await clearRemoved();
     } catch (e) {
       console.error("hylla: an old removal could not be cleared:", e);
       setState({
@@ -591,7 +614,6 @@ export function MobileApp({
       });
       return;
     }
-    if (back !== undefined) setState({ kind: "unpaired", error: null });
     const onCode = new Channel<string>();
     onCode.onmessage = setMatchCode;
     setMatchCode(null);
@@ -603,22 +625,32 @@ export function MobileApp({
         onCode,
       });
       if (!isPaired(desktop)) {
-        throw new Error(
-          `link_pair answered without a pinned desktop: ${JSON.stringify(desktop)}`,
-        );
+        throw new Error("link_pair answered without a pinned desktop");
       }
       // The computer's owner allowed this phone: that is the check, so the
       // app opens straight away. What the old link lost was lost on another
       // pairing, and would read as this one's.
-      endPairing();
+      try {
+        if (!(await finishReplacement(desktop))) {
+          endPairing();
+        }
+      } catch {
+        setState({ kind: "recovering" });
+        return;
+      }
       // After the old pairing's end, before this one's screen: what is typed
       // from here is this pairing's, and kept.
       reopenDeviceDrafts();
       keepBoardOf(desktop);
       setState({ kind: "paired", desktop, removed: false });
     } catch (e) {
+      if (recovering(e)) {
+        setState({ kind: "recovering" });
+        return;
+      }
       setState({
         kind: "unpaired",
+        back,
         error: pairFailure(e, await appName(), typeof link !== "string"),
       });
     } finally {
@@ -628,7 +660,11 @@ export function MobileApp({
 
   function cancelPair(): void {
     invoke("link_pair_cancel").catch((e: unknown) => {
-      setState({ kind: "unpaired", error: `Couldn't cancel. ${message(e)}` });
+      setState((was) =>
+        was.kind === "unpaired"
+          ? { ...was, error: `Couldn't cancel. ${message(e)}` }
+          : was,
+      );
     });
   }
 
@@ -679,8 +715,7 @@ export function MobileApp({
 
   /**
    * Pair again: the pair screen, with the way back to this pairing. Nothing
-   * is forgotten yet; that waits for a new pairing to start, and for his
-   * yes to the forget ask it opens.
+   * is forgotten until consent, approval and a durable replacement.
    */
   async function pairAgain(): Promise<void> {
     if (state.kind !== "paired") return;
@@ -699,6 +734,23 @@ export function MobileApp({
   }
 
   switch (state.kind) {
+    case "recovering":
+      return (
+        <main className="flex flex-1 flex-col justify-center gap-4 p-6">
+          <p role="alert">
+            Hylla couldn't finish saving the pairing. Unlock this device and try
+            again.
+          </p>
+          <Button
+            size="touch"
+            onClick={() => {
+              setState({ kind: "loading" });
+            }}
+          >
+            Try again
+          </Button>
+        </main>
+      );
     case "loading":
       return <BootWait words="Opening Hylla…" />;
     case "failed":

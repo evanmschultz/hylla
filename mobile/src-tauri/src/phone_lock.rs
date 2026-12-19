@@ -443,7 +443,8 @@ pub async fn phone_unlock(
     secrets: State<'_, Secrets>,
     lock: State<'_, PhoneLock>,
 ) -> Result<LockState, UnlockError> {
-    lock.unlock(secrets.0.clone()).await?;
+    let ready = secrets.ready().await.map_err(unlock_error)?;
+    lock.unlock(ready.store()).await?;
     lock.state().map_err(UnlockError::Undeclared)
 }
 

@@ -202,9 +202,71 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), IdentityError>;
 }
 
-/// Tauri-managed handle on the store every link command uses.
-#[derive(Clone)]
-pub struct Secrets(pub std::sync::Arc<dyn SecretStore>);
+pub(crate) mod promotion;
+
+/// The only route from a command to the Keychain. Hold the guard through
+/// cache changes too: a concurrent unlock must not restore a retired key.
+pub struct Secrets(tauri::async_runtime::Mutex<Ready>);
+
+enum State {
+    Recover,
+    Live,
+    Cleanup(Vec<u8>),
+}
+
+pub(crate) struct Ready {
+    store: std::sync::Arc<dyn SecretStore>,
+    state: State,
+}
+
+impl Secrets {
+    pub fn new(store: std::sync::Arc<dyn SecretStore>) -> Self {
+        Self(tauri::async_runtime::Mutex::new(Ready {
+            store,
+            state: State::Recover,
+        }))
+    }
+
+    pub(crate) async fn ready(
+        &self,
+    ) -> Result<impl std::ops::DerefMut<Target = Ready> + '_, IdentityError> {
+        let mut ready = self.0.lock().await;
+        if matches!(ready.state, State::Recover) {
+            ready.state = match promotion::reconcile(ready.store.as_ref())? {
+                None => State::Live,
+                Some(old) => State::Cleanup(old),
+            };
+        }
+        Ok(ready)
+    }
+}
+
+impl Ready {
+    pub fn store(&self) -> std::sync::Arc<dyn SecretStore> {
+        self.store.clone()
+    }
+    pub fn previous(&self) -> Option<&[u8]> {
+        match &self.state {
+            State::Cleanup(old) => Some(old),
+            _ => None,
+        }
+    }
+    pub fn begin(
+        &mut self,
+        policy: AccessPolicy,
+        old: Vec<u8>,
+    ) -> Result<promotion::Replacement, IdentityError> {
+        self.state = State::Recover;
+        promotion::Replacement::begin(self.store.as_ref(), policy, old)
+    }
+    pub fn cleaned(&mut self) -> Result<(), IdentityError> {
+        if self.previous().is_some() {
+            promotion::cleaned(self.store.as_ref())?;
+            self.state = State::Live;
+        }
+        Ok(())
+    }
+}
 
 /// The iOS Keychain; every other platform refuses with [`IdentityError::Unsupported`].
 pub struct Keychain;
@@ -487,14 +549,15 @@ pub fn forget(store: &dyn SecretStore) -> Result<(), IdentityError> {
 
 /// Public key only; the private half never crosses into the webview.
 #[tauri::command]
-pub fn link_device_public_key(
+pub async fn link_device_public_key(
     secrets: tauri::State<'_, Secrets>,
     lock: tauri::State<'_, crate::phone_lock::PhoneLock>,
 ) -> Result<String, IdentityError> {
     let policy = lock
         .device_key_policy()
         .map_err(IdentityError::LockDeclaration)?;
-    load_or_create(secrets.0.as_ref(), policy).map(|kp| to_hex(kp.public()))
+    let ready = secrets.ready().await?;
+    load_or_create(ready.store().as_ref(), policy).map(|kp| to_hex(kp.public()))
 }
 
 /// One call a [`MemoryStore`] saw, in order; the account is recorded, never bytes.
