@@ -1835,10 +1835,9 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // biome exit 1 on "No files were processed". `.` is the only
                 // spelling that means "whatever the config admits", so a file
                 // added to `includes` is checked rather than silently skipped.
-                // Match `lint` and `format:check` in `app/package.json` byte
-                // for byte.
-                in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
-                in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
+                // Match the `check` script in `app/package.json`: `lint` and
+                // `format` alone miss assists such as organizeImports.
+                in_dir(cmd(root, bin.join("biome"), &["check", "."]), app),
                 // Here because this job is Always and has pnpm and node_modules: a lockfile bump
                 // that leaves the About page's licence lists behind fails the push.
                 task("licence lists current", licences::check),
@@ -6592,7 +6591,14 @@ pub(crate) mod tests {
             let output = Command::new("bash")
                 .current_dir(root())
                 .args([".github/cargo-fingerprints.sh", "archive", "sh", "-c"])
-                .arg(format!("printf '%s\\n' 'cargo::core::compiler::fingerprint: fingerprint at: /target/debug/.fingerprint/xtask-0123456789abcdef/bin-xtask' 'cargo::compiler::fingerprint: fingerprint at: unknown'; exit {code}"))
+                .arg(r#"code=$1; shift; printf 'cargo::core::compiler::fingerprint: fingerprint at: /target/debug/%s\n' "$@"; exit "$code""#)
+                .args([
+                    "replay",
+                    &code.to_string(),
+                    ".fingerprint/xtask-0123456789abcdef/bin-xtask",
+                    "build/my-sys/0123456789abcdee/fingerprint/lib-my_sys",
+                    "unknown", "second", "third", "fourth",
+                ])
                 .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
                 .env("ARCHIVE_UNITS", &list)
                 .output().unwrap();
@@ -6600,8 +6606,13 @@ pub(crate) mod tests {
             if code == 0 {
                 assert_eq!(
                     std::fs::read_to_string(&list).unwrap(),
-                    "xtask-0123456789abcdef\ncount=2\n"
+                    "xtask-0123456789abcdef\nmy-sys-0123456789abcdee\ncount=6\n"
                 );
+                let log = String::from_utf8(output.stdout).unwrap();
+                assert!(log.contains("fresh: 6"));
+                assert!(log.contains("/target/debug/unknown"));
+                assert!(log.contains("/target/debug/third"));
+                assert!(!log.contains("/target/debug/fourth"));
             } else {
                 assert!(!list.exists());
             }
@@ -8772,12 +8783,8 @@ const UNIT_DATA = [
         let job = JOBS.iter().find(|j| j.name == "frontend-static").unwrap();
         let labels: Vec<String> = steps(job, &root()).into_iter().map(|s| s.label).collect();
         assert!(
-            labels.iter().any(|l| l.ends_with("biome format .")),
-            "frontend-static no longer formats the config scope: {labels:?}"
-        );
-        assert!(
-            labels.iter().any(|l| l.ends_with("biome lint .")),
-            "frontend-static no longer lints the config scope: {labels:?}"
+            labels.iter().any(|l| l.ends_with("biome check .")),
+            "frontend-static must check lint, format and assists over the config scope: {labels:?}"
         );
     }
 

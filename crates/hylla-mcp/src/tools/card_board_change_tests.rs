@@ -206,6 +206,7 @@ async fn an_edits_line_leaves_every_thread_read_and_its_counts() {
                 links: None,
                 to: None,
                 editors: None,
+                make_project_owned: false,
             })
             .await
             .expect("the maker's edit");

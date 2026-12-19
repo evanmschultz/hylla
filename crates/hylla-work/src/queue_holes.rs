@@ -719,18 +719,14 @@ fn holes_at(
             .is_some_and(|c| rules.queue.eligible_columns.contains(c));
         let source = if eligible {
             Some(HoleSource::Column)
-        } else if rules.names.current(
-            crate::decode(first.get(&card).ok_or_else(|| WorkError::Corrupt {
+        } else {
+            let origin = crate::decode(first.get(&card).ok_or_else(|| WorkError::Corrupt {
                 id: card.clone(),
                 reason: "card has no first version at captured head".to_owned(),
-            })?)?
-            .author
-            .as_str(),
-        ) == rules.names.current(developer.as_str())
-        {
-            Some(HoleSource::FirstAuthor)
-        } else {
-            None
+            })?)?;
+            let maker = node.effective_maker(&origin.author);
+            (rules.names.current(maker.as_str()) == rules.names.current(developer.as_str()))
+                .then_some(HoleSource::FirstAuthor)
         };
         if let Some(source) = source {
             result.rows.push(row(

@@ -78,6 +78,7 @@ async fn an_agents_edit_over_the_limit_is_refused() {
                 links: None,
                 to: None,
                 editors: None,
+                make_project_owned: false,
             })
             .await
             .expect_err("an agent's long edit is refused");

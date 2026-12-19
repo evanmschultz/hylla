@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
+import { loadAppDesign } from "@/styles/tailwindDesign";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { loadAppDesign } from "@/styles/tailwindDesign";
 import { Button } from "./button";
 import { Checkbox } from "./checkbox";
 import { Input } from "./input";

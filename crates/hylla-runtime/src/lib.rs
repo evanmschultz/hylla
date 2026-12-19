@@ -42,6 +42,7 @@ pub mod audit_retention;
 
 /// Board connection: an agent's MCP entry to the board, minted from its agent type's lagom limit.
 pub mod board_connection;
+pub mod board_watch;
 pub use board_connection::{
     FolderLeft, MintSaved, MintSavedError, RecordLeft, SavedConnection, mint_saved,
 };

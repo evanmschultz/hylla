@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import type { HarnessProfile } from "@/lib/hylla";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {

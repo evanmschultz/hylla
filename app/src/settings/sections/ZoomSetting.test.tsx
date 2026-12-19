@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { applyWebviewZoom, useWebviewZoom } from "@/lib/useZoom";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -9,7 +10,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Call, settingsHost } from "./settingsHost.test-support";
 import { ZoomSetting } from "./ZoomSetting";

@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { MOD_PROP } from "@/lib/platform";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The person's own bindings, held in the real preference store. */
 const prefs = {
@@ -12,11 +11,12 @@ const prefs = {
     usePreferencesStore.setState({ shortcuts: bindings as never });
   },
 };
-import { SHORTCUTS, type ShortcutId } from "@/modules/shortcuts/shortcuts";
+
 import {
   type ShortcutHandlers,
   useGlobalShortcuts,
 } from "@/modules/shortcuts/lib/useGlobalShortcuts";
+import { SHORTCUTS, type ShortcutId } from "@/modules/shortcuts/shortcuts";
 
 function Host({
   handlers,

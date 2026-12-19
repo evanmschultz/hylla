@@ -3,6 +3,7 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { REPLAY_RING_KEY } from "@/modules/settings/replayRing";
 import { loadPreferences } from "@/modules/settings/store";
+import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -11,7 +12,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   afterEach,
   beforeAll,

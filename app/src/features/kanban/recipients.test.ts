@@ -48,6 +48,11 @@ describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () 
       comments: [],
     }) as unknown as Parameters<typeof cardRecipients>[0];
 
+  it("never picks system as a fallback recipient on a project card", () => {
+    const project = { ...card([]), author: "system" };
+    expect(cardRecipients(project, ME, BOARD.aliases)).toEqual([]);
+  });
+
   it("is the card's own recipients, by their current names, never the board defaults or the reader", () => {
     expect(
       cardRecipients(
@@ -84,7 +89,7 @@ describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () 
   });
 });
 
-describe("who a write goes to (DL-554, DL-555 item 3)", () => {
+describe("who a write goes to", () => {
   it("a new card or comment goes to the default recipients, never to the person", () => {
     expect(defaultRecipients(only(["lead", ME, "lead", "ops"]), ME)).toEqual([
       "lead",
@@ -93,7 +98,7 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(defaultRecipients(only([]), ME)).toEqual([]);
   });
 
-  it("a default taken off a card is left off its later items, and only that card's (DL-694)", () => {
+  it("a default taken off a card is left off its later items, and only that card's", () => {
     const took = (to: string[], ...changes: Record<string, unknown>[]) =>
       ({
         id: "card",
@@ -136,7 +141,7 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
   });
 
-  it("a default unticked in Drafts stays off, though the line's words name no one (DL-694)", () => {
+  it("a default unticked in Drafts stays off, though the line's words name no one", () => {
     const sent = (change: Record<string, unknown>) =>
       ({
         id: "card",
@@ -173,7 +178,7 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
     expect(keptOnCard(kept, names, none)).toEqual(["orch", "planner"]);
   });
 
-  it("a pick kept on a card loses a name only a change after it took off the card (DL-694)", () => {
+  it("a pick kept on a card loses a name only a change after it took off the card", () => {
     const card = (
       to: string[],
       ...changes: [string, Record<string, unknown>][]
@@ -592,7 +597,7 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
   });
 });
 
-describe("anyone known is addable anywhere (DL-619)", () => {
+describe("anyone known is addable anywhere", () => {
   it("offers the defaults and every session the board offers, once each, never the person", () => {
     expect(recipientChoices(BOARD, ME)).toEqual(["orch", "planner", "valv"]);
   });
@@ -686,7 +691,7 @@ describe("anyone known is addable anywhere (DL-619)", () => {
   });
 });
 
-describe("how far an item has got (DL-439 item 7)", () => {
+describe("how far an item has got", () => {
   const at = (s: number) => `2026-10-07T12:00:0${s}Z`;
   const item = {
     to: ["lead", "builder", "planner", "ops"],

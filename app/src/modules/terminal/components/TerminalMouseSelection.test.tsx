@@ -3,12 +3,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  drawnWithWebgl,
-  installTerminalHost,
-  layOutCells,
-  parsed,
-} from "../terminalBoundary.test-support";
 import { trackTerminalPointer } from "../lib/pointerSelection";
 import { wordCellsAt } from "../lib/textLayer";
 import {
@@ -17,6 +11,12 @@ import {
   touchSelectionFor,
   trackTerminalPress,
 } from "../lib/touchSelection";
+import {
+  drawnWithWebgl,
+  installTerminalHost,
+  layOutCells,
+  parsed,
+} from "../terminalBoundary.test-support";
 import { TerminalTouchSelection } from "./TerminalTouchSelection";
 
 // A real xterm on a surface carrying the phone's real press handler and its

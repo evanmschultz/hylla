@@ -582,7 +582,7 @@ fn what_changed(read: &WorkNode, now: Option<&WorkNode>) -> String {
     if read.kind == WorkNodeKind::Card && read.to != now.to {
         said.push("changed who it goes to".to_owned());
     }
-    if read.editors != now.editors {
+    if read.project_owned != now.project_owned || read.editors != now.editors {
         said.push("changed who may edit it".to_owned());
     }
     if said.is_empty() {
@@ -836,6 +836,9 @@ pub struct WorkNode {
     /// Who besides a board card's author may change its title and text, by
     /// current name, as its author named them; empty on every other kind.
     pub editors: Vec<String>,
+    /// The project owns this card. An older core rewriting it drops the mark,
+    /// so the card falls back to its first author.
+    pub project_owned: bool,
     /// What a draft node is for and its picked links; `None` on every other
     /// kind.
     pub draft: Option<DraftRecord>,
@@ -864,6 +867,19 @@ pub(crate) struct AnsweredWords {
 }
 
 impl WorkNode {
+    /// The maker for current rights and display, not the writer of this version.
+    #[must_use]
+    pub fn effective_maker(&self, first: &Author) -> Author {
+        if self.project_owned {
+            Author {
+                name: hylla_config::BOARD_SYSTEM.to_owned(),
+                id: None,
+            }
+        } else {
+            first.clone()
+        }
+    }
+
     /// A new node of `kind` carrying nothing but its text: every field a kind
     /// may add starts empty.
     fn fresh(id: NodeId, kind: WorkNodeKind, author: Author, body: String) -> Self {
@@ -897,6 +913,7 @@ impl WorkNode {
             settings_approval: None,
             links: Vec::new(),
             editors: Vec::new(),
+            project_owned: false,
             draft: None,
             assignment: None,
             queue_event: None,
@@ -2380,6 +2397,8 @@ struct Payload {
     links: Vec<Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     editors: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    project_owned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     draft: Option<DraftRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2421,6 +2440,7 @@ impl Payload {
             settings_approval: node.settings_approval.clone(),
             links: node.links.clone(),
             editors: node.editors.clone(),
+            project_owned: node.project_owned,
             draft: node.draft.clone(),
             assignment: node.assignment.clone(),
             queue_event: node.queue_event.clone(),
@@ -2842,6 +2862,11 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
     {
         return Err(corrupt(format!("{kind:?} node carries a card's look")));
     }
+    if payload.project_owned && (kind != WorkNodeKind::Card || payload.column.is_none()) {
+        return Err(corrupt(
+            "only a board card can belong to the project".to_owned(),
+        ));
+    }
     if kind != WorkNodeKind::Card && !payload.editors.is_empty() {
         return Err(corrupt(format!("{kind:?} node names editors")));
     }
@@ -2954,6 +2979,7 @@ fn decode(node: &Node) -> Result<WorkNode, WorkError> {
         settings_approval: payload.settings_approval,
         links: payload.links,
         editors: payload.editors,
+        project_owned: payload.project_owned,
         draft: payload.draft,
         assignment: payload.assignment,
         queue_event: payload.queue_event,
@@ -7186,21 +7212,49 @@ impl WorkGraph {
         Ok(history)
     }
 
-    /// Who made `id`: the writer of its first version, whoever changed it
-    /// since. A card is never sent to its maker.
+    /// Who made `id`: system for a project-owned card, otherwise its first writer.
+    /// A card is never sent to its maker.
     ///
     /// # Errors
     /// Missing node, malformed row, or storage failure.
     pub async fn maker(&self, id: &NodeId) -> Result<Author, WorkError> {
-        self.history(id)
-            .await?
-            .into_iter()
-            .next()
-            .map(|v| v.node.author)
-            .ok_or_else(|| WorkError::Corrupt {
+        let history = self.history(id).await?;
+        let Some((first, rest)) = history.split_first() else {
+            return Err(WorkError::Corrupt {
                 id: id.clone(),
                 reason: "a node with no stored version".to_owned(),
-            })
+            });
+        };
+        Ok(rest
+            .last()
+            .unwrap_or(first)
+            .node
+            .effective_maker(&first.node.author))
+    }
+
+    /// First writers of just the requested cards at one pin. The storage stream
+    /// orders each id oldest first; don't decode later versions or unrelated cards.
+    ///
+    /// # Errors
+    /// A malformed first row or storage failure.
+    pub async fn first_card_authors_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<BTreeMap<NodeId, Author>, WorkError> {
+        let mut first = BTreeMap::new();
+        if ids.is_empty() {
+            return Ok(first);
+        }
+        let mut rows = self.storage.node_versions_by_ids_at(&self.scope, ids, at);
+        while let Some(row) = rows.try_next().await? {
+            if row.core.kind.as_str() == WorkNodeKind::Card.as_str()
+                && !first.contains_key(&row.core.id)
+            {
+                first.insert(row.core.id.clone(), decode(&row)?.author);
+            }
+        }
+        Ok(first)
     }
 
     /// The first stored version of every node of `kind`, closed or open, by id:
@@ -8466,6 +8520,20 @@ mod tests {
         );
         assert!(!receipt_key("x/y/z", "o", d).contains('/'));
         assert_eq!(receipt_key("a", "b", d).matches('.').count(), 2);
+    }
+
+    #[test]
+    fn project_owned_payload_survives_a_round_trip() {
+        let row = row_of(
+            WorkNodeKind::Card,
+            serde_json::json!({
+                "uuid":"00000000-0000-4000-8000-000000000001", "author":"developer",
+                "body":"Terms", "title":"Glossary", "column":"ready", "project_owned":true
+            }),
+        );
+        let card = decode(&row).expect("marked card");
+        let bytes = encode(&card.id, &Payload::of(&card)).expect("stored card");
+        assert!(bytes.contains(r#""project_owned":true"#), "{bytes}");
     }
 
     fn row_of(kind: WorkNodeKind, payload: serde_json::Value) -> Node {
