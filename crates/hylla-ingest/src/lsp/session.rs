@@ -731,7 +731,9 @@ impl LspSessions {
                 }
             };
             #[cfg(test)]
-            let spawned = server.peer.map_or_else(stdio, |peer| Ok(peer.client()));
+            let spawned = server
+                .peer
+                .map_or_else(stdio, |peer| Ok(peer.client(&server.args)));
             #[cfg(not(test))]
             let spawned = stdio();
             match spawned {
