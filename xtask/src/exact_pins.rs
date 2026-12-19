@@ -141,7 +141,7 @@ pub struct Violation {
 impl Violation {
     fn render(&self) -> String {
         let what = match &self.reason {
-            Reason::NotExact(req) => format!("`{}` is not an exact version", req),
+            Reason::NotExact(req) => format!("`{req}` is not an exact version"),
             Reason::Unreadable(why) => format!("unreadable: {why}"),
             Reason::StaleExemption(why) => {
                 format!("EXEMPT row is stale (recorded reason: {why})")

@@ -182,8 +182,7 @@ fn launch_probe() {
 fn one_test_launches_as_one_app_from_any_build_dir() {
     let bin = Path::new(env!("CARGO_BIN_EXE_hylla-app"));
     let suite = std::env::current_exe().expect("this suite's binary");
-    let deps = suite.parent().expect("a suite sits in <profile>/deps");
-    let profile = deps.parent().expect("deps sits in a profile dir");
+    let profile = hylla_test_support::test_profile_dir(&suite);
     // A second build dir laid out as cargo lays one out, on the same volume.
     let other = tempfile::Builder::new()
         .prefix("other-build-dir")
@@ -287,11 +286,11 @@ fn a_process_is_found_by_a_path_through_a_symlink() {
         "the shared dir is not resolved, so its wrappers' paths never match `ps`"
     );
     let suite = std::env::current_exe().expect("this suite's binary");
-    let deps = suite.parent().expect("a suite sits in a deps dir");
+    let suite_dir = suite.parent().expect("the suite has a parent folder");
     // On the binary's own volume, where the copy clones.
     let base = tempfile::Builder::new()
         .prefix("symlinked-shared-dir")
-        .tempdir_in(deps)
+        .tempdir_in(suite_dir)
         .expect("a temp dir beside this suite");
     let real = base.path().join("real");
     std::fs::create_dir(&real).expect("the real dir");
@@ -344,13 +343,13 @@ fn a_process_is_found_by_a_path_through_a_symlink() {
 #[test]
 fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
     let here = std::env::current_exe().expect("this suite's binary");
-    let deps = here.parent().expect("a suite sits in a deps dir");
+    let suite_dir = here.parent().expect("the suite has a parent folder");
     // A build dir of its own, on the binary's volume where the copy clones: a
     // wrapper takes the daemon's program from beside the binary it wraps, and
-    // the suite's deps dir holds none.
+    // the suite's directory holds none.
     let build = tempfile::Builder::new()
         .prefix("ends-before-seen")
-        .tempdir_in(deps)
+        .tempdir_in(suite_dir)
         .expect("a build dir beside this suite");
     let suite = build
         .path()
@@ -397,10 +396,10 @@ fn a_launch_whose_app_ends_before_it_is_seen_says_it_ended() {
 /// launch folder as an argument, the suite runs no test and exits at once.
 fn suite_build(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let here = std::env::current_exe().expect("this suite's binary");
-    let deps = here.parent().expect("a suite sits in a deps dir");
+    let suite_dir = here.parent().expect("the suite has a parent folder");
     let build = tempfile::Builder::new()
         .prefix(tag)
-        .tempdir_in(deps)
+        .tempdir_in(suite_dir)
         .expect("a build dir beside this suite");
     let suite = build
         .path()
@@ -583,10 +582,10 @@ fn a_launch_reaps_its_own_daemons_and_never_another_runs() {
 #[test]
 fn an_open_that_launches_nothing_fails_though_open_wrote_why() {
     let here = std::env::current_exe().expect("this suite's binary");
-    let deps = here.parent().expect("a suite sits in a deps dir");
+    let suite_dir = here.parent().expect("the suite has a parent folder");
     let build = tempfile::Builder::new()
         .prefix("launches-nothing")
-        .tempdir_in(deps)
+        .tempdir_in(suite_dir)
         .expect("a build dir beside this suite");
     let bin = build.path().join("not-an-app");
     std::fs::write(&bin, b"plain text, mode 0644: nothing can run it\n").expect("the file");

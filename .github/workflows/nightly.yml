@@ -96,7 +96,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
               id: rust
 
             - name: Docs
@@ -166,7 +166,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             - name: Install cargo-nextest
@@ -318,7 +318,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             - name: Install cargo-nextest
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
@@ -443,7 +443,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             - name: Install cargo-nextest
@@ -562,10 +562,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
@@ -727,7 +727,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rustfmt, clippy
 
             - name: Install cargo-nextest
@@ -825,10 +825,10 @@ jobs:
                       target/
                       app/src-tauri/target/
                       mobile/src-tauri/target/
-                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'app/src-tauri/Cargo.lock', 'mobile/src-tauri/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-tauri-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
@@ -935,7 +935,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
 
             # Restore the Mac crates cache read-only: it holds xtask and the workspace's
             # macOS builds that mac-cache.yml and the mac-crates job save.
@@ -948,10 +948,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
@@ -1041,7 +1041,7 @@ jobs:
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
-                  toolchain: 1.99.0
+                  toolchain: 1.100.1
                   components: rust-analyzer, rust-src
 
             # Restore the Mac crates cache read-only: it holds xtask and the workspace's
@@ -1055,10 +1055,10 @@ jobs:
                       ~/.cargo/registry/cache/
                       ~/.cargo/git/db/
                       target/
-                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
+                  key: rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ github.sha }}
                   restore-keys: |
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
-                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.99.0-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
+                      rust-v1-mac-crates-${{ runner.os }}-${{ runner.arch }}-1.100.1-
 
             # "Source times" in hosted-gate.yml's header: every tracked file gets one old time, and
             # only the files that differ from the cached build's commit get the current one.
