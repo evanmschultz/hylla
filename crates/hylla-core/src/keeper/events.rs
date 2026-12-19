@@ -43,6 +43,9 @@ impl super::Events for Changes {
         let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: buf is writable for exactly the length given.
         let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n == 0 {
+            return Err(io::Error::other("proc_pidpath returned no path"));
+        }
         let len = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
         buf.truncate(len);
         Ok(std::ffi::OsString::from_vec(buf).into())

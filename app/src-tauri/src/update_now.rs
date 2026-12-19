@@ -460,6 +460,8 @@ impl<R: tauri::Runtime> Quit for TauriQuit<R> {
     }
 
     fn exit(&self) {
+        #[cfg(target_os = "macos")]
+        hylla_core::keeper::quitting();
         self.0.exit(0);
     }
 }

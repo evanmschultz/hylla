@@ -30,29 +30,58 @@ fn trusted(path: PathBuf, uid: u32) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+static REGISTRATION: std::sync::OnceLock<(PathBuf, Instance)> = std::sync::OnceLock::new();
+
 /// Called only by the GUI after it holds app.lock. A helper, a second copy or
 /// a development build must never replace the installed owner's registration.
 ///
 /// # Errors
 /// The installer state or this process's identity cannot be read or published.
-pub fn register() -> io::Result<()> {
-    register_gui(&std::env::current_exe()?, || {
-        let owner = SystemProcesses
-            .instance(std::process::id())
-            .ok_or_else(|| io::Error::other("no GUI audit token"))?;
-        Ok((state_dir()?, owner))
-    })
+pub fn register(root: &Path) -> io::Result<()> {
+    let account = hylla_config::account_from_passwd().map_err(io::Error::other)?;
+    register_gui(
+        &std::env::current_exe()?,
+        account.home.as_std_path(),
+        root,
+        || {
+            let owner = SystemProcesses
+                .instance(std::process::id())
+                .ok_or_else(|| io::Error::other("no GUI audit token"))?;
+            let state = state_dir()?;
+            let _ = REGISTRATION.set((state.clone(), owner));
+            Ok((state, owner))
+        },
+    )
 }
 
 fn register_gui(
     exe: &Path,
+    home: &Path,
+    root: &Path,
     identity: impl FnOnce() -> io::Result<(PathBuf, Instance)>,
 ) -> io::Result<()> {
-    if exe != Path::new(PROGRAM) {
+    if exe != Path::new(PROGRAM) || root != home.join("Library/Application Support/io.hylla.app") {
         return Ok(());
     }
     let (state, owner) = identity()?;
     publish(&state, owner)
+}
+
+/// Forget only this GUI before teardown can crash. AppKit and Tauri can both call it.
+pub fn quitting() {
+    if let Some((state, owner)) = REGISTRATION.get()
+        && let Err(e) = withdraw(state, *owner)
+    {
+        report(&format!("could not withdraw GUI registration: {e}"));
+    }
+}
+
+fn withdraw(state: &Path, owner: Instance) -> io::Result<()> {
+    match registered(state) {
+        Ok(current) if current == owner => fs::remove_file(state.join(OWNER)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn publish(state: &Path, owner: Instance) -> io::Result<()> {
@@ -91,15 +120,20 @@ fn observed(
 ) {
     // Same directory and flock as stable-install.sh. Hold through open, not just its check.
     let Ok(lock) = File::open(state) else {
+        desktop.problem("not reopening: cannot open install state");
         return;
     };
-    if lock.try_lock_shared().is_ok()
-        && state
-            .join("keeper-paused")
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        && registered(state).ok() == Some(owner)
+    if lock.try_lock_shared().is_err() {
+        desktop.problem("not reopening: install state locked");
+    } else if !state
+        .join("keeper-paused")
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     {
+        desktop.problem("not reopening: keeper paused or pause unknown");
+    } else if registered(state).ok() != Some(owner) {
+        desktop.problem("not reopening: registration gone or changed");
+    } else {
         keeper.ended(status, desktop);
     }
 }
@@ -232,7 +266,12 @@ fn verified_exit(source: &impl Events, owner: Instance) -> io::Result<Note> {
     }
     // Bind the queue before checking again: a reused pid must not turn
     // another process's crash into a reason to open the GUI.
-    let process = source.attach(raw)?;
+    let process = loop {
+        match source.attach(raw) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => break result?,
+        }
+    };
     if source.program(raw)? != Path::new(PROGRAM) || source.instance(pid) != Some(owner) {
         return Err(io::Error::other("not the registered Hylla program"));
     }
@@ -251,13 +290,23 @@ fn changed(source: &impl Events) -> io::Result<()> {
 fn follow(state: &Path, changes: impl Events, desktop: &mut impl Desktop) -> io::Result<()> {
     let mut keeper = Keeper::default();
     let mut last = None;
+    let mut retry = None;
     loop {
         // Changes was armed before this first read. A manual launch racing
         // the previous exit remains queued. Never consume one owner twice.
         match registered(state) {
             Ok(owner) if last != Some(owner) => {
-                last = Some(owner);
-                match verified_exit(&changes, owner) {
+                let result = verified_exit(&changes, owner);
+                // A failed attach may not produce a directory event. Retry once
+                // immediately, then on changes; never spin on a stale record.
+                if result.is_ok() {
+                    last = Some(owner);
+                } else if retry != Some(owner) {
+                    retry = Some(owner);
+                    continue;
+                }
+                retry = None;
+                match result {
                     Ok(Note {
                         filter_flags,
                         data: raw,
@@ -326,17 +375,71 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
         let identity = || Ok((dir.path().to_owned(), owner));
-        register_gui(Path::new("/tmp/Hylla"), identity).unwrap();
+        let home = Path::new("/Users/example");
+        let root = Path::new("/Users/example/Library/Application Support/io.hylla.app");
+        register_gui(Path::new("/tmp/Hylla"), home, root, identity).unwrap();
+        register_gui(
+            Path::new(PROGRAM),
+            home,
+            Path::new("/tmp/test-root"),
+            identity,
+        )
+        .unwrap();
         assert!(!dir.path().join(OWNER).exists());
         register_gui(
             Path::new("/Applications/Hylla.app/Contents/MacOS/Hylla"),
+            home,
+            root,
             identity,
         )
         .unwrap();
         assert_eq!(registered(dir.path()).unwrap(), owner);
     }
 
+    #[test]
+    fn teardown_crash_after_withdrawal_does_not_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
+        let mut app = Fake::default();
+        publish(state, owner).unwrap();
+        withdraw(state, Instance([0, 0, 0, 0, 0, 42, 0, 2])).unwrap();
+        assert_eq!(registered(state).unwrap(), owner);
+        withdraw(state, owner).unwrap();
+        withdraw(state, owner).unwrap(); // AppKit and Tauri both announce the same quit.
+        observed(state, owner, 11, &mut Keeper::default(), &mut app);
+        assert!(app.opened.is_empty());
+        assert_eq!(
+            app.problems,
+            ["not reopening: registration gone or changed"]
+        );
+    }
+
+    #[test]
+    fn interrupted_attachment_and_failed_path_read_do_not_lose_the_gui() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
+        publish(dir.path(), owner).unwrap();
+        let mut app = Fake::default();
+        let source = Probe {
+            interrupted: true.into(),
+            path_error: true.into(),
+            ..probe(owner)
+        };
+        // No directory write will rescue a missed attach.
+        source.directory.0.borrow_mut().clear();
+        source
+            .directory
+            .0
+            .borrow_mut()
+            .push_back(Err(io::Error::other("done")));
+        assert!(follow(dir.path(), source, &mut app).is_err());
+        assert_eq!(app.opened, [0]);
+    }
+
     struct Probe {
+        interrupted: std::cell::Cell<bool>,
+        path_error: std::cell::Cell<bool>,
         before: Option<Instance>,
         after: Option<Instance>,
         attached: std::cell::Cell<bool>,
@@ -353,9 +456,15 @@ mod tests {
             }
         }
         fn program(&self, _: i32) -> io::Result<PathBuf> {
+            if self.path_error.take() {
+                return Err(io::Error::other("transient"));
+            }
             Ok(self.path.into())
         }
         fn attach(&self, _: i32) -> io::Result<Answer> {
+            if self.interrupted.take() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             self.attached.set(true);
             Ok(Answer::new(0x84000000, 10))
         }
@@ -365,6 +474,8 @@ mod tests {
     }
     fn probe(owner: Instance) -> Probe {
         Probe {
+            interrupted: Default::default(),
+            path_error: Default::default(),
             before: Some(owner),
             after: Some(owner),
             attached: Default::default(),
@@ -540,6 +651,14 @@ mod tests {
         std::fs::create_dir(state.join("keeper-paused")).unwrap();
         observed(state, next, 10, &mut keeper, &mut app);
         assert!(app.opened.is_empty());
+        assert_eq!(
+            app.problems,
+            [
+                "not reopening: registration gone or changed",
+                "not reopening: install state locked",
+                "not reopening: keeper paused or pause unknown"
+            ]
+        );
         std::fs::remove_dir(state.join("keeper-paused")).unwrap();
         observed(state, next, 10, &mut keeper, &mut app);
         assert_eq!(app.opened, [0]);
