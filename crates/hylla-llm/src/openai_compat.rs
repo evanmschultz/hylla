@@ -1322,6 +1322,25 @@ mod tests {
         assert_eq!(body["model"], "openai/text-embedding-3-small");
     }
 
+    #[tokio::test]
+    async fn a_non_ascii_embedding_key_is_refused_without_echoing_it() {
+        const KEY: &str = "fixture-über";
+        let adapter = OpenAiCompat::new(
+            "http://127.0.0.1:0",
+            "m",
+            Some(KEY.to_owned()),
+            TEST_BOUND,
+            TEST_BOUND,
+        )
+        .expect("client builds");
+        let err = adapter
+            .embed(&["hello"])
+            .await
+            .expect_err("invalid bearer header");
+        assert!(matches!(&err, LlmError::Transport(reason) if reason.contains("builder error")));
+        assert!(!err.to_string().contains(KEY));
+    }
+
     /// A key read at the first request: the answer it reads is sent as the bearer token,
     /// and a key that is not there fails before any request is sent, with its own reason.
     #[tokio::test]
