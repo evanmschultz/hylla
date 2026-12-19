@@ -14,6 +14,10 @@ compile_error!(
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().skip(1).eq(["--app-keeper"]) {
+        return hylla_core::keeper::run();
+    }
     hylla_core::main_from(std::env::args_os())
 }
 

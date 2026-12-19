@@ -113,6 +113,8 @@ pub fn page_gone(label: &str) {
 /// The page has saved what it could: no later quit is held, and the app
 /// exits through its own path, which runs the cleanup `RunEvent::Exit` runs.
 pub fn quit_now<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    hylla_core::keeper::quitting();
     QUITTING.store(true, Ordering::SeqCst);
     app.exit(0);
 }
@@ -344,6 +346,7 @@ mod macos {
     /// shutdown, restart or logout asks for it: now, or cancelled while the
     /// page saves.
     fn terminate_reply(system: bool) -> usize {
+        hylla_core::keeper::quitting();
         if answer_now(system) == Answer::Quit {
             if system {
                 // No page is told and no bound is started. The bound of an
