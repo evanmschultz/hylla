@@ -1412,9 +1412,8 @@ mod tests {
     /// Model identity for the refusal observers' embedder.
     const OBSERVER_MODEL: &str = "hylla-mcp-vector-refusal-observer";
 
-    /// A server under two observers, two subsystems. The embedder is Hylla's
-    /// own client against a loopback model counting every request, so an
-    /// embedding call is read where the spend would land; `schema` false leaves
+    /// A server under two observers, two subsystems. The in-memory model counts
+    /// each embedding batch where the client would send it; `schema` false leaves
     /// the corpus with no tables, so ANY storage read fails loud instead of
     /// being unobservable. Both halves are armed by the control tests below.
     struct Observed {
@@ -1452,7 +1451,7 @@ mod tests {
                 .expect("apply");
         }
         let (runtime, embeds) =
-            crate::testing::loopback_runtime(OBSERVER_MODEL, crate::testing::dimension());
+            crate::testing::counted_runtime(OBSERVER_MODEL, crate::testing::dimension());
         let server = HyllaServer::with_gdd_wal(
             ScopeBinding::unrestricted(),
             Arc::new(storage),
