@@ -10,7 +10,6 @@
 //! literals with no comment inside it and no entry twice.
 
 use std::collections::BTreeSet;
-use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_ingest::{
@@ -76,29 +75,6 @@ const KEY_NAMES: &[&str] = &[
 /// The file made inside each excluded folder.
 const IN_A_FOLDER: &str = "shape.json";
 
-fn git(dir: &Utf8Path, args: &[&str]) -> Vec<u8> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} in {dir}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
-}
-
-/// Every path a repository tracks, as git lists it.
-fn tracked(root: &Utf8Path) -> Vec<Utf8PathBuf> {
-    git(root, &["ls-files", "-z"])
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| Utf8PathBuf::from(String::from_utf8(p.to_vec()).expect("utf-8 path")))
-        .collect()
-}
-
 /// The file the scratch tree holds for one listed path.
 fn made(path: &str) -> String {
     if path.ends_with('/') {
@@ -113,34 +89,25 @@ fn made(path: &str) -> String {
 fn commit_shape() -> (TempDir, Utf8PathBuf) {
     let dir = TempDir::new().expect("tempdir");
     let copy = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8 tempdir");
-    let write = |path: &str, body: &str| {
-        let to = copy.join(path);
-        std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&to, body).expect("write");
-    };
-    write(".hylla/ingest-ignore", DECLARATION);
-    for path in EXCLUDED {
-        write(&made(path), "{}\n");
-    }
-    for path in INCLUDED_RUST {
-        write(path, "pub fn shape() {}\n");
-    }
-    git(&copy, &["init", "-q", "-b", "main"]);
-    git(&copy, &["add", "-f", "-A"]);
-    git(
-        &copy,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "snapshot",
-        ],
+    let repo = hylla_ingest::testing::git_repo::GitRepo::init(dir.path());
+    let excluded: Vec<_> = EXCLUDED.iter().map(|path| made(path)).collect();
+    let mut files = vec![(".hylla/ingest-ignore", DECLARATION.as_bytes())];
+    files.extend(
+        excluded
+            .iter()
+            .map(|path| (path.as_str(), "{}\n".as_bytes())),
     );
+    files.extend(
+        INCLUDED_RUST
+            .iter()
+            .map(|&path| (path, "pub fn shape() {}\n".as_bytes())),
+    );
+    let tip = repo.commit("main", None, &files);
+    repo.checkout("main", &files);
+    // Check the actual blobs independently of SourceTree and its ignore rules.
+    for (path, _) in files {
+        let _ = repo.blob_of(&tip, path);
+    }
     (dir, copy)
 }
 
@@ -182,14 +149,17 @@ fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
     }
 
     let (_dir, copy) = commit_shape();
-    let committed = tracked(&copy);
+    let source = SourceTree::open(&copy, "main").expect("open the branch");
+    let committed: Vec<_> = source
+        .tracked_files()
+        .expect("committed tree before ignores")
+        .collect();
     for path in EXCLUDED.iter().chain(INCLUDED_RUST) {
         assert!(
             committed.iter().any(|p| under(p, path)),
             "the scratch branch holds `{path}`"
         );
     }
-    let source = SourceTree::open(&copy, "main").expect("open the branch");
     assert!(source.is_committed_tree(), "a git source, as a self-ingest");
     let walk =
         walk_source_declared(&source, &SkipList::shipped(), &CallIgnore::none()).expect("walk");

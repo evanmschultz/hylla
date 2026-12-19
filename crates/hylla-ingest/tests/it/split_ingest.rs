@@ -1,10 +1,7 @@
 //! Real-SQLite proof that a declared split size lands `_N` pieces with their
 //! edges attached — the ruled behaviour ingest owes.
 
-use std::{
-    num::{NonZeroU32, NonZeroUsize},
-    time::Duration,
-};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
@@ -15,13 +12,9 @@ use hylla_ingest::{
     embedding::ContentEmbeddingRuntime,
     split::{SplitSize, split_oversized_content},
 };
-use hylla_llm::{
-    BoundedEmbedder, CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat,
-    TokenCounter,
-};
+use hylla_llm::{BoundedEmbedder, CL100K_BASE, FallbackPolicy, GuardConfig, TokenCounter};
 use hylla_model::{ArtifactRef, EdgeQuery, NodeQuery, Scope, Snapshot};
 use hylla_storage_sqlite::SqliteStorage;
-use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
 use tempfile::TempDir;
 
 const MODEL: &str = "test/tiny-embed-v1";
@@ -31,24 +24,8 @@ const DIMENSION: u32 = 2;
 /// function must split, large enough that its neighbours must not.
 pub(super) const SPLIT_CHARS: usize = 120;
 
-/// Hylla's own client against a loopback provider answering one constant
-/// vector per input: the client is never stood in for, only the provider.
 fn tiny_embedder() -> BoundedEmbedder {
-    let (base_url, _) = spawn_embeddings_server(|call| {
-        EmbeddingsReply::Vectors(call.inputs.iter().map(|_| vec![0.25, 0.75]).collect())
-    });
-    OpenAiCompat::new(
-        format!("{base_url}/v1"),
-        MODEL,
-        None,
-        Duration::from_secs(10),
-        Duration::from_secs(5),
-    )
-    .expect("a loopback client builds")
-    .into_bounded(DeclaredWidth {
-        width: NonZeroU32::new(DIMENSION).expect("non-zero"),
-        request: false,
-    })
+    hylla_ingest::testing::counting_fixed_embedder(MODEL, vec![0.25, 0.75]).0
 }
 
 pub(super) async fn store() -> SqliteStorage {
