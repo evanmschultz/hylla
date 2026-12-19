@@ -32,7 +32,6 @@ const KEPT_PROGRAMS: &[(&str, &str, &str)] = &[
     ("crates/hylla-core", "open_and_type.rs", "a copy of its binary is the daemon"),
     ("crates/hylla-core", "settings_starts.rs", "a copy of its binary is the daemon"),
     ("crates/hylla-llm", "token_counter_lazy.rs", "the vocabulary is built once per process"),
-    ("crates/hylla-mcp", "question_notify.rs", "sets process environment"),
     ("crates/hylla-runtime", "terminal_signal_before_launch.rs", "sends a real hangup to its process"),
     ("crates/hylla-runtime", "terminal_signals.rs", "sends a real hangup to its process"),
     ("crates/hylla-sessions", "frame_alloc.rs", "counts every allocation of the process"),

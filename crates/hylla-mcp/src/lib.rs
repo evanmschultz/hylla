@@ -19,7 +19,6 @@ mod board_reply;
 pub mod error;
 pub mod filter;
 mod input_schema;
-pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
 pub use hylla_prompt as prompt_profile;
@@ -541,7 +540,7 @@ pub struct HyllaServer {
     notify: Option<hylla_config::NotifyConfig>,
     /// Where Apple push goes: Apple's own hosts, sharing the process's one
     /// provider token, unless a test points it at a stand-in.
-    apns: std::sync::Arc<notify::apns::ApnsSender>,
+    apns: std::sync::Arc<hylla_notify::apns::ApnsSender>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
@@ -851,7 +850,7 @@ impl HyllaServer {
             board_index_failed: None,
             unreadable_declarations: std::sync::Arc::default(),
             notify: None,
-            apns: notify::apns::ApnsSender::apple(),
+            apns: hylla_notify::apns::ApnsSender::apple(),
             question_link: None,
             terminal_identity: None,
             card_pin: None,
@@ -1155,12 +1154,12 @@ impl HyllaServer {
     /// Sends Apple push through `apns` instead of Apple's own hosts: a test
     /// points it at a stand-in at the network boundary.
     #[must_use]
-    pub fn with_apns(mut self, apns: std::sync::Arc<notify::apns::ApnsSender>) -> Self {
+    pub fn with_apns(mut self, apns: std::sync::Arc<hylla_notify::apns::ApnsSender>) -> Self {
         self.apns = apns;
         self
     }
 
-    pub(crate) fn apns(&self) -> &notify::apns::ApnsSender {
+    pub(crate) fn apns(&self) -> &hylla_notify::apns::ApnsSender {
         &self.apns
     }
 

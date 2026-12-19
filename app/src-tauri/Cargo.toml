@@ -90,7 +90,7 @@ hylla-core = { path = "../../crates/hylla-core" }
 hylla-cli = { path = "../../crates/hylla-cli" }
 # The notices a desktop sends to the phone go out through the same declared sink and wire format
 # as board questions; already in this graph through hylla-cli.
-hylla-mcp = { path = "../../crates/hylla-mcp" }
+hylla-notify = { path = "../../crates/hylla-notify" }
 axum = { version = "=0.8.9", features = ["ws"] }
 getrandom = "=0.4.3"
 uuid = { version = "=1.26.1", features = ["v4"] }

@@ -1,0 +1,29 @@
+[package]
+name = "hylla-notify"
+description = "Outbound phone notices over ntfy and Apple push"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-config = { path = "../hylla-config" }
+hylla-settings = { path = "../hylla-settings" }
+reqwest = { workspace = true }
+# Signs the Apple push provider token (ES256).
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

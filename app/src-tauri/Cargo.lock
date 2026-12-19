@@ -3728,8 +3728,8 @@ dependencies = [
  "hylla-core",
  "hylla-fe-api",
  "hylla-llm",
- "hylla-mcp",
  "hylla-model",
+ "hylla-notify",
  "hylla-recovery",
  "hylla-remote-link",
  "hylla-runtime",
@@ -4144,6 +4144,7 @@ dependencies = [
  "hylla-ingest-host",
  "hylla-llm",
  "hylla-model",
+ "hylla-notify",
  "hylla-prompt",
  "hylla-search",
  "hylla-sessions",
@@ -4151,8 +4152,6 @@ dependencies = [
  "hylla-skill",
  "hylla-storage",
  "hylla-work",
- "reqwest 0.13.4",
- "ring",
  "rmcp",
  "schemars 1.2.1",
  "serde",
@@ -4161,7 +4160,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "url",
  "uuid",
 ]
 
@@ -4176,6 +4174,22 @@ dependencies = [
  "thiserror 2.0.20",
  "time",
  "xxhash-rust",
+]
+
+[[package]]
+name = "hylla-notify"
+version = "0.0.0"
+dependencies = [
+ "hylla-config",
+ "hylla-settings",
+ "reqwest 0.13.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
