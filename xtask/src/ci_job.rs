@@ -1835,10 +1835,8 @@ fn steps_with_packages(job: &Job, root: &Path, mapped: Option<&Mapped>) -> Vec<S
                 // biome exit 1 on "No files were processed". `.` is the only
                 // spelling that means "whatever the config admits", so a file
                 // added to `includes` is checked rather than silently skipped.
-                // Match `lint` and `format:check` in `app/package.json` byte
-                // for byte.
-                in_dir(cmd(root, bin.join("biome"), &["lint", "."]), app.clone()),
-                in_dir(cmd(root, bin.join("biome"), &["format", "."]), app),
+                // `lint` and `format` alone miss assists such as organizeImports.
+                in_dir(cmd(root, bin.join("biome"), &["check", "."]), app),
                 // Here because this job is Always and has pnpm and node_modules: a lockfile bump
                 // that leaves the About page's licence lists behind fails the push.
                 task("licence lists current", licences::check),
@@ -8772,12 +8770,8 @@ const UNIT_DATA = [
         let job = JOBS.iter().find(|j| j.name == "frontend-static").unwrap();
         let labels: Vec<String> = steps(job, &root()).into_iter().map(|s| s.label).collect();
         assert!(
-            labels.iter().any(|l| l.ends_with("biome format .")),
-            "frontend-static no longer formats the config scope: {labels:?}"
-        );
-        assert!(
-            labels.iter().any(|l| l.ends_with("biome lint .")),
-            "frontend-static no longer lints the config scope: {labels:?}"
+            labels.iter().any(|l| l.ends_with("biome check .")),
+            "frontend-static must check lint, format and assists over the config scope: {labels:?}"
         );
     }
 
