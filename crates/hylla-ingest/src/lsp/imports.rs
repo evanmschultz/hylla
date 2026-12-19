@@ -1916,6 +1916,48 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_silent_macro_does_not_hold_the_next_call_in_the_same_scope() {
+        let src = "use std::mem::{take, swap};\nfn f() {\n    vec![take, swap];\n    vec![take, swap];\n}\n";
+        let (_dir, documents, built) = symbols::built_one("lib.rs", src).await;
+        let (_, facts) = crate::testing::shipped_parser()
+            .parse_with_facts(Utf8Path::new("lib.rs"), src.as_bytes(), |_| None)
+            .unwrap();
+        let plan = plan(
+            &HashSet::from(["rust".to_owned()]),
+            &crate::testing::shipped_embedding_units(),
+            &documents,
+            &built.name_starts.iter().cloned().collect(),
+            &[facts.unwrap()],
+            &ArtifactRef::new("example/symbols", "main").unwrap(),
+            &built.nodes,
+            &ContainmentDepth::of(&built.edges),
+        )
+        .unwrap();
+        let answers = reached_by(&plan.plans["rust"].queries, |asks| {
+            asks.iter()
+                .map(|ask| match (ask.line, ask.character) {
+                    (2, 9) => Err(LspError::Timeout {
+                        method: "textDocument/definition".into(),
+                        after: std::time::Duration::from_secs(1),
+                        request: None,
+                    }),
+                    (_, column) => in_another_file(column),
+                })
+                .collect()
+        })
+        .unwrap();
+        assert_eq!(
+            answers,
+            [
+                vec![Gap(SILENT)],
+                vec![Gap("This macro's first lookup reached its deadline.")],
+                vec![Location(at("/root/src/a.rs", 9))],
+                vec![Location(at("/root/src/a.rs", 15))],
+            ]
+        );
+    }
+
     /// With no call holding two uses, the pass sends the chunks it sent
     /// before calls were grouped: a non-Rust language has no macro call.
     #[test]
