@@ -221,7 +221,7 @@ fn archive_empty_output_placeholder_is_not_a_prune_candidate() {
 
     let out = placeholder(7).join("out");
     let permissions = out.metadata().unwrap().permissions();
-    fs::set_permissions(&out, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0o000)).unwrap();
     let unreadable = fs::read_dir(&out).is_err();
     let plan = scan();
     fs::set_permissions(&out, permissions).unwrap();
