@@ -273,6 +273,25 @@ pub fn check_link_text<'a>(
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), LinkError> {
     let held: BTreeSet<_> = keys.into_iter().collect();
+    let named = named_keys(headline, text);
+    let named = named.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    if held == named {
+        return Ok(());
+    }
+    let mut why = String::new();
+    for (side, missing) in [
+        ("links", named.difference(&held)),
+        ("text", held.difference(&named)),
+    ] {
+        let keys = missing.copied().collect::<Vec<_>>();
+        if !keys.is_empty() {
+            why.push_str(&format!("Missing from {side}: {}. ", keys.join(", ")));
+        }
+    }
+    Err(LinkError::Mismatch(why))
+}
+
+fn named_keys(headline: Option<&str>, text: &str) -> BTreeSet<String> {
     let mut named = BTreeSet::new();
     // A question renders its headline and detail separately. Code and reference
     // definitions in one cannot affect the other.
@@ -289,21 +308,30 @@ pub fn check_link_text<'a>(
             }
         });
     }
-    let named = named.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    if held == named {
-        return Ok(());
+    named
+}
+
+/// A text-only save is not a replacement link list. Leave old disagreements
+/// alone in both directions; only the last mention of a held key removes it.
+pub(crate) fn deleted_references(
+    old: &str,
+    new: &str,
+    links: &[Link],
+) -> Result<Vec<String>, LinkError> {
+    let before = named_keys(None, old);
+    let after = named_keys(None, new);
+    let held: BTreeSet<_> = links.iter().map(|link| link.key.as_str()).collect();
+    if let Some(key) = after
+        .difference(&before)
+        .find(|key| !held.contains(key.as_str()))
+    {
+        return Err(LinkError::UnlinkedReference(key.clone()));
     }
-    let mut why = String::new();
-    for (side, missing) in [
-        ("links", named.difference(&held)),
-        ("text", held.difference(&named)),
-    ] {
-        let keys = missing.copied().collect::<Vec<_>>();
-        if !keys.is_empty() {
-            why.push_str(&format!("Missing from {side}: {}. ", keys.join(", ")));
-        }
-    }
-    Err(LinkError::Mismatch(why))
+    Ok(links
+        .iter()
+        .filter(|link| before.contains(&link.key) && !after.contains(&link.key))
+        .map(|link| link.key.clone())
+        .collect())
 }
 
 /// Skip a bullet or ordered marker, including the gap before its content.
@@ -764,6 +792,9 @@ pub enum LinkError {
         "{0}Add the missing links or references, or remove the unmatched ones. Write each reference in the plain form `[label](./ref/key)`."
     )]
     Mismatch(String),
+    /// A new reference in a text-only edit names no link on the card.
+    #[error("There is no link for “{0}”. Remove that reference and save again.")]
+    UnlinkedReference(String),
     /// The commit holds only a Git LFS pointer, so the lines are not there.
     #[error("{path} is stored with Git LFS: Hylla can't pin its lines")]
     LfsPointer {

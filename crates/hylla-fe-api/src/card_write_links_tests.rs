@@ -395,9 +395,8 @@ async fn a_file_gone_before_the_pick_is_said_to_be_unreadable() {
 }
 
 /// An edit of a card's text carries its links like any write: a linked file
-/// joins the card's files, trusted as the person's pick; an edit naming no
-/// links leaves them as they were; a refused link leaves the card as it was
-/// and no copy behind.
+/// joins the card's files, trusted as the person's pick. A text edit keeping
+/// the reference keeps the link. A refusal leaves no change or copy.
 #[tokio::test]
 async fn a_card_edit_carries_its_links() {
     let w = world().await;
@@ -539,6 +538,84 @@ async fn a_card_edit_carries_its_links() {
             },
         }],
         "the links are replaced, the file link with them"
+    );
+}
+
+/// A failed reference change is atomic. A successful one drops the link,
+/// not the attached file, and reports the key in the reply and history.
+#[tokio::test]
+async fn a_text_edit_drops_the_file_link_but_keeps_the_file() {
+    let w = world().await;
+    w.open_project().await;
+    let card = || async {
+        kanban_card(&w.work, &w.card_id)
+            .await
+            .unwrap()
+            .free_card
+            .unwrap()
+    };
+    let edit = |links, body: &str, version| crate::dto::CardEditRequest {
+        card_id: w.card_id.clone(),
+        card_version: version,
+        body: Some(body.into()),
+        links,
+        title: None,
+        to: None,
+        editors: None,
+        make_project_owned: false,
+    };
+    crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(
+            Some(vec![w.file_link("r1", &w.path(FILE), (540, 585))]),
+            "[file](./ref/r1)",
+            card().await.version,
+        ),
+        person(),
+    )
+    .await
+    .unwrap();
+    let kept = card().await;
+    assert_eq!(kept.attachments.len(), 1);
+    let refused = crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(None, "[new](./ref/missing)", kept.version.clone()),
+        person(),
+    )
+    .await
+    .expect_err("no link behind the new reference");
+    let crate::work_board::CardChangeError::Link(error) = refused else {
+        panic!("{refused}")
+    };
+    assert!(super::card_write_refusal(&error).error.contains("missing"));
+    assert_eq!(card().await.version, kept.version);
+
+    let result = crate::board_control::kanban_card_edit(
+        &w.work,
+        &w.settings,
+        &limits(),
+        edit(None, "Plain", kept.version),
+        person(),
+    )
+    .await
+    .expect("delete the last file reference");
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["dropped_links"],
+        serde_json::json!(["r1"])
+    );
+    let unlinked = card().await;
+    assert!(unlinked.links.is_empty());
+    assert_eq!(
+        unlinked.attachments, kept.attachments,
+        "the file remains listed"
+    );
+    assert_eq!(
+        unlinked.history.last().unwrap().body,
+        "Edited the text. Removed link: r1."
     );
 }
 
