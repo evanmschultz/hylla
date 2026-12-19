@@ -1017,6 +1017,57 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn card_edit_refuses_author_system_from_the_command_line() {
+        use crate::cmd::{Cli, Commands};
+        use clap::Parser;
+
+        let parsed = Cli::try_parse_from([
+            "hylla", "board", "card", "edit", "note", "--title", "Edited", "--author", "system",
+        ])
+        .expect("parse");
+        let Commands::Board(BoardArgs {
+            action: BoardAction::Card { action },
+        }) = parsed.command
+        else {
+            panic!("expected board card edit")
+        };
+        let dir = tempfile::tempdir().expect("fixture");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage"));
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+        let s = Stores {
+            work: WorkGraph::open_at(&path, &cascade).await.expect("work.db"),
+            settings: SettingsDb::open_in_memory().await.expect("settings"),
+            limits: WorkLimits::resolve(&cascade).expect("limits"),
+        };
+        let cols = DeclaredColumns::new(["backlog"]).expect("columns");
+        s.work
+            .create_card(
+                NewCard {
+                    key: "note".into(),
+                    author: Author::new("system").expect("internal"),
+                    title: "Note".into(),
+                    column: "backlog".into(),
+                    body: "text".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let before = s.work.high_water().await.expect("before");
+        let err = card_change(&s, &Board::new(&s.work, &s.settings), action)
+            .await
+            .expect_err("reserved writer");
+        assert!(
+            format!("{err:#}").contains("Only Hylla can write as system"),
+            "{err:#}"
+        );
+        assert_eq!(s.work.high_water().await.expect("after"), before);
+    }
+
     /// Named limit: `hylla board card move` keeps the person's words whoever calls it, so
     /// a stale card names its row, its version and what the other writer did, a private
     /// column included. `--author` is a name the caller chooses, so it cannot tell an agent

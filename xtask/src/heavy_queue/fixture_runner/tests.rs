@@ -885,13 +885,14 @@ fn a_path_outside_the_charset_or_not_absolute_is_refused() {
 }
 
 #[test]
-fn a_toolchain_not_1_99_or_a_proxy_is_refused() {
-    let good_rustc = "rustc 1.99.0 (abc 2026-09-28)\nrelease: 1.99.0\nhost: aarch64-apple-darwin\n";
-    let good_cargo = "cargo 1.99.0 (def 2026-09-20)\n";
+fn an_unpinned_toolchain_or_a_proxy_is_refused() {
+    let good_rustc =
+        "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\nhost: aarch64-apple-darwin\n";
+    let good_cargo = "cargo 1.100.1 (3acc79c0c 2026-11-05)\n";
     assert!(check_versions(good_rustc, good_cargo).is_ok());
-    assert!(check_versions("release: 1.98.0\n", good_cargo).is_err());
-    assert!(check_versions(good_rustc, "cargo 1.98.0 (x)\n").is_err());
-    assert!(check_versions(good_rustc, "cargo 1.99.01\n").is_err());
+    assert!(check_versions("release: 1.100.0\n", good_cargo).is_err());
+    assert!(check_versions(good_rustc, "cargo 1.100.0 (x)\n").is_err());
+    assert!(check_versions(good_rustc, "cargo 1.100.10\n").is_err());
 
     let tc = Path::new("/opt/tc");
     let cargo = tc.join("bin").join("cargo");

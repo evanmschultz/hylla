@@ -454,11 +454,15 @@ impl Author {
     ///
     /// # Errors
     /// [`WorkError::EmptyAuthor`] on a blank name,
+    /// [`WorkError::SystemAuthor`] for the internal writer, or
     /// [`WorkError::AuthorCharset`] naming the first character refused.
     pub fn named(name: impl Into<String>) -> Result<Self, WorkError> {
         let name = name.into();
         if name.is_empty() {
             return Err(WorkError::EmptyAuthor);
+        }
+        if name == hylla_config::BOARD_SYSTEM {
+            return Err(WorkError::SystemAuthor);
         }
         if let Some(bad) = name.chars().find(|c| !author_name_char(*c)) {
             return Err(WorkError::AuthorCharset { name, bad });
@@ -470,6 +474,12 @@ impl Author {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.name
+    }
+
+    /// Whether this is Hylla’s internal board writer.
+    #[must_use]
+    pub fn is_system(&self) -> bool {
+        self.name == hylla_config::BOARD_SYSTEM
     }
 
     /// Whether this is the person the board notifies, who never needs telling
@@ -1730,6 +1740,9 @@ pub enum WorkError {
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
+    /// Only the core writes as the system.
+    #[error("Only Hylla can write as system. Use your own name instead")]
+    SystemAuthor,
     /// A caller-given author name held a character outside
     /// [`AUTHOR_NAME_CHARS`]: a look-alike or invisible one would let a
     /// thread line pass for someone else's.
@@ -8341,6 +8354,19 @@ mod tests {
     #[test]
     fn blank_author_is_refused() {
         assert!(matches!(Author::new("  "), Err(WorkError::EmptyAuthor)));
+    }
+
+    #[test]
+    fn system_is_an_internal_author_not_a_caller_given_name() {
+        assert!(matches!(
+            Author::named("system"),
+            Err(WorkError::SystemAuthor)
+        ));
+        assert_eq!(
+            Author::new("system").expect("internal notice").as_str(),
+            "system"
+        );
+        assert!(Author::named("system-helper").is_ok());
     }
 
     /// A caller-given name holds only the declared characters, so nothing

@@ -3260,6 +3260,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "unicode-properties",
  "url",
  "uuid",
 ]

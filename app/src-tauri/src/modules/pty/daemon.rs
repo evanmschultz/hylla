@@ -1479,10 +1479,8 @@ mod tests {
     /// gate builds.
     fn sessions_program(protocol: Option<u32>) -> PathBuf {
         let exe = std::env::current_exe().expect("this test's executable");
-        // <target>/<profile>/deps/<this test>
-        let target = exe
-            .ancestors()
-            .nth(3)
+        let target = hylla_test_support::test_profile_dir(&exe)
+            .parent()
             .expect("the test runs from a cargo target directory");
         let into = target.join("protocol-test").join(match protocol {
             Some(n) => format!("protocol-{n}"),
