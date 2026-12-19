@@ -7447,8 +7447,7 @@ async fn write_route_every_refusal_holding_a_drift_says_the_fixed_sentence() {
 
 /// Every filter `hylla_board_get` takes with no card named, read card by card
 /// and from the whole graph: the two replies, or the two refusals, as text.
-/// Returns the latest `updated_seq` the unfiltered read holds.
-async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
+async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) {
     let mut compared = 0;
     for limit in [None, Some(0), Some(1), Some(2), Some(3), Some(100)] {
         for include_archived in [false, true] {
@@ -7495,6 +7494,9 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
         }
     }
     assert_eq!(compared, 6 * 2 * 4 * 2 * since.len());
+}
+
+async fn latest_board_update(server: &HyllaServer) -> i64 {
     let every = server
         .run_board_get(BoardGetParams {
             include_archived: true,
@@ -7510,6 +7512,33 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
         .expect("cards")
 }
 
+// Let nextest schedule each filter matrix separately. Each after-write case
+// reads its own cursor before the write, never one from another fixture.
+enum WritePhase {
+    Before,
+    After,
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_legacy_board_before_a_write() {
+    varied_board_reads(BoardFormat::Legacy, WritePhase::Before).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_legacy_board_after_a_write() {
+    varied_board_reads(BoardFormat::Legacy, WritePhase::After).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_compact_board_before_a_write() {
+    varied_board_reads(BoardFormat::Compact, WritePhase::Before).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_compact_board_after_a_write() {
+    varied_board_reads(BoardFormat::Compact, WritePhase::After).await;
+}
+
 /// `hylla_board_get` with no card named reads only the rows of the cards it
 /// returns, and says byte for byte what the whole-graph read says: on a board with
 /// a private column, a card renamed there before it left, archived cards in a
@@ -7519,55 +7548,46 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
 /// card in a public and in a private column, under every filter, before and after a
 /// write between two calls, on both board-file formats.
 /// Card speed-3-card-scoped-reads-2026-11-12.
-#[tokio::test]
-async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
-    for format in BOARD_FORMATS {
-        board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format).await;
-    }
-}
-
-async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: BoardFormat) {
+async fn varied_board_reads(format: BoardFormat, phase: WritePhase) {
     let mut rig = Rig::new_as(format).await;
     assert_eq!(rig.witness.format(), format, "the board's format");
     let server = rig.server(None).await;
     let person = Person::of(&rig);
-    // Poll each phase separately: at opt-level 0 the inline awaits otherwise
-    // reserve their temporary stack space for the entire test.
+    // At opt-level 0 the poll frame keeps space for each write's temporary
+    // future. Construct it inside the helper as well as boxing it, so that
+    // space is gone before we poll the nested board writes.
+    fn write<F: Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+        Box::pin(make())
+    }
+
     let seed_cards = async || {
         let seed_private = async || {
             rig.make_private("secret", true).await;
-            person.born_in("hidden", "secret", "hidden body").await;
-            person
-                .comment("hidden", "hidden-note", "hidden words", &["orch"])
-                .await;
-            person.born_in("was-secret", "secret", "first text").await;
-            person
-                .rename_with_text("was-secret", "Renamed while private", "private-era text")
-                .await;
-            person.move_to("was-secret", "backlog").await;
+            write(|| person.born_in("hidden", "secret", "hidden body")).await;
+            write(|| person.comment("hidden", "hidden-note", "hidden words", &["orch"])).await;
+            write(|| person.born_in("was-secret", "secret", "first text")).await;
+            write(|| {
+                person.rename_with_text("was-secret", "Renamed while private", "private-era text")
+            })
+            .await;
+            write(|| person.move_to("was-secret", "backlog")).await;
         };
-        seed_private().await;
-        person.born_in("parent", "backlog", "parent body").await;
-        person.born_in("child", "backlog", "child body").await;
+        write(seed_private).await;
+        write(|| person.born_in("parent", "backlog", "parent body")).await;
+        write(|| person.born_in("child", "backlog", "child body")).await;
         let parent = person.card("parent").await.id;
-        person.put_under("child", &parent).await;
+        write(|| person.put_under("child", &parent)).await;
         let hidden = person.card("hidden").await.id;
-        person
-            .born_in("under-hidden", "backlog", "under a private card")
-            .await;
-        person.put_under("under-hidden", &hidden).await;
-        person.born_in("old", "backlog", "old body").await;
-        person
-            .comment("old", "old-note", "a note on an old card", &[])
-            .await;
-        person.archive("old").await;
-        person
-            .born_in("old-hidden", "secret", "old and private")
-            .await;
-        person.archive("old-hidden").await;
+        write(|| person.born_in("under-hidden", "backlog", "under a private card")).await;
+        write(|| person.put_under("under-hidden", &hidden)).await;
+        write(|| person.born_in("old", "backlog", "old body")).await;
+        write(|| person.comment("old", "old-note", "a note on an old card", &[])).await;
+        write(|| person.archive("old")).await;
+        write(|| person.born_in("old-hidden", "secret", "old and private")).await;
+        write(|| person.archive("old-hidden")).await;
         (parent, hidden)
     };
-    let (parent, hidden) = seed_cards().await;
+    let (parent, hidden) = write(seed_cards).await;
     let seed_questions = async || {
         let asked = |key: &str, title: &str| hylla_work::NewQuestion {
             key: key.to_owned(),
@@ -7600,7 +7620,7 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
             .await
             .expect("open question");
     };
-    seed_questions().await;
+    write(seed_questions).await;
     let _project = person.link_a_file(&rig, "parent").await;
     person.link_a_card(&rig, KEY, &hidden).await;
     person.pin("child").await;
@@ -7654,9 +7674,12 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
                 .expect("step card");
         }
     };
-    seed_decision_and_run().await;
+    write(seed_decision_and_run).await;
 
-    let latest = board_reads_agree(&server, &[None, Some(0)]).await;
+    if matches!(phase, WritePhase::Before) {
+        board_reads_agree(&server, &[None, Some(0)]).await;
+    }
+    let latest = latest_board_update(&server).await;
     // The fixture holds what the replies are compared on.
     let every = server
         .run_board_get_whole(BoardGetParams {
@@ -7703,12 +7726,17 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
         "the decision ahead shows the card where it goes: {decided:?}"
     );
 
+    if matches!(phase, WritePhase::Before) {
+        return;
+    }
+
     // A write between two calls: only what changed since is returned, and the
     // card whose decision is ahead of its unchanged row.
     person
         .comment("child", "later-note", "a later note", &[])
         .await;
-    let later = board_reads_agree(&server, &[None, Some(0), Some(latest)]).await;
+    board_reads_agree(&server, &[None, Some(0), Some(latest)]).await;
+    let later = latest_board_update(&server).await;
     assert!(later > latest, "the write moved the board on");
     let changed = server
         .run_board_get(BoardGetParams {
