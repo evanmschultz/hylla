@@ -63,7 +63,11 @@ uuid = { version = "=1.26.1", features = ["v4", "serde"] }
 # WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
 # which only type-checks where `c_char` is signed — the aarch64-linux CI tier
 # cannot compile them at all.
-pdfium-render = "=0.9.7"
+# WHY the features are named, not the defaults: the binding must match the pdfium binary we ship
+# (Chromium 7934, crates/hylla-doc loader and the hosted gate's download). The crate's default
+# `pdfium_latest` moves with each release (7881 in 0.9.4, 8179 in 0.9.7) and a binding newer than
+# the binary asks for symbols it lacks. Move `pdfium_7881` only together with the shipped binary.
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_7881", "image_latest", "thread_safe"] }
 image = "=0.25.10"
 # findings interchange (SARIF 2.1.0)
 serde-sarif = "=0.8.0"
