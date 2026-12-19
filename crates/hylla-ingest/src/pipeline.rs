@@ -15272,7 +15272,7 @@ mod tests {
     }
 
     /// No declaration can make an unparseable file parse, so that refusal comes
-    /// before the prompt gate and before any server is probed: the gate never
+    /// before the prompt gate and wins over a failed server probe: the gate never
     /// runs, and an absent declared server is never reported.
     #[tokio::test]
     async fn the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe() {
@@ -15290,7 +15290,7 @@ mod tests {
         )])
         .with_language_requirements(shipped_requirements());
         let pl = embedding_pipeline(storage, blobs)
-            .with_language_servers(absent)
+            .with_language_servers(absent.with_failed_probes())
             .with_plan_gate(gate.clone());
         let err = pl
             .ingest(
@@ -15312,6 +15312,12 @@ mod tests {
             matches!(err, IngestError::LanguageServerMissing(_)),
             "{err:?}"
         );
+        if let IngestError::LanguageServerMissing(missing) = err {
+            assert_eq!(missing.language, "rust");
+            assert_eq!(missing.expected.len(), 1);
+            assert_eq!(missing.expected[0].command, "hylla-absent-rust-analyzer");
+            assert_eq!(missing.expected[0].cause, "executable not found");
+        }
         assert_eq!(gate.0.load(Ordering::Relaxed), 1);
     }
 
