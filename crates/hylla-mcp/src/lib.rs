@@ -2629,13 +2629,10 @@ mod tests {
     const CALLER_DIMENSION: u32 = 3;
 
     /// A runtime differing from [`crate::testing::content_embedding_runtime`] in
-    /// EVERY value the argument-identity test reads: Hylla's own client, its
-    /// own model, width and vector. Minting the expectation from the same
-    /// constructor the code under test could itself call would leave a
-    /// parameter-ignoring `with_gdd_wal` green; this one cannot be produced by
-    /// any constructor `with_gdd_wal` has access to.
+    /// model, width and vector. Substituting the default fixture for the
+    /// caller's argument must fail the identity check.
     fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
-        crate::testing::loopback_runtime(
+        crate::testing::counted_runtime(
             CALLER_MODEL,
             std::num::NonZeroU32::new(CALLER_DIMENSION).expect("nonzero caller dimension"),
         )

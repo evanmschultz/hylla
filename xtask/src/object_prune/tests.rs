@@ -184,6 +184,29 @@ fn deleting_the_last_nested_unit_removes_only_an_empty_package_directory() {
 }
 
 #[test]
+fn a_recent_script_run_keeps_its_nested_outputs_but_not_an_old_sibling() {
+    let t = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let pkg = t.path().join("build/foo");
+    for hash in [A, B] {
+        let dir = pkg.join(hash);
+        file(
+            &dir.join("fingerprint/run-build-script-build.json"),
+            2,
+            now,
+            48 * HOUR,
+        );
+        file(&dir.join("out/generated.rs"), 8, now, 48 * HOUR);
+        let age = if hash == A { HOUR } else { 48 * HOUR };
+        file(&dir.join("run/output"), 3, now, age);
+    }
+    let done = delete(&plan(t.path(), 24 * HOUR, now));
+    assert_eq!((done.removed, done.bytes), (1, 13));
+    assert!(pkg.join(A).join("out/generated.rs").is_file());
+    assert!(!pkg.join(B).exists());
+}
+
+#[test]
 fn mixed_layout_prunes_the_old_child_not_its_package() {
     let t = tempfile::tempdir().unwrap();
     let now = SystemTime::now();
