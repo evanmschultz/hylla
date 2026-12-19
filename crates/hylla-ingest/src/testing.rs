@@ -94,8 +94,10 @@ enum Reply {
         salt: &'static str,
         inputs: CapturedInputs,
     },
-    #[cfg(test)]
-    CountedZeros(Arc<AtomicUsize>),
+    CountedFixed {
+        vector: Vec<f32>,
+        calls: Arc<AtomicUsize>,
+    },
 }
 
 struct Echo {
@@ -121,10 +123,9 @@ impl Embedder for Echo {
                     .map(|t| text_vector(&format!("{salt}{t}")))
                     .collect());
             }
-            #[cfg(test)]
-            Reply::CountedZeros(calls) => {
+            Reply::CountedFixed { vector, calls } => {
                 calls.fetch_add(1, Ordering::SeqCst);
-                return Ok(vec![vec![0.0; 2]; inputs.len()]);
+                return Ok(vec![vector.clone(); inputs.len()]);
             }
         }
         Ok(inputs.iter().map(|t| text_vector(t)).collect())
@@ -145,10 +146,23 @@ fn bounded(model: &str, reply: Reply) -> BoundedEmbedder {
     )
 }
 
+/// Answer each input with `vector` and count one request per batch.
+#[must_use]
+pub fn counting_fixed_embedder(
+    model: &str,
+    vector: Vec<f32>,
+) -> (BoundedEmbedder, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reply = Reply::CountedFixed {
+        vector,
+        calls: calls.clone(),
+    };
+    (bounded(model, reply), calls)
+}
+
 #[cfg(test)]
 pub(crate) fn counting_zero_embedder(model: &str) -> (BoundedEmbedder, Arc<AtomicUsize>) {
-    let calls = Arc::new(AtomicUsize::new(0));
-    (bounded(model, Reply::CountedZeros(calls.clone())), calls)
+    counting_fixed_embedder(model, vec![0.0; 2])
 }
 
 fn runtime(
