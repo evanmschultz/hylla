@@ -129,6 +129,21 @@ run() {
   RC=$?
 }
 
+t_a_either_default_volume_can_be_the_only_mount() (
+  setup
+  test "$BUILD_VOLUMES" = '/Volumes/HyllaBuild /Volumes/Theseus' || fail "default volumes: $BUILD_VOLUMES"
+  unset LANE_BUILD_VOLUME
+  BUILD_VOLUMES="$CASE/HyllaBuild $CASE/Theseus"
+  local mounted
+  for mounted in $BUILD_VOLUMES; do
+    ln -s "$CASE/vol" "$mounted" || fail "cannot stand in for $mounted"
+    run --as orch1 --commit "$SHA" "$CO"
+    want_rc "$RC" 0
+    want_out "build volumes, from the lane tool's list: $CASE/vol"
+    unlink "$mounted" || fail "cannot detach $mounted"
+  done
+)
+
 t_a_the_prepared_build_runs_its_commands_in_order() (
   setup
   run --as orch1 --commit "$SHA" "$CO"
