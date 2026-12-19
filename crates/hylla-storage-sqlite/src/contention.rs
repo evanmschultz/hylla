@@ -125,6 +125,20 @@ fn classify(err: &SqliteError) -> Refusal {
     }
 }
 
+/// Shared by a store and its clones. The policy is still read per operation.
+#[cfg(not(test))]
+#[derive(Clone, Default)]
+pub(crate) struct RetryContext {
+    pub(crate) counters: RetryCounters,
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct RetryContext {
+    pub(crate) counters: RetryCounters,
+    pub(crate) backoff: std::sync::Arc<std::sync::OnceLock<FakeBackoff>>,
+}
+
 /// Runs `attempt` on fresh state until it succeeds, fails deterministically,
 /// or lock contention outlives `policy`.
 ///
@@ -137,7 +151,7 @@ fn classify(err: &SqliteError) -> Refusal {
 pub(crate) async fn with_lock_retry<T, F, Fut>(
     policy: Option<&WriteContention>,
     database: &str,
-    counters: Option<&RetryCounters>,
+    context: Option<&RetryContext>,
     attempt: F,
 ) -> Result<T, SqliteError>
 where
@@ -148,7 +162,19 @@ where
         SqliteError::Backend(source) => source,
         other => unreachable!("only a backend failure classifies as a lock: {other:?}"),
     };
-    match retry_on_lock_observed(policy.map(|p| &p.0), counters, classify, attempt).await {
+    let policy = policy.map(|p| &p.0);
+    let counters = context.map(|ctx| &ctx.counters);
+    #[cfg(not(test))]
+    let result = retry_on_lock_observed(policy, counters, classify, attempt).await;
+    #[cfg(test)]
+    let result = match context.and_then(|ctx| ctx.backoff.get()) {
+        Some(wait) => {
+            hylla_sqlite::contention::retry_with_backoff(policy, counters, classify, attempt, wait)
+                .await
+        }
+        None => retry_on_lock_observed(policy, counters, classify, attempt).await,
+    };
+    match result {
         Ok(value) => Ok(value),
         Err(Stopped::Final(err)) => Err(err),
         Err(Stopped::Exhausted { attempts, last }) => Err(SqliteError::WriteContention {
@@ -224,6 +250,37 @@ pub(crate) fn begin_immediate(
         }
     }
     unreachable!("a nonzero acquisition budget returns on its final attempt")
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeBackoff {
+    delays: std::sync::Mutex<Vec<Duration>>,
+    rival: std::sync::Mutex<Option<(Duration, rusqlite::Connection)>>,
+}
+
+#[cfg(test)]
+impl FakeBackoff {
+    pub(crate) fn delays(&self) -> Vec<Duration> {
+        self.delays.lock().unwrap().clone()
+    }
+
+    pub(crate) fn release_at(&self, at: Duration, rival: rusqlite::Connection) {
+        *self.rival.lock().unwrap() = Some((at, rival));
+    }
+}
+
+#[cfg(test)]
+impl hylla_sqlite::contention::Backoff for FakeBackoff {
+    async fn wait(&self, delay: Duration) {
+        let mut delays = self.delays.lock().unwrap();
+        delays.push(delay);
+        let elapsed: Duration = delays.iter().sum();
+        let mut rival = self.rival.lock().unwrap();
+        if let Some((_, conn)) = rival.take_if(|(at, _)| elapsed >= *at) {
+            conn.execute_batch("COMMIT").unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
