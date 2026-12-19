@@ -188,6 +188,8 @@ impl ServerCandidate {
 /// apart afterwards.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LanguageServers {
+    #[cfg(test)]
+    fail_probes: bool,
     by_language: BTreeMap<String, Vec<ServerCandidate>>,
     requirements: BTreeMap<String, bool>,
     root_markers: BTreeMap<String, Vec<String>>,
@@ -197,11 +199,19 @@ pub struct LanguageServers {
 }
 
 impl LanguageServers {
+    #[cfg(test)]
+    pub(crate) fn with_failed_probes(mut self) -> Self {
+        self.fail_probes = true;
+        self
+    }
+
     /// Keys are ASCII-lowercased so a registry spelling matches the parser's
     /// lowercase language names. A language given twice keeps the later list,
     /// matching the registry's one-row-per-language upsert.
     pub fn new(declarations: impl IntoIterator<Item = (String, Vec<ServerCandidate>)>) -> Self {
         Self {
+            #[cfg(test)]
+            fail_probes: false,
             by_language: declarations
                 .into_iter()
                 .map(|(language, candidates)| (language.to_ascii_lowercase(), candidates))
@@ -427,7 +437,21 @@ pub fn detect<'a>(
     languages: impl IntoIterator<Item = &'a str>,
     servers: &LanguageServers,
 ) -> Result<Vec<DetectedServer>, LanguageServerMissing> {
+    #[cfg(test)]
+    if servers.fail_probes {
+        return FailedProbe.detect(languages, servers);
+    }
     ProcessProbe.detect(languages, servers)
+}
+
+#[cfg(test)]
+struct FailedProbe;
+
+#[cfg(test)]
+impl CandidateProbe for FailedProbe {
+    fn probe(&self, _: &ServerCandidate) -> Result<(), String> {
+        Err("executable not found".into())
+    }
 }
 
 trait CandidateProbe {
