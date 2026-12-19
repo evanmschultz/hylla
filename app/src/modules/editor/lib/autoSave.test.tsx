@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   autoSaveFires,
   createSingleFlightSave,
@@ -10,6 +8,8 @@ import {
 } from "@/modules/editor/lib/autoSave";
 import type { AutoSaveMode } from "@/modules/settings/autoSaveMode";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The auto save setting, as Settings writes it to the app's own store. */
 const prefs = {

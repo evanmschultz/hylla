@@ -396,6 +396,7 @@ async fn a_card_edit_carries_its_links() {
             links,
             to: None,
             editors: None,
+            make_project_owned: false,
         }
     };
     let card = || async {
@@ -620,6 +621,7 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         links: Some(links),
         to: None,
         editors: None,
+        make_project_owned: false,
     };
     let link = LinkRequest {
         key: "c".to_owned(),
@@ -1590,6 +1592,7 @@ async fn the_person_changes_who_a_card_goes_to() {
         links: None,
         to: Some(to.iter().map(|s| (*s).to_owned()).collect()),
         editors: None,
+        make_project_owned: false,
     };
     let limits = limits();
     let change = |request| {

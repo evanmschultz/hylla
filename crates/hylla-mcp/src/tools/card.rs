@@ -706,8 +706,8 @@ fn channel_name(tool: &'static str, name: &str) -> Result<(), CardToolError> {
     Ok(())
 }
 
-/// Everyone who has written on `card`: its maker, who wrote its first
-/// version as the board read names it, and each entry's writer. A card an
+/// Addressable writers on `card`: its effective maker and each entry's
+/// writer, excluding system. A card an
 /// earlier item of the same batch makes is not written yet, so no one has
 /// written on it.
 ///
@@ -738,6 +738,7 @@ async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, Wo
     let Some(head) = work.card_writers_head_at(card, at).await? else {
         return Ok(Vec::new());
     };
+    let maker = head.node_ref(card)?.effective_maker(&maker);
     let mut names = vec![maker.as_str().to_owned()];
     for entry in head.sources_into(card, WorkEdgeKind::On) {
         names.push(head.node(&entry)?.author.as_str().to_owned());
@@ -745,6 +746,7 @@ async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, Wo
             names.push(head.node(&answer)?.author.as_str().to_owned());
         }
     }
+    names.retain(|name| name != hylla_config::BOARD_SYSTEM);
     Ok(names)
 }
 
@@ -1809,6 +1811,10 @@ pub struct CardEditParams {
     /// developer or a live orch can clear old names; none can be added.
     #[serde(default)]
     pub editors: Option<Vec<String>>,
+    /// Give an agent card to the project permanently. True alone, with no other edit.
+    /// Only an orch writing under its live claim may do this through MCP.
+    #[serde(default)]
+    pub make_project_owned: bool,
 }
 
 /// `hylla_card_outline` input.
@@ -4755,6 +4761,7 @@ async fn named_card_facts(
 }
 
 struct CardViewOptions<'a> {
+    first_author: Option<&'a Author>,
     names: Option<&'a hylla_settings::BoardNames>,
     sight: &'a Sight,
     shows: Shows<'a>,
@@ -4772,6 +4779,7 @@ async fn card_view(
     options: CardViewOptions<'_>,
 ) -> Result<CardDto, WorkError> {
     let CardViewOptions {
+        first_author,
         names,
         sight,
         shows,
@@ -4780,6 +4788,7 @@ async fn card_view(
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
     let card = head.node(id)?;
+    let author = card.effective_maker(first_author.unwrap_or(&card.author));
     // Shared with every other board reader, so `changed_since` means what
     // the desktop's and the phone's "changed since" mean.
     let latest = head.thread_latest(id)?;
@@ -4887,7 +4896,7 @@ async fn card_view(
         links: link_dtos(head, names, &card.links, shows)?,
         card_id: card_key.to_owned(),
         node_id: card.id.to_string(),
-        author: card.author.as_str().to_owned(),
+        author: author.as_str().to_owned(),
         to: card.to,
         editors: card.editors,
         sent_at: card.sent_at,
@@ -5131,6 +5140,7 @@ impl HyllaServer {
             first,
             placed.of_card(&head, &node, first).map_err(work_err)?,
             CardViewOptions {
+                first_author: created.get(&card.id).map(|v| &v.node.author),
                 names: names.as_ref(),
                 sight: &sight,
                 shows: &shows_in(&head, &ahead, &sight),
@@ -5210,6 +5220,11 @@ impl HyllaServer {
             });
         };
         let first = fact.first_start;
+        let origin = if fact.current_start != first {
+            work.card_at(&fact.id, first).await.map_err(work_err)?
+        } else {
+            None
+        };
         #[cfg(test)]
         let origin_us = origin_started.elapsed().as_micros();
         #[cfg(test)]
@@ -5240,6 +5255,7 @@ impl HyllaServer {
             first,
             placed.of_fact(&fact),
             CardViewOptions {
+                first_author: origin.as_ref().map(|v| &v.node.author),
                 names: names.as_ref(),
                 sight: &sight,
                 shows: &shows_in(&head, &ahead, &sight),
@@ -5974,6 +5990,15 @@ impl HyllaServer {
                 Err(error) => return Err(work_err(thread_fault_named(work, error, at).await)),
             };
             let ids: Vec<NodeId> = returned.iter().map(|fact| fact.id.clone()).collect();
+            let revised: Vec<_> = returned
+                .iter()
+                .filter(|f| f.current_start != f.first_start)
+                .map(|f| f.id.clone())
+                .collect();
+            let origins = work
+                .first_card_authors_at(&revised, at)
+                .await
+                .map_err(work_err)?;
             let mut head = work
                 .card_threads_batch_head_at(&ids, at)
                 .await
@@ -5991,6 +6016,7 @@ impl HyllaServer {
                     fact.first_start,
                     placed.of_fact(fact),
                     CardViewOptions {
+                        first_author: origins.get(&fact.id),
                         names: names.as_ref(),
                         sight: &sight,
                         shows: &shows,
@@ -6352,6 +6378,7 @@ impl HyllaServer {
             planned.archived = archived;
         }
         Ok(ArchiveStep {
+            reach: archive_reach,
             tool,
             card_key,
             author,
@@ -6986,6 +7013,15 @@ impl HyllaServer {
         step: ArchiveStep,
     ) -> Result<CardStateOutput, CardToolError> {
         let card = self.existing_card(work, step.tool, &step.card_key).await?;
+        // Own was checked against the first writer. Adoption is the one change
+        // that can take ownership away before this version-checked write.
+        if step.reach == Some(ArchiveReach::Own) && card.effective_maker(&step.author).is_system() {
+            return Err(CardToolError::ArchiveNotOwned {
+                tool: step.tool,
+                author: step.author.as_str().to_owned(),
+                card_key: step.card_key,
+            });
+        }
         let written = self
             .board_for(step.tool)?
             .archive_outcome(&card, &step.author, step.archived)
@@ -8060,6 +8096,23 @@ impl HyllaServer {
         }
         let limits = self.limits_for(TOOL)?;
         let board = self.board_for(TOOL)?;
+        if params.make_project_owned {
+            if params.title.is_some()
+                || params.body.is_some()
+                || params.links.is_some()
+                || params.to.is_some()
+                || params.editors.is_some()
+            {
+                return Err(CardToolError::board(TOOL, BoardControlError::EditorsRefused {
+                    reason: "Give make_project_owned on its own, without title, body, links, to or editors".into(),
+                }));
+            }
+            let changed = board
+                .make_project_owned(&card, &author)
+                .await
+                .map_err(|source| CardToolError::board(TOOL, source))?;
+            return Ok(card_state(key, changed, None));
+        }
         if let Some(editors) = params.editors {
             if params.title.is_some()
                 || params.body.is_some()
@@ -10409,6 +10462,7 @@ struct MoveStep {
 
 /// A checked `archive` or `unarchive`.
 struct ArchiveStep {
+    reach: Option<ArchiveReach>,
     tool: &'static str,
     card_key: String,
     author: Author,
@@ -10951,7 +11005,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Only the person or an orch writing under its live name claim may edit a system card. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. On system cards only clearing old names is allowed. make_project_owned: true on its own permanently gives an agent's card to the project, clears editors and shows system as maker. Only an orch writing under its live name claim can do this here. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -15298,6 +15352,7 @@ mod tests {
             links: None,
             to: Some(named(to)),
             editors: None,
+            make_project_owned: false,
         };
         for (to, gone) in [
             (&["planner", "builder-1"][..], "builder-1"),
@@ -15996,6 +16051,38 @@ mod tests {
             "reviewer",
             "control: HEAD is the pinner's, so a maker taken from HEAD would be wrong"
         );
+        assert_eq!(
+            orch.run_card_get(CardGetParams {
+                card_id: "plan".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .author,
+            "planner"
+        );
+        for params in [
+            BoardGetParams::default(),
+            BoardGetParams {
+                limit: Some(10),
+                ..Default::default()
+            },
+            BoardGetParams {
+                card_ids: Some(vec!["plan".into()]),
+                ..Default::default()
+            },
+        ] {
+            let board = orch.run_board_get(params).await.unwrap();
+            assert_eq!(
+                board
+                    .cards
+                    .iter()
+                    .find(|c| c.card_id == "plan")
+                    .unwrap()
+                    .author,
+                "planner"
+            );
+        }
         let say = |to: &[&str]| CardCommentParams {
             card_key: Some("plan".into()),
             author: Some("orchestrator".into()),
@@ -16044,6 +16131,7 @@ mod tests {
             links: None,
             to,
             editors: None,
+            make_project_owned: false,
         };
         let changed = orch
             .run_card_edit(edit(Some(named(&["developer", "builder"])), None))
@@ -17218,6 +17306,7 @@ mod tests {
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         })
         .await
         .unwrap();
@@ -17251,6 +17340,7 @@ mod tests {
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         })
         .await
         .unwrap();
@@ -17762,6 +17852,7 @@ mod tests {
                         links: None,
                         to: None,
                         editors: None,
+                        make_project_owned: false,
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -17987,6 +18078,7 @@ mod tests {
                 links: None,
                 to: None,
                 editors: None,
+                make_project_owned: false,
             })
             .await
             .expect_err("not the maker");
@@ -18004,6 +18096,121 @@ mod tests {
             }),
         };
         assert_eq!(none.code(), "no-recipients");
+    }
+
+    #[tokio::test]
+    async fn project_owned_between_archive_check_and_write_is_no_longer_mine() {
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            board_server(&dir)
+                .await
+                .with_board_channel(crate::board_channel::BoardChannel::new(
+                    std::time::Duration::from_secs(1),
+                    Author::new("orchestrator").unwrap(),
+                    None,
+                ));
+        orch_card(&server, "terms", "Glossary").await;
+        let work = server.work_graph().unwrap();
+        let step = server
+            .plan_archive(
+                work,
+                &mut BoardPlan::default(),
+                "hylla_card_archive",
+                true,
+                CardArchiveParams {
+                    author: "orchestrator".into(),
+                    card_key: "terms".into(),
+                    archive_reach: Some(ArchiveReach::Own),
+                },
+            )
+            .await
+            .unwrap();
+        let card = work.node(&work.card_id_named("terms")).await.unwrap();
+        Board::new(work, server.settings_db().unwrap())
+            .make_project_owned(&card, &Author::new("developer").unwrap())
+            .await
+            .unwrap();
+        let err = server
+            .apply_archive(work, step)
+            .await
+            .expect_err("no longer mine");
+        assert_eq!(err.code(), "archive-not-owned");
+        assert!(!work.node(&card.id).await.unwrap().archived);
+    }
+
+    #[tokio::test]
+    async fn project_owned_edit_is_standalone_and_every_card_read_shows_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = board_server(&dir).await;
+        orch_card(&plain, "terms", "Glossary").await;
+        living_agent_of_type(plain.settings_db().unwrap(), "napier", "aaaaaa", "orch").await;
+        let claim = hylla_settings::claim_board_name(dir.path(), "napier").unwrap();
+        let orch = plain.clone().with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_secs(1),
+                Author::new("napier").unwrap(),
+                None,
+            )
+            .holding(claim),
+        );
+        let get = || {
+            plain.run_card_get(CardGetParams {
+                card_id: "terms".into(),
+                ..Default::default()
+            })
+        };
+        let version = get().await.unwrap().version;
+        let input = serde_json::json!({"card_key":"terms", "author":"napier", "version":version, "make_project_owned":true});
+        let parse = |value| serde_json::from_value::<CardEditParams>(value).expect("adoption edit");
+        for field in ["title", "body", "links", "editors", "to"] {
+            let mut mixed = input.clone();
+            mixed[field] = if matches!(field, "title" | "body") {
+                serde_json::json!("No")
+            } else {
+                serde_json::json!([])
+            };
+            let err = orch.run_card_edit(parse(mixed)).await.expect_err("mixed");
+            assert!(err.to_string().contains("make_project_owned"), "{err}");
+        }
+        plain
+            .run_card_edit(parse(input.clone()))
+            .await
+            .expect_err("typed orch");
+        assert_eq!(get().await.unwrap().version, version);
+        orch.run_card_edit(parse(input.clone()))
+            .await
+            .expect("held orch");
+        assert_eq!(
+            orch.run_card_edit(parse(input)).await.unwrap_err().code(),
+            "drift"
+        );
+        assert_eq!(get().await.unwrap().author, "system");
+        for params in [
+            BoardGetParams::default(),
+            BoardGetParams {
+                limit: Some(1),
+                columns: Some(vec!["backlog".into()]),
+                ..Default::default()
+            },
+            BoardGetParams {
+                card_ids: Some(vec!["terms".into()]),
+                ..Default::default()
+            },
+        ] {
+            let read = plain.run_board_get(params).await.unwrap();
+            assert_eq!(
+                read.cards
+                    .iter()
+                    .find(|c| c.card_id == "terms")
+                    .unwrap()
+                    .author,
+                "system"
+            );
+        }
+        let work = plain.work_graph().unwrap();
+        let id = work.card_id_named("terms");
+        let writers = card_writers(work, &id).await.unwrap();
+        assert!(!writers.iter().any(|w| w == "orchestrator" || w == "system"));
     }
 
     #[tokio::test]
@@ -18040,6 +18247,7 @@ mod tests {
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         };
         let read = || {
             plain.run_card_get(CardGetParams {
@@ -18091,6 +18299,7 @@ mod tests {
             links: None,
             to: None,
             editors: editors.map(|e| e.iter().map(|n| (*n).to_owned()).collect()),
+            make_project_owned: false,
         };
         // With each other field in turn, editors are refused: each change
         // has its own line.

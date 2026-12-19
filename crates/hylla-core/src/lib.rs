@@ -49,6 +49,8 @@
 //! [`core_hook`]: crate::core_hook
 
 #[cfg(unix)]
+mod board_notice;
+#[cfg(unix)]
 mod entry;
 #[cfg(unix)]
 mod ingest_ask;

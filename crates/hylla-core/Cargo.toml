@@ -14,6 +14,8 @@ authors.workspace = true
 hylla-sessions = { path = "../hylla-sessions" }
 # The core's host the hook starts.
 hylla-runtime = { path = "../hylla-runtime" }
+# The board outage notice, sent directly from the surviving daemon.
+hylla-notify = { path = "../hylla-notify" }
 # The settings database a launch saves its agent's record in.
 hylla-settings = { path = "../hylla-settings" }
 # The data folders a launch's check is given, and what the launch handler reads with no

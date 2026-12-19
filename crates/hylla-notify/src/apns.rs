@@ -480,7 +480,7 @@ impl ApnsSender {
         Arc::clone(&APPLE)
     }
 
-    /// Sends `body` (and `link`) to every phone `devices` holds, each to its
+    /// Sends the fixed heading (and tap link) to every phone `devices` holds, each to its
     /// own environment's host. A dead token is forgotten.
     ///
     /// # Errors
@@ -492,8 +492,8 @@ impl ApnsSender {
         sink: &ApnsSink,
         timeouts: Timeouts,
         devices: &SettingsDb,
-        body: &'static str,
-        link: Option<&Url>,
+        heading: crate::NotifyHeading,
+        push: &crate::QuestionSummary,
     ) -> Result<SinkReceipt, NotifyError> {
         let phones = devices
             .apns_devices()
@@ -508,7 +508,7 @@ impl ApnsSender {
             provider_token(&credentials, key_var, now)
         })?;
         let headers = request_headers(&jwt)?;
-        let payload = payload(body, link);
+        let payload = payload(heading, push);
 
         let mut client = timeouts.client().http2_prior_knowledge();
         if !self.endpoints.roots.is_empty() {
@@ -661,7 +661,9 @@ fn request_headers(jwt: &str) -> Result<HeaderMap, NotifyError> {
 /// `{"aps":{"alert":{"title":"Hylla","body":<body>}},"link":<link>}`, the link
 /// left out when there is none. The phone opens `link` exactly as it opens a
 /// link iOS hands it (`mobile/src-tauri/src/question_link.rs`).
-fn payload(body: &str, link: Option<&Url>) -> Vec<u8> {
+pub(super) fn payload(heading: crate::NotifyHeading, push: &crate::QuestionSummary) -> Vec<u8> {
+    let body = heading.apns_body();
+    let link = push.link();
     let mut value = serde_json::json!({ "aps": { "alert": { "title": TITLE, "body": body } } });
     if let Some(link) = link {
         value["link"] = serde_json::Value::from(link.as_str());

@@ -1729,6 +1729,7 @@ async fn a_version_no_card_ever_had_is_refused_by_name_on_an_edit_and_a_reparent
             links: None,
             to: None,
             editors: None,
+            make_project_owned: false,
         })
         .await
         .expect_err("never a version of this card");
@@ -2377,6 +2378,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                         links: None,
                         to: None,
                         editors: None,
+                        make_project_owned: false,
                     })
                     .await,
                 ),
@@ -2610,6 +2612,7 @@ async fn a_missing_key_or_id_gets_its_typed_answer_on_every_route() {
                         links: Some(links),
                         to: None,
                         editors: None,
+                        make_project_owned: false,
                     })
                     .await;
                 saw(route, expected, code_of(answer));

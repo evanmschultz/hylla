@@ -126,8 +126,8 @@ function onceEach(
   const out: string[] = [];
   for (const name of names) {
     const current = currentName(name, { aliases });
-    // A blank name is no one: a line saying it went to "" names nobody.
-    if (current.trim() === "") continue;
+    // The project can own a card, but it has no session to receive a message.
+    if (current.trim() === "" || current === "system") continue;
     if (current !== me && !out.includes(current)) out.push(current);
   }
   return out;
