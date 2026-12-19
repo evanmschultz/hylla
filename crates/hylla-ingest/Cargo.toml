@@ -41,7 +41,7 @@ hylla-settings = { path = "../hylla-settings", optional = true }
 hylla-test-support = { path = "../hylla-test-support", optional = true }
 # WHY: a plain-text split must never cut inside a grapheme cluster; UAX #29
 # boundaries are not something to hand-roll.
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 
 # WHY: the locate command's group is signalled by one direct, synchronous
 # `kill`, made while its leader is held; an external utility can signal late.

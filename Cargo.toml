@@ -58,7 +58,7 @@ bage = { git = "https://github.com/hylla-io/bage", tag = "v0.26.1" }
 # graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
 petgraph = "=0.8.3"
 # ids
-uuid = { version = "=1.26.1", features = ["v4", "serde"] }
+uuid = { version = "=1.29.3", features = ["v4", "serde"] }
 # doc ingestion (pdfium runtime binding + page raster encode)
 # WHY not below 0.9.3: earlier releases cast a face-name buffer to `*const i8`,
 # which only type-checks where `c_char` is signed — the aarch64-linux CI tier
@@ -107,13 +107,13 @@ lagom-proxy = { git = "https://github.com/hylla-io/lagom", tag = "v0.2.2" }
 # memory_bytes host-crash band until an audited upstream fix removes it)
 rquickjs = "=0.12.2"
 # dev / test
-insta = "=1.48.0"
+insta = "=1.49.0"
 tempfile = "=3.27.0"
 pretty_assertions = "=1.4.1"
 # The HTTPS + HTTP/2 server standing in for Apple's push service at the network boundary: the
 # versions reqwest already builds, so tests add no copy.
 h2 = "=0.4.21"
-http = "=1.4.2"
+http = "=1.6.0"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
 
 [workspace.lints.rust]
