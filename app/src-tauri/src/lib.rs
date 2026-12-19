@@ -2500,6 +2500,11 @@ pub fn run() {
         Err(refusal) => refuse_launch(&refusal, INSTANCE_REFUSAL_FILE),
     };
 
+    #[cfg(target_os = "macos")]
+    if let Err(error) = hylla_core::keeper::register() {
+        log::warn!("hylla: crash keeper registration failed: {error}");
+    }
+
     let retired = match desktop_settings::refuse_a_declaring_file(&data_root, SETTINGS_REFUSAL_FILE)
     {
         Ok(retired) => retired,

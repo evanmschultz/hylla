@@ -72,6 +72,19 @@ ONLY="${1:-}"
 set --
 # shellcheck source=stable-install.sh
 . "$SCRIPT"
+# Never send any launchd request to the user's domain, even outside setup.
+keeper_ctl() {
+  printf '%s\n' "$*" >> "$CASE/keeper.calls"
+  case "$1" in
+    print-disabled) test "${LOGIN_FAIL:-0}" = 0 || return 1; printf 'disabled services = {\n%s\n}\n' "${DISABLED:-}" ;;
+    print) test -f "$CASE/loaded" || return "${ABSENT_RC:-113}" ;;
+    bootout)
+      test "${BOOTOUT_FAIL:-0}" = 0 || return 1
+      test "${LINGER:-0}" = 1 || rm -- "$CASE/loaded" ;;
+    bootstrap) test "${BOOTSTRAP_FAIL:-0}" = 0 && touch "$CASE/loaded" ;;
+    *) return 99 ;;
+  esac
+}
 # Never put a window on the test machine.
 NOTICE=/usr/bin/true
 # The script's own Launch Services read, kept under another name for the test of its parsing.
@@ -117,6 +130,7 @@ setup() {
   CASE="$(mktemp -d "$ROOT/case.XXXXXX")" || exit 99
   trap 'chmod -R u+w -- "$CASE" 2>/dev/null; rm -rf -- "$CASE"' EXIT
   CLI="$CASE/hylla"
+  export HOME="$CASE/home"
   STATE="$CASE/.hylla-stable-install"
   BK="$CASE/backups"
   OUT="$CASE/out"
@@ -2943,6 +2957,8 @@ t_k_live_app_older_than_the_swap_keeps_the_backup() (
   FIX_ETIME=01:00:00
   live_install
   want_live_kept app process
+  want_here "$STATE/keeper-paused"
+  want_gone "$CASE/loaded"
 )
 
 # The data folder the script checks is not the one the new app opened.
@@ -3439,7 +3455,7 @@ with socket.socket(socket.AF_UNIX) as server:
   stamp_is "$S1"
   local app_inode cli_inode
   app_inode=$(stat -f %i "$APP_BIN")
-  (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'CLI-only install touched app or failed'
+  (keeper_ctl() { exit 93; }; ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null || fail 'CLI-only install touched app or failed'
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" && test "$(<"$CLI")" = "$signed_cli" || fail 'CLI-only result'
   # No new app opened the data, so nothing was checked and the backup stays.
   want_names "stable-$S1"
@@ -3864,7 +3880,7 @@ t_k_program_only_install_removes_older_folders_and_keeps_its_own() (
   app_inode=$(stat -f %i "$APP_BIN")
   fake_notice
   guard
-  (ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || rc=$?
+  (keeper_ctl() { exit 93; }; ask_app() { exit 91; }; open() { exit 92; }; main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || rc=$?
   want_rc "$rc" 0
   want_gone "$CASE/notices"
   test "$(stat -f %i "$APP_BIN")" = "$app_inode" || fail 'the app was touched'
@@ -4438,6 +4454,195 @@ t_m_log_folder_that_is_a_link_refuses() (
       case "${p##*/}" in . | .. | "$ID1.log") ;; *) ! present "$p" || fail "a log was written behind the link: ${p##*/}" ;; esac
     done
   done
+)
+
+keeper_loaded() {
+  mkdir -p "$HOME/Library/LaunchAgents" || fail fixture
+  (umask 077; keeper_plist > "$HOME/Library/LaunchAgents/app.hylla.keeper.plist") || fail plist
+  touch "$CASE/loaded"
+}
+
+t_keeper_first_install_interrupted_before_swap() (
+  setup
+  install_fixture
+  mkdir -m 700 "$STATE" "$STATE/keeper-paused" || fail fixture
+  (main --recover) || fail recovery
+  want_gone "$CASE/loaded"
+  want_gone "$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  want_gone "$STATE/keeper-paused"
+)
+
+t_keeper_old_reopen() (
+  setup
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  ditto() { return 1; }
+  run_install
+  want_rc "$RC" 5
+  want_here "$CASE/running"
+  want_here "$CASE/loaded"
+  want_gone "$STATE/keeper-paused"
+)
+
+t_keeper_unreadable_login_items() (
+  setup
+  install_fixture
+  signed_release 12
+  LOGIN_FAIL=1
+  run_install
+  want_rc "$RC" 6
+  want_here "$STATE/keeper-paused"
+  want_gone "$CASE/loaded"
+  want_out 'cannot tell whether Login Items allows it'
+)
+
+t_keeper_unknown_login_item() (
+  setup
+  install_fixture
+  signed_release 12
+  DISABLED='  "app.hylla.keeper" => unknown'
+  run_install
+  want_rc "$RC" 6
+  want_here "$STATE/keeper-paused"
+  want_gone "$CASE/loaded"
+  want_out 'cannot tell whether Login Items allows it'
+)
+
+t_keeper_disabled() (
+  setup
+  install_fixture
+  signed_release 12
+  DISABLED='  "app.hylla.keeper" => disabled'
+  run_install
+  want_rc "$RC" 0
+  want_gone "$CASE/loaded"
+  grep -q 'off in Login Items' "$CASE/install.log" || fail 'silent disable'
+  ! grep -Eq '^(bootstrap|enable) ' "$CASE/keeper.calls" || fail 'overrode Login Items'
+)
+
+t_keeper_publication_interrupted_before_reopen() (
+  setup
+  install_fixture
+  signed_release 12
+  # Interrupt immediately after publication of .install-reopen.
+  mv() {
+    command mv "$@" || return 1
+    if test "${!#}" = "$STATE/.install-reopen"; then exit 143; fi
+  }
+  run_install
+  want_rc "$RC" 143
+  want_here "$STATE/.install-reopen"
+  want_gone "$CASE/loaded"
+  (main --recover) || fail recovery
+  want_here "$CASE/running"
+  want_here "$CASE/loaded"
+  want_gone "$STATE/keeper-paused"
+)
+
+t_keeper_recovery() (
+  setup
+  install_fixture
+  signed_release 12
+  BOOTSTRAP_FAIL=1
+  run_install
+  want_rc "$RC" 6
+  want_here "$STATE/keeper-paused"
+  want_gone "$CASE/loaded"
+  BOOTSTRAP_FAIL=0
+  (main --recover) || fail recovery
+  want_here "$CASE/loaded"
+  want_gone "$STATE/keeper-paused"
+)
+
+t_keeper_unknown_job_state() (
+  setup
+  install_fixture
+  signed_release 12
+  ABSENT_RC=5
+  run_install
+  want_rc "$RC" 2
+  want_here "$CASE/running"
+  want_gone "$CASE/opened"
+  want_here "$STATE/keeper-paused"
+)
+
+t_keeper_foreign_plist() (
+  setup
+  install_fixture
+  signed_release 12
+  mkdir -p "$HOME/Library/LaunchAgents" || fail fixture
+  local plist="$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  printf 'not ours' > "$plist"
+  touch "$CASE/loaded"
+  run_install
+  want_rc "$RC" 2
+  want_here "$CASE/loaded"
+  want_gone "$CASE/opened"
+  test "$(<"$plist")" = 'not ours' || fail 'overwrote another job'
+)
+
+t_keeper_lingering_job() (
+  setup
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  LINGER=1
+  run_install
+  want_rc "$RC" 2
+  want_here "$CASE/running"
+  want_gone "$CASE/opened"
+  want_here "$STATE/keeper-paused"
+)
+
+t_keeper_bootout_failure() (
+  setup
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  BOOTOUT_FAIL=1
+  run_install
+  want_rc "$RC" 2
+  want_here "$CASE/running"
+  want_gone "$CASE/opened"
+  want_here "$STATE/keeper-paused"
+)
+
+t_keeper_install() (
+  setup
+  fake_home
+  install_fixture
+  signed_release 12
+  keeper_loaded
+  DISABLED='  "another.job" => disabled
+  "app.hylla.keeper" => enabled'
+  guard
+  RC=0
+  (ask_app() {
+    if present "$CASE/loaded" || ! present "$STATE/keeper-paused"; then exit 98; fi
+    rm -- "$CASE/running"
+  }
+  main "$new_app" "$new_cli" "$CASE/install.log" "$CASE/release.json" "$team") </dev/null > "$OUT" 2>&1 || RC=$?
+  want_rc "$RC" 0
+  want_here "$CASE/loaded"
+  want_gone "$STATE/keeper-paused"
+  want_here "$HOME/Library/LaunchAgents/app.hylla.keeper.plist"
+  grep -Fxq "bootout gui/$UID/app.hylla.keeper" "$CASE/keeper.calls" || fail 'not unloaded'
+  grep -Fxq "bootstrap gui/$UID $HOME/Library/LaunchAgents/app.hylla.keeper.plist" "$CASE/keeper.calls" || fail 'not loaded'
+  grep -A 1 'LIVE CHECK PASSED' "$CASE/install.log" | grep -q 'keeper is on' || fail 'keeper not restored after live check'
+)
+
+t_keeper_plist() (
+  setup
+  keeper_plist > "$CASE/agent" || fail 'no plist'
+  python3 -I - "$CASE/agent" <<'PYTHON' || fail 'unexpected launch agent'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    assert plistlib.load(f) == {
+        'Label': 'app.hylla.keeper', 'KeepAlive': True,
+        'ProgramArguments': ['/Applications/Hylla.app/Contents/MacOS/hylla-sessions', '--app-keeper'],
+    }
+PYTHON
 )
 
 FAILS=0
