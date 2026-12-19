@@ -226,6 +226,7 @@ fn a_pull_request_that_changes_the_plans_own_code_runs_every_job() {
         ".github/workflows/hosted-gate.yml",
         "scripts/ci/scope.sh",
         "scripts/ci/test_scope.sh",
+        ".github/gate-map.json",
     ] {
         assert!(re(path), "{path} is the plan's own code");
     }

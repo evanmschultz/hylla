@@ -57,6 +57,12 @@ impl Fixture {
             "xtask/Cargo.toml",
             "[package]\nname = 'fixture-xtask'\nversion = '0.1.0'\n",
         );
+        let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("../.github/gate-map.json");
+        write(
+            ".github/gate-map.json",
+            &std::fs::read_to_string(source).unwrap(),
+        );
         write(".gitignore", "**/Cargo.lock\n**/target/\n");
         for (dir, name, workspace) in [
             ("crates/a", "a", ""),
@@ -247,4 +253,79 @@ fn reporting_plans_do_not_need_origin_main() {
         "crates/a/src/lib.rs",
     ]);
     assert!(!hosted.is_empty());
+}
+
+#[test]
+fn an_unreadable_gate_map_forces_every_job_and_refuses_shortcuts() {
+    let mut f = Fixture::new();
+    std::fs::create_dir_all(f.root.join("docs")).unwrap();
+    std::fs::write(f.root.join("docs/notes.md"), "inert prose").unwrap();
+    f.git(&["add", "docs/notes.md"]);
+    f.git(&["commit", "-qm", "docs only"]);
+    f.head = f.git(&["rev-parse", "HEAD"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", &f.base]);
+    let path = f.root.join(".github/gate-map.json");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .current_dir(&f.root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for mode in ["--classify", "--docs-only", "--tooling"] {
+        assert!(run(&["gate-proof", mode, &f.head]).status.success());
+    }
+    let full = f.plan(&["--github-output", "--event", "push"]);
+    let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let bad = |field: &str, value: serde_json::Value| {
+        let mut data = good.clone();
+        data["rules"][0][field] = value;
+        data.to_string()
+    };
+    let mut missing = good.clone();
+    missing.as_object_mut().unwrap().remove("reads");
+    std::fs::remove_file(&path).unwrap();
+    for contents in [
+        None,
+        Some("{".to_string()),
+        Some(missing.to_string()),
+        Some(bad("effects", serde_json::json!([]))),
+        Some(bad("effects", serde_json::json!(["Unknown"]))),
+        Some(bad("pat", serde_json::json!({"Unknown":"a"}))),
+    ] {
+        if let Some(data) = contents {
+            std::fs::write(&path, data).unwrap();
+        }
+        let out = run(&["gate-plan", "--github-output", "--path", "docs/notes.md"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|s| s.starts_with("gate-map:"))
+                .count(),
+            1,
+            "{stderr}"
+        );
+        assert_eq!(text(out), full);
+        for (mode, word) in [
+            ("--classify", "no-class"),
+            ("--docs-only", "not-docs-only"),
+            ("--tooling", "not-tooling"),
+            ("", "missing"),
+        ] {
+            let mut args = vec!["gate-proof"];
+            if !mode.is_empty() {
+                args.push(mode);
+            }
+            args.push(&f.head);
+            let out = run(&args);
+            assert_eq!(out.status.code(), Some(1));
+            let line = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(line.lines().count(), 1);
+            assert!(
+                line.starts_with(&format!("gate-proof: {word} {}: gate map", f.head)),
+                "{line}"
+            );
+        }
+    }
 }

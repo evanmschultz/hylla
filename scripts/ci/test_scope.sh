@@ -35,8 +35,8 @@ for path in AGENTS.md .hylla/constitutions.json .claude/skills/testing/SKILL.md 
     expect true false --workspace true "$path"
 done
 expect true true --workspace true app/src/page.tsx crates/core/lib.rs
-for path in .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scope.sh scripts/ci/example.rs \
-    crates/hylla-settings/seed/notices.json crates/hylla-settings/seed/notice_read_sync.json \
+for path in .github/gate-map.json .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scope.sh scripts/ci/example.rs \
+    crates/hylla-settings/seed/notices.json crates/hylla-settings/seed/lagom_policies.json crates/hylla-settings/seed/notice_read_sync.json \
     crates/hylla-workflow/src/event.rs mobile/src-tauri/src/phone_lock.rs rust-toolchain.toml \
     unknown app/src-tauri/tauri.conf.json app/src-tauri/Cargo.toml mobile/src-tauri/Cargo.lock \
     app/src-tauri/notes.md app/tests/example.md app/src/lib/remote/rpc-vectors.json \
@@ -44,4 +44,39 @@ for path in .github/workflows/hosted-gate.yml .github/example.md scripts/ci/scop
     app/src/lib/{board-sync,recovery-purge}-vectors.json app/package.json app/pnpm-lock.yaml \
     app/pnpm-workspace.yaml mobile/pnpm-lock.yaml mobile/package.json; do
     expect true true --workspace true "$path"
+done
+
+# Read through the script in a disposable checkout; a broken reader cannot narrow a docs PR.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/scripts/ci" "$tmp/.github" "$tmp/bin"
+file="$(dirname "$scope")/../../.github/gate-map.json"
+cp "$scope" "$tmp/scripts/ci/"
+scope="$tmp/scripts/ci/scope.sh"
+map="$tmp/.github/gate-map.json"
+closed() {
+    PATH="${1:-$PATH}" expect true true --workspace true docs/notes.md 2>"$tmp/error" || { printf '%s\n' "$(<"$tmp/error")" >&2; exit 1; }
+    if [[ $(wc -l <"$tmp/error") -ne 1 ]] || ! grep -q '^gate-map:' "$tmp/error"; then
+        printf 'expected one gate-map diagnostic: %s\n' "$(<"$tmp/error")" >&2
+        exit 1
+    fi
+}
+closed
+printf '{' >"$map"
+closed
+for bad in 'del(.reads)' '.rules[0].effects=["Unknown"]' '.rules[0].effects=[]' '.rules[0].pat={Unknown:"oops"}'; do
+    jq "$bad" "$file" >"$map"
+    closed
+done
+# A new name inherits the rule’s PR selection without another edit in scope.sh.
+jq '(.rules[] | select(.pat.File == "AGENTS.md").pat.File) = "docs/renamed.md"' "$file" >"$map"
+expect true false --workspace true docs/renamed.md
+cp "$file" "$map"
+ln -s "$(command -v bash)" "$tmp/bin/bash"
+for failure in missing nonzero empty; do
+    case $failure in
+        nonzero) printf '#!/bin/sh\necho partial\nexit 1\n' >"$tmp/bin/jq"; chmod +x "$tmp/bin/jq" ;;
+        empty) printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/jq" ;;
+    esac
+    closed "$tmp/bin"
 done
