@@ -980,6 +980,7 @@ impl CardAnswerRunner {
         if card.column.is_none() && !links.is_empty() {
             return Err(CardAnswerError::LinksOnRunCard);
         }
+        crate::card_write::check_mentions(text, &links)?;
         let (links, copies) =
             crate::card_write::item_links(&self.work, &self.settings, Some(&card.id), links)
                 .await

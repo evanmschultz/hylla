@@ -191,6 +191,8 @@ async fn card_edit_landing(
         .into_iter()
         .map(|n| n.id)
         .collect();
+    crate::card_write::check_mentions(request.body.as_deref().unwrap_or(&card.body), &links)
+        .map_err(CardChangeError::Work)?;
     let (links, copies) = crate::card_write::item_links(work, settings, Some(&card.id), links)
         .await
         .map_err(|e| CardChangeError::Link(Box::new(e)))?;

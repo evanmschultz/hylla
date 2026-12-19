@@ -363,6 +363,9 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "A link in this text points at nothing Hylla can link. Pick it again.",
             Some(e.to_string()),
         ),
+        CardWriteError::Work(WorkError::Link(link @ hylla_work::LinkError::Mismatch(_))) => {
+            words(&link.to_string(), None)
+        }
         CardWriteError::Work(WorkError::Link(link)) => link_refusal(link, e),
         // A file picked or named may have gone, or be refused, since it was
         // offered: the words name the file's fault, not a failed save.
@@ -404,6 +407,17 @@ fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentS
         choose_project: false,
         ..Default::default()
     }
+}
+
+/// Person resolution can mint a board identity. Ask the writer before that happens.
+pub(crate) fn check_mentions(text: &str, links: &[LinkRequest]) -> Result<(), WorkError> {
+    if links
+        .iter()
+        .any(|l| matches!(l.target, LinkRequestTarget::Person { .. }))
+    {
+        hylla_work::check_link_text(None, text, links.iter().map(|l| l.key.as_str()))?;
+    }
+    Ok(())
 }
 
 /// The links a person's item on `card` (`None` for a new card) makes, made
@@ -730,6 +744,7 @@ pub async fn card_create_with_locks(
         addressed::<CardWriteError>(work, settings, sessions, author, None, &picked, terms).await?
     };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
+    check_mentions(&request.body, &request.links)?;
     let (links, copies) = item_links(work, settings, None, request.links).await?;
     let key = request.key;
     let written = work
@@ -873,6 +888,7 @@ pub(crate) async fn card_comment_at(
         notify: Some(!to.is_empty()),
     };
     let key = request.key;
+    check_mentions(&request.text, &request.links)?;
     // Never this send, wherever the sweep runs: a refused write is tried again
     // from the open sheet with the copy it already uploaded, so that copy must
     // outlive the refusal, and the skip is what keeps it. Before the files are

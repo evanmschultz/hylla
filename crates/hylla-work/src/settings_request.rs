@@ -258,7 +258,11 @@ const DENIAL_NAMES: usize = 5;
 /// agent that asked has the whole of it in the answer.
 #[must_use]
 pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String {
-    if decided.approved {
+    answer_words(decided.approved, decided.comment.as_deref(), shown)
+}
+
+fn answer_words(approved: bool, comment: Option<&str>, shown: &[ShownChange]) -> String {
+    if approved {
         return format!("Approved. {} applied.", changes_count(shown));
     }
     // Each setting once, by the name the person and the agent both read.
@@ -283,7 +287,7 @@ pub fn decision_words(decided: &DecidedRequest, shown: &[ShownChange]) -> String
     } else {
         format!("Denied. Nothing was changed: {what}.")
     };
-    match decided.comment.as_deref().map(str::trim) {
+    match comment.map(str::trim) {
         Some(comment) if !comment.is_empty() => format!("{head}\n\n{comment}"),
         _ => head,
     }
@@ -498,7 +502,7 @@ pub async fn record(
             question: question.clone(),
         });
     }
-    let Some(SettingsApproval::Request { changes, .. }) = &asked.settings_approval else {
+    let Some(SettingsApproval::Request { changes, shown, .. }) = &asked.settings_approval else {
         return Err(WorkError::NotASettingsRequest {
             question: question.clone(),
         });
@@ -528,6 +532,16 @@ pub async fn record(
         SettingsDecision::Approve => None,
         SettingsDecision::Deny { comment } => comment.clone(),
     };
+    // The decision commits before the board catches up. Neither the answer nor
+    // the fixed outcome (which replaces the card body) can carry references.
+    let answer = answer_words(asked_approval, asked_comment.as_deref(), shown);
+    crate::check_link_text(None, &answer, [])?;
+    for edge in work.edges_from(question).await? {
+        if edge.kind == WorkEdgeKind::On {
+            let card = work.node(&edge.to).await?;
+            crate::check_link_text(None, "", card.links.iter().map(|l| l.key.as_str()))?;
+        }
+    }
     let (recorded, own) = match settings
         .settings_request_decide_to(question.as_str(), decision, changes, to)
         .await

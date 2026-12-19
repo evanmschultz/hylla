@@ -163,7 +163,7 @@ impl World {
                     kind: WorkNodeKind::Comment,
                     key: key.to_owned(),
                     author: by("developer"),
-                    body: format!("see [the lines](./ref/{key})"),
+                    body: linked_text(&links),
                     to: to.iter().map(|s| (*s).to_owned()).collect(),
                 },
                 &self.card.id,
@@ -197,10 +197,14 @@ impl World {
     /// Edits the card `id`, as it reads now, to hold exactly `links`.
     async fn edit_links_on(&self, id: &NodeId, links: Vec<NewLink>) -> Result<WorkNode, WorkError> {
         let now = self.work.node(id).await.expect("the card");
+        let text = linked_text(&links);
         self.work
             .change_card_with_links(
                 &now,
-                CardChange::default(),
+                CardChange {
+                    body: (text != now.body).then_some(text),
+                    ..Default::default()
+                },
                 ChangeLine {
                     author: by("developer"),
                     body: "Edited the links.".to_owned(),
@@ -258,6 +262,13 @@ impl World {
             .filter(|id| head.node(id).expect("entry").change.is_some())
             .count()
     }
+}
+
+fn linked_text(links: &[NewLink]) -> String {
+    links
+        .iter()
+        .map(|l| format!("see [the lines](./ref/{}) ", l.key))
+        .collect()
 }
 
 fn link(key: &str, target: NewLinkTarget) -> NewLink {
@@ -796,7 +807,7 @@ async fn a_new_card_and_an_answer_carry_links() {
                 author: by("developer"),
                 title: "Second".into(),
                 column: "todo".into(),
-                body: "[the code](./ref/r1)".into(),
+                body: "[the code](./ref/r1) [card](./ref/c)".into(),
                 to: Vec::new(),
             },
             &columns,
@@ -815,6 +826,14 @@ async fn a_new_card_and_an_answer_carry_links() {
         w.work.attachments_of(&card.id).await.expect("files").len(),
         1
     );
+    let limits = hylla_work::WorkLimits::resolve(&shipped_limits()).expect("limits");
+    let mirror = w
+        .work
+        .ask_about_card(&card, by("developer"), &limits, None)
+        .await
+        .expect("mirror of a linked card");
+    assert_eq!(mirror.body, card.body);
+    assert!(mirror.links.is_empty());
     // No one is on a card before it is made but whom it is sent to.
     let tag = w
         .work
@@ -898,7 +917,23 @@ async fn a_card_made_with_links_and_related_refs_keeps_each_apart() {
         body: "[the code](./ref/r1)".into(),
         to: Vec::new(),
     };
-    let x = w.work.create_card(new("x"), &columns).await.expect("x");
+    let err = w
+        .work
+        .create_card(new("x"), &columns)
+        .await
+        .expect_err("dangling reference");
+    assert!(err.to_string().contains("Missing from links: r1."));
+    let x = w
+        .work
+        .create_card(
+            NewCard {
+                body: "Target".into(),
+                ..new("x")
+            },
+            &columns,
+        )
+        .await
+        .expect("x");
     let (card, added) = w
         .work
         .create_card_linking(
@@ -1172,4 +1207,74 @@ async fn a_question_and_an_outcome_carry_links_and_only_a_comment_escalates() {
         matches!(plain, Err(WorkError::WrongKind { .. })),
         "{plain:?}"
     );
+}
+
+#[tokio::test]
+async fn every_entry_requires_matching_keys_and_can_link_its_own_card() {
+    let w = World::new().await;
+    let target = || vec![link("here", NewLinkTarget::Card(w.card.id.clone()))];
+    for kind in [
+        WorkNodeKind::Comment,
+        WorkNodeKind::Outcome,
+        WorkNodeKind::Question,
+    ] {
+        let entry = |body: &str| NewWorkNode {
+            kind,
+            key: "entry".into(),
+            author: by("builder"),
+            body: body.into(),
+            to: Vec::new(),
+        };
+        let before = w.work.high_water().await.unwrap();
+        let bad = w
+            .work
+            .entry_with_links(
+                entry("no words"),
+                &w.card.id,
+                vec![],
+                EntryMeta::default(),
+                w.links(target()).await,
+            )
+            .await
+            .expect_err("orphan");
+        assert!(
+            bad.to_string().contains("Missing from text: here."),
+            "{bad}"
+        );
+        assert_eq!(w.work.high_water().await.unwrap(), before);
+        let (made, _) = w
+            .work
+            .entry_with_links(
+                entry("[card](./ref/here)"),
+                &w.card.id,
+                vec![],
+                EntryMeta::default(),
+                w.links(target()).await,
+            )
+            .await
+            .expect("own card");
+        if kind == WorkNodeKind::Question {
+            let before = w.work.high_water().await.unwrap();
+            let err = w
+                .work
+                .answer(&made, by("developer"), "[card](./ref/here)")
+                .await
+                .expect_err("missing link");
+            assert!(
+                err.to_string().contains("Missing from links: here."),
+                "{err}"
+            );
+            assert_eq!(w.work.high_water().await.unwrap(), before);
+            w.work
+                .answer_with_links(
+                    &made,
+                    by("developer"),
+                    "[card](./ref/here)",
+                    vec![],
+                    w.links(target()).await,
+                )
+                .await
+                .expect("answer links own card");
+        }
+    }
 }

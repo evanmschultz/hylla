@@ -240,7 +240,14 @@ impl Scene {
         CardAnswerRequest {
             card_id: card.to_owned(),
             question_id: question.to_owned(),
-            text: "these: [lines](./ref/r1)".to_owned(),
+            text: if links.is_empty() {
+                "plain answer".into()
+            } else {
+                links
+                    .iter()
+                    .map(|l| format!("[lines](./ref/{}) ", l.key))
+                    .collect()
+            },
             to: Some(vec!["planner".to_owned()]),
             attachments: Vec::new(),
             decision: None,
@@ -1229,5 +1236,23 @@ async fn names_held_an_answer_names_an_asker_nobody_holds() {
         ),
         "the asker is not refused, the other name is: {refused:?}"
     );
+    s.runner.caught_up().await;
+}
+
+#[tokio::test]
+async fn a_denial_with_a_dangling_reference_leaves_the_decision_open() {
+    let s = scene().await;
+    let (card, question) = s.settings_question("denied").await;
+    let mut request = Scene::answer(&card, &question, Vec::new());
+    request.decision = Some(CardDecision::Deny);
+    request.text = "[missing](./ref/no)".into();
+    let err = s
+        .runner
+        .answer_request(request.clone())
+        .await
+        .expect_err("unmatched key");
+    assert!(err.to_string().contains("Missing from links: no."), "{err}");
+    request.text = "No".into();
+    s.runner.answer_request(request).await.expect("still open");
     s.runner.caught_up().await;
 }

@@ -430,7 +430,7 @@ async fn a_patch_on_a_progress_sized_card_changes_one_row_and_nothing_else() {
         w.card(key, "backlog", "target").await;
     }
     let lines = progress_lines(150, &keys);
-    w.card("progress", "backlog", &joined(&lines)).await;
+    w.card("progress", "backlog", "initial").await;
     let mut wire = w.wire().await;
     let mut links: Vec<Value> = keys.iter().map(|k| card_link(k, k)).collect();
     links.push(json!({"key": "notes", "target": {"kind": "file", "path": w.notes(), "lines": {"start": 2, "end": 3}}}));
@@ -438,7 +438,7 @@ async fn a_patch_on_a_progress_sized_card_changes_one_row_and_nothing_else() {
     let version = wire.version("progress").await;
     wire.ok(
         "hylla_card_edit",
-        json!({"card_key": "progress", "author": ORCH, "version": version, "links": links}),
+        json!({"card_key": "progress", "author": ORCH, "version": version, "body":joined(&lines), "links": links}),
     )
     .await;
     // A link resent now would pin these bytes, not the ones it was made on.
@@ -746,16 +746,11 @@ async fn a_patch_by_someone_not_the_author_is_refused() {
 async fn linked_card(w: &World, wire: &mut Wire) -> Vec<hylla_work::Link> {
     w.card("other", "backlog", "other").await;
     w.card("added", "backlog", "added").await;
-    w.card(
-        "linked",
-        "backlog",
-        "[notes](./ref/f), [other](./ref/c), [builder](./ref/p)\n",
-    )
-    .await;
+    w.card("linked", "backlog", "initial").await;
     let version = wire.version("linked").await;
     wire.ok(
         "hylla_card_edit",
-        json!({"card_key": "linked", "author": ORCH, "version": version, "links": [
+        json!({"card_key": "linked", "author": ORCH, "version": version, "body":"[notes](./ref/f), [other](./ref/c), [builder](./ref/p)\n", "links": [
             {"key": "f", "target": {"kind": "file", "path": w.notes(), "lines": {"start": 2, "end": 3}}},
             card_link("c", "other"),
             {"key": "p", "target": {"kind": "person", "name": "builder"}},
@@ -779,9 +774,10 @@ async fn links_add_keeps_every_other_link_byte_for_byte() {
     let attachments = wire.card("linked").await["attachments"].clone();
 
     let version = wire.version("linked").await;
+    let unit = wire.unit("linked", "paragraph", 1).await;
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "linked", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "linked", "author": ORCH, "version": version, "ops": [{"op":"replace","unit":unit,"text":"[notes](./ref/f), [other](./ref/c), [builder](./ref/p) [added](./ref/n)"}],
                "links_add": [card_link("n", "added")]}),
     )
     .await;
@@ -800,7 +796,7 @@ async fn links_add_keeps_every_other_link_byte_for_byte() {
     wire.patch(
         "linked",
         &version,
-        json!([{"op": "replace", "unit": unit, "text": "[notes](./ref/f) and the rest"}]),
+        json!([{"op": "replace", "unit": unit, "text": "[notes](./ref/f) and [other](./ref/c) [builder](./ref/p) [added](./ref/n)"}]),
     )
     .await
     .expect("a text-only patch");
@@ -820,9 +816,10 @@ async fn links_remove_takes_out_only_the_named_key() {
     let stored = linked_card(&w, &mut wire).await;
 
     let version = wire.version("linked").await;
+    let unit = wire.unit("linked", "paragraph", 1).await;
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "linked", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "linked", "author": ORCH, "version": version, "ops": [{"op":"replace","unit":unit,"text":"[notes](./ref/f) [builder](./ref/p)"}],
                "links_remove": ["c"]}),
     )
     .await;
@@ -913,7 +910,7 @@ async fn a_batch_edits_and_acks_together() {
             "hylla_board_batch",
             json!({"author": ORCH, "items": [
                 {"op": "edit", "card_key": "plan", "version": version, "title": "Plan, renamed",
-                 "patch": [{"op": "replace", "unit": unit, "text": "| a | done |"}],
+                 "patch": [{"op": "replace", "unit": unit, "text": "| [a](./ref/n) | done |"}],
                  "links_add": [card_link("n", "added")]},
                 {"op": "ack", "card_key": "plan", "item_id": item},
             ]}),
@@ -925,7 +922,7 @@ async fn a_batch_edits_and_acks_together() {
     let read = wire.card("plan").await;
     assert_eq!(read["title"], json!("Plan, renamed"));
     let mut expected = small_table();
-    expected[4] = "| a | done |".to_owned();
+    expected[4] = "| [a](./ref/n) | done |".to_owned();
     assert_eq!(read["body"], json!(joined(&expected)));
     assert_eq!(read["links"][0]["key"], json!("n"));
     assert!(!unread(&mut wire, &item).await, "acked");
@@ -1044,11 +1041,11 @@ async fn guarded_card(w: &World, wire: &mut Wire) {
         json!({"card_key": "archived-card", "author": ORCH}),
     )
     .await;
-    w.card("source", "backlog", "[o](./ref/k-open)\n").await;
+    w.card("source", "backlog", "initial").await;
     let version = wire.version("source").await;
     wire.ok(
         "hylla_card_edit",
-        json!({"card_key": "source", "author": ORCH, "version": version, "links": all_four()}),
+        json!({"card_key": "source", "author": ORCH, "version": version, "body":"[o](./ref/k-open) [d](./ref/k-done) [a](./ref/k-archived) [f](./ref/k-deferred)\n", "links": all_four()}),
     )
     .await;
     assert_eq!(wire.stored_links("source").await.len(), 4, "the control");
@@ -1134,9 +1131,10 @@ async fn an_explicit_links_remove_of_an_open_card_passes() {
 
     let version = wire.version("source").await;
     let committed = commits(wire.work());
+    let unit = wire.unit("source", "paragraph", 1).await;
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "source", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "source", "author": ORCH, "version": version, "ops": [{"op":"replace","unit":unit,"text":"[d](./ref/k-done) [a](./ref/k-archived) [f](./ref/k-deferred)"}],
                "links_remove": ["k-open"]}),
     )
     .await;
@@ -1145,10 +1143,11 @@ async fn an_explicit_links_remove_of_an_open_card_passes() {
 
     let version = wire.version("source").await;
     let committed = commits(wire.work());
+    let unit = wire.unit("source", "paragraph", 1).await;
     wire.ok(
         "hylla_board_batch",
         json!({"author": ORCH, "items": [
-            {"op": "edit", "card_key": "source", "version": version, "links_remove": ["k-done"]},
+            {"op": "edit", "card_key": "source", "version": version, "patch": [{"op":"replace","unit":unit,"text":"[a](./ref/k-archived) [f](./ref/k-deferred)"}], "links_remove": ["k-done"]},
         ]}),
     )
     .await;
@@ -1168,12 +1167,12 @@ async fn a_column_not_declared_settled_does_not_let_a_drop_pass() {
     let w = World::new().await;
     let mut wire = w.wire().await;
     w.card("shipped-card", "shipped", "shipped").await;
-    w.card("source", "backlog", "[s](./ref/k-shipped)\n").await;
+    w.card("source", "backlog", "initial").await;
     let version = wire.version("source").await;
     wire.ok(
         "hylla_card_edit",
         json!({"card_key": "source", "author": ORCH, "version": version,
-               "links": [card_link("k-shipped", "shipped-card")]}),
+               "body":"[s](./ref/k-shipped)\n", "links": [card_link("k-shipped", "shipped-card")]}),
     )
     .await;
     let version = wire.version("source").await;
@@ -1322,7 +1321,7 @@ async fn a_patch_and_the_link_guard_read_what_they_name_on_a_big_board() {
     wire.ok(
         "hylla_card_edit",
         json!({"card_key": "progress", "author": ORCH, "version": version,
-               "links": without(&keys[3])}),
+               "body":body.replace(&format!("[{}](./ref/{})", keys[3], keys[3]), "done"), "links": without(&keys[3])}),
     )
     .await;
     let settled_drop = rows(&wire) - before;
@@ -1351,10 +1350,11 @@ async fn a_patch_and_the_link_guard_read_what_they_name_on_a_big_board() {
 
     // A link change by key reads the card and the one target it names, never the board.
     let version = wire.version("progress").await;
+    let unit = wire.unit("progress", "paragraph", 3).await;
     let before = rows(&wire);
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "progress", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "progress", "author": ORCH, "version": version, "ops": [{"op":"replace", "unit":unit, "text":"[added](./ref/added)"}],
                "links_add": [card_link("added", &big_board_key(200))]}),
     )
     .await;
@@ -1367,10 +1367,12 @@ async fn a_patch_and_the_link_guard_read_what_they_name_on_a_big_board() {
 
     // Index 5 (keys[1]) is in running: open, and named, so the remove passes.
     let version = wire.version("progress").await;
+    let unit = wire.unit("progress", "pipe_table_row", ROW0 + 1).await;
+    let other = wire.unit("progress", "pipe_table_row", ROW0 + 101).await;
     let before = rows(&wire);
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "progress", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "progress", "author": ORCH, "version": version, "ops": [{"op":"replace", "unit":unit, "text":"| lane-001 | done | x |"},{"op":"replace", "unit":other, "text":"| lane-101 | done | x |"}],
                "links_remove": [keys[1]]}),
     )
     .await;
@@ -1444,6 +1446,7 @@ async fn links_add_never_reaches_a_private_card_or_its_comments() {
     // Each refusal as the agent reads it, with the name it was given blanked, so the
     // private target and one that names nothing can be compared word for word.
     let said = said.id.to_string();
+    let unit = wire.unit("host", "paragraph", 1).await;
     let mut answers = Vec::new();
     for (named, link) in [
         ("secret-card", card_link("c", "secret-card")),
@@ -1451,10 +1454,11 @@ async fn links_add_never_reaches_a_private_card_or_its_comments() {
         (said.as_str(), comment_link(&said)),
         (nil, comment_link(nil)),
     ] {
+        let ops = json!([{"op":"replace", "unit":unit, "text":format!("[target](./ref/{})", link["key"].as_str().unwrap())}]);
         let on_patch = wire
             .refused(
                 "hylla_card_patch",
-                json!({"card_key": "host", "author": ORCH, "version": version, "ops": [],
+                json!({"card_key": "host", "author": ORCH, "version": version, "ops": ops,
                        "links_add": [link.clone()]}),
             )
             .await;
@@ -1463,7 +1467,7 @@ async fn links_add_never_reaches_a_private_card_or_its_comments() {
                 "hylla_board_batch",
                 json!({"author": ORCH, "items": [
                     {"op": "edit", "card_key": "host", "version": version,
-                     "links_add": [link]},
+                     "patch":ops, "links_add": [link]},
                 ]}),
             )
             .await;
@@ -1509,11 +1513,54 @@ async fn links_add_never_reaches_a_private_card_or_its_comments() {
     assert_eq!(wire.version("host").await, version, "nothing written");
 
     // The control: the same add to a card an agent sees lands.
+    let unit = wire.unit("host", "paragraph", 1).await;
     wire.ok(
         "hylla_card_patch",
-        json!({"card_key": "host", "author": ORCH, "version": version, "ops": [],
+        json!({"card_key": "host", "author": ORCH, "version": version, "ops": [{"op":"replace","unit":unit,"text":"[open](./ref/c)"}],
                "links_add": [card_link("c", "open")]}),
     )
     .await;
     assert_eq!(wire.stored_links("host").await.len(), stored.len() + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_checks_the_final_keys_before_a_batch_can_mint_a_person() {
+    let w = World::new().await;
+    let mut wire = w.wire().await;
+    let stored = linked_card(&w, &mut wire).await;
+    let version = wire.version("linked").await;
+    let unit = wire.unit("linked", "paragraph", 1).await;
+    let err = wire
+        .patch(
+            "linked",
+            &version,
+            json!([{"op":"replace", "unit":unit, "text":"plain"}]),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Missing from text: c, f, p."),
+        "{err}"
+    );
+    let err = wire.refused("hylla_card_patch", json!({"card_key":"linked", "author":ORCH, "version":version, "ops":[], "links_add":[card_link("n", "added")]})).await;
+    assert!(err.to_string().contains("Missing from text: n."), "{err}");
+    assert_eq!(
+        w.settings.board_names().await.unwrap().id_of("developer"),
+        None
+    );
+    let err = wire.refused("hylla_board_batch", json!({"author":ORCH,"items":[
+        {"op":"comment", "card_key":"other", "body":"[person](./ref/d)", "to":["developer"], "links":[{"key":"d", "target":{"kind":"person","name":"developer"}}]},
+        {"op":"edit", "card_key":"linked", "version":version, "patch":[], "links_remove":["f"]}
+    ]})).await;
+    let message = err.to_string();
+    assert!(
+        message.contains("item 1") && message.contains("Missing from links: f."),
+        "{message}"
+    );
+    assert_eq!(
+        w.settings.board_names().await.unwrap().id_of("developer"),
+        None
+    );
+    assert_eq!(wire.version("linked").await, version);
+    assert_eq!(wire.stored_links("linked").await, stored);
 }
