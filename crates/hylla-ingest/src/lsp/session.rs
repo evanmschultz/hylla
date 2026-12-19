@@ -2099,14 +2099,14 @@ mod tests {
             &source,
             &base,
             "trace-jsonl",
-            &[scripted("go", &["0"])],
+            &[in_memory("go")],
             &short_bounds(Duration::from_secs(10)),
             &ProjectDirs::new(),
             Some(sender.sink("lsp.start")),
             None,
         )
         .await
-        .expect("the scripted server spawns");
+        .expect("the in-memory session starts");
         let outcome = sessions.initialize().await;
         sessions.set_trace(Some(sender.sink("lsp.close")));
         sessions.close().await;
@@ -2263,13 +2263,13 @@ mod tests {
             prefix: "tool [".into(),
             suffix: "] missing".into(),
         };
-        let mut declared = detected("rust", "sleep", &["3600"]);
+        let mut declared = in_memory("rust");
         declared.server.missing_executable_patterns = vec![pattern.clone()];
         let sessions = LspSessions::start(
             &source,
             &base,
             "patterns",
-            &[declared, detected("go", "sleep", &["3600"])],
+            &[declared, in_memory("go")],
             &short_bounds(Duration::from_millis(40)),
             &ProjectDirs::new(),
         )
