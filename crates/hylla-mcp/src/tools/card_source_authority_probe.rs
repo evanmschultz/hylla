@@ -7447,8 +7447,7 @@ async fn write_route_every_refusal_holding_a_drift_says_the_fixed_sentence() {
 
 /// Every filter `hylla_board_get` takes with no card named, read card by card
 /// and from the whole graph: the two replies, or the two refusals, as text.
-/// Returns the latest `updated_seq` the unfiltered read holds.
-async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
+async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) {
     let mut compared = 0;
     for limit in [None, Some(0), Some(1), Some(2), Some(3), Some(100)] {
         for include_archived in [false, true] {
@@ -7495,6 +7494,9 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
         }
     }
     assert_eq!(compared, 6 * 2 * 4 * 2 * since.len());
+}
+
+async fn latest_board_update(server: &HyllaServer) -> i64 {
     let every = server
         .run_board_get(BoardGetParams {
             include_archived: true,
@@ -7510,6 +7512,33 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
         .expect("cards")
 }
 
+// Let nextest schedule each filter matrix separately. Each after-write case
+// reads its own cursor before the write, never one from another fixture.
+enum WritePhase {
+    Before,
+    After,
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_legacy_board_before_a_write() {
+    varied_board_reads(BoardFormat::Legacy, WritePhase::Before).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_legacy_board_after_a_write() {
+    varied_board_reads(BoardFormat::Legacy, WritePhase::After).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_compact_board_before_a_write() {
+    varied_board_reads(BoardFormat::Compact, WritePhase::Before).await;
+}
+
+#[tokio::test]
+async fn board_get_agrees_on_a_varied_compact_board_after_a_write() {
+    varied_board_reads(BoardFormat::Compact, WritePhase::After).await;
+}
+
 /// `hylla_board_get` with no card named reads only the rows of the cards it
 /// returns, and says byte for byte what the whole-graph read says: on a board with
 /// a private column, a card renamed there before it left, archived cards in a
@@ -7519,14 +7548,7 @@ async fn board_reads_agree(server: &HyllaServer, since: &[Option<i64>]) -> i64 {
 /// card in a public and in a private column, under every filter, before and after a
 /// write between two calls, on both board-file formats.
 /// Card speed-3-card-scoped-reads-2026-11-12.
-#[tokio::test]
-async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board() {
-    for format in BOARD_FORMATS {
-        board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format).await;
-    }
-}
-
-async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: BoardFormat) {
+async fn varied_board_reads(format: BoardFormat, phase: WritePhase) {
     let mut rig = Rig::new_as(format).await;
     assert_eq!(rig.witness.format(), format, "the board's format");
     let server = rig.server(None).await;
@@ -7656,7 +7678,10 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
     };
     seed_decision_and_run().await;
 
-    let latest = board_reads_agree(&server, &[None, Some(0)]).await;
+    if matches!(phase, WritePhase::Before) {
+        board_reads_agree(&server, &[None, Some(0)]).await;
+    }
+    let latest = latest_board_update(&server).await;
     // The fixture holds what the replies are compared on.
     let every = server
         .run_board_get_whole(BoardGetParams {
@@ -7703,12 +7728,17 @@ async fn board_get_reads_as_the_whole_graph_read_on_a_varied_board_as(format: Bo
         "the decision ahead shows the card where it goes: {decided:?}"
     );
 
+    if matches!(phase, WritePhase::Before) {
+        return;
+    }
+
     // A write between two calls: only what changed since is returned, and the
     // card whose decision is ahead of its unchanged row.
     person
         .comment("child", "later-note", "a later note", &[])
         .await;
-    let later = board_reads_agree(&server, &[None, Some(0), Some(latest)]).await;
+    board_reads_agree(&server, &[None, Some(0), Some(latest)]).await;
+    let later = latest_board_update(&server).await;
     assert!(later > latest, "the write moved the board on");
     let changed = server
         .run_board_get(BoardGetParams {
