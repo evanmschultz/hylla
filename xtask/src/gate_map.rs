@@ -28,11 +28,6 @@ use anyhow::{Context, Result, bail};
 
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
 
-mod carry;
-#[cfg(test)]
-mod merged;
-mod push_base;
-
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
@@ -1541,7 +1536,7 @@ pub fn rule_for(path: &str) -> Option<&'static Rule> {
 }
 
 /// Which plan a caller makes: the local gate's (`ci-job changed`, `check-mine`, the recipe), or
-/// the hosted gate's (`gate-plan --github-output`, its carry and its push base).
+/// the hosted gate's (`gate-plan --github-output`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Local,
@@ -2657,21 +2652,6 @@ pub fn mac_rule(
     }
 }
 
-/// The paths changed from the commit `from` to HEAD itself, not from a merge-base, and their plan,
-/// the root lock and manifest compared against `from`.
-fn plan_between(root: &Path, pkgs: &Packages, from: &str) -> Result<(Vec<String>, Plan)> {
-    let changed = ci_job::changed_files(root, &[from, "HEAD"])?;
-    let delta = delta_for(root, from, pkgs, &changed);
-    let plan = plan_with(pkgs, &changed, READS, &delta, None, Target::Hosted);
-    Ok((changed, plan))
-}
-
-/// The commit `rev` names in `root`, or `None` when it names none there.
-fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
-    let spec = format!("{rev}^{{commit}}");
-    ci_job::git(root, &["rev-parse", "--verify", "--quiet", &spec])
-}
-
 /// The hosted merge gate's job selection, test matrix, archive packages, shard filter,
 /// selected test packages and front-end scope. Nightly and mac-cache also read `mac_packages`.
 pub fn github_output(pkgs: &Packages, p: &Plan) -> Result<Vec<String>> {
@@ -3470,7 +3450,7 @@ fn untracked_warning(path: &str) -> String {
 
 const USAGE: &str = "usage: cargo xtask gate-plan [--base <rev>] [--path <p>...] \
      [--shell [--heavy <tier,...|all>] [--no-stamps] \
-     | --github-output [--event <github event>] [--carry <pull request head> | --since-green]] \
+     | --github-output [--event <github event>]] \
      | --backend [--path <p>...] \
      | --record --tree <tree id or ''> --gate <GATE_NAME> --tiers <tier,...> --scope <JSON> --head <commit> \
      --flakes <the run's flake dir>";
@@ -3522,13 +3502,7 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// as well, the root lock and manifest are compared against that revision. `--shell` prints the
 /// recipe's assignments, `--heavy` running heavy tiers locally on demand. `--github-output`
 /// prints the job selection as `key=value` lines; `--event` other than `pull_request` selects
-/// every job. `--carry`, with `--event pull_request` only, leaves out what an earlier run of the
-/// same pull request passed and the change since does not reach (`carry`), and adds the `carried`
-/// line. `--since-green`, with `--event push` and `--base` naming main's commit before the push,
-/// plans the change from the head of the newest green push run of main to HEAD, as a pull request
-/// is planned, and adds the `push_base` line, `<head>:<run>`, empty when every job runs
-/// (`push_base`); a base run that did not start today also selects the day-bound jobs
-/// (`push_base::day_bound`).
+/// every job.
 /// `--backend` prints `shared` or `lane`, a tab, and why, for the named paths: `shared` when no
 /// byte any binary is built from differs, so a base's prebuilt binaries could serve them.
 /// `--shell` skips a tier a passing gate ran on this exact tree unless `--no-stamps`; `--record`
@@ -3549,8 +3523,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut recorded_scope: Option<String> = None;
     let mut recorded_head: Option<String> = None;
     let mut flakes_run: Option<PathBuf> = None;
-    let mut carry_head: Option<String> = None;
-    let mut since_green = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -3623,15 +3595,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                         .clone(),
                 )
             }
-            "--carry" => {
-                carry_head = Some(
-                    it.next()
-                        .filter(|h| !h.is_empty())
-                        .context("gate-plan: --carry needs the pull request's head commit")?
-                        .clone(),
-                )
-            }
-            "--since-green" => since_green = true,
             "--backend" => backend = true,
             other => bail!("gate-plan: unexpected argument '{other}'\n{USAGE}"),
         }
@@ -3682,22 +3645,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     if event.is_some() && !github {
         bail!("gate-plan: --event selects jobs, with --github-output\n{USAGE}");
     }
-    if carry_head.is_some()
-        && (!github || event.as_deref() != Some("pull_request") || !paths.is_empty())
-    {
-        bail!(
-            "gate-plan: --carry reads a pull request's earlier runs, with --github-output \
-             --event pull_request and no --path\n{USAGE}"
-        );
-    }
-    if since_green
-        && (!github || event.as_deref() != Some("push") || base_arg.is_none() || !paths.is_empty())
-    {
-        bail!(
-            "gate-plan: --since-green plans a push to main from its newest green run, with \
-             --github-output --event push --base <before> and no --path\n{USAGE}"
-        );
-    }
     if backend {
         if base_arg.is_some() || shell_out {
             bail!("gate-plan: --backend takes only --path\n{USAGE}");
@@ -3724,8 +3671,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     };
     let pkgs = Packages::load(root)?;
     let resolved_base = match base_arg.as_deref() {
-        // A push's before commit may not resolve. The green-base lookup then runs every job.
-        Some(rev) if event.as_deref() == Some("push") => commit_of(root, rev)?.unwrap_or_default(),
         Some(rev) => {
             ci_job::git(root, &["merge-base", "HEAD", rev])?.context("gate-plan: no merge-base")?
         }
@@ -3733,27 +3678,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             .map(|(_, mb)| mb)
             .unwrap_or_default(),
     };
-    let green = if since_green {
-        match green_push(root, &pkgs, &resolved_base) {
-            Ok(g) => Some(g),
-            Err(why) => {
-                eprintln!("gate-plan: push: every job runs: {why}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let push_base_line = since_green.then(|| match &green {
-        Some(g) => format!("push_base={}:{}", g.head, g.run),
-        None => "push_base=".to_owned(),
-    });
     let target = if github {
         Target::Hosted
     } else {
         Target::Local
     };
-    let day_bound = green.as_ref().and_then(|g| g.day_bound.clone());
     let (label, changed, p) = match (&event, base_arg.as_deref()) {
         (Some(e), _) if e != "pull_request" => {
             (format!("event {e}"), Vec::new(), every_job_plan(&pkgs, e))
@@ -3782,19 +3711,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             };
             (label, changed, p)
         }
-    };
-    // A push planned from a green run of main is judged like a pull request: on its change alone.
-    let (label, changed, p) = match green {
-        Some(g) => (
-            format!(
-                "{}, the head of push run {} (the newest green run of main)",
-                short(&g.head),
-                g.run
-            ),
-            g.changed,
-            g.plan,
-        ),
-        None => (label, changed, p),
     };
     let n = changed.len();
     if paths.is_empty() && event.is_none() {
@@ -3877,103 +3793,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 "gate-plan: {path}: a local tool; it keeps only the hosted checks that still read it"
             );
         }
-        let mut lines = github_output(&pkgs, &p)?;
-        if let Some(head) = carry_head {
-            lines = carried(root, &pkgs, head, &lines);
-        }
-        if let Some(why) = &day_bound {
-            let jobs: Vec<&str> = push_base::day_bound().collect();
-            eprintln!("gate-plan: push: {} run: {why}", jobs.join(" and "));
-            lines = push_base::select_day_bound(lines);
-        }
-        lines.extend(push_base_line);
-        for line in lines {
+        for line in github_output(&pkgs, &p)? {
             println!("{line}");
         }
     }
     Ok(())
 }
 
-/// The main plan's `lines` less what an earlier run of this pull request passed (`carry`). The
-/// repository and the head branch come from the job's `GITHUB_REPOSITORY` and `GITHUB_HEAD_REF`;
-/// with either missing, nothing is carried.
-fn carried(root: &Path, pkgs: &Packages, head: String, lines: &[String]) -> Vec<String> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let (Some(repo), Some(branch)) = (env("GITHUB_REPOSITORY"), env("GITHUB_HEAD_REF")) else {
-        eprintln!(
-            "gate-plan: carry: nothing carried: GITHUB_REPOSITORY or GITHUB_HEAD_REF is unset"
-        );
-        return lines
-            .iter()
-            .cloned()
-            .chain(["carried=".to_owned()])
-            .collect();
-    };
-    let edges = carry::GitHub {
-        root,
-        pkgs,
-        repo,
-        branch,
-        head,
-    };
-    let outcome = carry::carry(&edges, lines);
-    for note in &outcome.notes {
-        eprintln!("gate-plan: {note}");
-    }
-    eprintln!("gate-plan: carry: {} job(s) carried", outcome.carried.len());
-    outcome.lines
-}
-
-/// A push to main planned from the newest green push run of main: its head and run, the paths
-/// changed since that head, the plan of them, and why the day-bound jobs run whatever that plan
-/// selects (`push_base::day_bound`), when they do.
-struct GreenPush {
-    head: String,
-    run: u64,
-    changed: Vec<String>,
-    plan: Plan,
-    day_bound: Option<String>,
-}
-
-/// `--since-green`: the push's plan from the newest green push run of main ([`push_base`]), or why
-/// every job runs. `before` is main's commit before the push, empty when it names none here. The
-/// repository comes from the job's `GITHUB_REPOSITORY`.
-fn green_push(root: &Path, pkgs: &Packages, before: &str) -> Result<GreenPush, String> {
-    let repo = std::env::var("GITHUB_REPOSITORY")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "GITHUB_REPOSITORY is unset".to_owned())?;
-    let edges = push_base::GitHub { root, repo };
-    match push_base::base(&edges, (!before.is_empty()).then_some(before)) {
-        push_base::Base::Every(why) => Err(why),
-        push_base::Base::Green {
-            head,
-            run,
-            day_bound,
-        } => {
-            let (changed, plan) = plan_between(root, pkgs, &head).map_err(|e| {
-                format!(
-                    "the change since {} cannot be measured: {e:#}",
-                    short(&head)
-                )
-            })?;
-            eprintln!(
-                "gate-plan: push: planned from {}, the head of push run {run}, the newest green run of main",
-                short(&head)
-            );
-            Ok(GreenPush {
-                head,
-                run,
-                changed,
-                plan,
-                day_bound,
-            })
-        }
-    }
-}
-
-/// The plan of an event that runs every job: a run by hand, the nightly, a push to main that has
-/// no green run of main to plan from.
+/// A push to main, a run by hand and the nightly run every job.
 fn every_job_plan(pkgs: &Packages, event: &str) -> Plan {
     plan_with(
         pkgs,
@@ -4086,6 +3913,8 @@ fn short(sha: &str) -> &str {
 
 #[cfg(test)]
 mod hosted_reach;
+#[cfg(test)]
+mod workflows;
 
 /// `(app test, folder it walks, extensions it reads)`: the app tests that read every file of a
 /// folder, which no test imports.
@@ -7797,9 +7626,9 @@ GATE_FLAKES=/owned/flakes
         }
     }
 
-    /// A push from a green base runs only the checks reached by the change since that base.
+    /// Path plans narrow the jobs, but a push runs them all.
     #[test]
-    fn a_push_from_a_green_run_runs_only_what_it_reaches() {
+    fn a_push_runs_every_job_regardless_of_path_scope() {
         let pkgs = real();
         let jobs = ["lint", "test", "frontend_static", "frontend_unit"];
         for (path, runs) in [
@@ -7820,14 +7649,13 @@ GATE_FLAKES=/owned/flakes
         }
         let every = outputs(&pkgs, &every_job_plan(&pkgs, "push"));
         for job in jobs {
-            assert_eq!(every[job], "true", "no green run: {job}: {every:?}");
+            assert_eq!(every[job], "true", "push: {job}: {every:?}");
         }
     }
 
     /// What a file check reads beyond the working tree: a gate the change removed reads at the
     /// base; the root build inputs count; a dependency change alone does not; and what cannot be
-    /// read or resolved counts. A push judges `before..HEAD`, and runs every macOS package when
-    /// `before` names no commit.
+    /// read or resolved counts.
     #[test]
     fn mac_specific_change_reads_the_base_and_counts_what_it_cannot_read() {
         let pkgs = real();
@@ -7925,14 +7753,6 @@ GATE_FLAKES=/owned/flakes
             let changed = vec![(*path).to_owned()];
             let got = mac_specific_change(repo, &pkgs, *at, &changed);
             assert_eq!(got.is_some(), *counts, "{case}: {got:?}");
-        }
-
-        for before in [
-            None,
-            Some("0000000000000000000000000000000000000000"),
-            Some("no-such-revision"),
-        ] {
-            assert!(before.is_none_or(|rev| commit_of(repo, rev).unwrap().is_none()));
         }
     }
 
