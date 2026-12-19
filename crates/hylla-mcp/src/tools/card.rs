@@ -6042,7 +6042,17 @@ impl HyllaServer {
         let db = self
             .settings_db()
             .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
-        Ok(Board::new(work, db))
+        let board = Board::new(work, db);
+        Ok(
+            match self
+                .board_channel
+                .as_ref()
+                .and_then(|channel| channel.live_claim())
+            {
+                Some(claim) => board.with_claim(claim),
+                None => board,
+            },
+        )
     }
 
     fn limits_for(&self, tool: &'static str) -> Result<&WorkLimits, CardToolError> {
@@ -10922,7 +10932,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Anyone else is refused as not-the-author and adds a comment instead. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, beside a line saying who changed what (hylla_card_history). to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns. links that leave out a link to a card whose work is still open, neither archived nor in a column board.settled declares, are refused as link-drop-open naming it: drop such a link by its key with hylla_card_patch links_remove. To change one part of a long text, or one link, use hylla_card_outline and hylla_card_patch."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -10952,7 +10962,7 @@ impl HyllaServer {
     /// Changes a board card's text by unit and its links by key.
     #[tool(
         name = "hylla_card_patch",
-        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. Only the card's author, or an editor the card names, changes its title and text. Any refusal writes nothing."
+        description = "Orch-only: changes a board card's Markdown text by unit, and its links by key, in one write, so the whole text and every link need not be sent again. version, from hylla_card_outline or hylla_card_get, is required: a card changed since, even only moved, is refused as drift. Each op names a unit hylla_card_outline gave by unit.region_hash, with unit.lines when two units hold the same text: replace puts text in place of its bytes, insert_after and insert_before put text on new lines beside it, remove takes it out. All ops apply to the text as read. A unit whose text changed is refused as unit-conflict, a hash several units hold without lines as unit-ambiguous. links_add adds links by key, each as hylla_card_edit's links takes it, and refuses a key the card keeps as link-key-taken. links_remove takes out the keys named, refusing one the card does not hold as link-key-unknown; it is the way to drop a link to a card whose work is still open. Every other link stays exactly as stored: a file keeps its pin, a person their id. title, given, renames the card. The maker, a named editor or a session of type orch writing under the name it holds may edit an agent's card. Only the person may edit their own cards. Any refusal writes nothing."
     )]
     async fn hylla_card_patch_tool(
         &self,
@@ -14867,8 +14877,17 @@ mod tests {
     async fn a_living_agent(settings: &hylla_settings::SettingsDb, name: &str) {
         // One type, short id and terminal per agent, so a test may hold several.
         let short = if name == "pinned" { "bbbbbb" } else { "aaaaaa" };
+        living_agent_of_type(settings, name, short, &format!("reviewer-{short}")).await;
+    }
+
+    async fn living_agent_of_type(
+        settings: &hylla_settings::SettingsDb,
+        name: &str,
+        short: &str,
+        kind: &str,
+    ) {
         let declared = hylla_settings::AgentTypeDeclaration {
-            name: format!("reviewer-{short}"),
+            name: kind.to_owned(),
             constitutions: Vec::new(),
             lagom_limit: "builder".to_owned(),
             profile: String::new(),
@@ -17938,6 +17957,73 @@ mod tests {
             }),
         };
         assert_eq!(none.code(), "no-recipients");
+    }
+
+    #[tokio::test]
+    async fn card_edit_and_patch_need_the_orchs_own_live_claim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = board_server(&dir).await;
+        orch_card(&plain, "note", "Note").await;
+        living_agent_of_type(
+            plain.settings_db().expect("settings"),
+            "napier",
+            "aaaaaa",
+            "orch",
+        )
+        .await;
+        let channel = |name: &str| {
+            let claim = hylla_settings::claim_board_name(dir.path(), name).expect("hold");
+            plain.clone().with_board_channel(
+                crate::board_channel::BoardChannel::new(
+                    std::time::Duration::from_secs(1),
+                    Author::new(name).expect("writer"),
+                    None,
+                )
+                .holding(claim),
+            )
+        };
+        let orch = channel("napier");
+        let other = channel("scribe");
+        let edit = || CardEditParams {
+            card_key: "note".into(),
+            author: "napier".into(),
+            version: None,
+            title: Some("Edited".into()),
+            body: None,
+            links: None,
+            to: None,
+            editors: None,
+        };
+        let read = || {
+            plain.run_card_get(CardGetParams {
+                card_id: "note".into(),
+                ..Default::default()
+            })
+        };
+        let patch = |version| CardPatchParams {
+            card_key: "note".into(),
+            author: "napier".into(),
+            version,
+            title: Some("Patched".into()),
+            ops: vec![],
+            links_add: vec![],
+            links_remove: vec![],
+        };
+        let before = read().await.expect("before").version;
+        for caller in [&other, &plain] {
+            let err = caller.run_card_edit(edit()).await.expect_err("not held");
+            assert_eq!(err.code(), "not-the-author", "{err}");
+            let err = caller
+                .run_card_patch(patch(before.clone()))
+                .await
+                .expect_err("not held");
+            assert_eq!(err.code(), "not-the-author", "{err}");
+        }
+        assert_eq!(read().await.expect("unchanged").version, before);
+        orch.run_card_edit(edit()).await.expect("held edit");
+        orch.run_card_patch(patch(read().await.expect("edited").version))
+            .await
+            .expect("held patch");
     }
 
     /// The author names an editor through `editors`, which a card read shows;
