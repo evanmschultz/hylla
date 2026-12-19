@@ -276,8 +276,10 @@ passes a thread or job count, and the recipe sets none.
   (`XTASK_OBJECT_MAX_AGE_HOURS`, `0` off) and what 12, 24 and 48 hours would free; only
   `--delete` removes them, and it refuses while a cargo build holds the folder's lock.
 - **Whole build folders, by hand** (`xtask/src/build_empty.rs`). `cargo xtask build-empty
-  <folder>...` takes build folders directly on `/Volumes/HyllaBuild` or `/Volumes/HyllaGate`, or
-  their `debug`, `release`, `doc`, `package`, `tmp`, `nextest` or target-triple folder. It empties
+  <folder>...` works only on `/Volumes/HyllaBuild`. On `/Volumes/Theseus`, use ordinary lane
+  trimming or release the lane instead. The manual command takes a build folder directly under
+  `/Volumes/HyllaBuild` or its `debug`, `release`, `doc`, `package`, `tmp`, `nextest` or
+  target-triple folder. It empties
   a lane's build folder and keeps its owner marker and `CACHEDIR.TAG`; it removes a stray folder
   whole when it looks like cargo build output. It refuses the tools' folders, the stable build's,
   sccache's, a lock, open files (`lsof +D`) and a held cargo lock, in any letter case, and exits 77
