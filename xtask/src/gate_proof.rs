@@ -898,6 +898,32 @@ mod tests {
     }
 
     #[test]
+    fn docs_only_agrees_with_the_gate_map_on_explainers_but_refuses_mixed_code() {
+        use crate::gate_map::{is_prose, rule_for};
+
+        let (d, _) = repo();
+        let root = d.path();
+        git(root, &["switch", "-q", "-c", "explainer"]);
+        for path in [
+            ".hylla/explain/site/option-1-learn/meta.json",
+            ".hylla/explain/site/option-1-learn/index.html",
+        ] {
+            assert!(rule_for(path).is_some_and(is_prose), "{path}");
+            let head = commit(root, path, "page\n");
+            let v = docs(root, &head);
+            assert!(v.landable, "{}", v.line);
+        }
+
+        let mixed = commit(root, "src/lib.rs", "pub fn e() {}\n");
+        let v = docs(root, &mixed);
+        assert!(!v.landable);
+        assert_eq!(
+            v.line,
+            format!("gate-proof: not-docs-only {mixed}: src/lib.rs: not a docs or rules path")
+        );
+    }
+
+    #[test]
     fn zero_changed_paths_is_not_docs_only() {
         let (d, base) = repo();
         let v = docs(d.path(), &base);
