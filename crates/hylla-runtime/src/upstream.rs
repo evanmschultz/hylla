@@ -604,105 +604,6 @@ mod tests {
         )
     }
 
-    /// A probed server starts in the dir its caller names, never in this process's own, which
-    /// is whatever checkout the run was launched from.
-    #[test]
-    fn a_probed_upstream_starts_in_the_named_dir() {
-        let record_dir = tempfile::tempdir().expect("tempdir");
-        let record = record_dir.path().join("cwd");
-        let named = tempfile::tempdir().expect("tempdir");
-        probe_upstream_tools(
-            &records_its_cwd(&record, "exit 3"),
-            named.path(),
-            Duration::from_secs(30),
-        )
-        .expect_err("the upstream exits before answering");
-        let (seen, want) = recorded_and_expected(&record, named.path());
-        assert_eq!(seen, want);
-        let own = std::env::current_dir()
-            .expect("cwd")
-            .canonicalize()
-            .expect("canonical");
-        assert_ne!(seen, own, "the probe inherited this process's working dir");
-    }
-
-    /// A driven session's server starts in the dir its caller names too.
-    #[test]
-    fn a_session_upstream_starts_in_the_named_dir() {
-        let record_dir = tempfile::tempdir().expect("tempdir");
-        let record = record_dir.path().join("cwd");
-        let named = tempfile::tempdir().expect("tempdir");
-        let answers = format!(
-            "read line; echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
-             cat >/dev/null"
-        );
-        let session = UpstreamSession::open(
-            &records_its_cwd(&record, &answers),
-            named.path(),
-            Duration::from_secs(30),
-        )
-        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
-        drop(session);
-        let (seen, want) = recorded_and_expected(&record, named.path());
-        assert_eq!(seen, want);
-    }
-
-    /// An undeclarable program fails LOUD at the spawn stage rather than yielding an empty pin
-    /// set — an empty set would leave the authority the pins narrow wide open.
-    #[test]
-    fn upstream_probe_refuses_a_program_that_cannot_be_executed() {
-        let err = probe_upstream_tools(
-            &declared("hylla-no-such-upstream-binary", &[]),
-            &scratch(),
-            Duration::from_secs(1),
-        )
-        .expect_err("a missing program cannot be probed");
-
-        assert!(
-            matches!(
-                err,
-                RuntimeError::UpstreamProbe {
-                    fault: UpstreamProbeFault::Spawn(_),
-                    ..
-                }
-            ),
-            "expected a Spawn fault, got {err:?}"
-        );
-    }
-
-    /// A server that exits before answering is reported as an exit carrying its own stderr, not
-    /// as silence; the wait ends with the process, not at the ceiling.
-    #[test]
-    fn an_upstream_that_exits_early_reports_its_own_stderr() {
-        let started = std::time::Instant::now();
-        let err = probe_upstream_tools(
-            &declared(
-                "/bin/sh",
-                &["-c", "echo 'api key variable KEY_X is unset' >&2; exit 3"],
-            ),
-            &scratch(),
-            Duration::from_secs(60),
-        )
-        .expect_err("a dead upstream cannot be probed");
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the probe waited for the ceiling instead of the exit"
-        );
-        match &err {
-            RuntimeError::UpstreamProbe {
-                fault: UpstreamProbeFault::Exited { status, stderr },
-                ..
-            } => {
-                assert!(
-                    stderr.contains("api key variable KEY_X is unset"),
-                    "{stderr}"
-                );
-                assert!(status.contains('3'), "{status}");
-            }
-            other => panic!("expected an Exited fault, got {other:?}"),
-        }
-    }
-
     /// The grandchild holds stderr until the test drops its private directory. Unlike a fixed
     /// sleep, it also ends when an assertion unwinds the test. No PID is used to send a signal.
     const HOLD_STDERR: &str = "dir=$PWD; (i=0; while [ -d \"$dir\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done) >/dev/null & echo $! > holder.pid";
@@ -732,37 +633,6 @@ mod tests {
         }
     }
 
-    /// A grandchild still holding stderr after the upstream exits cannot make the probe wait out
-    /// its lifetime: the return is bounded by the ceiling, and what was read so far is reported
-    /// with the pipe named as still open.
-    #[test]
-    fn a_grandchild_holding_stderr_does_not_outlive_the_ceiling() {
-        let dir = tempfile::tempdir().expect("holder directory");
-        let server = format!("{HOLD_STDERR}; echo 'the reason' >&2; exit 3");
-        let started = std::time::Instant::now();
-        let err = probe_upstream_tools(
-            &declared("/bin/sh", &["-c", &server]),
-            dir.path(),
-            Duration::from_millis(500),
-        )
-        .expect_err("a dead upstream cannot be probed");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(10),
-            "the probe waited {elapsed:?} on a pipe a grandchild held"
-        );
-        let RuntimeError::UpstreamProbe {
-            fault: UpstreamProbeFault::Exited { stderr, .. },
-            ..
-        } = &err
-        else {
-            panic!("expected an Exited fault, got {err:?}");
-        };
-        assert!(stderr.contains("the reason"), "{stderr}");
-        assert!(stderr.contains("still held open"), "{stderr}");
-        release_holder(dir);
-    }
-
     /// Closes stdin AND stdout before the probe's next write, then stays alive until the kill.
     /// Measured on macOS under load: a small write straight after the child's close can still
     /// succeed, because the pipe's read end is released a moment later. Closing stdout too means
@@ -776,57 +646,6 @@ mod tests {
         )
     }
 
-    /// An upstream that closed stdin is reported as having ended, with its stderr, not as a
-    /// broken pipe that hides its reason.
-    #[test]
-    fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
-        let err = probe_upstream_tools(
-            &declared(
-                "/bin/sh",
-                &["-c", &closes_stdin_and_stdout_after_answering()],
-            ),
-            &scratch(),
-            Duration::from_secs(5),
-        )
-        .expect_err("an upstream that closed stdin cannot be probed");
-        let RuntimeError::UpstreamProbe {
-            fault: UpstreamProbeFault::Exited { status, stderr },
-            ..
-        } = &err
-        else {
-            panic!("expected an Exited fault, got {err:?}");
-        };
-        assert!(stderr.contains("the reason"), "{stderr}");
-        assert_killed_while_alive(status);
-    }
-
-    /// A session call whose upstream closed stdin reports the exit and its stderr, not a bare
-    /// broken pipe. The call carries more than any pipe buffer holds, so its write cannot finish
-    /// into a pipe nobody reads: it blocks until the read end is released and then fails,
-    /// whenever that release lands.
-    #[test]
-    fn a_session_call_into_a_closed_stdin_reports_the_exit_and_its_stderr() {
-        let server = format!(
-            "read line; \
-             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
-             read line; exec 0<&-; echo 'the reason' >&2; exec sleep 3600"
-        );
-        let mut session = UpstreamSession::open(
-            &declared("/bin/sh", &["-c", &server]),
-            &scratch(),
-            Duration::from_secs(5),
-        )
-        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
-        let err = session
-            .call_tool("anything", json!({"pad": "x".repeat(8 * 1024 * 1024)}))
-            .expect_err("a call into a closed stdin cannot succeed");
-        let UpstreamCallFault::Session(UpstreamProbeFault::Exited { status, stderr }) = &err else {
-            panic!("expected an Exited fault, got {err:?}");
-        };
-        assert!(stderr.contains("the reason"), "{stderr}");
-        assert_killed_while_alive(status);
-    }
-
     /// The fixture outlives the write that breaks, so the only way it ends is the kill: a status
     /// naming its own exit would mean the write met a dead process, not a closed stdin.
     fn assert_killed_while_alive(status: &str) {
@@ -836,36 +655,221 @@ mod tests {
         );
     }
 
-    /// Dropping a session whose server left a grandchild holding stderr returns within the
-    /// ceiling rather than that grandchild's lifetime.
-    #[test]
-    fn dropping_a_session_is_bounded_when_a_grandchild_holds_stderr() {
-        let dir = tempfile::tempdir().expect("holder directory");
-        let server = format!(
-            "{HOLD_STDERR}; read line; \
+    mod real_program {
+        use super::*;
+
+        /// A probed server starts in the dir its caller names, never in this process's own, which
+        /// is whatever checkout the run was launched from.
+        #[test]
+        fn a_probed_upstream_starts_in_the_named_dir() {
+            let record_dir = tempfile::tempdir().expect("tempdir");
+            let record = record_dir.path().join("cwd");
+            let named = tempfile::tempdir().expect("tempdir");
+            probe_upstream_tools(
+                &records_its_cwd(&record, "exit 3"),
+                named.path(),
+                Duration::from_secs(30),
+            )
+            .expect_err("the upstream exits before answering");
+            let (seen, want) = recorded_and_expected(&record, named.path());
+            assert_eq!(seen, want);
+            let own = std::env::current_dir()
+                .expect("cwd")
+                .canonicalize()
+                .expect("canonical");
+            assert_ne!(seen, own, "the probe inherited this process's working dir");
+        }
+
+        /// A driven session's server starts in the dir its caller names too.
+        #[test]
+        fn a_session_upstream_starts_in_the_named_dir() {
+            let record_dir = tempfile::tempdir().expect("tempdir");
+            let record = record_dir.path().join("cwd");
+            let named = tempfile::tempdir().expect("tempdir");
+            let answers = format!(
+                "read line; echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             cat >/dev/null"
+            );
+            let session = UpstreamSession::open(
+                &records_its_cwd(&record, &answers),
+                named.path(),
+                Duration::from_secs(30),
+            )
+            .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+            drop(session);
+            let (seen, want) = recorded_and_expected(&record, named.path());
+            assert_eq!(seen, want);
+        }
+
+        /// An undeclarable program fails LOUD at the spawn stage rather than yielding an empty pin
+        /// set — an empty set would leave the authority the pins narrow wide open.
+        #[test]
+        fn upstream_probe_refuses_a_program_that_cannot_be_executed() {
+            let err = probe_upstream_tools(
+                &declared("hylla-no-such-upstream-binary", &[]),
+                &scratch(),
+                Duration::from_secs(1),
+            )
+            .expect_err("a missing program cannot be probed");
+
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::UpstreamProbe {
+                        fault: UpstreamProbeFault::Spawn(_),
+                        ..
+                    }
+                ),
+                "expected a Spawn fault, got {err:?}"
+            );
+        }
+
+        /// A server that exits before answering is reported as an exit carrying its own stderr, not
+        /// as silence; the wait ends with the process, not at the ceiling.
+        #[test]
+        fn an_upstream_that_exits_early_reports_its_own_stderr() {
+            let started = std::time::Instant::now();
+            let err = probe_upstream_tools(
+                &declared(
+                    "/bin/sh",
+                    &["-c", "echo 'api key variable KEY_X is unset' >&2; exit 3"],
+                ),
+                &scratch(),
+                Duration::from_secs(60),
+            )
+            .expect_err("a dead upstream cannot be probed");
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the probe waited for the ceiling instead of the exit"
+            );
+            match &err {
+                RuntimeError::UpstreamProbe {
+                    fault: UpstreamProbeFault::Exited { status, stderr },
+                    ..
+                } => {
+                    assert!(
+                        stderr.contains("api key variable KEY_X is unset"),
+                        "{stderr}"
+                    );
+                    assert!(status.contains('3'), "{status}");
+                }
+                other => panic!("expected an Exited fault, got {other:?}"),
+            }
+        }
+
+        /// A grandchild still holding stderr after the upstream exits cannot make the probe wait out
+        /// its lifetime: the return is bounded by the ceiling, and what was read so far is reported
+        /// with the pipe named as still open.
+        #[test]
+        fn a_grandchild_holding_stderr_does_not_outlive_the_ceiling() {
+            let dir = tempfile::tempdir().expect("holder directory");
+            let server = format!("{HOLD_STDERR}; echo 'the reason' >&2; exit 3");
+            let started = std::time::Instant::now();
+            let err = probe_upstream_tools(
+                &declared("/bin/sh", &["-c", &server]),
+                dir.path(),
+                Duration::from_millis(500),
+            )
+            .expect_err("a dead upstream cannot be probed");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "the probe waited {elapsed:?} on a pipe a grandchild held"
+            );
+            let RuntimeError::UpstreamProbe {
+                fault: UpstreamProbeFault::Exited { stderr, .. },
+                ..
+            } = &err
+            else {
+                panic!("expected an Exited fault, got {err:?}");
+            };
+            assert!(stderr.contains("the reason"), "{stderr}");
+            assert!(stderr.contains("still held open"), "{stderr}");
+            release_holder(dir);
+        }
+
+        /// An upstream that closed stdin is reported as having ended, with its stderr, not as a
+        /// broken pipe that hides its reason.
+        #[test]
+        fn a_write_to_a_closed_stdin_reports_the_exit_and_its_stderr() {
+            let err = probe_upstream_tools(
+                &declared(
+                    "/bin/sh",
+                    &["-c", &closes_stdin_and_stdout_after_answering()],
+                ),
+                &scratch(),
+                Duration::from_secs(5),
+            )
+            .expect_err("an upstream that closed stdin cannot be probed");
+            let RuntimeError::UpstreamProbe {
+                fault: UpstreamProbeFault::Exited { status, stderr },
+                ..
+            } = &err
+            else {
+                panic!("expected an Exited fault, got {err:?}");
+            };
+            assert!(stderr.contains("the reason"), "{stderr}");
+            assert_killed_while_alive(status);
+        }
+
+        /// A session call whose upstream closed stdin reports the exit and its stderr, not a bare
+        /// broken pipe. The call carries more than any pipe buffer holds, so its write cannot finish
+        /// into a pipe nobody reads: it blocks until the read end is released and then fails,
+        /// whenever that release lands.
+        #[test]
+        fn a_session_call_into_a_closed_stdin_reports_the_exit_and_its_stderr() {
+            let server = format!(
+                "read line; \
+             echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
+             read line; exec 0<&-; echo 'the reason' >&2; exec sleep 3600"
+            );
+            let mut session = UpstreamSession::open(
+                &declared("/bin/sh", &["-c", &server]),
+                &scratch(),
+                Duration::from_secs(5),
+            )
+            .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+            let err = session
+                .call_tool("anything", json!({"pad": "x".repeat(8 * 1024 * 1024)}))
+                .expect_err("a call into a closed stdin cannot succeed");
+            let UpstreamCallFault::Session(UpstreamProbeFault::Exited { status, stderr }) = &err
+            else {
+                panic!("expected an Exited fault, got {err:?}");
+            };
+            assert!(stderr.contains("the reason"), "{stderr}");
+            assert_killed_while_alive(status);
+        }
+
+        /// Dropping a session whose server left a grandchild holding stderr returns within the
+        /// ceiling rather than that grandchild's lifetime.
+        #[test]
+        fn dropping_a_session_is_bounded_when_a_grandchild_holds_stderr() {
+            let dir = tempfile::tempdir().expect("holder directory");
+            let server = format!(
+                "{HOLD_STDERR}; read line; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
              exec cat >/dev/null"
-        );
-        let session = UpstreamSession::open(
-            &declared("/bin/sh", &["-c", &server]),
-            dir.path(),
-            Duration::from_millis(500),
-        )
-        .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
-        let started = std::time::Instant::now();
-        drop(session);
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(10),
-            "the drop waited {elapsed:?} on a pipe a grandchild held"
-        );
-        release_holder(dir);
-    }
+            );
+            let session = UpstreamSession::open(
+                &declared("/bin/sh", &["-c", &server]),
+                dir.path(),
+                Duration::from_millis(500),
+            )
+            .unwrap_or_else(|err| panic!("the handshake completes: {err}"));
+            let started = std::time::Instant::now();
+            drop(session);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "the drop waited {elapsed:?} on a pipe a grandchild held"
+            );
+            release_holder(dir);
+        }
 
-    /// Only the end of a long stderr rides the fault, and the cut is stated.
-    #[test]
-    fn a_long_stderr_is_cut_to_its_end_and_says_so() {
-        let err = probe_upstream_tools(
+        /// Only the end of a long stderr rides the fault, and the cut is stated.
+        #[test]
+        fn a_long_stderr_is_cut_to_its_end_and_says_so() {
+            let err = probe_upstream_tools(
             &declared(
                 "/bin/sh",
                 &[
@@ -878,119 +882,119 @@ mod tests {
             Duration::from_secs(60),
         )
         .expect_err("a dead upstream cannot be probed");
-        let RuntimeError::UpstreamProbe {
-            fault: UpstreamProbeFault::Exited { stderr, .. },
-            ..
-        } = &err
-        else {
-            panic!("expected an Exited fault, got {err:?}");
-        };
-        assert!(stderr.ends_with("the real reason"), "{stderr}");
-        assert!(stderr.contains("earlier bytes not shown"), "{stderr}");
-        assert!(stderr.len() < STDERR_TAIL_BYTES + 128, "{}", stderr.len());
-    }
+            let RuntimeError::UpstreamProbe {
+                fault: UpstreamProbeFault::Exited { stderr, .. },
+                ..
+            } = &err
+            else {
+                panic!("expected an Exited fault, got {err:?}");
+            };
+            assert!(stderr.ends_with("the real reason"), "{stderr}");
+            assert!(stderr.contains("earlier bytes not shown"), "{stderr}");
+            assert!(stderr.len() < STDERR_TAIL_BYTES + 128, "{}", stderr.len());
+        }
 
-    /// A notification the server sends before a reply carries no `id`, so it is never taken as
-    /// that reply. A board-channel serve with items waiting does exactly this: it may push a
-    /// `notifications/claude/channel` event the moment it is initialised.
-    #[test]
-    fn a_notification_before_a_reply_is_never_taken_as_the_reply() {
-        let notify =
-            r#"{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"x"}}"#;
-        let server = format!(
-            "read line; echo '{notify}'; \
+        /// A notification the server sends before a reply carries no `id`, so it is never taken as
+        /// that reply. A board-channel serve with items waiting does exactly this: it may push a
+        /// `notifications/claude/channel` event the moment it is initialised.
+        #[test]
+        fn a_notification_before_a_reply_is_never_taken_as_the_reply() {
+            let notify = r#"{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"x"}}"#;
+            let server = format!(
+                "read line; echo '{notify}'; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
              read line; read line; echo '{notify}'; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{TOOLS_LIST_ID},\"result\":{{\"tools\":[]}}}}'; \
              cat >/dev/null"
-        );
-        let tools = probe_upstream_tools(
-            &declared("/bin/sh", &["-c", &server]),
-            &scratch(),
-            Duration::from_secs(30),
-        )
-        .unwrap_or_else(|err| panic!("the probe reads past each notification: {err}"));
-        assert!(tools.is_empty(), "{tools:?}");
+            );
+            let tools = probe_upstream_tools(
+                &declared("/bin/sh", &["-c", &server]),
+                &scratch(),
+                Duration::from_secs(30),
+            )
+            .unwrap_or_else(|err| panic!("the probe reads past each notification: {err}"));
+            assert!(tools.is_empty(), "{tools:?}");
 
-        let session_server = format!(
-            "read line; echo '{notify}'; \
+            let session_server = format!(
+                "read line; echo '{notify}'; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{INITIALIZE_ID},\"result\":{{}}}}'; \
              read line; read line; echo '{notify}'; \
              echo '{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"structuredContent\":{{\"ok\":true}}}}}}'; \
              cat >/dev/null",
-            TOOLS_LIST_ID + 1
-        );
-        let mut session = UpstreamSession::open(
-            &declared("/bin/sh", &["-c", &session_server]),
-            &scratch(),
-            Duration::from_secs(30),
-        )
-        .unwrap_or_else(|err| panic!("the handshake reads past a notification: {err}"));
-        let answer = session
-            .call_tool("anything", serde_json::json!({}))
-            .unwrap_or_else(|err| panic!("the call reads past a notification: {err}"));
-        assert_eq!(answer, serde_json::json!({"ok": true}));
-    }
+                TOOLS_LIST_ID + 1
+            );
+            let mut session = UpstreamSession::open(
+                &declared("/bin/sh", &["-c", &session_server]),
+                &scratch(),
+                Duration::from_secs(30),
+            )
+            .unwrap_or_else(|err| panic!("the handshake reads past a notification: {err}"));
+            let answer = session
+                .call_tool("anything", serde_json::json!({}))
+                .unwrap_or_else(|err| panic!("the call reads past a notification: {err}"));
+            assert_eq!(answer, serde_json::json!({"ok": true}));
+        }
 
-    /// A server that keeps notifying but never answers cannot stretch the caller's ceiling: the
-    /// bound covers the whole wait for the reply, not each line read on the way.
-    #[test]
-    fn notifications_cannot_stretch_the_ceiling() {
-        let server = "read line; i=0; while [ $i -lt 200 ]; do \
+        /// A server that keeps notifying but never answers cannot stretch the caller's ceiling: the
+        /// bound covers the whole wait for the reply, not each line read on the way.
+        #[test]
+        fn notifications_cannot_stretch_the_ceiling() {
+            let server = "read line; i=0; while [ $i -lt 200 ]; do \
              echo '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}'; \
              sleep 0.05; i=$((i+1)); done; cat >/dev/null";
-        let started = std::time::Instant::now();
-        let err = probe_upstream_tools(
-            &declared("/bin/sh", &["-c", server]),
-            &scratch(),
-            Duration::from_millis(300),
-        )
-        .expect_err("a server that never answers cannot be probed");
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the probe waited {elapsed:?}: each notification restarted the ceiling"
-        );
-        assert!(
-            matches!(
-                err,
-                RuntimeError::UpstreamProbe {
-                    fault: UpstreamProbeFault::Silent,
-                    ..
-                }
-            ),
-            "expected a Silent fault, got {err:?}"
-        );
-    }
+            let started = std::time::Instant::now();
+            let err = probe_upstream_tools(
+                &declared("/bin/sh", &["-c", server]),
+                &scratch(),
+                Duration::from_millis(300),
+            )
+            .expect_err("a server that never answers cannot be probed");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "the probe waited {elapsed:?}: each notification restarted the ceiling"
+            );
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::UpstreamProbe {
+                        fault: UpstreamProbeFault::Silent,
+                        ..
+                    }
+                ),
+                "expected a Silent fault, got {err:?}"
+            );
+        }
 
-    /// A server that never answers is bounded by the CALLER's ceiling and surfaces as a typed
-    /// silence — a probe that waited forever would wedge the assembly that called it.
-    #[test]
-    fn upstream_probe_bounds_a_server_that_never_answers() {
-        let started = std::time::Instant::now();
-        let err = probe_upstream_tools(
-            &declared("sh", &["-c", "exec sleep 30"]),
-            &scratch(),
-            Duration::from_millis(200),
-        )
-        .expect_err("a silent upstream cannot be probed");
-        let elapsed = started.elapsed();
+        /// A server that never answers is bounded by the CALLER's ceiling and surfaces as a typed
+        /// silence — a probe that waited forever would wedge the assembly that called it.
+        #[test]
+        fn upstream_probe_bounds_a_server_that_never_answers() {
+            let started = std::time::Instant::now();
+            let err = probe_upstream_tools(
+                &declared("sh", &["-c", "exec sleep 30"]),
+                &scratch(),
+                Duration::from_millis(200),
+            )
+            .expect_err("a silent upstream cannot be probed");
+            let elapsed = started.elapsed();
 
-        // The RETURN must be bounded, not merely the individual wait: joining the reader before
-        // killing the child would still yield this fault after the child's own 30s lifetime.
-        assert!(
-            elapsed < Duration::from_secs(10),
-            "the probe returned only after {elapsed:?} — the ceiling did not bound the call"
-        );
-        assert!(
-            matches!(
-                err,
-                RuntimeError::UpstreamProbe {
-                    fault: UpstreamProbeFault::Silent,
-                    ..
-                }
-            ),
-            "expected a Silent fault, got {err:?}"
-        );
+            // The RETURN must be bounded, not merely the individual wait: joining the reader before
+            // killing the child would still yield this fault after the child's own 30s lifetime.
+            assert!(
+                elapsed < Duration::from_secs(10),
+                "the probe returned only after {elapsed:?} — the ceiling did not bound the call"
+            );
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::UpstreamProbe {
+                        fault: UpstreamProbeFault::Silent,
+                        ..
+                    }
+                ),
+                "expected a Silent fault, got {err:?}"
+            );
+        }
     }
 }

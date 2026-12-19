@@ -1086,83 +1086,87 @@ mod tests {
             }
         }
 
-        #[test]
-        fn child_production_holder_is_held_until_release_or_exit() {
-            for mode in ["release", "exit"] {
-                let dir = tempfile::tempdir().expect("owned root");
-                let mut child = OwnedChild(
-                    Command::new(std::env::current_exe().expect("test executable"))
-                        .args([
-                            "--ignored",
-                            "--exact",
-                            "queue_holder::tests::macos::child_holder",
-                            "--nocapture",
-                        ])
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::inherit())
-                        .spawn()
-                        .expect("owned child"),
-                );
-                let mut input: ChildStdin = child.0.stdin.take().expect("stdin");
-                writeln!(input, "{}", dir.path().display()).expect("fixture path");
-                input.flush().expect("flush path");
-                let output = child.0.stdout.take().expect("stdout");
-                let (send, receive) = std::sync::mpsc::channel();
-                let reader = std::thread::spawn(move || {
-                    for line in BufReader::new(output).lines() {
-                        let line = line.expect("child output");
-                        for marker in ["HOLDER_READY", "HOLDER_RELEASED"] {
-                            if line.ends_with(marker) && send.send(marker.to_owned()).is_err() {
-                                return;
+        mod real_program {
+            use super::*;
+
+            #[test]
+            fn child_production_holder_is_held_until_release_or_exit() {
+                for mode in ["release", "exit"] {
+                    let dir = tempfile::tempdir().expect("owned root");
+                    let mut child = OwnedChild(
+                        Command::new(std::env::current_exe().expect("test executable"))
+                            .args([
+                                "--ignored",
+                                "--exact",
+                                "queue_holder::tests::macos::child_holder",
+                                "--nocapture",
+                            ])
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::inherit())
+                            .spawn()
+                            .expect("owned child"),
+                    );
+                    let mut input: ChildStdin = child.0.stdin.take().expect("stdin");
+                    writeln!(input, "{}", dir.path().display()).expect("fixture path");
+                    input.flush().expect("flush path");
+                    let output = child.0.stdout.take().expect("stdout");
+                    let (send, receive) = std::sync::mpsc::channel();
+                    let reader = std::thread::spawn(move || {
+                        for line in BufReader::new(output).lines() {
+                            let line = line.expect("child output");
+                            for marker in ["HOLDER_READY", "HOLDER_RELEASED"] {
+                                if line.ends_with(marker) && send.send(marker.to_owned()).is_err() {
+                                    return;
+                                }
                             }
                         }
-                    }
-                });
-                assert_eq!(
-                    receive
-                        .recv_timeout(Duration::from_secs(10))
-                        .expect("holder readiness"),
-                    "HOLDER_READY"
-                );
-                unchanged(dir.path(), HolderObservation::Held);
-                assert!(matches!(
-                    contender(dir.path()).try_lock(),
-                    Err(TryLockError::WouldBlock)
-                ));
-                writeln!(input, "{mode}").expect("release instruction");
-                input.flush().expect("flush release instruction");
-                if mode == "release" {
+                    });
                     assert_eq!(
                         receive
                             .recv_timeout(Duration::from_secs(10))
-                            .expect("release acknowledgement"),
-                        "HOLDER_RELEASED"
+                            .expect("holder readiness"),
+                        "HOLDER_READY"
                     );
-                    assert!(child.0.try_wait().expect("released child status").is_none());
-                    unchanged(dir.path(), HolderObservation::Free);
-                    let contender = contender(dir.path());
-                    contender
-                        .try_lock()
-                        .expect("released while producer remains alive");
-                    drop(contender);
-                    writeln!(input, "finish").expect("finish released child");
-                }
-                drop(input);
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    if let Some(status) = child.0.try_wait().expect("child status") {
-                        assert!(status.success());
-                        break;
+                    unchanged(dir.path(), HolderObservation::Held);
+                    assert!(matches!(
+                        contender(dir.path()).try_lock(),
+                        Err(TryLockError::WouldBlock)
+                    ));
+                    writeln!(input, "{mode}").expect("release instruction");
+                    input.flush().expect("flush release instruction");
+                    if mode == "release" {
+                        assert_eq!(
+                            receive
+                                .recv_timeout(Duration::from_secs(10))
+                                .expect("release acknowledgement"),
+                            "HOLDER_RELEASED"
+                        );
+                        assert!(child.0.try_wait().expect("released child status").is_none());
+                        unchanged(dir.path(), HolderObservation::Free);
+                        let contender = contender(dir.path());
+                        contender
+                            .try_lock()
+                            .expect("released while producer remains alive");
+                        drop(contender);
+                        writeln!(input, "finish").expect("finish released child");
                     }
-                    assert!(std::time::Instant::now() < deadline, "child exit deadline");
-                    std::thread::sleep(Duration::from_millis(10));
+                    drop(input);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    loop {
+                        if let Some(status) = child.0.try_wait().expect("child status") {
+                            assert!(status.success());
+                            break;
+                        }
+                        assert!(std::time::Instant::now() < deadline, "child exit deadline");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    reader.join().expect("output reader");
+                    unchanged(dir.path(), HolderObservation::Free);
+                    contender(dir.path())
+                        .try_lock()
+                        .expect("child no longer holds lock");
                 }
-                reader.join().expect("output reader");
-                unchanged(dir.path(), HolderObservation::Free);
-                contender(dir.path())
-                    .try_lock()
-                    .expect("child no longer holds lock");
             }
         }
 

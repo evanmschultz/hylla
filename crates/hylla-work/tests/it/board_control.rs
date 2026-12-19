@@ -2889,54 +2889,58 @@ const QUEUED_CARDS: usize = 15;
 /// inside one wait of the shipped lock policy.
 const BRIEF_HOLD: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// Cards asked for in one column while another process briefly holds
-/// `work.db` all land once it lets go: each one another card beat to the
-/// column reads the column again for as long as the declared lock policy
-/// lets a write wait, never a fixed number of times.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cards_queued_in_one_column_under_a_brief_lock_all_land_within_the_policy() {
-    let s = stores().await;
-    let columns = board_columns(&s.settings)
-        .await
-        .expect("columns")
-        .declared()
-        .expect("declared");
-    let lock = hylla_test_support::lock::HeldWriteLock::take(&s._dir.path().join("work.db"));
-    let creates = futures::future::join_all((0..QUEUED_CARDS).map(|i| {
-        let columns = &columns;
-        let work = &s.work;
-        async move {
-            work.create_card(
-                NewCard {
-                    key: format!("queued-{i}"),
-                    author: agent(),
-                    title: format!("Queued {i}"),
-                    column: "backlog".to_owned(),
-                    body: String::new(),
-                    to: Vec::new(),
-                },
-                columns,
-            )
+mod real_wait {
+    use super::*;
+
+    /// Cards asked for in one column while another process briefly holds
+    /// `work.db` all land once it lets go: each one another card beat to the
+    /// column reads the column again for as long as the declared lock policy
+    /// lets a write wait, never a fixed number of times.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cards_queued_in_one_column_under_a_brief_lock_all_land_within_the_policy() {
+        let s = stores().await;
+        let columns = board_columns(&s.settings)
             .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let lock = hylla_test_support::lock::HeldWriteLock::take(&s._dir.path().join("work.db"));
+        let creates = futures::future::join_all((0..QUEUED_CARDS).map(|i| {
+            let columns = &columns;
+            let work = &s.work;
+            async move {
+                work.create_card(
+                    NewCard {
+                        key: format!("queued-{i}"),
+                        author: agent(),
+                        title: format!("Queued {i}"),
+                        column: "backlog".to_owned(),
+                        body: String::new(),
+                        to: Vec::new(),
+                    },
+                    columns,
+                )
+                .await
+            }
+        }));
+        let release = async {
+            tokio::time::sleep(BRIEF_HOLD).await;
+            lock.release();
+        };
+        let (created, ()) = tokio::join!(creates, release);
+        let mut landed = Vec::new();
+        for (i, card) in created.into_iter().enumerate() {
+            landed.push(
+                card.unwrap_or_else(|e| panic!("card {i} was refused: {e:?}"))
+                    .id,
+            );
         }
-    }));
-    let release = async {
-        tokio::time::sleep(BRIEF_HOLD).await;
-        lock.release();
-    };
-    let (created, ()) = tokio::join!(creates, release);
-    let mut landed = Vec::new();
-    for (i, card) in created.into_iter().enumerate() {
-        landed.push(
-            card.unwrap_or_else(|e| panic!("card {i} was refused: {e:?}"))
-                .id,
-        );
+        let order = order_of(&s, "backlog").await;
+        for id in &landed {
+            assert!(order.contains(id), "{id} is in the column: {order:?}");
+        }
+        assert_eq!(order.len(), QUEUED_CARDS, "{order:?}");
     }
-    let order = order_of(&s, "backlog").await;
-    for id in &landed {
-        assert!(order.contains(id), "{id} is in the column: {order:?}");
-    }
-    assert_eq!(order.len(), QUEUED_CARDS, "{order:?}");
 }
 
 /// An agent that adds the person to a card writes the person's one name,

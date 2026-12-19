@@ -981,324 +981,6 @@ async fn vector_and_mixed_search_without_embeddings_are_refused() {
     }
 }
 
-/// A search by meaning embeds its query alone and writes nothing: a piece with
-/// no vector yet is counted as waiting, never sent to the model, and found by
-/// meaning once the board's embed worker has stored its vector.
-#[tokio::test]
-async fn a_meaning_search_embeds_only_the_query_and_counts_what_waits() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
-    let b = card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
-    let comment = note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
-    let f = fixture();
-    let vectors = vectors(&work, f.clone(), 8192)
-        .await
-        .embedding_comments(true);
-
-    let waiting = work
-        .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(f.embedded.load(Ordering::SeqCst), 1, "the query alone");
-    assert!(waiting.cards.is_empty(), "{:?}", waiting.cards);
-    assert_eq!(
-        waiting.report.not_embedded_yet, 3,
-        "two cards and one comment"
-    );
-    assert_eq!(waiting.report.embedded_now, 0);
-    assert!(waiting.report.not_embedded.is_empty(), "none was refused");
-    let again = work
-        .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(
-        f.embedded.load(Ordering::SeqCst),
-        2,
-        "the query alone, again"
-    );
-    assert_eq!(again.report.not_embedded_yet, 3);
-    assert_eq!(
-        stored_vectors(&vectors).await,
-        0,
-        "the searches stored nothing"
-    );
-
-    store_vectors(&work, &vectors, &[&a.id, &b.id, &comment.id]).await;
-    let page = work
-        .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(keys(&page)[0], "b", "{:?}", page.cards);
-    let reason = &page.cards[0].reasons[0];
-    assert_eq!(
-        (reason.via, reason.field),
-        (MatchVia::Vector, MatchField::Body)
-    );
-    assert_eq!(page.report.not_embedded_yet, 0);
-    assert!(page.report.not_embedded.is_empty());
-
-    let tagged = work
-        .search_board(&search(vector("tag release")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(keys(&tagged)[0], "a");
-    assert_eq!(tagged.cards[0].reasons[0].field, MatchField::Comment);
-
-    // Written through the plain handle, as any other process would: it waits
-    // until its vector is stored.
-    let c = card(&work, "c", "done", "tomatoes again", "water").await;
-    let later = work
-        .search_board(&search(vector("tomatoes")), Some(&vectors))
-        .await
-        .expect("search");
-    assert!(!keys(&later).contains(&"c"), "{:?}", later.cards);
-    assert_eq!(later.report.not_embedded_yet, 1);
-    store_vectors(&work, &vectors, &[&c.id]).await;
-    let later = work
-        .search_board(&search(vector("tomatoes")), Some(&vectors))
-        .await
-        .expect("search");
-    assert!(keys(&later).contains(&"c"));
-    assert_eq!(later.report.not_embedded_yet, 0);
-
-    let filtered = BoardSearch {
-        columns: Some(BTreeSet::from(["done".to_owned()])),
-        query: vector("tomatoes"),
-        ..BoardSearch::default()
-    };
-    let page = work
-        .search_board(&filtered, Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(
-        keys(&page),
-        vec!["c"],
-        "a vector search honours its filters"
-    );
-    assert_eq!(page.report.not_in_columns, 2);
-}
-
-/// The whole-board read of a search by meaning embeds its query alone and
-/// writes nothing either.
-#[tokio::test]
-async fn a_meaning_search_read_from_the_whole_board_stores_no_vector() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
-    card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
-    note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
-    let f = fixture();
-    let vectors = vectors(&work, f.clone(), 8192)
-        .await
-        .embedding_comments(true);
-    let req = search(vector("water tomatoes garden"));
-
-    for searches in 1..=2 {
-        let page = work
-            .search_board_whole_read_by_meaning(&req, Some(&vectors), None)
-            .await
-            .expect("search");
-        assert_eq!(
-            f.embedded.load(Ordering::SeqCst),
-            searches,
-            "the query alone"
-        );
-        assert!(page.cards.is_empty(), "{:?}", page.cards);
-        assert_eq!(page.report.not_embedded_yet, 3, "two cards and one comment");
-    }
-    assert_eq!(
-        stored_vectors(&vectors).await,
-        0,
-        "the searches stored nothing"
-    );
-}
-
-/// What waits is counted under the search's own policy: only pieces on cards
-/// its filters keep, a withheld column's never, and a comment only while
-/// comments score by meaning.
-#[tokio::test]
-async fn not_embedded_yet_honours_filters_and_comments_off() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let kept = card(&work, "kept", "backlog", "kept card", "otters").await;
-    note(&work, WorkNodeKind::Comment, "kept-c", &kept, "a remark").await;
-    let other = card(&work, "other", "done", "other card", "otters").await;
-    note(&work, WorkNodeKind::Comment, "other-c", &other, "a remark").await;
-    let f = fixture();
-    let off = vectors(&work, f.clone(), 8192).await;
-    let on = vectors(&work, f, 8192).await.embedding_comments(true);
-    let in_backlog = |query: Option<BoardQuery>| BoardSearch {
-        columns: Some(BTreeSet::from(["backlog".to_owned()])),
-        query,
-        ..BoardSearch::default()
-    };
-    let mixed = || {
-        Some(BoardQuery::Mixed {
-            text: "otters".to_owned(),
-            weights: mixed_weights(1.0, 1.0),
-        })
-    };
-    for (label, req, vectors, waiting) in [
-        (
-            "comments off, one column",
-            in_backlog(vector("otters")),
-            &off,
-            1,
-        ),
-        (
-            "comments on, one column",
-            in_backlog(vector("otters")),
-            &on,
-            2,
-        ),
-        ("comments off, mixed", in_backlog(mixed()), &off, 1),
-        (
-            "comments off, every column",
-            search(vector("otters")),
-            &off,
-            2,
-        ),
-        (
-            "comments on, every column",
-            search(vector("otters")),
-            &on,
-            4,
-        ),
-        (
-            "comments on, done withheld",
-            BoardSearch {
-                withheld: BTreeSet::from(["done".to_owned()]),
-                ..search(vector("otters"))
-            },
-            &on,
-            2,
-        ),
-    ] {
-        for (read, page) in [
-            ("narrow", work.search_board(&req, Some(vectors)).await),
-            (
-                "whole",
-                work.search_board_whole_read_by_meaning(&req, Some(vectors), None)
-                    .await,
-            ),
-        ] {
-            let page = page.unwrap_or_else(|e| panic!("{label} {read}: {e}"));
-            assert_eq!(
-                page.report.not_embedded_yet, waiting,
-                "{label} {read}: {:?}",
-                page.report
-            );
-            assert!(page.report.not_embedded.is_empty(), "{label} {read}");
-        }
-    }
-}
-
-/// A piece the model refused as over its input cap is named as not embedded
-/// and never counted as waiting: no later embed can reach it. A query over the
-/// cap is refused.
-#[tokio::test]
-async fn a_piece_the_model_refused_is_named_and_never_counted_as_waiting() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let short = card(&work, "short", "backlog", "short", "brief").await;
-    let long = card(&work, "long", "backlog", "long", &"word ".repeat(200)).await;
-    card(&work, "new", "backlog", "new", "brief again").await;
-    let vectors = vectors(&work, fixture(), 50).await;
-    store_vectors(&work, &vectors, &[&short.id]).await;
-    let refused = pieces(&work, &[&long.id])
-        .await
-        .into_iter()
-        .map(|(row, _)| (row, EmbeddingOutcome::RejectedOverCap))
-        .collect();
-    publish(&vectors, refused).await;
-
-    let req = search(vector("brief"));
-    for (read, page) in [
-        ("narrow", work.search_board(&req, Some(&vectors)).await),
-        (
-            "whole",
-            work.search_board_whole_read_by_meaning(&req, Some(&vectors), None)
-                .await,
-        ),
-    ] {
-        let page = page.unwrap_or_else(|e| panic!("{read}: {e}"));
-        assert_eq!(page.report.not_embedded, vec![long.id.clone()], "{read}");
-        assert_eq!(page.report.not_embedded_yet, 1, "{read}: the new card");
-        assert_eq!(keys(&page), vec!["short"], "{read}");
-        assert_eq!(page.report.not_matched, 2, "{read}");
-    }
-
-    let too_long = work
-        .search_board(&search(vector(&"word ".repeat(200))), Some(&vectors))
-        .await
-        .expect_err("query over cap");
-    assert!(
-        matches!(too_long, WorkError::QueryTooLong { cap: 50, .. }),
-        "{too_long:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_deleted_cards_vectors_close_with_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let gone = card(&work, "gone", "backlog", "vanishing card", "vanishing").await;
-    let kept = card(&work, "kept", "backlog", "kept card", "kept").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
-    store_vectors(&work, &vectors, &[&gone.id, &kept.id]).await;
-    let before = work
-        .search_board(&search(vector("vanishing")), Some(&vectors))
-        .await
-        .expect("search before delete");
-    assert!(
-        keys(&before).contains(&"gone"),
-        "control: {:?}",
-        before.cards
-    );
-    work.delete_card(&gone).await.expect("delete");
-    let page = work
-        .search_board(&search(vector("vanishing")), Some(&vectors))
-        .await
-        .expect("search after delete");
-    assert_eq!(keys(&page), vec!["kept"]);
-    assert_eq!(page.report.newer_than_view, 0);
-}
-
-#[tokio::test]
-async fn a_moved_card_is_still_found_by_vector() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
-    store_vectors(&work, &vectors, &[&moving.id]).await;
-    let before = work
-        .search_board(&search(vector("otters")), Some(&vectors))
-        .await
-        .expect("search before move");
-    assert_eq!(keys(&before), vec!["m"], "control");
-    work.move_card(&moving, orch(), "done", &columns())
-        .await
-        .expect("move");
-    // The store retires a vector with the node version it was made from, and
-    // a move writes a new version: the card waits for its new vector, never
-    // scored by a stale one.
-    let waiting = work
-        .search_board(&search(vector("otters")), Some(&vectors))
-        .await
-        .expect("search after move");
-    assert!(waiting.cards.is_empty(), "{:?}", waiting.cards);
-    assert_eq!(waiting.report.not_embedded_yet, 1);
-    store_vectors(&work, &vectors, &[&moving.id]).await;
-    let page = work
-        .search_board(&search(vector("otters")), Some(&vectors))
-        .await
-        .expect("search after move");
-    assert_eq!(keys(&page), vec!["m"]);
-    assert_eq!(page.cards[0].column.as_deref(), Some("done"));
-    assert_eq!(page.report.not_embedded_yet, 0);
-}
-
 /// Moves `card` to `done` the way board control does, writing its
 /// "Moved from …" line into the card's thread; returns that line's id.
 async fn move_with_line(
@@ -1342,70 +1024,6 @@ async fn move_with_line(
     lines.into_iter().next().expect("line")
 }
 
-/// A board-change line is the board's own record of a move or a pin, not
-/// anyone's words: meaning search never embeds it, and keyword search never
-/// finds a card by it.
-#[tokio::test]
-async fn a_change_line_is_never_embedded_nor_found_by_keyword() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
-    let remark = note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
-    let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
-    let f = fixture();
-    // Comments on, so the change line is the only piece kept out.
-    let vectors = vectors(&work, f.clone(), 8192)
-        .await
-        .embedding_comments(true);
-    let mixed = || {
-        search(Some(BoardQuery::Mixed {
-            text: "otters".to_owned(),
-            weights: mixed_weights(1.0, 1.0),
-        }))
-    };
-
-    let waiting = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect("mixed search");
-    assert_eq!(
-        waiting.report.not_embedded_yet, 2,
-        "the card and its comment, never the change line"
-    );
-    store_vectors(&work, &vectors, &[&moving.id, &remark.id]).await;
-    let page = work
-        .search_board(&mixed(), Some(&vectors))
-        .await
-        .expect("mixed search");
-    assert_eq!(
-        page.report.not_embedded_yet, 0,
-        "the change line never waits"
-    );
-    assert_eq!(f.embedded.load(Ordering::SeqCst), 2, "the queries alone");
-    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
-    assert_eq!(keys(&page), vec!["m"]);
-
-    let found = work
-        .search_board(&search(keyword("moved")), None)
-        .await
-        .expect("keyword search");
-    assert!(keys(&found).is_empty(), "{:?}", found.cards);
-    let remark = work
-        .search_board(&search(keyword("remark")), None)
-        .await
-        .expect("keyword search");
-    assert_eq!(keys(&remark), vec!["m"], "control: a real comment is found");
-    assert!(
-        remark
-            .cards
-            .iter()
-            .flat_map(|card| &card.reasons)
-            .all(|reason| reason.node != line),
-        "{:?}",
-        remark.cards
-    );
-}
-
 /// Changes `card`'s text to `body` through board control, as the person or an
 /// agent edits it, writing its "Edited the text." line into the card's
 /// thread; returns that line's id.
@@ -1441,19 +1059,6 @@ async fn edit_with_line(
         "control: the line holds the words searched for"
     );
     line
-}
-
-/// An edit's line is the board's own record, as a move's is: with comments
-/// embedded, meaning search embeds the edited card and its comment and never
-/// the line, and neither the store's keyword search nor the person's or an
-/// agent's declared search finds a card by a word only the line holds. A real
-/// comment's word is the control. On both stored shapes; the Legacy index is
-/// the one that holds the line's row.
-#[tokio::test]
-async fn an_edit_line_is_never_embedded_nor_found_by_keyword() {
-    for format in BOARD_FORMATS {
-        an_edit_line_is_never_embedded_nor_found_on(format).await;
-    }
 }
 
 async fn an_edit_line_is_never_embedded_nor_found_on(format: BoardFormat) {
@@ -1637,414 +1242,6 @@ async fn neither_declared_search_finds_a_change_line() {
     }
 }
 
-/// Every search leaves board-change lines out: the narrow keyword read, the
-/// whole board read and a mixed search neither return a card for a word only
-/// its line holds, whole or begun, nor name the line as a reason beside a
-/// real match. A real comment's word, whole and begun, is the control.
-#[tokio::test]
-async fn no_search_ever_matches_a_change_line() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let moving = card(&work, "m", "backlog", "moving card", "otters").await;
-    note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
-    let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
-    let names_line = |page: &BoardSearchPage| {
-        page.cards
-            .iter()
-            .flat_map(|card| &card.reasons)
-            .any(|reason| reason.node == line)
-    };
-    async fn both_reads(work: &WorkGraph, text: &str) -> [BoardSearchPage; 2] {
-        let narrow = work
-            .search_board(&search(keyword(text)), None)
-            .await
-            .expect("narrow read");
-        let whole = work
-            .search_board_whole_read(&search(keyword(text)), None)
-            .await
-            .expect("whole read");
-        [narrow, whole]
-    }
-
-    for text in ["remark", "rema"] {
-        for page in both_reads(&work, text).await {
-            assert_eq!(keys(&page), vec!["m"], "control {text}: {:?}", page.cards);
-        }
-    }
-    // "backl" begins only the line's "Backlog": the card's own words hold no such word.
-    for text in ["moved", "backl"] {
-        for page in both_reads(&work, text).await {
-            assert!(keys(&page).is_empty(), "{text}: {:?}", page.cards);
-            assert_eq!(page.matched, hylla_work::MatchCount::Exactly(0), "{text}");
-        }
-    }
-
-    let found = work
-        .search_board(
-            &search(Some(BoardQuery::Mixed {
-                text: "moved otters".to_owned(),
-                weights: mixed_weights(1.0, 1.0),
-            })),
-            Some(&vectors),
-        )
-        .await
-        .expect("a mixed search");
-    assert_eq!(keys(&found), vec!["m"], "the card by its own words");
-    assert!(!names_line(&found), "{:?}", found.cards);
-}
-
-/// A board written before change lines stopped being embedded may hold their
-/// vectors; such a vector never makes its card a meaning match, while a real
-/// comment's vector still does.
-#[tokio::test]
-async fn a_stored_change_line_vector_never_scores() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let said = card(&work, "said", "backlog", "first card", "otters").await;
-    let comment = note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
-    let moved = card(&work, "moved", "backlog", "second card", "zebras").await;
-    let line = move_with_line(&work, &moved, "quokka").await;
-
-    let provider = fixture();
-    let client = OpenAiCompat::new(
-        format!("{}/v1", provider.base_url),
-        FIXTURE_MODEL,
-        None,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-    )
-    .expect("client");
-    let pull = Embedder::embed(&client, &["quokka"])
-        .await
-        .expect("query vector")
-        .remove(0);
-    // Comments on, so a real comment's vector scores beside the change line's.
-    let vectors = vectors_above(&work, fixture(), 8192, 0.5)
-        .await
-        .embedding_comments(true);
-    let row = work
-        .storage()
-        .nodes(NodeQuery::default())
-        .try_collect::<Vec<hylla_model::Node>>()
-        .await
-        .expect("rows")
-        .into_iter()
-        .find(|row| row.core.id == line)
-        .expect("the change line's row");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
-    hylla_search::vector::apply_embedding_outcomes(
-        vectors.graph().storage().as_ref(),
-        &scope,
-        vec![EmbeddingWrite {
-            node_id: line.clone(),
-            facet: EmbeddingFacet::Content,
-            expected_snapshot_start: row.version.snapshot_start,
-            expected_content_fingerprint: row.core.content_fingerprint(),
-            outcome: EmbeddingOutcome::Embedded(pull),
-        }],
-    )
-    .await
-    .expect("an old board's change-line vector");
-    store_vectors(&work, &vectors, &[&said.id, &comment.id, &moved.id]).await;
-
-    let page = work
-        .search_board(&search(vector("quokka")), Some(&vectors))
-        .await
-        .expect("vector search");
-    assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
-    let reason = &page.cards[0].reasons[0];
-    assert_eq!(
-        (reason.via, reason.field),
-        (MatchVia::Vector, MatchField::Comment)
-    );
-    assert_eq!(page.report.newer_than_view, 0);
-}
-
-/// Comments stay out of meaning search unless `board.search` turns
-/// `embed_comments` on: off, a mixed search ranks the card alone and counts no
-/// comment as waiting or not embedded, while keyword still finds the comment.
-/// On, the comment waits for its vector, and scores once it is stored.
-#[tokio::test]
-async fn a_comment_is_embedded_only_when_comments_are_on() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let said = card(&work, "said", "backlog", "moving card", "otters").await;
-    let comment = note(
-        &work,
-        WorkNodeKind::Comment,
-        "said-c",
-        &said,
-        "albatross migration",
-    )
-    .await;
-    let mixed = || {
-        search(Some(BoardQuery::Mixed {
-            text: "albatross".to_owned(),
-            weights: mixed_weights(1.0, 1.0),
-        }))
-    };
-    let f = fixture();
-    let off = vectors(&work, f.clone(), 8192).await;
-    assert!(!off.embeds_comments(), "off unless set");
-    store_vectors(&work, &off, &[&said.id]).await;
-
-    let page = work
-        .search_board(&mixed(), Some(&off))
-        .await
-        .expect("mixed search");
-    assert_eq!(page.report.not_embedded_yet, 0, "no comment waits");
-    assert_eq!(f.embedded.load(Ordering::SeqCst), 1, "the query alone");
-    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
-    assert_eq!(keys(&page), vec!["said"]);
-    let reasons: Vec<_> = page.cards[0]
-        .reasons
-        .iter()
-        .map(|r| (r.via, r.field, r.node.clone()))
-        .collect();
-    assert!(
-        reasons.contains(&(MatchVia::Keyword, MatchField::Comment, comment.id.clone())),
-        "{reasons:?}"
-    );
-    assert!(
-        reasons
-            .iter()
-            .all(|(via, field, _)| (*via, *field) != (MatchVia::Vector, MatchField::Comment)),
-        "{reasons:?}"
-    );
-
-    let on = vectors(&work, f.clone(), 8192)
-        .await
-        .embedding_comments(true);
-    let waiting = work
-        .search_board(&mixed(), Some(&on))
-        .await
-        .expect("mixed search");
-    assert_eq!(waiting.report.not_embedded_yet, 1, "the comment waits");
-    store_vectors(&work, &on, &[&comment.id]).await;
-    let page = work
-        .search_board(&mixed(), Some(&on))
-        .await
-        .expect("mixed search");
-    assert_eq!(page.report.not_embedded_yet, 0);
-    assert_eq!(f.embedded.load(Ordering::SeqCst), 3, "the queries alone");
-    let vector = page.cards[0]
-        .reasons
-        .iter()
-        .find(|r| r.via == MatchVia::Vector)
-        .expect("a meaning reason");
-    assert_eq!(
-        (vector.field, &vector.node),
-        (MatchField::Comment, &comment.id)
-    );
-}
-
-/// A comment vector stored while comments were on never scores once they are
-/// off, even one sitting exactly on the query; turned back on, it scores
-/// again with nothing embedded twice.
-#[tokio::test]
-async fn a_stored_comment_vector_never_scores_while_comments_are_off() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let said = card(&work, "said", "backlog", "first card", "otters").await;
-    let comment = note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
-
-    let provider = fixture();
-    let client = OpenAiCompat::new(
-        format!("{}/v1", provider.base_url),
-        FIXTURE_MODEL,
-        None,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-    )
-    .expect("client");
-    let pull = Embedder::embed(&client, &["quokka"])
-        .await
-        .expect("query vector")
-        .remove(0);
-    let off = vectors_above(&work, fixture(), 8192, 0.5).await;
-    let row = work
-        .storage()
-        .nodes(NodeQuery::default())
-        .try_collect::<Vec<hylla_model::Node>>()
-        .await
-        .expect("rows")
-        .into_iter()
-        .find(|row| row.core.id == comment.id)
-        .expect("the comment's row");
-    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
-    hylla_search::vector::apply_embedding_outcomes(
-        off.graph().storage().as_ref(),
-        &scope,
-        vec![EmbeddingWrite {
-            node_id: comment.id.clone(),
-            facet: EmbeddingFacet::Content,
-            expected_snapshot_start: row.version.snapshot_start,
-            expected_content_fingerprint: row.core.content_fingerprint(),
-            outcome: EmbeddingOutcome::Embedded(pull),
-        }],
-    )
-    .await
-    .expect("a comment vector stored while comments were on");
-    store_vectors(&work, &off, &[&said.id]).await;
-
-    let page = work
-        .search_board(&search(vector("quokka")), Some(&off))
-        .await
-        .expect("vector search");
-    assert!(page.cards.is_empty(), "{:?}", page.cards);
-    assert_eq!(page.report.below_threshold, 1, "the card's own text is far");
-    assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
-
-    let on = vectors_above(&work, fixture(), 8192, 0.5)
-        .await
-        .embedding_comments(true);
-    let page = work
-        .search_board(&search(vector("quokka")), Some(&on))
-        .await
-        .expect("vector search");
-    assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
-    let reason = &page.cards[0].reasons[0];
-    assert_eq!(
-        (reason.field, &reason.node),
-        (MatchField::Comment, &comment.id)
-    );
-    assert_eq!(page.report.not_embedded_yet, 0, "the stored vector is used");
-}
-
-/// A model that fails the query fails the search loudly, by both reads.
-#[tokio::test]
-async fn a_failing_model_fails_the_search_loudly() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    card(&work, "a", "backlog", "t", "b").await;
-    card(&work, "b", "backlog", "u", "c").await;
-    let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(1), PROVIDER_REFUSES);
-    let broken = vectors(&work, down.clone(), 8192).await;
-    let req = search(vector("t"));
-    for (read, answer) in [
-        ("narrow", work.search_board(&req, Some(&broken)).await),
-        (
-            "whole",
-            work.search_board_whole_read_by_meaning(&req, Some(&broken), None)
-                .await,
-        ),
-    ] {
-        let err = answer.expect_err("model down");
-        assert!(
-            matches!(err, WorkError::Embedding { .. }),
-            "{read}: {err:?}"
-        );
-    }
-}
-
-/// Each card's mixed score is the corpus fusion stage's: its keyword score and
-/// its vector score, each put on the declared range by the corpus
-/// normalisers, averaged by the declared weights, a leg that did not rank it
-/// counting 0. It keeps both legs' reasons.
-#[tokio::test]
-async fn mixed_search_fuses_both_rankings_by_the_corpus_fusion_stage() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let both = card(
-        &work,
-        "both",
-        "backlog",
-        "kestrel flight",
-        "kestrel flight plan",
-    )
-    .await;
-    let kw = card(
-        &work,
-        "kw",
-        "backlog",
-        "notes",
-        "kestrel among many other unrelated words here",
-    )
-    .await;
-    let other = card(&work, "other", "backlog", "garden", "water the tomatoes").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
-    store_vectors(&work, &vectors, &[&both.id, &kw.id, &other.id]).await;
-    let text = "kestrel flight";
-    let weights = mixed_weights(1.0, 0.5);
-    let kw = work
-        .search_board(&search(keyword(text)), None)
-        .await
-        .expect("keyword");
-    let vc = work
-        .search_board(&search(vector(text)), Some(&vectors))
-        .await
-        .expect("vector");
-    let mixed = work
-        .search_board(
-            &search(Some(BoardQuery::Mixed {
-                text: text.to_owned(),
-                weights,
-            })),
-            Some(&vectors),
-        )
-        .await
-        .expect("mixed");
-    assert_eq!(
-        keys(&kw),
-        vec!["both", "kw"],
-        "bm25 favours the denser match"
-    );
-    assert_eq!(
-        mixed.cards.len(),
-        3,
-        "the vector list ranks every embedded card"
-    );
-    let raw = |page: &BoardSearchPage, key: &str| {
-        page.cards
-            .iter()
-            .find(|c| c.key == key)
-            .and_then(|c| c.score)
-    };
-    for hit in &mixed.cards {
-        #[allow(clippy::cast_possible_truncation)]
-        let keyword = raw(&kw, &hit.key).map_or(0.0, |s| {
-            f64::from(hylla_search::normalize_relevance(
-                s as f32,
-                weights.relevance_half_saturation,
-                weights.base_scale,
-            ))
-        });
-        #[allow(clippy::cast_possible_truncation)]
-        let vector = raw(&vc, &hit.key).map_or(0.0, |s| {
-            f64::from(hylla_search::normalize_cosine(s as f32, weights.base_scale))
-        });
-        let expected = (keyword * weights.keyword.get() + vector * weights.vector.get())
-            / (weights.keyword.get() + weights.vector.get());
-        let got = hit.score.expect("scored");
-        assert!(
-            (got - expected).abs() < 1e-4,
-            "{}: {got} vs {expected}",
-            hit.key
-        );
-    }
-    assert!(
-        raw(&kw, "other").is_none(),
-        "control: one card is ranked by meaning alone"
-    );
-    let scores: Vec<f64> = mixed
-        .cards
-        .iter()
-        .map(|c| c.score.expect("scored"))
-        .collect();
-    assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
-    assert_eq!(mixed.cards[0].key, "both");
-    let vias: BTreeSet<_> = mixed.cards[0]
-        .reasons
-        .iter()
-        .map(|r| format!("{:?}", r.via))
-        .collect();
-    assert_eq!(
-        vias,
-        BTreeSet::from(["Keyword".to_owned(), "Vector".to_owned()])
-    );
-}
-
 #[tokio::test]
 async fn vectors_need_a_file_and_a_matching_width() {
     let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory_as(
@@ -2095,359 +1292,1168 @@ async fn vectors_need_a_file_and_a_matching_width() {
         .expect("control: 1.0 is a cosine");
 }
 
-/// Meaning search returns only cards whose nearest piece reaches the
-/// threshold declared for the model, best first, and counts the rest, so a
-/// card is never cut silently. Mixed search holds its vector leg to it too.
-#[tokio::test]
-async fn meaning_search_returns_only_cards_at_or_above_the_models_threshold() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let garden = card(&work, "garden", "backlog", "garden", "water the tomatoes").await;
-    let half = card(&work, "half", "backlog", "tomatoes", "release build").await;
-    let far = card(&work, "far", "backlog", "release", "ship the build").await;
-    let f = fixture();
-    let query = "water tomatoes";
-    let every = vectors(&work, f.clone(), 8192).await;
-    store_vectors(&work, &every, &[&garden.id, &half.id, &far.id]).await;
+mod real_wait {
+    use super::*;
 
-    // The similarities the fixture gives, best first, so each threshold
-    // below sits between two of them.
-    let all = work
-        .search_board(&search(vector(query)), Some(&every))
-        .await
-        .expect("search");
-    assert_eq!(all.report.below_threshold, 0);
-    let ranked: Vec<(&str, f64)> = all
-        .cards
-        .iter()
-        .map(|c| (c.key.as_str(), c.score.expect("scored")))
-        .collect();
-    assert_eq!(ranked.len(), 3, "{ranked:?}");
-    let [(first, s1), (second, s2), (third, s3)] = ranked[..] else {
-        unreachable!()
-    };
-    assert!(
-        s1 > s2 && s2 > s3,
-        "three distinct similarities: {ranked:?}"
-    );
+    /// A search by meaning embeds its query alone and writes nothing: a piece with
+    /// no vector yet is counted as waiting, never sent to the model, and found by
+    /// meaning once the board's embed worker has stored its vector.
+    #[tokio::test]
+    async fn a_meaning_search_embeds_only_the_query_and_counts_what_waits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
+        let b = card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
+        let comment = note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
+        let f = fixture();
+        let vectors = vectors(&work, f.clone(), 8192)
+            .await
+            .embedding_comments(true);
 
-    let between = (s2 + s3) / 2.0;
-    let page = work
-        .search_board(
-            &search(vector(query)),
-            Some(&vectors_above(&work, f.clone(), 8192, between).await),
-        )
-        .await
-        .expect("search");
-    assert_eq!(keys(&page), vec![first, second], "best first");
-    assert_eq!(page.report.below_threshold, 1);
-    assert_eq!(page.report.not_matched, 1);
-    assert!(
-        page.cards
-            .iter()
-            .all(|c| c.score.is_some_and(|s| s >= between))
-    );
-
-    // Exactly at the threshold is kept.
-    let at = work
-        .search_board(
-            &search(vector(query)),
-            Some(&vectors_above(&work, f.clone(), 8192, s2).await),
-        )
-        .await
-        .expect("search");
-    assert_eq!(keys(&at), vec![first, second]);
-
-    // Mixed holds its meaning leg to the threshold: only the first card is
-    // near enough, and the others come back only by a word they hold.
-    let high = (s1 + s2) / 2.0;
-    let mixed = work
-        .search_board(
-            &search(Some(BoardQuery::Mixed {
-                text: query.to_owned(),
-                weights: mixed_weights(1.0, 1.0),
-            })),
-            Some(&vectors_above(&work, f, 8192, high).await),
-        )
-        .await
-        .expect("mixed");
-    assert_eq!(mixed.report.below_threshold, 2);
-    let words = work
-        .search_board(&search(keyword(query)), None)
-        .await
-        .expect("keyword");
-    let by_word: BTreeSet<&str> = keys(&words).into_iter().collect();
-    assert!(
-        !by_word.contains(third),
-        "control: {third} holds no query word"
-    );
-    let mut expected: BTreeSet<&str> = by_word.clone();
-    expected.insert(first);
-    assert_eq!(keys(&mixed).into_iter().collect::<BTreeSet<_>>(), expected);
-    for hit in &mixed.cards {
-        let by_meaning = hit.reasons.iter().any(|r| r.via == MatchVia::Vector);
+        let waiting = work
+            .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(f.embedded.load(Ordering::SeqCst), 1, "the query alone");
+        assert!(waiting.cards.is_empty(), "{:?}", waiting.cards);
         assert_eq!(
-            by_meaning,
-            hit.key == first,
-            "{}: {:?}",
-            hit.key,
-            hit.reasons
+            waiting.report.not_embedded_yet, 3,
+            "two cards and one comment"
         );
-    }
-}
-
-/// With comments on, a comment, a question and an answer are each their own
-/// embedded unit, so a search by the meaning of any one of them finds the card
-/// it is on, and says which piece matched.
-#[tokio::test]
-async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let a = card(&work, "a", "backlog", "plain card", "nothing here").await;
-    let comment = note(
-        &work,
-        WorkNodeKind::Comment,
-        "a-c",
-        &a,
-        "albatross migration",
-    )
-    .await;
-    let b = card(&work, "b", "backlog", "second", "nothing either").await;
-    let question = ask(&work, "b-q", &b, "lighthouse", "keeper lighthouse").await;
-    let c = card(&work, "c", "backlog", "third", "still nothing").await;
-    let other = ask(&work, "c-q", &c, "anything", "any route").await;
-    let answer = work
-        .answer(&other, orch(), "submarine periscope")
-        .await
-        .expect("answer");
-    let vectors = vectors(&work, fixture(), 8192)
-        .await
-        .embedding_comments(true);
-
-    let first = work
-        .search_board(&search(vector("albatross migration")), Some(&vectors))
-        .await
-        .expect("search");
-    assert_eq!(
-        first.report.not_embedded_yet, 7,
-        "three cards, one comment, two questions, one answer"
-    );
-    let units = [
-        &a.id,
-        &b.id,
-        &c.id,
-        &comment.id,
-        &question.id,
-        &other.id,
-        &answer.id,
-    ];
-    store_vectors(&work, &vectors, &units).await;
-    for (text, key, field, node) in [
-        ("albatross migration", "a", MatchField::Comment, &comment.id),
-        ("keeper lighthouse", "b", MatchField::Question, &question.id),
-        ("submarine periscope", "c", MatchField::Answer, &answer.id),
-    ] {
-        let page = work
-            .search_board(&search(vector(text)), Some(&vectors))
+        assert_eq!(waiting.report.embedded_now, 0);
+        assert!(waiting.report.not_embedded.is_empty(), "none was refused");
+        let again = work
+            .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
             .await
             .expect("search");
-        assert_eq!(keys(&page)[0], key, "{text}: {:?}", page.cards);
+        assert_eq!(
+            f.embedded.load(Ordering::SeqCst),
+            2,
+            "the query alone, again"
+        );
+        assert_eq!(again.report.not_embedded_yet, 3);
+        assert_eq!(
+            stored_vectors(&vectors).await,
+            0,
+            "the searches stored nothing"
+        );
+
+        store_vectors(&work, &vectors, &[&a.id, &b.id, &comment.id]).await;
+        let page = work
+            .search_board(&search(vector("water tomatoes garden")), Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(keys(&page)[0], "b", "{:?}", page.cards);
         let reason = &page.cards[0].reasons[0];
-        assert_eq!((reason.field, &reason.node), (field, node), "{text}");
-        assert_eq!(page.report.not_embedded_yet, 0, "every unit stored");
-    }
-}
-
-/// The same `work.db` file holding rows of another branch of this board and
-/// of another project. Neither a keyword, a vector nor a mixed search returns
-/// any of their cards, comments, questions or answers, though the rows are in
-/// the file, searchable, and the foreign vectors sit exactly on the query.
-#[tokio::test]
-async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() {
-    use hylla_model::{ChangeSet, EdgeQuery, NodeIdBuilder, SearchQuery, Snapshot, SnapshotWindow};
-
-    // The other board, written by the real work graph in its own file.
-    let donor_dir = tempfile::tempdir().expect("tempdir");
-    let donor = open(&donor_dir).await;
-    let secret = card(&donor, "secret", "backlog", "zeppelin", "moor it").await;
-    note(
-        &donor,
-        WorkNodeKind::Comment,
-        "secret-c",
-        &secret,
-        "quokka zeppelin",
-    )
-    .await;
-    let q = ask(&donor, "secret-q", &secret, "zeppelin", "quokka zeppelin").await;
-    donor
-        .answer(&q, orch(), "quokka zeppelin")
-        .await
-        .expect("answer");
-    let own = donor
-        .search_board(&search(keyword("quokka")), None)
-        .await
-        .expect("donor search");
-    assert_eq!(
-        keys(&own),
-        vec!["secret"],
-        "control: the words are findable"
-    );
-    let rows: Vec<hylla_model::Node> = donor
-        .storage()
-        .nodes(NodeQuery::default())
-        .try_collect()
-        .await
-        .expect("donor rows");
-    let links: Vec<hylla_model::Edge> = donor
-        .storage()
-        .edges(EdgeQuery::default())
-        .try_collect()
-        .await
-        .expect("donor edges");
-    assert!(
-        rows.len() >= 4 && !links.is_empty(),
-        "control: a whole thread"
-    );
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let work = open(&dir).await;
-    let mine = card(&work, "mine", "backlog", "airship", "moor the airship").await;
-    let vectors = vectors(&work, fixture(), 8192).await;
-    store_vectors(&work, &vectors, &[&mine.id]).await;
-    let store = vectors.graph().storage().as_ref();
-    let provider = fixture();
-    let client = OpenAiCompat::new(
-        format!("{}/v1", provider.base_url),
-        FIXTURE_MODEL,
-        None,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-    )
-    .expect("client");
-    let pull = Embedder::embed(&client, &["quokka zeppelin"])
-        .await
-        .expect("query vector")
-        .remove(0);
-    let once = SnapshotWindow::open(Snapshot::committed(1).expect("snapshot"));
-    let foreign_prefixes = ["hylla.work@feature/", "other.project@main/"];
-    for (artifact, branch) in [("hylla.work", "feature"), ("other.project", "main")] {
-        let foreign = ArtifactRef::new(artifact, branch).expect("artifact");
-        let scope = Scope::Artifact(foreign.clone());
-        let moved = |id: &hylla_model::NodeId| {
-            let rest = id
-                .as_str()
-                .strip_prefix("hylla.work@main/")
-                .expect("a work id");
-            NodeIdBuilder::new(&foreign).segment(rest).build()
-        };
-        let nodes: Vec<hylla_model::Node> = rows
-            .iter()
-            .map(|row| {
-                let mut row = row.clone();
-                row.core.id = moved(&row.core.id);
-                row.core.scope = scope.clone();
-                row.version = once;
-                row
-            })
-            .collect();
-        let edges = links
-            .iter()
-            .map(|edge| {
-                let mut edge = edge.clone();
-                edge.from = moved(&edge.from);
-                edge.to = moved(&edge.to);
-                edge.scope = scope.clone();
-                edge.version = once;
-                edge
-            })
-            .collect();
-        work.storage()
-            .apply(ChangeSet {
-                scope: scope.clone(),
-                evict_file_paths: Vec::new(),
-                nodes: nodes.clone(),
-                edges,
-            })
-            .await
-            .expect("foreign rows");
-        let writes = nodes
-            .iter()
-            .map(|node| EmbeddingWrite {
-                node_id: node.core.id.clone(),
-                facet: EmbeddingFacet::Content,
-                expected_snapshot_start: node.version.snapshot_start,
-                expected_content_fingerprint: node.core.content_fingerprint(),
-                outcome: EmbeddingOutcome::Embedded(pull.clone()),
-            })
-            .collect();
-        hylla_search::vector::apply_embedding_outcomes(store, &scope, writes)
-            .await
-            .expect("foreign vectors");
-    }
-
-    // Controls: the foreign rows are in this file, and an unscoped read of the
-    // same index returns them.
-    let unscoped = hylla_search::search(
-        work.storage().as_ref(),
-        SearchQuery {
-            query: "quokka".to_owned(),
-            ..SearchQuery::default()
-        },
-    )
-    .await
-    .expect("unscoped keyword");
-    let near = hylla_search::vector_search(
-        store,
-        &pull,
-        NonZeroU32::new(64).expect("non-zero"),
-        None,
-        VectorSearchMode::Exact,
-    )
-    .await
-    .expect("unscoped vector");
-    for prefix in foreign_prefixes {
-        assert!(
-            unscoped
-                .items
-                .iter()
-                .any(|h| h.id.as_str().starts_with(prefix)),
-            "control: {prefix} keyword rows are in the file"
+        assert_eq!(
+            (reason.via, reason.field),
+            (MatchVia::Vector, MatchField::Body)
         );
-        assert!(
-            near.iter().any(|h| h.id.as_str().starts_with(prefix)),
-            "control: {prefix} vectors are in the file"
-        );
-    }
+        assert_eq!(page.report.not_embedded_yet, 0);
+        assert!(page.report.not_embedded.is_empty());
 
-    let none = work
-        .search_board(&search(keyword("quokka zeppelin")), None)
-        .await
-        .expect("keyword");
-    assert!(none.cards.is_empty(), "{:?}", none.cards);
-    assert_eq!(none.matched, hylla_work::MatchCount::Exactly(0));
-    assert_eq!(none.report.on_board, 1, "only this board's card is counted");
-    for query in [
-        vector("quokka zeppelin"),
-        Some(BoardQuery::Mixed {
-            text: "quokka zeppelin".to_owned(),
-            weights: mixed_weights(1.0, 1.0),
-        }),
-    ] {
-        let page = work
-            .search_board(&search(query), Some(&vectors))
+        let tagged = work
+            .search_board(&search(vector("tag release")), Some(&vectors))
             .await
             .expect("search");
-        assert_eq!(keys(&page), vec!["mine"], "{:?}", page.cards);
-        for reason in page.cards.iter().flat_map(|c| &c.reasons) {
-            assert!(
-                reason.node.as_str().starts_with("hylla.work@main/"),
-                "{reason:?}"
+        assert_eq!(keys(&tagged)[0], "a");
+        assert_eq!(tagged.cards[0].reasons[0].field, MatchField::Comment);
+
+        // Written through the plain handle, as any other process would: it waits
+        // until its vector is stored.
+        let c = card(&work, "c", "done", "tomatoes again", "water").await;
+        let later = work
+            .search_board(&search(vector("tomatoes")), Some(&vectors))
+            .await
+            .expect("search");
+        assert!(!keys(&later).contains(&"c"), "{:?}", later.cards);
+        assert_eq!(later.report.not_embedded_yet, 1);
+        store_vectors(&work, &vectors, &[&c.id]).await;
+        let later = work
+            .search_board(&search(vector("tomatoes")), Some(&vectors))
+            .await
+            .expect("search");
+        assert!(keys(&later).contains(&"c"));
+        assert_eq!(later.report.not_embedded_yet, 0);
+
+        let filtered = BoardSearch {
+            columns: Some(BTreeSet::from(["done".to_owned()])),
+            query: vector("tomatoes"),
+            ..BoardSearch::default()
+        };
+        let page = work
+            .search_board(&filtered, Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(
+            keys(&page),
+            vec!["c"],
+            "a vector search honours its filters"
+        );
+        assert_eq!(page.report.not_in_columns, 2);
+    }
+
+    /// The whole-board read of a search by meaning embeds its query alone and
+    /// writes nothing either.
+    #[tokio::test]
+    async fn a_meaning_search_read_from_the_whole_board_stores_no_vector() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let a = card(&work, "a", "backlog", "release checklist", "ship the build").await;
+        card(&work, "b", "backlog", "garden notes", "water the tomatoes").await;
+        note(&work, WorkNodeKind::Comment, "a-c", &a, "tag the release").await;
+        let f = fixture();
+        let vectors = vectors(&work, f.clone(), 8192)
+            .await
+            .embedding_comments(true);
+        let req = search(vector("water tomatoes garden"));
+
+        for searches in 1..=2 {
+            let page = work
+                .search_board_whole_read_by_meaning(&req, Some(&vectors), None)
+                .await
+                .expect("search");
+            assert_eq!(
+                f.embedded.load(Ordering::SeqCst),
+                searches,
+                "the query alone"
             );
+            assert!(page.cards.is_empty(), "{:?}", page.cards);
+            assert_eq!(page.report.not_embedded_yet, 3, "two cards and one comment");
         }
         assert_eq!(
-            page.report.newer_than_view, 0,
-            "no foreign vector was even seen"
+            stored_vectors(&vectors).await,
+            0,
+            "the searches stored nothing"
         );
+    }
+
+    /// What waits is counted under the search's own policy: only pieces on cards
+    /// its filters keep, a withheld column's never, and a comment only while
+    /// comments score by meaning.
+    #[tokio::test]
+    async fn not_embedded_yet_honours_filters_and_comments_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let kept = card(&work, "kept", "backlog", "kept card", "otters").await;
+        note(&work, WorkNodeKind::Comment, "kept-c", &kept, "a remark").await;
+        let other = card(&work, "other", "done", "other card", "otters").await;
+        note(&work, WorkNodeKind::Comment, "other-c", &other, "a remark").await;
+        let f = fixture();
+        let off = vectors(&work, f.clone(), 8192).await;
+        let on = vectors(&work, f, 8192).await.embedding_comments(true);
+        let in_backlog = |query: Option<BoardQuery>| BoardSearch {
+            columns: Some(BTreeSet::from(["backlog".to_owned()])),
+            query,
+            ..BoardSearch::default()
+        };
+        let mixed = || {
+            Some(BoardQuery::Mixed {
+                text: "otters".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            })
+        };
+        for (label, req, vectors, waiting) in [
+            (
+                "comments off, one column",
+                in_backlog(vector("otters")),
+                &off,
+                1,
+            ),
+            (
+                "comments on, one column",
+                in_backlog(vector("otters")),
+                &on,
+                2,
+            ),
+            ("comments off, mixed", in_backlog(mixed()), &off, 1),
+            (
+                "comments off, every column",
+                search(vector("otters")),
+                &off,
+                2,
+            ),
+            (
+                "comments on, every column",
+                search(vector("otters")),
+                &on,
+                4,
+            ),
+            (
+                "comments on, done withheld",
+                BoardSearch {
+                    withheld: BTreeSet::from(["done".to_owned()]),
+                    ..search(vector("otters"))
+                },
+                &on,
+                2,
+            ),
+        ] {
+            for (read, page) in [
+                ("narrow", work.search_board(&req, Some(vectors)).await),
+                (
+                    "whole",
+                    work.search_board_whole_read_by_meaning(&req, Some(vectors), None)
+                        .await,
+                ),
+            ] {
+                let page = page.unwrap_or_else(|e| panic!("{label} {read}: {e}"));
+                assert_eq!(
+                    page.report.not_embedded_yet, waiting,
+                    "{label} {read}: {:?}",
+                    page.report
+                );
+                assert!(page.report.not_embedded.is_empty(), "{label} {read}");
+            }
+        }
+    }
+
+    /// A piece the model refused as over its input cap is named as not embedded
+    /// and never counted as waiting: no later embed can reach it. A query over the
+    /// cap is refused.
+    #[tokio::test]
+    async fn a_piece_the_model_refused_is_named_and_never_counted_as_waiting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let short = card(&work, "short", "backlog", "short", "brief").await;
+        let long = card(&work, "long", "backlog", "long", &"word ".repeat(200)).await;
+        card(&work, "new", "backlog", "new", "brief again").await;
+        let vectors = vectors(&work, fixture(), 50).await;
+        store_vectors(&work, &vectors, &[&short.id]).await;
+        let refused = pieces(&work, &[&long.id])
+            .await
+            .into_iter()
+            .map(|(row, _)| (row, EmbeddingOutcome::RejectedOverCap))
+            .collect();
+        publish(&vectors, refused).await;
+
+        let req = search(vector("brief"));
+        for (read, page) in [
+            ("narrow", work.search_board(&req, Some(&vectors)).await),
+            (
+                "whole",
+                work.search_board_whole_read_by_meaning(&req, Some(&vectors), None)
+                    .await,
+            ),
+        ] {
+            let page = page.unwrap_or_else(|e| panic!("{read}: {e}"));
+            assert_eq!(page.report.not_embedded, vec![long.id.clone()], "{read}");
+            assert_eq!(page.report.not_embedded_yet, 1, "{read}: the new card");
+            assert_eq!(keys(&page), vec!["short"], "{read}");
+            assert_eq!(page.report.not_matched, 2, "{read}");
+        }
+
+        let too_long = work
+            .search_board(&search(vector(&"word ".repeat(200))), Some(&vectors))
+            .await
+            .expect_err("query over cap");
+        assert!(
+            matches!(too_long, WorkError::QueryTooLong { cap: 50, .. }),
+            "{too_long:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_cards_vectors_close_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let gone = card(&work, "gone", "backlog", "vanishing card", "vanishing").await;
+        let kept = card(&work, "kept", "backlog", "kept card", "kept").await;
+        let vectors = vectors(&work, fixture(), 8192).await;
+        store_vectors(&work, &vectors, &[&gone.id, &kept.id]).await;
+        let before = work
+            .search_board(&search(vector("vanishing")), Some(&vectors))
+            .await
+            .expect("search before delete");
+        assert!(
+            keys(&before).contains(&"gone"),
+            "control: {:?}",
+            before.cards
+        );
+        work.delete_card(&gone).await.expect("delete");
+        let page = work
+            .search_board(&search(vector("vanishing")), Some(&vectors))
+            .await
+            .expect("search after delete");
+        assert_eq!(keys(&page), vec!["kept"]);
+        assert_eq!(page.report.newer_than_view, 0);
+    }
+
+    #[tokio::test]
+    async fn a_moved_card_is_still_found_by_vector() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+        let vectors = vectors(&work, fixture(), 8192).await;
+        store_vectors(&work, &vectors, &[&moving.id]).await;
+        let before = work
+            .search_board(&search(vector("otters")), Some(&vectors))
+            .await
+            .expect("search before move");
+        assert_eq!(keys(&before), vec!["m"], "control");
+        work.move_card(&moving, orch(), "done", &columns())
+            .await
+            .expect("move");
+        // The store retires a vector with the node version it was made from, and
+        // a move writes a new version: the card waits for its new vector, never
+        // scored by a stale one.
+        let waiting = work
+            .search_board(&search(vector("otters")), Some(&vectors))
+            .await
+            .expect("search after move");
+        assert!(waiting.cards.is_empty(), "{:?}", waiting.cards);
+        assert_eq!(waiting.report.not_embedded_yet, 1);
+        store_vectors(&work, &vectors, &[&moving.id]).await;
+        let page = work
+            .search_board(&search(vector("otters")), Some(&vectors))
+            .await
+            .expect("search after move");
+        assert_eq!(keys(&page), vec!["m"]);
+        assert_eq!(page.cards[0].column.as_deref(), Some("done"));
+        assert_eq!(page.report.not_embedded_yet, 0);
+    }
+
+    /// A board-change line is the board's own record of a move or a pin, not
+    /// anyone's words: meaning search never embeds it, and keyword search never
+    /// finds a card by it.
+    #[tokio::test]
+    async fn a_change_line_is_never_embedded_nor_found_by_keyword() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+        let remark = note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
+        let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
+        let f = fixture();
+        // Comments on, so the change line is the only piece kept out.
+        let vectors = vectors(&work, f.clone(), 8192)
+            .await
+            .embedding_comments(true);
+        let mixed = || {
+            search(Some(BoardQuery::Mixed {
+                text: "otters".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            }))
+        };
+
+        let waiting = work
+            .search_board(&mixed(), Some(&vectors))
+            .await
+            .expect("mixed search");
+        assert_eq!(
+            waiting.report.not_embedded_yet, 2,
+            "the card and its comment, never the change line"
+        );
+        store_vectors(&work, &vectors, &[&moving.id, &remark.id]).await;
+        let page = work
+            .search_board(&mixed(), Some(&vectors))
+            .await
+            .expect("mixed search");
+        assert_eq!(
+            page.report.not_embedded_yet, 0,
+            "the change line never waits"
+        );
+        assert_eq!(f.embedded.load(Ordering::SeqCst), 2, "the queries alone");
+        assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+        assert_eq!(keys(&page), vec!["m"]);
+
+        let found = work
+            .search_board(&search(keyword("moved")), None)
+            .await
+            .expect("keyword search");
+        assert!(keys(&found).is_empty(), "{:?}", found.cards);
+        let remark = work
+            .search_board(&search(keyword("remark")), None)
+            .await
+            .expect("keyword search");
+        assert_eq!(keys(&remark), vec!["m"], "control: a real comment is found");
+        assert!(
+            remark
+                .cards
+                .iter()
+                .flat_map(|card| &card.reasons)
+                .all(|reason| reason.node != line),
+            "{:?}",
+            remark.cards
+        );
+    }
+
+    /// An edit's line is the board's own record, as a move's is: with comments
+    /// embedded, meaning search embeds the edited card and its comment and never
+    /// the line, and neither the store's keyword search nor the person's or an
+    /// agent's declared search finds a card by a word only the line holds. A real
+    /// comment's word is the control. On both stored shapes; the Legacy index is
+    /// the one that holds the line's row.
+    #[tokio::test]
+    async fn an_edit_line_is_never_embedded_nor_found_by_keyword() {
+        for format in BOARD_FORMATS {
+            an_edit_line_is_never_embedded_nor_found_on(format).await;
+        }
+    }
+
+    /// Every search leaves board-change lines out: the narrow keyword read, the
+    /// whole board read and a mixed search neither return a card for a word only
+    /// its line holds, whole or begun, nor name the line as a reason beside a
+    /// real match. A real comment's word, whole and begun, is the control.
+    #[tokio::test]
+    async fn no_search_ever_matches_a_change_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let moving = card(&work, "m", "backlog", "moving card", "otters").await;
+        note(&work, WorkNodeKind::Comment, "m-c", &moving, "a remark").await;
+        let line = move_with_line(&work, &moving, "Moved from Backlog to Done.").await;
+        let vectors = vectors(&work, fixture(), 8192).await;
+        let names_line = |page: &BoardSearchPage| {
+            page.cards
+                .iter()
+                .flat_map(|card| &card.reasons)
+                .any(|reason| reason.node == line)
+        };
+        async fn both_reads(work: &WorkGraph, text: &str) -> [BoardSearchPage; 2] {
+            let narrow = work
+                .search_board(&search(keyword(text)), None)
+                .await
+                .expect("narrow read");
+            let whole = work
+                .search_board_whole_read(&search(keyword(text)), None)
+                .await
+                .expect("whole read");
+            [narrow, whole]
+        }
+
+        for text in ["remark", "rema"] {
+            for page in both_reads(&work, text).await {
+                assert_eq!(keys(&page), vec!["m"], "control {text}: {:?}", page.cards);
+            }
+        }
+        // "backl" begins only the line's "Backlog": the card's own words hold no such word.
+        for text in ["moved", "backl"] {
+            for page in both_reads(&work, text).await {
+                assert!(keys(&page).is_empty(), "{text}: {:?}", page.cards);
+                assert_eq!(page.matched, hylla_work::MatchCount::Exactly(0), "{text}");
+            }
+        }
+
+        let found = work
+            .search_board(
+                &search(Some(BoardQuery::Mixed {
+                    text: "moved otters".to_owned(),
+                    weights: mixed_weights(1.0, 1.0),
+                })),
+                Some(&vectors),
+            )
+            .await
+            .expect("a mixed search");
+        assert_eq!(keys(&found), vec!["m"], "the card by its own words");
+        assert!(!names_line(&found), "{:?}", found.cards);
+    }
+
+    /// A board written before change lines stopped being embedded may hold their
+    /// vectors; such a vector never makes its card a meaning match, while a real
+    /// comment's vector still does.
+    #[tokio::test]
+    async fn a_stored_change_line_vector_never_scores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let said = card(&work, "said", "backlog", "first card", "otters").await;
+        let comment = note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
+        let moved = card(&work, "moved", "backlog", "second card", "zebras").await;
+        let line = move_with_line(&work, &moved, "quokka").await;
+
+        let provider = fixture();
+        let client = OpenAiCompat::new(
+            format!("{}/v1", provider.base_url),
+            FIXTURE_MODEL,
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .expect("client");
+        let pull = Embedder::embed(&client, &["quokka"])
+            .await
+            .expect("query vector")
+            .remove(0);
+        // Comments on, so a real comment's vector scores beside the change line's.
+        let vectors = vectors_above(&work, fixture(), 8192, 0.5)
+            .await
+            .embedding_comments(true);
+        let row = work
+            .storage()
+            .nodes(NodeQuery::default())
+            .try_collect::<Vec<hylla_model::Node>>()
+            .await
+            .expect("rows")
+            .into_iter()
+            .find(|row| row.core.id == line)
+            .expect("the change line's row");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+        hylla_search::vector::apply_embedding_outcomes(
+            vectors.graph().storage().as_ref(),
+            &scope,
+            vec![EmbeddingWrite {
+                node_id: line.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_snapshot_start: row.version.snapshot_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(pull),
+            }],
+        )
+        .await
+        .expect("an old board's change-line vector");
+        store_vectors(&work, &vectors, &[&said.id, &comment.id, &moved.id]).await;
+
+        let page = work
+            .search_board(&search(vector("quokka")), Some(&vectors))
+            .await
+            .expect("vector search");
+        assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
+        let reason = &page.cards[0].reasons[0];
+        assert_eq!(
+            (reason.via, reason.field),
+            (MatchVia::Vector, MatchField::Comment)
+        );
+        assert_eq!(page.report.newer_than_view, 0);
+    }
+
+    /// Comments stay out of meaning search unless `board.search` turns
+    /// `embed_comments` on: off, a mixed search ranks the card alone and counts no
+    /// comment as waiting or not embedded, while keyword still finds the comment.
+    /// On, the comment waits for its vector, and scores once it is stored.
+    #[tokio::test]
+    async fn a_comment_is_embedded_only_when_comments_are_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let said = card(&work, "said", "backlog", "moving card", "otters").await;
+        let comment = note(
+            &work,
+            WorkNodeKind::Comment,
+            "said-c",
+            &said,
+            "albatross migration",
+        )
+        .await;
+        let mixed = || {
+            search(Some(BoardQuery::Mixed {
+                text: "albatross".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            }))
+        };
+        let f = fixture();
+        let off = vectors(&work, f.clone(), 8192).await;
+        assert!(!off.embeds_comments(), "off unless set");
+        store_vectors(&work, &off, &[&said.id]).await;
+
+        let page = work
+            .search_board(&mixed(), Some(&off))
+            .await
+            .expect("mixed search");
+        assert_eq!(page.report.not_embedded_yet, 0, "no comment waits");
+        assert_eq!(f.embedded.load(Ordering::SeqCst), 1, "the query alone");
+        assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+        assert_eq!(keys(&page), vec!["said"]);
+        let reasons: Vec<_> = page.cards[0]
+            .reasons
+            .iter()
+            .map(|r| (r.via, r.field, r.node.clone()))
+            .collect();
+        assert!(
+            reasons.contains(&(MatchVia::Keyword, MatchField::Comment, comment.id.clone())),
+            "{reasons:?}"
+        );
+        assert!(
+            reasons
+                .iter()
+                .all(|(via, field, _)| (*via, *field) != (MatchVia::Vector, MatchField::Comment)),
+            "{reasons:?}"
+        );
+
+        let on = vectors(&work, f.clone(), 8192)
+            .await
+            .embedding_comments(true);
+        let waiting = work
+            .search_board(&mixed(), Some(&on))
+            .await
+            .expect("mixed search");
+        assert_eq!(waiting.report.not_embedded_yet, 1, "the comment waits");
+        store_vectors(&work, &on, &[&comment.id]).await;
+        let page = work
+            .search_board(&mixed(), Some(&on))
+            .await
+            .expect("mixed search");
+        assert_eq!(page.report.not_embedded_yet, 0);
+        assert_eq!(f.embedded.load(Ordering::SeqCst), 3, "the queries alone");
+        let vector = page.cards[0]
+            .reasons
+            .iter()
+            .find(|r| r.via == MatchVia::Vector)
+            .expect("a meaning reason");
+        assert_eq!(
+            (vector.field, &vector.node),
+            (MatchField::Comment, &comment.id)
+        );
+    }
+
+    /// A comment vector stored while comments were on never scores once they are
+    /// off, even one sitting exactly on the query; turned back on, it scores
+    /// again with nothing embedded twice.
+    #[tokio::test]
+    async fn a_stored_comment_vector_never_scores_while_comments_are_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let said = card(&work, "said", "backlog", "first card", "otters").await;
+        let comment = note(&work, WorkNodeKind::Comment, "said-c", &said, "quokka").await;
+
+        let provider = fixture();
+        let client = OpenAiCompat::new(
+            format!("{}/v1", provider.base_url),
+            FIXTURE_MODEL,
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .expect("client");
+        let pull = Embedder::embed(&client, &["quokka"])
+            .await
+            .expect("query vector")
+            .remove(0);
+        let off = vectors_above(&work, fixture(), 8192, 0.5).await;
+        let row = work
+            .storage()
+            .nodes(NodeQuery::default())
+            .try_collect::<Vec<hylla_model::Node>>()
+            .await
+            .expect("rows")
+            .into_iter()
+            .find(|row| row.core.id == comment.id)
+            .expect("the comment's row");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("artifact"));
+        hylla_search::vector::apply_embedding_outcomes(
+            off.graph().storage().as_ref(),
+            &scope,
+            vec![EmbeddingWrite {
+                node_id: comment.id.clone(),
+                facet: EmbeddingFacet::Content,
+                expected_snapshot_start: row.version.snapshot_start,
+                expected_content_fingerprint: row.core.content_fingerprint(),
+                outcome: EmbeddingOutcome::Embedded(pull),
+            }],
+        )
+        .await
+        .expect("a comment vector stored while comments were on");
+        store_vectors(&work, &off, &[&said.id]).await;
+
+        let page = work
+            .search_board(&search(vector("quokka")), Some(&off))
+            .await
+            .expect("vector search");
+        assert!(page.cards.is_empty(), "{:?}", page.cards);
+        assert_eq!(page.report.below_threshold, 1, "the card's own text is far");
+        assert!(page.report.not_embedded.is_empty(), "{:?}", page.report);
+
+        let on = vectors_above(&work, fixture(), 8192, 0.5)
+            .await
+            .embedding_comments(true);
+        let page = work
+            .search_board(&search(vector("quokka")), Some(&on))
+            .await
+            .expect("vector search");
+        assert_eq!(keys(&page), vec!["said"], "{:?}", page.cards);
+        let reason = &page.cards[0].reasons[0];
+        assert_eq!(
+            (reason.field, &reason.node),
+            (MatchField::Comment, &comment.id)
+        );
+        assert_eq!(page.report.not_embedded_yet, 0, "the stored vector is used");
+    }
+
+    /// A model that fails the query fails the search loudly, by both reads.
+    #[tokio::test]
+    async fn a_failing_model_fails_the_search_loudly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        card(&work, "a", "backlog", "t", "b").await;
+        card(&work, "b", "backlog", "u", "c").await;
+        let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(1), PROVIDER_REFUSES);
+        let broken = vectors(&work, down.clone(), 8192).await;
+        let req = search(vector("t"));
+        for (read, answer) in [
+            ("narrow", work.search_board(&req, Some(&broken)).await),
+            (
+                "whole",
+                work.search_board_whole_read_by_meaning(&req, Some(&broken), None)
+                    .await,
+            ),
+        ] {
+            let err = answer.expect_err("model down");
+            assert!(
+                matches!(err, WorkError::Embedding { .. }),
+                "{read}: {err:?}"
+            );
+        }
+    }
+
+    /// Each card's mixed score is the corpus fusion stage's: its keyword score and
+    /// its vector score, each put on the declared range by the corpus
+    /// normalisers, averaged by the declared weights, a leg that did not rank it
+    /// counting 0. It keeps both legs' reasons.
+    #[tokio::test]
+    async fn mixed_search_fuses_both_rankings_by_the_corpus_fusion_stage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let both = card(
+            &work,
+            "both",
+            "backlog",
+            "kestrel flight",
+            "kestrel flight plan",
+        )
+        .await;
+        let kw = card(
+            &work,
+            "kw",
+            "backlog",
+            "notes",
+            "kestrel among many other unrelated words here",
+        )
+        .await;
+        let other = card(&work, "other", "backlog", "garden", "water the tomatoes").await;
+        let vectors = vectors(&work, fixture(), 8192).await;
+        store_vectors(&work, &vectors, &[&both.id, &kw.id, &other.id]).await;
+        let text = "kestrel flight";
+        let weights = mixed_weights(1.0, 0.5);
+        let kw = work
+            .search_board(&search(keyword(text)), None)
+            .await
+            .expect("keyword");
+        let vc = work
+            .search_board(&search(vector(text)), Some(&vectors))
+            .await
+            .expect("vector");
+        let mixed = work
+            .search_board(
+                &search(Some(BoardQuery::Mixed {
+                    text: text.to_owned(),
+                    weights,
+                })),
+                Some(&vectors),
+            )
+            .await
+            .expect("mixed");
+        assert_eq!(
+            keys(&kw),
+            vec!["both", "kw"],
+            "bm25 favours the denser match"
+        );
+        assert_eq!(
+            mixed.cards.len(),
+            3,
+            "the vector list ranks every embedded card"
+        );
+        let raw = |page: &BoardSearchPage, key: &str| {
+            page.cards
+                .iter()
+                .find(|c| c.key == key)
+                .and_then(|c| c.score)
+        };
+        for hit in &mixed.cards {
+            #[allow(clippy::cast_possible_truncation)]
+            let keyword = raw(&kw, &hit.key).map_or(0.0, |s| {
+                f64::from(hylla_search::normalize_relevance(
+                    s as f32,
+                    weights.relevance_half_saturation,
+                    weights.base_scale,
+                ))
+            });
+            #[allow(clippy::cast_possible_truncation)]
+            let vector = raw(&vc, &hit.key).map_or(0.0, |s| {
+                f64::from(hylla_search::normalize_cosine(s as f32, weights.base_scale))
+            });
+            let expected = (keyword * weights.keyword.get() + vector * weights.vector.get())
+                / (weights.keyword.get() + weights.vector.get());
+            let got = hit.score.expect("scored");
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "{}: {got} vs {expected}",
+                hit.key
+            );
+        }
+        assert!(
+            raw(&kw, "other").is_none(),
+            "control: one card is ranked by meaning alone"
+        );
+        let scores: Vec<f64> = mixed
+            .cards
+            .iter()
+            .map(|c| c.score.expect("scored"))
+            .collect();
+        assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
+        assert_eq!(mixed.cards[0].key, "both");
+        let vias: BTreeSet<_> = mixed.cards[0]
+            .reasons
+            .iter()
+            .map(|r| format!("{:?}", r.via))
+            .collect();
+        assert_eq!(
+            vias,
+            BTreeSet::from(["Keyword".to_owned(), "Vector".to_owned()])
+        );
+    }
+
+    /// Meaning search returns only cards whose nearest piece reaches the
+    /// threshold declared for the model, best first, and counts the rest, so a
+    /// card is never cut silently. Mixed search holds its vector leg to it too.
+    #[tokio::test]
+    async fn meaning_search_returns_only_cards_at_or_above_the_models_threshold() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let garden = card(&work, "garden", "backlog", "garden", "water the tomatoes").await;
+        let half = card(&work, "half", "backlog", "tomatoes", "release build").await;
+        let far = card(&work, "far", "backlog", "release", "ship the build").await;
+        let f = fixture();
+        let query = "water tomatoes";
+        let every = vectors(&work, f.clone(), 8192).await;
+        store_vectors(&work, &every, &[&garden.id, &half.id, &far.id]).await;
+
+        // The similarities the fixture gives, best first, so each threshold
+        // below sits between two of them.
+        let all = work
+            .search_board(&search(vector(query)), Some(&every))
+            .await
+            .expect("search");
+        assert_eq!(all.report.below_threshold, 0);
+        let ranked: Vec<(&str, f64)> = all
+            .cards
+            .iter()
+            .map(|c| (c.key.as_str(), c.score.expect("scored")))
+            .collect();
+        assert_eq!(ranked.len(), 3, "{ranked:?}");
+        let [(first, s1), (second, s2), (third, s3)] = ranked[..] else {
+            unreachable!()
+        };
+        assert!(
+            s1 > s2 && s2 > s3,
+            "three distinct similarities: {ranked:?}"
+        );
+
+        let between = (s2 + s3) / 2.0;
+        let page = work
+            .search_board(
+                &search(vector(query)),
+                Some(&vectors_above(&work, f.clone(), 8192, between).await),
+            )
+            .await
+            .expect("search");
+        assert_eq!(keys(&page), vec![first, second], "best first");
+        assert_eq!(page.report.below_threshold, 1);
+        assert_eq!(page.report.not_matched, 1);
+        assert!(
+            page.cards
+                .iter()
+                .all(|c| c.score.is_some_and(|s| s >= between))
+        );
+
+        // Exactly at the threshold is kept.
+        let at = work
+            .search_board(
+                &search(vector(query)),
+                Some(&vectors_above(&work, f.clone(), 8192, s2).await),
+            )
+            .await
+            .expect("search");
+        assert_eq!(keys(&at), vec![first, second]);
+
+        // Mixed holds its meaning leg to the threshold: only the first card is
+        // near enough, and the others come back only by a word they hold.
+        let high = (s1 + s2) / 2.0;
+        let mixed = work
+            .search_board(
+                &search(Some(BoardQuery::Mixed {
+                    text: query.to_owned(),
+                    weights: mixed_weights(1.0, 1.0),
+                })),
+                Some(&vectors_above(&work, f, 8192, high).await),
+            )
+            .await
+            .expect("mixed");
+        assert_eq!(mixed.report.below_threshold, 2);
+        let words = work
+            .search_board(&search(keyword(query)), None)
+            .await
+            .expect("keyword");
+        let by_word: BTreeSet<&str> = keys(&words).into_iter().collect();
+        assert!(
+            !by_word.contains(third),
+            "control: {third} holds no query word"
+        );
+        let mut expected: BTreeSet<&str> = by_word.clone();
+        expected.insert(first);
+        assert_eq!(keys(&mixed).into_iter().collect::<BTreeSet<_>>(), expected);
+        for hit in &mixed.cards {
+            let by_meaning = hit.reasons.iter().any(|r| r.via == MatchVia::Vector);
+            assert_eq!(
+                by_meaning,
+                hit.key == first,
+                "{}: {:?}",
+                hit.key,
+                hit.reasons
+            );
+        }
+    }
+
+    /// With comments on, a comment, a question and an answer are each their own
+    /// embedded unit, so a search by the meaning of any one of them finds the card
+    /// it is on, and says which piece matched.
+    #[tokio::test]
+    async fn every_comment_question_and_answer_is_its_own_unit_and_finds_its_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let a = card(&work, "a", "backlog", "plain card", "nothing here").await;
+        let comment = note(
+            &work,
+            WorkNodeKind::Comment,
+            "a-c",
+            &a,
+            "albatross migration",
+        )
+        .await;
+        let b = card(&work, "b", "backlog", "second", "nothing either").await;
+        let question = ask(&work, "b-q", &b, "lighthouse", "keeper lighthouse").await;
+        let c = card(&work, "c", "backlog", "third", "still nothing").await;
+        let other = ask(&work, "c-q", &c, "anything", "any route").await;
+        let answer = work
+            .answer(&other, orch(), "submarine periscope")
+            .await
+            .expect("answer");
+        let vectors = vectors(&work, fixture(), 8192)
+            .await
+            .embedding_comments(true);
+
+        let first = work
+            .search_board(&search(vector("albatross migration")), Some(&vectors))
+            .await
+            .expect("search");
+        assert_eq!(
+            first.report.not_embedded_yet, 7,
+            "three cards, one comment, two questions, one answer"
+        );
+        let units = [
+            &a.id,
+            &b.id,
+            &c.id,
+            &comment.id,
+            &question.id,
+            &other.id,
+            &answer.id,
+        ];
+        store_vectors(&work, &vectors, &units).await;
+        for (text, key, field, node) in [
+            ("albatross migration", "a", MatchField::Comment, &comment.id),
+            ("keeper lighthouse", "b", MatchField::Question, &question.id),
+            ("submarine periscope", "c", MatchField::Answer, &answer.id),
+        ] {
+            let page = work
+                .search_board(&search(vector(text)), Some(&vectors))
+                .await
+                .expect("search");
+            assert_eq!(keys(&page)[0], key, "{text}: {:?}", page.cards);
+            let reason = &page.cards[0].reasons[0];
+            assert_eq!((reason.field, &reason.node), (field, node), "{text}");
+            assert_eq!(page.report.not_embedded_yet, 0, "every unit stored");
+        }
+    }
+
+    /// The same `work.db` file holding rows of another branch of this board and
+    /// of another project. Neither a keyword, a vector nor a mixed search returns
+    /// any of their cards, comments, questions or answers, though the rows are in
+    /// the file, searchable, and the foreign vectors sit exactly on the query.
+    #[tokio::test]
+    async fn a_search_never_returns_another_branchs_or_projects_cards_or_comments() {
+        use hylla_model::{
+            ChangeSet, EdgeQuery, NodeIdBuilder, SearchQuery, Snapshot, SnapshotWindow,
+        };
+
+        // The other board, written by the real work graph in its own file.
+        let donor_dir = tempfile::tempdir().expect("tempdir");
+        let donor = open(&donor_dir).await;
+        let secret = card(&donor, "secret", "backlog", "zeppelin", "moor it").await;
+        note(
+            &donor,
+            WorkNodeKind::Comment,
+            "secret-c",
+            &secret,
+            "quokka zeppelin",
+        )
+        .await;
+        let q = ask(&donor, "secret-q", &secret, "zeppelin", "quokka zeppelin").await;
+        donor
+            .answer(&q, orch(), "quokka zeppelin")
+            .await
+            .expect("answer");
+        let own = donor
+            .search_board(&search(keyword("quokka")), None)
+            .await
+            .expect("donor search");
+        assert_eq!(
+            keys(&own),
+            vec!["secret"],
+            "control: the words are findable"
+        );
+        let rows: Vec<hylla_model::Node> = donor
+            .storage()
+            .nodes(NodeQuery::default())
+            .try_collect()
+            .await
+            .expect("donor rows");
+        let links: Vec<hylla_model::Edge> = donor
+            .storage()
+            .edges(EdgeQuery::default())
+            .try_collect()
+            .await
+            .expect("donor edges");
+        assert!(
+            rows.len() >= 4 && !links.is_empty(),
+            "control: a whole thread"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mine = card(&work, "mine", "backlog", "airship", "moor the airship").await;
+        let vectors = vectors(&work, fixture(), 8192).await;
+        store_vectors(&work, &vectors, &[&mine.id]).await;
+        let store = vectors.graph().storage().as_ref();
+        let provider = fixture();
+        let client = OpenAiCompat::new(
+            format!("{}/v1", provider.base_url),
+            FIXTURE_MODEL,
+            None,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .expect("client");
+        let pull = Embedder::embed(&client, &["quokka zeppelin"])
+            .await
+            .expect("query vector")
+            .remove(0);
+        let once = SnapshotWindow::open(Snapshot::committed(1).expect("snapshot"));
+        let foreign_prefixes = ["hylla.work@feature/", "other.project@main/"];
+        for (artifact, branch) in [("hylla.work", "feature"), ("other.project", "main")] {
+            let foreign = ArtifactRef::new(artifact, branch).expect("artifact");
+            let scope = Scope::Artifact(foreign.clone());
+            let moved = |id: &hylla_model::NodeId| {
+                let rest = id
+                    .as_str()
+                    .strip_prefix("hylla.work@main/")
+                    .expect("a work id");
+                NodeIdBuilder::new(&foreign).segment(rest).build()
+            };
+            let nodes: Vec<hylla_model::Node> = rows
+                .iter()
+                .map(|row| {
+                    let mut row = row.clone();
+                    row.core.id = moved(&row.core.id);
+                    row.core.scope = scope.clone();
+                    row.version = once;
+                    row
+                })
+                .collect();
+            let edges = links
+                .iter()
+                .map(|edge| {
+                    let mut edge = edge.clone();
+                    edge.from = moved(&edge.from);
+                    edge.to = moved(&edge.to);
+                    edge.scope = scope.clone();
+                    edge.version = once;
+                    edge
+                })
+                .collect();
+            work.storage()
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: nodes.clone(),
+                    edges,
+                })
+                .await
+                .expect("foreign rows");
+            let writes = nodes
+                .iter()
+                .map(|node| EmbeddingWrite {
+                    node_id: node.core.id.clone(),
+                    facet: EmbeddingFacet::Content,
+                    expected_snapshot_start: node.version.snapshot_start,
+                    expected_content_fingerprint: node.core.content_fingerprint(),
+                    outcome: EmbeddingOutcome::Embedded(pull.clone()),
+                })
+                .collect();
+            hylla_search::vector::apply_embedding_outcomes(store, &scope, writes)
+                .await
+                .expect("foreign vectors");
+        }
+
+        // Controls: the foreign rows are in this file, and an unscoped read of the
+        // same index returns them.
+        let unscoped = hylla_search::search(
+            work.storage().as_ref(),
+            SearchQuery {
+                query: "quokka".to_owned(),
+                ..SearchQuery::default()
+            },
+        )
+        .await
+        .expect("unscoped keyword");
+        let near = hylla_search::vector_search(
+            store,
+            &pull,
+            NonZeroU32::new(64).expect("non-zero"),
+            None,
+            VectorSearchMode::Exact,
+        )
+        .await
+        .expect("unscoped vector");
+        for prefix in foreign_prefixes {
+            assert!(
+                unscoped
+                    .items
+                    .iter()
+                    .any(|h| h.id.as_str().starts_with(prefix)),
+                "control: {prefix} keyword rows are in the file"
+            );
+            assert!(
+                near.iter().any(|h| h.id.as_str().starts_with(prefix)),
+                "control: {prefix} vectors are in the file"
+            );
+        }
+
+        let none = work
+            .search_board(&search(keyword("quokka zeppelin")), None)
+            .await
+            .expect("keyword");
+        assert!(none.cards.is_empty(), "{:?}", none.cards);
+        assert_eq!(none.matched, hylla_work::MatchCount::Exactly(0));
+        assert_eq!(none.report.on_board, 1, "only this board's card is counted");
+        for query in [
+            vector("quokka zeppelin"),
+            Some(BoardQuery::Mixed {
+                text: "quokka zeppelin".to_owned(),
+                weights: mixed_weights(1.0, 1.0),
+            }),
+        ] {
+            let page = work
+                .search_board(&search(query), Some(&vectors))
+                .await
+                .expect("search");
+            assert_eq!(keys(&page), vec!["mine"], "{:?}", page.cards);
+            for reason in page.cards.iter().flat_map(|c| &c.reasons) {
+                assert!(
+                    reason.node.as_str().starts_with("hylla.work@main/"),
+                    "{reason:?}"
+                );
+            }
+            assert_eq!(
+                page.report.newer_than_view, 0,
+                "no foreign vector was even seen"
+            );
+        }
     }
 }
 

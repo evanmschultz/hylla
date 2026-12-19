@@ -185,51 +185,6 @@ async fn changed_before_the_send(change: Change) -> (Arc<Rig>, NodeId, RacedPiec
     (rig, card.id, worker)
 }
 
-#[tokio::test]
-async fn embedding_turned_off_before_the_last_check_sends_nothing() {
-    let (rig, card, mut worker) = changed_before_the_send(Change::Off).await;
-
-    let turns = to_the_send(&mut worker).await;
-
-    assert_eq!(
-        rig.requests(),
-        0,
-        "no request reached the provider: {turns:?}"
-    );
-    assert_eq!(turns.last(), Some(&Turn::NothingSent { held: 1, gone: 0 }));
-    untried(&rig, &card);
-    assert_eq!(worker.turn().await, Turn::Off);
-    assert_eq!(rig.requests(), 0);
-
-    let (rig, card, mut worker) = changed_before_the_send(Change::Nothing).await;
-    to_the_send(&mut worker).await;
-    assert_eq!(rig.sent(), vec![TEXT.to_owned()], "the twin sends its text");
-    assert_eq!(rig.open_vectors(&card), 1);
-}
-
-#[tokio::test]
-async fn a_model_changed_before_the_last_check_sends_nothing_then_the_new_model_embeds() {
-    let (rig, card, mut worker) = changed_before_the_send(Change::Model("embed_b")).await;
-
-    let turns = to_the_send(&mut worker).await;
-
-    assert_eq!(rig.requests(), 0, "neither model was asked: {turns:?}");
-    assert_eq!(turns.last(), Some(&Turn::NothingSent { held: 1, gone: 0 }));
-    untried(&rig, &card);
-    // A held piece waits out the hold before it is read again.
-    rig.advance(limits().held_wait_ms);
-    until_idle(&mut worker).await;
-    assert_eq!(rig.sent(), vec![TEXT.to_owned()]);
-    assert_eq!(models(&rig), vec!["fixture-b".to_owned()]);
-    assert_eq!(
-        rig.open_vector_bytes(),
-        vec![(
-            card.as_str().to_owned(),
-            bytes_of(&vector_of("fixture-b", TEXT))
-        )]
-    );
-}
-
 /// Refuses any request of more than one text, so a batch goes one by one.
 fn refuses_batches(call: &EmbeddingsCall) -> EmbeddingsReply {
     if call.inputs.len() > 1 {
@@ -263,65 +218,6 @@ async fn changed_after_the_batch(change: Change) -> (Arc<Rig>, [WorkNode; 2], Ra
     (rig, [first, second], worker)
 }
 
-#[tokio::test]
-async fn embedding_turned_off_after_a_refused_batch_sends_no_single_retry() {
-    let (rig, cards, mut worker) = changed_after_the_batch(Change::Off).await;
-
-    let turns = to_the_send(&mut worker).await;
-
-    assert_eq!(rig.requests(), 1, "only the refused batch: {turns:?}");
-    for card in &cards {
-        untried(&rig, &card.id);
-    }
-    assert_eq!(worker.turn().await, Turn::Off);
-    assert_eq!(rig.requests(), 1);
-}
-
-#[tokio::test]
-async fn a_model_changed_after_a_refused_batch_sends_no_single_retry_then_the_new_one_embeds() {
-    let (rig, cards, mut worker) = changed_after_the_batch(Change::Model("embed_b")).await;
-
-    let turns = to_the_send(&mut worker).await;
-
-    assert_eq!(rig.requests(), 1, "only the refused batch: {turns:?}");
-    for card in &cards {
-        untried(&rig, &card.id);
-    }
-    rig.advance(limits().held_wait_ms);
-    until_idle(&mut worker).await;
-    let models = models(&rig);
-    assert_eq!(models[0], "fixture-a", "the refused batch");
-    assert!(
-        models[1..].iter().all(|m| m == "fixture-b"),
-        "no request to the old model after the change: {models:?}"
-    );
-    for card in &cards {
-        let text = format!("{}\n\n{}", card.title.as_deref().expect("title"), card.body);
-        assert!(
-            rig.open_vector_bytes().contains(&(
-                card.id.as_str().to_owned(),
-                bytes_of(&vector_of("fixture-b", &text))
-            )),
-            "{} holds the new model's vector",
-            card.id
-        );
-    }
-}
-
-#[tokio::test]
-async fn without_a_change_a_refused_batch_retries_each_piece_once() {
-    let (rig, cards, mut worker) = changed_after_the_batch(Change::Nothing).await;
-
-    to_the_send(&mut worker).await;
-
-    let sent = rig.sent();
-    assert_eq!(rig.requests(), 3, "the batch, then each piece: {sent:?}");
-    assert_eq!(sent[2..], ["a\n\none".to_owned(), "b\n\ntwo".to_owned()]);
-    for card in &cards {
-        assert_eq!(rig.open_vectors(&card.id), 1);
-    }
-}
-
 /// The transport refuses the second singleton before dispatch.
 struct RefuseSecondSingle<M>(M);
 
@@ -342,85 +238,6 @@ impl<M: Model> Model for RefuseSecondSingle<M> {
             return Err(ModelFailure::NotSent);
         }
         self.0.embed(generation, texts, timeout_ms, admission).await
-    }
-}
-
-#[tokio::test]
-async fn refusal_after_one_singleton_keeps_its_answer_and_leaves_the_other_untried() {
-    let rig = Rig::answering("embed_a", true, Box::new(refuses_batches)).await;
-    let a = rig.card("a", "todo", "a", "one").await;
-    let b = rig.card("b", "todo", "b", "two").await;
-    let ports = rig.ports();
-    let mut worker = Worker::new(
-        ports.store,
-        ports.pieces,
-        RefuseSecondSingle(ports.model),
-        ports.timer,
-        worker_config(),
-        "owner-a",
-    );
-    for _ in 0..10 {
-        if worker.turn().await == Turn::PolicyMoving {
-            break;
-        }
-    }
-    assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo", "a\n\none"]);
-    assert_eq!(rig.open_vectors(&a.id), 1);
-    assert_eq!(rig.queue_row(&a.id), None);
-    untried(&rig, &b.id);
-}
-
-/// The first partition succeeds. The second is refused. Turning embedding
-/// off before publication must withdraw the earlier answer.
-#[tokio::test]
-async fn partial_partition_publishes_only_still_allowed_answers() {
-    for change in [Change::Nothing, Change::Off] {
-        let rig = Arc::new(
-            Rig::answering(
-                "embed_single",
-                false,
-                Box::new(|call| {
-                    if call.inputs.iter().any(|text| text == "b\n\ntwo") {
-                        EmbeddingsReply::Status(429, "rate limited".into())
-                    } else {
-                        rig::vectors(call)
-                    }
-                }),
-            )
-            .await,
-        );
-        let a = rig.card("a", "todo", "a", "one").await;
-        let b = rig.card("b", "todo", "b", "two").await;
-        let allowed = matches!(change, Change::Nothing);
-        let ports = rig.ports();
-        let model = AfterTheBatch {
-            inner: ports.model,
-            rig: Arc::clone(&rig),
-            change,
-            calls: AtomicUsize::new(0),
-        };
-        let mut worker = Worker::new(
-            ports.store,
-            ports.pieces,
-            model,
-            ports.timer,
-            worker_config(),
-            "owner-a",
-        );
-        for _ in 0..10 {
-            let turn = worker.turn().await;
-            if matches!(turn, Turn::Paused { .. }) {
-                break;
-            }
-        }
-        assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo"]);
-        untried(&rig, &b.id);
-        if allowed {
-            assert_eq!(rig.open_vectors(&a.id), 1);
-            assert_eq!(rig.queue_row(&a.id), None);
-        } else {
-            untried(&rig, &a.id);
-        }
     }
 }
 
@@ -491,34 +308,6 @@ async fn decided_ahead(into: &str) -> (Rig, NodeId, NodeId) {
 }
 
 #[tokio::test]
-async fn a_card_decided_into_a_private_column_is_held_before_the_move_is_written() {
-    let (rig, card, question) = decided_ahead("secret").await;
-    let (mut worker, _) = rig.worker();
-
-    let turns = until_idle(&mut worker).await;
-
-    assert_eq!(rig.requests(), 0, "nothing reached the provider: {turns:?}");
-    untried(&rig, &card);
-    untried(&rig, &question);
-    assert_eq!(
-        rig.work.node(&card).await.expect("card").column.as_deref(),
-        Some("todo"),
-        "the move is still unwritten"
-    );
-
-    let (rig, card, _) = decided_ahead("doing").await;
-    let (mut worker, _) = rig.worker();
-    until_idle(&mut worker).await;
-    let sent = rig.sent();
-    assert_eq!(
-        sent.iter().filter(|text| *text == TEXT).count(),
-        1,
-        "the twin decided into a public column sends the card: {sent:?}"
-    );
-    assert_eq!(rig.open_vectors(&card), 1);
-}
-
-#[tokio::test]
 async fn a_decision_into_a_private_column_recorded_before_the_last_check_sends_nothing() {
     let rig = Arc::new(Rig::plain(true).await);
     let card = rig.card("c", "todo", "t", "words").await;
@@ -549,56 +338,6 @@ async fn a_decision_into_a_private_column_recorded_before_the_last_check_sends_n
     assert_eq!(turns.last(), Some(&Turn::NothingSent { held: 2, gone: 0 }));
     untried(&rig, &card.id);
     untried(&rig, &question.id);
-}
-
-#[tokio::test]
-async fn a_question_an_answer_and_an_outcome_under_a_private_card_are_never_sent() {
-    let rig = Rig::plain(true).await;
-    let mut held = Vec::new();
-    let mut open = Vec::new();
-    for (key, column, list) in [("hid", "secret", &mut held), ("open", "todo", &mut open)] {
-        let card = rig.card(key, column, key, "card").await;
-        let question = rig
-            .question(&format!("{key}-q"), &card.id, "why", key)
-            .await;
-        let answer = rig
-            .work
-            .answer(&question, orch(), &format!("because {key}"))
-            .await
-            .expect("answer");
-        let outcome = rig
-            .entry(
-                WorkNodeKind::Outcome,
-                &format!("{key}-o"),
-                &card.id,
-                &format!("{key} shipped"),
-            )
-            .await;
-        list.extend([question, answer, outcome]);
-    }
-    let (mut worker, _) = rig.worker();
-
-    until_idle(&mut worker).await;
-
-    let sent = rig.sent();
-    for (node, text) in held
-        .iter()
-        .zip(["why\n\nhid", "because hid", "hid shipped"])
-    {
-        assert!(
-            !sent.contains(&text.to_owned()),
-            "{:?} sent: {sent:?}",
-            node.kind
-        );
-        untried(&rig, &node.id);
-    }
-    for (node, text) in open
-        .iter()
-        .zip(["why\n\nopen", "because open", "open shipped"])
-    {
-        assert!(sent.contains(&text.to_owned()), "{:?}: {sent:?}", node.kind);
-        assert_eq!(rig.open_vectors(&node.id), 1, "{:?}", node.kind);
-    }
 }
 
 /// An entry of `kind` on a run's step whose column is `column`, with the
@@ -637,47 +376,6 @@ async fn a_comment_on_a_step_in_an_undeclared_column_is_never_sent() {
     untried(&rig, &comment.id);
 }
 
-#[tokio::test]
-async fn a_comment_on_a_step_in_a_public_column_is_sent_once() {
-    let (rig, comment) = on_a_step(WorkNodeKind::Comment, "todo").await;
-
-    assert_eq!(rig.sent(), vec!["step words".to_owned()]);
-    assert_eq!(rig.open_vectors(&comment.id), 1);
-}
-
-#[tokio::test]
-async fn comments_off_are_parked_and_embedded_once_the_switch_turns_on() {
-    let rig = Rig::plain(false).await;
-    let card = rig.card("c", "todo", "a card", "text").await;
-    let comment = rig
-        .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
-        .await;
-    let (mut worker, _) = rig.worker();
-
-    until_idle(&mut worker).await;
-
-    let row = rig.queue_row(&comment.id).expect("parked");
-    assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
-    assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
-    let requests = rig.requests();
-    rig.advance(limits().held_wait_ms);
-    until_idle(&mut worker).await;
-    assert_eq!(
-        rig.requests(),
-        requests,
-        "a parked comment is not read again"
-    );
-
-    rig.settings
-        .board_search_set(&search_row("embed_a", true))
-        .await
-        .expect("comments on");
-    until_idle(&mut worker).await;
-
-    assert_eq!(rig.open_vectors(&comment.id), 1);
-    assert_eq!(rig.queue_row(&comment.id), None, "settled");
-}
-
 /// A card in the private column with one comment, and a worker run until
 /// idle over them, which sends nothing.
 async fn a_private_card_with_a_comment(embed_comments: bool) -> (Rig, WorkNode, WorkNode) {
@@ -713,36 +411,342 @@ async fn a_fresh_worker_publishes(rig: &Rig, card: &WorkNode, comment: &WorkNode
     assert_eq!(rig.queue_row(&comment.id), None, "settled");
 }
 
-#[tokio::test]
-async fn a_comment_on_a_card_moved_out_of_a_private_column_is_embedded_without_an_edit_of_the_comment()
- {
-    let (rig, card, comment) = a_private_card_with_a_comment(true).await;
-    let version = rig.open_version(&comment.id);
+mod real_wait {
+    use super::*;
 
-    rig.move_to(&card.id, "todo").await;
+    #[tokio::test]
+    async fn embedding_turned_off_before_the_last_check_sends_nothing() {
+        let (rig, card, mut worker) = changed_before_the_send(Change::Off).await;
 
-    assert_eq!(
-        rig.open_version(&comment.id),
-        version,
-        "the move leaves the comment's own version as it was"
-    );
-    a_fresh_worker_publishes(&rig, &card, &comment).await;
-}
+        let turns = to_the_send(&mut worker).await;
 
-#[tokio::test]
-async fn a_parked_comment_on_a_card_moved_out_of_a_private_column_is_embedded_once_comments_turn_on()
- {
-    let (rig, card, comment) = a_private_card_with_a_comment(false).await;
-    let version = rig.open_version(&comment.id);
+        assert_eq!(
+            rig.requests(),
+            0,
+            "no request reached the provider: {turns:?}"
+        );
+        assert_eq!(turns.last(), Some(&Turn::NothingSent { held: 1, gone: 0 }));
+        untried(&rig, &card);
+        assert_eq!(worker.turn().await, Turn::Off);
+        assert_eq!(rig.requests(), 0);
 
-    rig.move_to(&card.id, "todo").await;
-    rig.settings
-        .board_search_set(&search_row("embed_a", true))
-        .await
-        .expect("comments on");
+        let (rig, card, mut worker) = changed_before_the_send(Change::Nothing).await;
+        to_the_send(&mut worker).await;
+        assert_eq!(rig.sent(), vec![TEXT.to_owned()], "the twin sends its text");
+        assert_eq!(rig.open_vectors(&card), 1);
+    }
 
-    assert_eq!(rig.open_version(&comment.id), version);
-    a_fresh_worker_publishes(&rig, &card, &comment).await;
+    #[tokio::test]
+    async fn a_model_changed_before_the_last_check_sends_nothing_then_the_new_model_embeds() {
+        let (rig, card, mut worker) = changed_before_the_send(Change::Model("embed_b")).await;
+
+        let turns = to_the_send(&mut worker).await;
+
+        assert_eq!(rig.requests(), 0, "neither model was asked: {turns:?}");
+        assert_eq!(turns.last(), Some(&Turn::NothingSent { held: 1, gone: 0 }));
+        untried(&rig, &card);
+        // A held piece waits out the hold before it is read again.
+        rig.advance(limits().held_wait_ms);
+        until_idle(&mut worker).await;
+        assert_eq!(rig.sent(), vec![TEXT.to_owned()]);
+        assert_eq!(models(&rig), vec!["fixture-b".to_owned()]);
+        assert_eq!(
+            rig.open_vector_bytes(),
+            vec![(
+                card.as_str().to_owned(),
+                bytes_of(&vector_of("fixture-b", TEXT))
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn embedding_turned_off_after_a_refused_batch_sends_no_single_retry() {
+        let (rig, cards, mut worker) = changed_after_the_batch(Change::Off).await;
+
+        let turns = to_the_send(&mut worker).await;
+
+        assert_eq!(rig.requests(), 1, "only the refused batch: {turns:?}");
+        for card in &cards {
+            untried(&rig, &card.id);
+        }
+        assert_eq!(worker.turn().await, Turn::Off);
+        assert_eq!(rig.requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_changed_after_a_refused_batch_sends_no_single_retry_then_the_new_one_embeds() {
+        let (rig, cards, mut worker) = changed_after_the_batch(Change::Model("embed_b")).await;
+
+        let turns = to_the_send(&mut worker).await;
+
+        assert_eq!(rig.requests(), 1, "only the refused batch: {turns:?}");
+        for card in &cards {
+            untried(&rig, &card.id);
+        }
+        rig.advance(limits().held_wait_ms);
+        until_idle(&mut worker).await;
+        let models = models(&rig);
+        assert_eq!(models[0], "fixture-a", "the refused batch");
+        assert!(
+            models[1..].iter().all(|m| m == "fixture-b"),
+            "no request to the old model after the change: {models:?}"
+        );
+        for card in &cards {
+            let text = format!("{}\n\n{}", card.title.as_deref().expect("title"), card.body);
+            assert!(
+                rig.open_vector_bytes().contains(&(
+                    card.id.as_str().to_owned(),
+                    bytes_of(&vector_of("fixture-b", &text))
+                )),
+                "{} holds the new model's vector",
+                card.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_change_a_refused_batch_retries_each_piece_once() {
+        let (rig, cards, mut worker) = changed_after_the_batch(Change::Nothing).await;
+
+        to_the_send(&mut worker).await;
+
+        let sent = rig.sent();
+        assert_eq!(rig.requests(), 3, "the batch, then each piece: {sent:?}");
+        assert_eq!(sent[2..], ["a\n\none".to_owned(), "b\n\ntwo".to_owned()]);
+        for card in &cards {
+            assert_eq!(rig.open_vectors(&card.id), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn refusal_after_one_singleton_keeps_its_answer_and_leaves_the_other_untried() {
+        let rig = Rig::answering("embed_a", true, Box::new(refuses_batches)).await;
+        let a = rig.card("a", "todo", "a", "one").await;
+        let b = rig.card("b", "todo", "b", "two").await;
+        let ports = rig.ports();
+        let mut worker = Worker::new(
+            ports.store,
+            ports.pieces,
+            RefuseSecondSingle(ports.model),
+            ports.timer,
+            worker_config(),
+            "owner-a",
+        );
+        for _ in 0..10 {
+            if worker.turn().await == Turn::PolicyMoving {
+                break;
+            }
+        }
+        assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo", "a\n\none"]);
+        assert_eq!(rig.open_vectors(&a.id), 1);
+        assert_eq!(rig.queue_row(&a.id), None);
+        untried(&rig, &b.id);
+    }
+
+    /// The first partition succeeds. The second is refused. Turning embedding
+    /// off before publication must withdraw the earlier answer.
+    #[tokio::test]
+    async fn partial_partition_publishes_only_still_allowed_answers() {
+        for change in [Change::Nothing, Change::Off] {
+            let rig = Arc::new(
+                Rig::answering(
+                    "embed_single",
+                    false,
+                    Box::new(|call| {
+                        if call.inputs.iter().any(|text| text == "b\n\ntwo") {
+                            EmbeddingsReply::Status(429, "rate limited".into())
+                        } else {
+                            rig::vectors(call)
+                        }
+                    }),
+                )
+                .await,
+            );
+            let a = rig.card("a", "todo", "a", "one").await;
+            let b = rig.card("b", "todo", "b", "two").await;
+            let allowed = matches!(change, Change::Nothing);
+            let ports = rig.ports();
+            let model = AfterTheBatch {
+                inner: ports.model,
+                rig: Arc::clone(&rig),
+                change,
+                calls: AtomicUsize::new(0),
+            };
+            let mut worker = Worker::new(
+                ports.store,
+                ports.pieces,
+                model,
+                ports.timer,
+                worker_config(),
+                "owner-a",
+            );
+            for _ in 0..10 {
+                let turn = worker.turn().await;
+                if matches!(turn, Turn::Paused { .. }) {
+                    break;
+                }
+            }
+            assert_eq!(rig.sent(), ["a\n\none", "b\n\ntwo"]);
+            untried(&rig, &b.id);
+            if allowed {
+                assert_eq!(rig.open_vectors(&a.id), 1);
+                assert_eq!(rig.queue_row(&a.id), None);
+            } else {
+                untried(&rig, &a.id);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_decided_into_a_private_column_is_held_before_the_move_is_written() {
+        let (rig, card, question) = decided_ahead("secret").await;
+        let (mut worker, _) = rig.worker();
+
+        let turns = until_idle(&mut worker).await;
+
+        assert_eq!(rig.requests(), 0, "nothing reached the provider: {turns:?}");
+        untried(&rig, &card);
+        untried(&rig, &question);
+        assert_eq!(
+            rig.work.node(&card).await.expect("card").column.as_deref(),
+            Some("todo"),
+            "the move is still unwritten"
+        );
+
+        let (rig, card, _) = decided_ahead("doing").await;
+        let (mut worker, _) = rig.worker();
+        until_idle(&mut worker).await;
+        let sent = rig.sent();
+        assert_eq!(
+            sent.iter().filter(|text| *text == TEXT).count(),
+            1,
+            "the twin decided into a public column sends the card: {sent:?}"
+        );
+        assert_eq!(rig.open_vectors(&card), 1);
+    }
+
+    #[tokio::test]
+    async fn a_question_an_answer_and_an_outcome_under_a_private_card_are_never_sent() {
+        let rig = Rig::plain(true).await;
+        let mut held = Vec::new();
+        let mut open = Vec::new();
+        for (key, column, list) in [("hid", "secret", &mut held), ("open", "todo", &mut open)] {
+            let card = rig.card(key, column, key, "card").await;
+            let question = rig
+                .question(&format!("{key}-q"), &card.id, "why", key)
+                .await;
+            let answer = rig
+                .work
+                .answer(&question, orch(), &format!("because {key}"))
+                .await
+                .expect("answer");
+            let outcome = rig
+                .entry(
+                    WorkNodeKind::Outcome,
+                    &format!("{key}-o"),
+                    &card.id,
+                    &format!("{key} shipped"),
+                )
+                .await;
+            list.extend([question, answer, outcome]);
+        }
+        let (mut worker, _) = rig.worker();
+
+        until_idle(&mut worker).await;
+
+        let sent = rig.sent();
+        for (node, text) in held
+            .iter()
+            .zip(["why\n\nhid", "because hid", "hid shipped"])
+        {
+            assert!(
+                !sent.contains(&text.to_owned()),
+                "{:?} sent: {sent:?}",
+                node.kind
+            );
+            untried(&rig, &node.id);
+        }
+        for (node, text) in open
+            .iter()
+            .zip(["why\n\nopen", "because open", "open shipped"])
+        {
+            assert!(sent.contains(&text.to_owned()), "{:?}: {sent:?}", node.kind);
+            assert_eq!(rig.open_vectors(&node.id), 1, "{:?}", node.kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_comment_on_a_step_in_a_public_column_is_sent_once() {
+        let (rig, comment) = on_a_step(WorkNodeKind::Comment, "todo").await;
+
+        assert_eq!(rig.sent(), vec!["step words".to_owned()]);
+        assert_eq!(rig.open_vectors(&comment.id), 1);
+    }
+
+    #[tokio::test]
+    async fn comments_off_are_parked_and_embedded_once_the_switch_turns_on() {
+        let rig = Rig::plain(false).await;
+        let card = rig.card("c", "todo", "a card", "text").await;
+        let comment = rig
+            .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
+            .await;
+        let (mut worker, _) = rig.worker();
+
+        until_idle(&mut worker).await;
+
+        let row = rig.queue_row(&comment.id).expect("parked");
+        assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
+        assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
+        let requests = rig.requests();
+        rig.advance(limits().held_wait_ms);
+        until_idle(&mut worker).await;
+        assert_eq!(
+            rig.requests(),
+            requests,
+            "a parked comment is not read again"
+        );
+
+        rig.settings
+            .board_search_set(&search_row("embed_a", true))
+            .await
+            .expect("comments on");
+        until_idle(&mut worker).await;
+
+        assert_eq!(rig.open_vectors(&comment.id), 1);
+        assert_eq!(rig.queue_row(&comment.id), None, "settled");
+    }
+
+    #[tokio::test]
+    async fn a_comment_on_a_card_moved_out_of_a_private_column_is_embedded_without_an_edit_of_the_comment()
+     {
+        let (rig, card, comment) = a_private_card_with_a_comment(true).await;
+        let version = rig.open_version(&comment.id);
+
+        rig.move_to(&card.id, "todo").await;
+
+        assert_eq!(
+            rig.open_version(&comment.id),
+            version,
+            "the move leaves the comment's own version as it was"
+        );
+        a_fresh_worker_publishes(&rig, &card, &comment).await;
+    }
+
+    #[tokio::test]
+    async fn a_parked_comment_on_a_card_moved_out_of_a_private_column_is_embedded_once_comments_turn_on()
+     {
+        let (rig, card, comment) = a_private_card_with_a_comment(false).await;
+        let version = rig.open_version(&comment.id);
+
+        rig.move_to(&card.id, "todo").await;
+        rig.settings
+            .board_search_set(&search_row("embed_a", true))
+            .await
+            .expect("comments on");
+
+        assert_eq!(rig.open_version(&comment.id), version);
+        a_fresh_worker_publishes(&rig, &card, &comment).await;
+    }
 }
 
 #[tokio::test]

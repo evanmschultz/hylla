@@ -104,95 +104,99 @@ fn until_end(client: &mut Client, limit: Duration) -> Result<(), ClientError> {
     }
 }
 
-/// The daemon outlives the app by design, so an app updated past it can send
-/// a frame this daemon does not know. A bare close then reads as a dead
-/// daemon; the daemon must say why.
-#[test]
-fn a_frame_the_daemon_cannot_read_after_attaching_never_ends_in_a_bare_close() {
-    use hylla_sessions::proto::{self, Tag};
+mod real_program {
+    use super::*;
 
-    let dir = socket_dir();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut raw = UnixStream::connect(&daemon.socket).expect("connect");
-    raw.set_read_timeout(Some(Duration::from_secs(2)))
-        .expect("read timeout");
-    proto::write_json(
-        &mut raw,
-        Tag::Hello,
-        &proto::Hello {
-            protocol: proto::PROTOCOL,
-        },
-    )
-    .expect("hello");
-    proto::write_json(&mut raw, Tag::Open, &run("newer", "sleep 30")).expect("open");
-    let attached = proto::read_frame(&mut raw).expect("attached");
-    assert!(matches!(attached, Some((Tag::Attached, _))), "{attached:?}");
-    let replay = proto::read_frame(&mut raw).expect("replay");
-    assert!(matches!(replay, Some((Tag::Replay, _))), "{replay:?}");
-    // Tag 4 is unassigned: what a newer app's first new frame looks like here.
-    raw.write_all(&[4, 0, 0, 0, 0]).expect("an unknown frame");
-    let refused = match proto::read_frame(&mut raw) {
-        Ok(Some((Tag::Refused, body))) => {
-            proto::parse::<proto::Refused>(Tag::Refused, &body).expect("a refusal")
-        }
-        other => panic!("a live daemon ended the connection without a reason: {other:?}"),
-    };
-    assert!(
-        refused.message.contains("unknown frame tag 4"),
-        "{refused:?}"
-    );
-    assert!(
-        matches!(proto::read_frame(&mut raw), Ok(None)),
-        "the connection stayed open after its refusal"
-    );
-}
+    /// The daemon outlives the app by design, so an app updated past it can send
+    /// a frame this daemon does not know. A bare close then reads as a dead
+    /// daemon; the daemon must say why.
+    #[test]
+    fn a_frame_the_daemon_cannot_read_after_attaching_never_ends_in_a_bare_close() {
+        use hylla_sessions::proto::{self, Tag};
 
-/// A window typing while its shell exits must hear of the exit. `DaemonGone`
-/// tells the app the daemon died, which it did not.
-#[test]
-fn input_that_races_the_shells_exit_still_ends_with_the_exit_not_daemon_gone() {
-    let dir = socket_dir();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let mut wrong = Vec::new();
-    for round in 0..10 {
-        // A short timeout keeps the loop acting while it waits for events; an
-        // open that misses it under load attaches again to the same session.
-        let open = run(&format!("r{round}"), "sleep 0.3");
-        let mut tries = 0;
-        let mut client = loop {
-            match Client::open(&daemon.socket, &open, Duration::from_millis(20)) {
-                Ok(client) => break client,
-                Err(ClientError::NoReply { .. }) if tries < 100 => tries += 1,
-                Err(e) => panic!("round {round}: open: {e:?}"),
+        let dir = socket_dir();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        let mut raw = UnixStream::connect(&daemon.socket).expect("connect");
+        raw.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        proto::write_json(
+            &mut raw,
+            Tag::Hello,
+            &proto::Hello {
+                protocol: proto::PROTOCOL,
+            },
+        )
+        .expect("hello");
+        proto::write_json(&mut raw, Tag::Open, &run("newer", "sleep 30")).expect("open");
+        let attached = proto::read_frame(&mut raw).expect("attached");
+        assert!(matches!(attached, Some((Tag::Attached, _))), "{attached:?}");
+        let replay = proto::read_frame(&mut raw).expect("replay");
+        assert!(matches!(replay, Some((Tag::Replay, _))), "{replay:?}");
+        // Tag 4 is unassigned: what a newer app's first new frame looks like here.
+        raw.write_all(&[4, 0, 0, 0, 0]).expect("an unknown frame");
+        let refused = match proto::read_frame(&mut raw) {
+            Ok(Some((Tag::Refused, body))) => {
+                proto::parse::<proto::Refused>(Tag::Refused, &body).expect("a refusal")
             }
+            other => panic!("a live daemon ended the connection without a reason: {other:?}"),
         };
-        let started = Instant::now();
-        let ended = loop {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "round {round}: no end"
-            );
-            if client.send(b"x").is_err() {
-                // The daemon closed; whatever it sent first is still buffered.
-                break until_end(&mut client, Duration::from_secs(2));
-            }
-            match client.next_event() {
-                Ok(Event::Exit(_)) => break Ok(()),
-                Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
-                Ok(dropped @ Event::InputDropped { .. }) => {
-                    panic!("round {round}: {dropped:?}")
-                }
-                Err(e) => break Err(e),
-            }
-        };
-        if let Err(e) = ended {
-            wrong.push(format!("round {round}: {e:?}"));
-        }
+        assert!(
+            refused.message.contains("unknown frame tag 4"),
+            "{refused:?}"
+        );
+        assert!(
+            matches!(proto::read_frame(&mut raw), Ok(None)),
+            "the connection stayed open after its refusal"
+        );
     }
-    assert!(
-        wrong.is_empty(),
-        "{} of 10 shells that exited while their window typed were not reported as an exit: \
+
+    /// A window typing while its shell exits must hear of the exit. `DaemonGone`
+    /// tells the app the daemon died, which it did not.
+    #[test]
+    fn input_that_races_the_shells_exit_still_ends_with_the_exit_not_daemon_gone() {
+        let dir = socket_dir();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        let mut wrong = Vec::new();
+        for round in 0..10 {
+            // A short timeout keeps the loop acting while it waits for events; an
+            // open that misses it under load attaches again to the same session.
+            let open = run(&format!("r{round}"), "sleep 0.3");
+            let mut tries = 0;
+            let mut client = loop {
+                match Client::open(&daemon.socket, &open, Duration::from_millis(20)) {
+                    Ok(client) => break client,
+                    Err(ClientError::NoReply { .. }) if tries < 100 => tries += 1,
+                    Err(e) => panic!("round {round}: open: {e:?}"),
+                }
+            };
+            let started = Instant::now();
+            let ended = loop {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "round {round}: no end"
+                );
+                if client.send(b"x").is_err() {
+                    // The daemon closed; whatever it sent first is still buffered.
+                    break until_end(&mut client, Duration::from_secs(2));
+                }
+                match client.next_event() {
+                    Ok(Event::Exit(_)) => break Ok(()),
+                    Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+                    Ok(dropped @ Event::InputDropped { .. }) => {
+                        panic!("round {round}: {dropped:?}")
+                    }
+                    Err(e) => break Err(e),
+                }
+            };
+            if let Err(e) = ended {
+                wrong.push(format!("round {round}: {e:?}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of 10 shells that exited while their window typed were not reported as an exit: \
          {wrong:?}",
-        wrong.len()
-    );
+            wrong.len()
+        );
+    }
 }

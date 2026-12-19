@@ -45,43 +45,47 @@ fn run(args: &[&str], data: &std::path::Path) -> Output {
     child.wait_with_output().expect("devserver output")
 }
 
-/// The seed reads the named dir, not the compiled-in fixture: a dir that does not exist fails the
-/// start, naming it.
-#[test]
-fn seed_fixture_reads_the_named_dir() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let missing = tmp.path().join("named-fixture-dir-that-does-not-exist");
-    let out = run(
-        &[
-            "--seed-fixture",
-            "--seed-fixture-dir",
-            missing.to_str().expect("utf-8 tempdir"),
-        ],
-        &tmp.path().join("data"),
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "seeding a missing dir started: {stderr}"
-    );
-    assert!(
-        stderr.contains("named-fixture-dir-that-does-not-exist"),
-        "the failure does not name the dir it was given: {stderr}"
-    );
-}
+mod real_program {
+    use super::*;
 
-/// A location with nothing to seed is a usage error, never ignored.
-#[test]
-fn seed_fixture_dir_without_seed_fixture_is_refused() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let out = run(
-        &["--seed-fixture-dir", "fixtures/e2e-seed"],
-        &tmp.path().join("data"),
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a lone --seed-fixture-dir started: {stderr}"
-    );
-    assert!(stderr.contains("--seed-fixture"), "{stderr}");
+    /// The seed reads the named dir, not the compiled-in fixture: a dir that does not exist fails the
+    /// start, naming it.
+    #[test]
+    fn seed_fixture_reads_the_named_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("named-fixture-dir-that-does-not-exist");
+        let out = run(
+            &[
+                "--seed-fixture",
+                "--seed-fixture-dir",
+                missing.to_str().expect("utf-8 tempdir"),
+            ],
+            &tmp.path().join("data"),
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "seeding a missing dir started: {stderr}"
+        );
+        assert!(
+            stderr.contains("named-fixture-dir-that-does-not-exist"),
+            "the failure does not name the dir it was given: {stderr}"
+        );
+    }
+
+    /// A location with nothing to seed is a usage error, never ignored.
+    #[test]
+    fn seed_fixture_dir_without_seed_fixture_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let out = run(
+            &["--seed-fixture-dir", "fixtures/e2e-seed"],
+            &tmp.path().join("data"),
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "a lone --seed-fixture-dir started: {stderr}"
+        );
+        assert!(stderr.contains("--seed-fixture"), "{stderr}");
+    }
 }

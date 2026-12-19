@@ -165,192 +165,197 @@ fn definition() -> WorkflowDefinition {
     }
 }
 
-/// THE ORACLE: the run's own state root reaches the agent's MCP server entry and no other channel
-/// the agent process sees; the ingested profile rides the server's argv; the effort rides the
-/// harness argv.
-#[tokio::test]
-async fn the_agent_server_gets_the_run_root_profile_and_effort() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let scratch_root = format!("{base}/scratch-data-root");
-    let argv0 = write_capture_script(&base);
+mod real_program {
+    use super::*;
 
-    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
-        .await
-        .expect("open settings.db");
-    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
-    settings.group_create(&group).await.expect("prompt group");
-    settings
-        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", "task")
-        .await
-        .expect("persist the prompt body");
-    settings
-        .harness_upsert(&declared_profile(&base, &argv0))
-        .await
-        .expect("persist the harness row");
-    settings
-        .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
-        .await
-        .expect("persist the route row");
-    settings
-        .artifact_prompt_profile_set(
+    /// THE ORACLE: the run's own state root reaches the agent's MCP server entry and no other channel
+    /// the agent process sees; the ingested profile rides the server's argv; the effort rides the
+    /// harness argv.
+    #[tokio::test]
+    async fn the_agent_server_gets_the_run_root_profile_and_effort() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let scratch_root = format!("{base}/scratch-data-root");
+        let argv0 = write_capture_script(&base);
+
+        let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+            .await
+            .expect("open settings.db");
+        let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
+        settings.group_create(&group).await.expect("prompt group");
+        settings
+            .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", "task")
+            .await
+            .expect("persist the prompt body");
+        settings
+            .harness_upsert(&declared_profile(&base, &argv0))
+            .await
+            .expect("persist the harness row");
+        settings
+            .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
+            .await
+            .expect("persist the route row");
+        settings
+            .artifact_prompt_profile_set(
+                ARTIFACT,
+                BRANCH,
+                &ProfileName::parse(INGESTED_UNDER).expect("profile"),
+            )
+            .await
+            .expect("record the ingest's profile");
+
+        // The root a process launched under a scratch HYLLA_DATA_DIR resolves, the production way.
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            [(DATA_DIR_VAR.to_owned(), scratch_root.clone())].into_iter(),
+        ));
+        let dirs = resolve_data_dirs(&cascade, None).expect("resolve the scratch root");
+        let serve = RunServe::resolve(
+            &settings,
+            &dirs,
+            &cascade,
             ARTIFACT,
             BRANCH,
-            &ProfileName::parse(INGESTED_UNDER).expect("profile"),
+            hylla_runtime::GateProgram::new(GATE).expect("absolute"),
         )
         .await
-        .expect("record the ingest's profile");
+        .expect("resolve the run's serve binding");
+        assert_eq!(serve.data_dir(), scratch_root);
 
-    // The root a process launched under a scratch HYLLA_DATA_DIR resolves, the production way.
-    let mut cascade = Cascade::new();
-    cascade.push(Layer::from_pairs(
-        [(DATA_DIR_VAR.to_owned(), scratch_root.clone())].into_iter(),
-    ));
-    let dirs = resolve_data_dirs(&cascade, None).expect("resolve the scratch root");
-    let serve = RunServe::resolve(
-        &settings,
-        &dirs,
-        &cascade,
-        ARTIFACT,
-        BRANCH,
-        hylla_runtime::GateProgram::new(GATE).expect("absolute"),
-    )
-    .await
-    .expect("resolve the run's serve binding");
-    assert_eq!(serve.data_dir(), scratch_root);
-
-    let audit = AuditDb::open(
-        format!("{base}/audit.db").as_str(),
-        hylla_test_support::shipped_lock_policy(),
-    )
-    .await
-    .expect("open audit.db");
-    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+        let audit = AuditDb::open(
+            format!("{base}/audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
+        )
         .await
-        .expect("mint the root capability");
-    let admitted = admit_run(
-        &audit,
-        &minted.token,
-        definition(),
-        ARTIFACT,
-        BRANCH,
-        SNAPSHOT,
-    )
-    .await
-    .expect("admitted");
-    let prompts = render_step_prompts(&settings, admitted.definition())
+        .expect("open audit.db");
+        let minted =
+            mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+                .await
+                .expect("mint the root capability");
+        let admitted = admit_run(
+            &audit,
+            &minted.token,
+            definition(),
+            ARTIFACT,
+            BRANCH,
+            SNAPSHOT,
+        )
         .await
-        .expect("the declared prompt renders");
-    let route_inputs = HashMap::from([(
-        AGENT_TYPE.to_string(),
-        RouteInputs {
-            pin_tools: pin_tools(),
-            bind_gdd_identity: false,
-            extra_seed_files: Vec::new(),
-            driver: None,
-        },
-    )]);
-    let spawner = resolve_spawner(
-        &admitted,
-        SpawnerComposition {
-            settings: settings.clone(),
-            prompts,
-            audit,
-            run_root: format!("{base}/runs"),
-            route_inputs,
-            spawn_concurrency: 1,
-            serve,
-            gate: hylla_runtime::GateProgram::new(GATE).expect("absolute"),
-        },
-    )
-    .await
-    .expect("the persisted routes resolve");
-    let report = run_admitted(
-        &admitted,
-        RunComposition {
-            spawner,
-            step_cache_root: PathBuf::from(format!("{base}/cache")),
-            step_concurrency: 1,
-            emitter: Arc::new(EventEmitter::new(settings.clone(), 64)),
-            hook_seed: 0,
-            retry: RetryPolicy::none(),
-        },
-        CancelToken::new(),
-    )
-    .await
-    .expect("assembly must not fail on infra");
-    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+        .expect("admitted");
+        let prompts = render_step_prompts(&settings, admitted.definition())
+            .await
+            .expect("the declared prompt renders");
+        let route_inputs = HashMap::from([(
+            AGENT_TYPE.to_string(),
+            RouteInputs {
+                pin_tools: pin_tools(),
+                bind_gdd_identity: false,
+                extra_seed_files: Vec::new(),
+                driver: None,
+            },
+        )]);
+        let spawner = resolve_spawner(
+            &admitted,
+            SpawnerComposition {
+                settings: settings.clone(),
+                prompts,
+                audit,
+                run_root: format!("{base}/runs"),
+                route_inputs,
+                spawn_concurrency: 1,
+                serve,
+                gate: hylla_runtime::GateProgram::new(GATE).expect("absolute"),
+            },
+        )
+        .await
+        .expect("the persisted routes resolve");
+        let report = run_admitted(
+            &admitted,
+            RunComposition {
+                spawner,
+                step_cache_root: PathBuf::from(format!("{base}/cache")),
+                step_concurrency: 1,
+                emitter: Arc::new(EventEmitter::new(settings.clone(), 64)),
+                hook_seed: 0,
+                retry: RetryPolicy::none(),
+            },
+            CancelToken::new(),
+        )
+        .await
+        .expect("assembly must not fail on infra");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
 
-    let read = |name: &str| {
-        std::fs::read_to_string(format!("{base}/{name}"))
-            .unwrap_or_else(|e| panic!("the agent did not capture {name}: {e}"))
-    };
-    let mcp: Value = serde_json::from_str(&read("cap-mcp.json")).expect("mcp config json");
-    let server = &mcp["mcpServers"]["hylla"];
-    // The host's gate, by the absolute path it handed the run: nothing is looked up on PATH.
-    assert_eq!(server["command"], GATE, "{mcp}");
-    assert_eq!(server["args"][0], "lagom-gate", "{mcp}");
+        let read = |name: &str| {
+            std::fs::read_to_string(format!("{base}/{name}"))
+                .unwrap_or_else(|e| panic!("the agent did not capture {name}: {e}"))
+        };
+        let mcp: Value = serde_json::from_str(&read("cap-mcp.json")).expect("mcp config json");
+        let server = &mcp["mcpServers"]["hylla"];
+        // The host's gate, by the absolute path it handed the run: nothing is looked up on PATH.
+        assert_eq!(server["command"], GATE, "{mcp}");
+        assert_eq!(server["args"][0], "lagom-gate", "{mcp}");
 
-    // THE ROOT: on the server entry, exactly, as the variable the server's cascade reads.
-    let expected_env: serde_json::Map<String, Value> =
-        [(DATA_DIR_VAR.to_owned(), Value::String(scratch_root.clone()))]
-            .into_iter()
+        // THE ROOT: on the server entry, exactly, as the variable the server's cascade reads.
+        let expected_env: serde_json::Map<String, Value> =
+            [(DATA_DIR_VAR.to_owned(), Value::String(scratch_root.clone()))]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            server["env"],
+            Value::Object(expected_env),
+            "the agent's server is not pointed at the run's root: {mcp}"
+        );
+
+        // …and in no other channel the agent process sees.
+        let argv = read("cap-argv.txt");
+        let env = read("cap-env.txt");
+        let harness_settings = read("cap-settings.json");
+        for (channel, text) in [
+            ("harness argv", &argv),
+            ("harness env", &env),
+            ("harness settings", &harness_settings),
+        ] {
+            assert!(
+                !text.contains(&scratch_root) && !text.contains(DATA_DIR_VAR),
+                "the run root leaked into the {channel}: {text}"
+            );
+        }
+        let mcp_args: Vec<&str> = server["args"]
+            .as_array()
+            .expect("server args")
+            .iter()
+            .filter_map(Value::as_str)
             .collect();
-    assert_eq!(
-        server["env"],
-        Value::Object(expected_env),
-        "the agent's server is not pointed at the run's root: {mcp}"
-    );
-
-    // …and in no other channel the agent process sees.
-    let argv = read("cap-argv.txt");
-    let env = read("cap-env.txt");
-    let harness_settings = read("cap-settings.json");
-    for (channel, text) in [
-        ("harness argv", &argv),
-        ("harness env", &env),
-        ("harness settings", &harness_settings),
-    ] {
         assert!(
-            !text.contains(&scratch_root) && !text.contains(DATA_DIR_VAR),
-            "the run root leaked into the {channel}: {text}"
+            !mcp_args.iter().any(|a| a.contains(&scratch_root)),
+            "the root must ride the server env, not its argv: {mcp_args:?}"
+        );
+
+        // THE SERVER: the route's `{hylla}` upstream is the host's own binary, so a host with no
+        // `hylla` on PATH still starts its agents' server.
+        let upstream_at = mcp_args
+            .iter()
+            .position(|a| *a == "--")
+            .unwrap_or_else(|| panic!("the gate names no upstream: {mcp_args:?}"));
+        assert_eq!(
+            mcp_args[upstream_at + 1..upstream_at + 3],
+            [GATE, "serve"],
+            "{mcp_args:?}"
+        );
+
+        // THE PROFILE: the one the artifact was ingested under, on the server's own argv.
+        let at = mcp_args
+            .iter()
+            .position(|a| *a == "--prompt-profile")
+            .unwrap_or_else(|| panic!("no prompt profile bound on the server: {mcp_args:?}"));
+        assert_eq!(mcp_args[at + 1], INGESTED_UNDER, "{mcp_args:?}");
+
+        // THE EFFORT: the route's declaration on the harness argv.
+        assert!(
+            argv.lines().any(|l| l == format!("--effort={EFFORT}")),
+            "the declared effort never reached the harness: {argv}"
         );
     }
-    let mcp_args: Vec<&str> = server["args"]
-        .as_array()
-        .expect("server args")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        !mcp_args.iter().any(|a| a.contains(&scratch_root)),
-        "the root must ride the server env, not its argv: {mcp_args:?}"
-    );
-
-    // THE SERVER: the route's `{hylla}` upstream is the host's own binary, so a host with no
-    // `hylla` on PATH still starts its agents' server.
-    let upstream_at = mcp_args
-        .iter()
-        .position(|a| *a == "--")
-        .unwrap_or_else(|| panic!("the gate names no upstream: {mcp_args:?}"));
-    assert_eq!(
-        mcp_args[upstream_at + 1..upstream_at + 3],
-        [GATE, "serve"],
-        "{mcp_args:?}"
-    );
-
-    // THE PROFILE: the one the artifact was ingested under, on the server's own argv.
-    let at = mcp_args
-        .iter()
-        .position(|a| *a == "--prompt-profile")
-        .unwrap_or_else(|| panic!("no prompt profile bound on the server: {mcp_args:?}"));
-    assert_eq!(mcp_args[at + 1], INGESTED_UNDER, "{mcp_args:?}");
-
-    // THE EFFORT: the route's declaration on the harness argv.
-    assert!(
-        argv.lines().any(|l| l == format!("--effort={EFFORT}")),
-        "the declared effort never reached the harness: {argv}"
-    );
 }
 
 /// The root's name stays reserved: a route cannot name the root variable itself, so the root the

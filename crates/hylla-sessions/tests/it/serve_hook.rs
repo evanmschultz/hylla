@@ -46,7 +46,7 @@ const EXIT_MARGIN: Duration = Duration::from_secs(5);
 /// may come before the hook returns.
 const UNANSWERED: Duration = Duration::from_millis(300);
 /// The test that a copy of this binary runs to be a daemon.
-const DAEMON_TEST: &str = "serve_hook::a_copy_of_this_binary_runs_a_daemon_here";
+const DAEMON_TEST: &str = "serve_hook::real_wait::a_copy_of_this_binary_runs_a_daemon_here";
 /// Marks a copy of this binary as a daemon; the entry and the socket follow.
 const ROLE: &str = "hylla-sessions-hook-daemon";
 /// The start of the line the reporting hook writes through its sink.
@@ -80,42 +80,46 @@ const TAKEN: &str = "taken";
 /// The start of the line the old daemon writes once it is bound.
 const OLD_LINE: &str = "old daemon bound:";
 
-/// Not a check of its own: a copy of this binary that a check below starts,
-/// with [`ROLE`] among its arguments, runs a daemon here. Run plainly, it
-/// returns at once.
-#[test]
-fn a_copy_of_this_binary_runs_a_daemon_here() {
-    let args: Vec<String> = std::env::args().collect();
-    let Some(at) = args.iter().position(|a| a == ROLE) else {
-        return;
-    };
-    let entry = args[at + 1].as_str();
-    match entry {
-        OLD => old_daemon(Path::new(&args[at + 2]), None),
-        OLD_KEPT => old_daemon(Path::new(&args[at + 2]), Some(false)),
-        OLD_STUCK => old_daemon(Path::new(&args[at + 2]), Some(true)),
-        TAKEN => {
-            let line: Vec<OsString> = std::iter::once(OsString::from("hylla-sessions"))
-                .chain(args[at + 2..].iter().map(OsString::from))
-                .collect();
-            let _ = main_from_with(line, Some(reporting()));
-            std::process::exit(3);
+mod real_wait {
+    use super::*;
+
+    /// Not a check of its own: a copy of this binary that a check below starts,
+    /// with [`ROLE`] among its arguments, runs a daemon here. Run plainly, it
+    /// returns at once.
+    #[test]
+    fn a_copy_of_this_binary_runs_a_daemon_here() {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(at) = args.iter().position(|a| a == ROLE) else {
+            return;
+        };
+        let entry = args[at + 1].as_str();
+        match entry {
+            OLD => old_daemon(Path::new(&args[at + 2]), None),
+            OLD_KEPT => old_daemon(Path::new(&args[at + 2]), Some(false)),
+            OLD_STUCK => old_daemon(Path::new(&args[at + 2]), Some(true)),
+            TAKEN => {
+                let line: Vec<OsString> = std::iter::once(OsString::from("hylla-sessions"))
+                    .chain(args[at + 2..].iter().map(OsString::from))
+                    .collect();
+                let _ = main_from_with(line, Some(reporting()));
+                std::process::exit(3);
+            }
+            _ => {}
         }
-        _ => {}
+        let line = command_line(entry, Path::new(&args[at + 2]));
+        let hook = if entry == "panic" {
+            ServeHook::new(|_| panic!("the hook's own panic"))
+        } else {
+            reporting()
+        };
+        if line.get(1).is_some_and(|a| a == APP_ARG) {
+            let _ = app_entry_with(&line, Some(hook)).expect("started behind the app's argument");
+        } else {
+            let _ = main_from_with(line, Some(hook));
+        }
+        // An entry that returns did not serve.
+        std::process::exit(3);
     }
-    let line = command_line(entry, Path::new(&args[at + 2]));
-    let hook = if entry == "panic" {
-        ServeHook::new(|_| panic!("the hook's own panic"))
-    } else {
-        reporting()
-    };
-    if line.get(1).is_some_and(|a| a == APP_ARG) {
-        let _ = app_entry_with(&line, Some(hook)).expect("started behind the app's argument");
-    } else {
-        let _ = main_from_with(line, Some(hook));
-    }
-    // An entry that returns did not serve.
-    std::process::exit(3);
 }
 
 /// The test harness's arguments that make a copy of this binary run
@@ -317,77 +321,6 @@ fn socket_dir() -> tempfile::TempDir {
         .expect("tempdir")
 }
 
-/// Through this crate's own entry and through the app's: the hook runs once,
-/// inside the daemon, once the socket is bound and before any client is
-/// answered. It is told the socket and that the daemon bound it, and its line
-/// reaches the daemon's log through the sink it was given. The fork lock's
-/// address is checked in `serve.rs`.
-#[test]
-fn the_hook_runs_once_on_each_entry_after_the_bind_and_before_any_answer() {
-    for entry in ["main", "app"] {
-        let dir = socket_dir();
-        let socket = socket_at(&dir);
-        let mut daemon = Started::new(entry, &socket);
-        let first = daemon.log_until(HOOK_LINE);
-        let identity = identify(&socket, HANG)
-            .unwrap_or_else(|e| panic!("{entry}: not serving after the hook: {e}"));
-        assert_eq!(identity.pid, daemon.child.id(), "{entry}");
-        let rest = daemon.end();
-        let ran: Vec<&String> = first
-            .iter()
-            .chain(&rest)
-            .filter(|l| l.starts_with(HOOK_LINE))
-            .collect();
-        assert_eq!(ran.len(), 1, "{entry}: {ran:#?}");
-        assert_eq!(
-            ran[0],
-            &format!(
-                "{HOOK_LINE} start=Serve socket={} bound=true answered=false",
-                socket.display()
-            ),
-            "{entry}"
-        );
-    }
-}
-
-/// A hook that panics is caught: one line in the daemon's log says so, and
-/// the daemon serves without it.
-#[test]
-fn a_hook_that_panics_is_logged_once_and_the_daemon_still_serves() {
-    let dir = socket_dir();
-    let socket = socket_at(&dir);
-    let mut daemon = Started::new("panic", &socket);
-    let first = daemon.log_until(PANIC_LINE);
-    let identity = identify(&socket, HANG).expect("serving after the hook panicked");
-    assert_eq!(identity.pid, daemon.child.id());
-    let rest = daemon.end();
-    let logged: Vec<&String> = first
-        .iter()
-        .chain(&rest)
-        .filter(|l| l.starts_with(PANIC_LINE))
-        .collect();
-    assert_eq!(logged.len(), 1, "{logged:#?}");
-    assert!(logged[0].contains("the hook's own panic"), "{logged:#?}");
-}
-
-/// A daemon an older app ran from its own executable first re-executes the
-/// daemon's own program to take over, and that step runs no hook: the hook
-/// belongs to the process that serves. The staged test binary has no sibling
-/// daemon, so on macOS the re-exec attempt fails before a hook could run.
-#[test]
-fn the_re_exec_of_an_app_run_import_runs_no_hook() {
-    let dir = socket_dir();
-    let mut daemon = Started::new("reexec", &socket_at(&dir));
-    let log = daemon.rest();
-    let status = daemon.child.wait().expect("wait for the import");
-    assert!(!status.success(), "{status}: {log:#?}");
-    assert!(log.iter().all(|l| !l.starts_with(HOOK_LINE)), "{log:#?}");
-    assert!(
-        log.iter().any(|l| l.starts_with("hylla-sessions: ")),
-        "the import gave no reason: {log:#?}"
-    );
-}
-
 /// An exit watch on a process that may be no child of this check. kqueue
 /// tells any process that may signal it, and the watch is taken while the
 /// process still runs, so its exit is seen even after another reaps it.
@@ -569,110 +502,185 @@ fn take_over(old: &Started, socket: &Path, log: &mut Vec<String>) -> (u32, Succe
     (pid, successor)
 }
 
-/// A real take-over whose new daemon runs this crate's import entry with a
-/// hook: the new daemon runs it once, after the take and before it answers
-/// any client, told the socket the old daemon served and that it took that
-/// socket over. The old daemon exits by itself.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
-    let dir = socket_dir();
-    let socket = socket_at(&dir);
-    let old = Started::new(OLD, &socket);
-    let mut log = old.log_until(OLD_LINE);
-    let mut old_exit = Watch::new(old.child.id());
-    let (pid, successor) = take_over(&old, &socket, &mut log);
-    log.extend(old.log_until(HOOK_LINE));
-    let identity = identify(&socket, HANG).expect("served after the take-over");
-    assert_eq!(identity.pid, pid);
-    let status = old_exit
-        .exited_within(HANG)
-        .unwrap_or_else(|| panic!("the old daemon still ran {HANG:?} after handing over"));
-    assert!(status.success(), "{status}: {log:#?}");
-    drop(successor);
-    log.extend(old.rest());
-    let ran: Vec<usize> = log
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.starts_with(HOOK_LINE))
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(ran.len(), 1, "{log:#?}");
-    assert_eq!(
-        log[ran[0]],
-        format!(
-            "{HOOK_LINE} start=Import socket={} bound=true answered=false",
-            socket.display()
-        ),
-        "{log:#?}"
-    );
-    let taken = format!("hylla-sessions: serving {} (taken over)", socket.display());
-    let took = log
-        .iter()
-        .position(|l| *l == taken)
-        .unwrap_or_else(|| panic!("no take-over in the log: {log:#?}"));
-    assert!(took < ran[0], "the hook ran before the take: {log:#?}");
-    // macOS gives the listener's kernel flags; other systems print none.
-    let flags = "hylla-sessions: after the take-over, listener state 0x";
-    assert_eq!(
-        log.iter().any(|l| l.starts_with(flags)),
-        cfg!(target_os = "macos"),
-        "{log:#?}"
-    );
-}
+mod real_program {
+    use super::*;
 
-/// A real take-over from an old daemon whose hook gave it a value to keep:
-/// the value is dropped before the old daemon tells the asker, and the old
-/// daemon exits with status 0. A value whose drop never returns holds that
-/// exit no longer than the drop's bound, and one line, written before the
-/// asker is told, says so. When the stuck value's drop thread first runs
-/// depends on load, so its own line is only checked to come at most once.
-#[cfg(target_os = "macos")]
-#[test]
-fn an_old_daemon_drops_its_kept_value_before_it_hands_over_and_exits_within_the_bound() {
-    for entry in [OLD_KEPT, OLD_STUCK] {
+    /// Through this crate's own entry and through the app's: the hook runs once,
+    /// inside the daemon, once the socket is bound and before any client is
+    /// answered. It is told the socket and that the daemon bound it, and its line
+    /// reaches the daemon's log through the sink it was given. The fork lock's
+    /// address is checked in `serve.rs`.
+    #[test]
+    fn the_hook_runs_once_on_each_entry_after_the_bind_and_before_any_answer() {
+        for entry in ["main", "app"] {
+            let dir = socket_dir();
+            let socket = socket_at(&dir);
+            let mut daemon = Started::new(entry, &socket);
+            let first = daemon.log_until(HOOK_LINE);
+            let identity = identify(&socket, HANG)
+                .unwrap_or_else(|e| panic!("{entry}: not serving after the hook: {e}"));
+            assert_eq!(identity.pid, daemon.child.id(), "{entry}");
+            let rest = daemon.end();
+            let ran: Vec<&String> = first
+                .iter()
+                .chain(&rest)
+                .filter(|l| l.starts_with(HOOK_LINE))
+                .collect();
+            assert_eq!(ran.len(), 1, "{entry}: {ran:#?}");
+            assert_eq!(
+                ran[0],
+                &format!(
+                    "{HOOK_LINE} start=Serve socket={} bound=true answered=false",
+                    socket.display()
+                ),
+                "{entry}"
+            );
+        }
+    }
+
+    /// A hook that panics is caught: one line in the daemon's log says so, and
+    /// the daemon serves without it.
+    #[test]
+    fn a_hook_that_panics_is_logged_once_and_the_daemon_still_serves() {
         let dir = socket_dir();
         let socket = socket_at(&dir);
-        let old = Started::new(entry, &socket);
+        let mut daemon = Started::new("panic", &socket);
+        let first = daemon.log_until(PANIC_LINE);
+        let identity = identify(&socket, HANG).expect("serving after the hook panicked");
+        assert_eq!(identity.pid, daemon.child.id());
+        let rest = daemon.end();
+        let logged: Vec<&String> = first
+            .iter()
+            .chain(&rest)
+            .filter(|l| l.starts_with(PANIC_LINE))
+            .collect();
+        assert_eq!(logged.len(), 1, "{logged:#?}");
+        assert!(logged[0].contains("the hook's own panic"), "{logged:#?}");
+    }
+
+    /// A daemon an older app ran from its own executable first re-executes the
+    /// daemon's own program to take over, and that step runs no hook: the hook
+    /// belongs to the process that serves. The staged test binary has no sibling
+    /// daemon, so on macOS the re-exec attempt fails before a hook could run.
+    #[test]
+    fn the_re_exec_of_an_app_run_import_runs_no_hook() {
+        let dir = socket_dir();
+        let mut daemon = Started::new("reexec", &socket_at(&dir));
+        let log = daemon.rest();
+        let status = daemon.child.wait().expect("wait for the import");
+        assert!(!status.success(), "{status}: {log:#?}");
+        assert!(log.iter().all(|l| !l.starts_with(HOOK_LINE)), "{log:#?}");
+        assert!(
+            log.iter().any(|l| l.starts_with("hylla-sessions: ")),
+            "the import gave no reason: {log:#?}"
+        );
+    }
+
+    /// A real take-over whose new daemon runs this crate's import entry with a
+    /// hook: the new daemon runs it once, after the take and before it answers
+    /// any client, told the socket the old daemon served and that it took that
+    /// socket over. The old daemon exits by itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_new_daemon_of_a_take_over_runs_the_hook_once_after_the_take() {
+        let dir = socket_dir();
+        let socket = socket_at(&dir);
+        let old = Started::new(OLD, &socket);
         let mut log = old.log_until(OLD_LINE);
         let mut old_exit = Watch::new(old.child.id());
         let (pid, successor) = take_over(&old, &socket, &mut log);
-        let status = old_exit
-            .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + EXIT_MARGIN)
-            .unwrap_or_else(|| panic!("{entry}: the old daemon still ran after handing over"));
-        assert!(status.success(), "{entry}: {status}: {log:#?}");
+        log.extend(old.log_until(HOOK_LINE));
         let identity = identify(&socket, HANG).expect("served after the take-over");
-        assert_eq!(identity.pid, pid, "{entry}");
+        assert_eq!(identity.pid, pid);
+        let status = old_exit
+            .exited_within(HANG)
+            .unwrap_or_else(|| panic!("the old daemon still ran {HANG:?} after handing over"));
+        assert!(status.success(), "{status}: {log:#?}");
         drop(successor);
         log.extend(old.rest());
-        let at = |start: &str| -> Vec<usize> {
-            log.iter()
-                .enumerate()
-                .filter(|(_, l)| l.starts_with(start))
-                .map(|(at, _)| at)
-                .collect()
-        };
-        let dropped = at(KEPT_LINE);
-        let telling = at(TELLING_LINE);
-        let handed = at(HANDED_LINE);
-        let past = at(STILL_DROPPING_LINE);
-        assert_eq!(telling.len(), 1, "{entry}: {log:#?}");
-        assert_eq!(handed.len(), 1, "{entry}: {log:#?}");
-        assert!(telling[0] < handed[0], "{entry}: {log:#?}");
-        if entry == OLD_STUCK {
-            assert!(dropped.len() <= 1, "{entry}: {log:#?}");
-            assert_eq!(past.len(), 1, "{entry}: {log:#?}");
-            assert!(
-                past[0] < telling[0],
-                "{entry}: the drop's bound was waited for after the asker was told: {log:#?}"
-            );
-        } else {
-            assert_eq!(dropped.len(), 1, "{entry}: {log:#?}");
-            assert!(past.is_empty(), "{entry}: {log:#?}");
-            assert!(
-                dropped[0] < telling[0],
-                "{entry}: the kept value was dropped after the asker was told: {log:#?}"
-            );
+        let ran: Vec<usize> = log
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.starts_with(HOOK_LINE))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(ran.len(), 1, "{log:#?}");
+        assert_eq!(
+            log[ran[0]],
+            format!(
+                "{HOOK_LINE} start=Import socket={} bound=true answered=false",
+                socket.display()
+            ),
+            "{log:#?}"
+        );
+        let taken = format!("hylla-sessions: serving {} (taken over)", socket.display());
+        let took = log
+            .iter()
+            .position(|l| *l == taken)
+            .unwrap_or_else(|| panic!("no take-over in the log: {log:#?}"));
+        assert!(took < ran[0], "the hook ran before the take: {log:#?}");
+        // macOS gives the listener's kernel flags; other systems print none.
+        let flags = "hylla-sessions: after the take-over, listener state 0x";
+        assert_eq!(
+            log.iter().any(|l| l.starts_with(flags)),
+            cfg!(target_os = "macos"),
+            "{log:#?}"
+        );
+    }
+
+    /// A real take-over from an old daemon whose hook gave it a value to keep:
+    /// the value is dropped before the old daemon tells the asker, and the old
+    /// daemon exits with status 0. A value whose drop never returns holds that
+    /// exit no longer than the drop's bound, and one line, written before the
+    /// asker is told, says so. When the stuck value's drop thread first runs
+    /// depends on load, so its own line is only checked to come at most once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_old_daemon_drops_its_kept_value_before_it_hands_over_and_exits_within_the_bound() {
+        for entry in [OLD_KEPT, OLD_STUCK] {
+            let dir = socket_dir();
+            let socket = socket_at(&dir);
+            let old = Started::new(entry, &socket);
+            let mut log = old.log_until(OLD_LINE);
+            let mut old_exit = Watch::new(old.child.id());
+            let (pid, successor) = take_over(&old, &socket, &mut log);
+            let status = old_exit
+                .exited_within(hylla_sessions::serve::KEPT_DROP_BOUND + EXIT_MARGIN)
+                .unwrap_or_else(|| panic!("{entry}: the old daemon still ran after handing over"));
+            assert!(status.success(), "{entry}: {status}: {log:#?}");
+            let identity = identify(&socket, HANG).expect("served after the take-over");
+            assert_eq!(identity.pid, pid, "{entry}");
+            drop(successor);
+            log.extend(old.rest());
+            let at = |start: &str| -> Vec<usize> {
+                log.iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.starts_with(start))
+                    .map(|(at, _)| at)
+                    .collect()
+            };
+            let dropped = at(KEPT_LINE);
+            let telling = at(TELLING_LINE);
+            let handed = at(HANDED_LINE);
+            let past = at(STILL_DROPPING_LINE);
+            assert_eq!(telling.len(), 1, "{entry}: {log:#?}");
+            assert_eq!(handed.len(), 1, "{entry}: {log:#?}");
+            assert!(telling[0] < handed[0], "{entry}: {log:#?}");
+            if entry == OLD_STUCK {
+                assert!(dropped.len() <= 1, "{entry}: {log:#?}");
+                assert_eq!(past.len(), 1, "{entry}: {log:#?}");
+                assert!(
+                    past[0] < telling[0],
+                    "{entry}: the drop's bound was waited for after the asker was told: {log:#?}"
+                );
+            } else {
+                assert_eq!(dropped.len(), 1, "{entry}: {log:#?}");
+                assert!(past.is_empty(), "{entry}: {log:#?}");
+                assert!(
+                    dropped[0] < telling[0],
+                    "{entry}: the kept value was dropped after the asker was told: {log:#?}"
+                );
+            }
         }
     }
 }

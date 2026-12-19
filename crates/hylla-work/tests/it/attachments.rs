@@ -303,40 +303,44 @@ fn mkfifo(path: &Path) {
     assert!(made.success(), "mkfifo {}", path.display());
 }
 
-/// A path that is a named pipe is refused at attach time, never waited on.
-/// Opening a FIFO for reading blocks until a writer appears, so an unguarded
-/// open hangs the call forever.
-#[cfg(unix)]
-#[test]
-fn attaching_a_named_pipe_is_refused_rather_than_waited_on() {
-    let outside = tempfile::tempdir().expect("desktop dir");
-    let pipe = outside.path().join("pipe.png");
-    mkfifo(&pipe);
-    let probed = pipe.clone();
-    assert!(
-        answers_within(std::time::Duration::from_secs(5), &pipe, move || {
-            AttachmentFile::probe(&probed, None, &policy()).is_err()
-        }),
-        "probing a named pipe hung instead of refusing"
-    );
-}
+mod real_program {
+    use super::*;
 
-/// An attached file swapped for a named pipe afterwards is refused, never
-/// waited on: the phone's call must answer.
-#[cfg(unix)]
-#[test]
-fn an_attachment_swapped_for_a_named_pipe_is_refused_rather_than_waited_on() {
-    let limit = std::time::Duration::from_secs(5);
-    let outside = tempfile::tempdir().expect("desktop dir");
-    let shot = outside.path().join("shot.png");
-    std::fs::write(&shot, PNG).expect("write png");
-    let file = AttachmentFile::probe(&shot, None, &policy()).expect("probe");
-    std::fs::remove_file(&shot).expect("remove");
-    mkfifo(&shot);
-    assert!(
-        answers_within(limit, &shot, move || file.read_verified(&policy()).is_err()),
-        "reading an attachment swapped for a named pipe hung instead of refusing"
-    );
+    /// A path that is a named pipe is refused at attach time, never waited on.
+    /// Opening a FIFO for reading blocks until a writer appears, so an unguarded
+    /// open hangs the call forever.
+    #[cfg(unix)]
+    #[test]
+    fn attaching_a_named_pipe_is_refused_rather_than_waited_on() {
+        let outside = tempfile::tempdir().expect("desktop dir");
+        let pipe = outside.path().join("pipe.png");
+        mkfifo(&pipe);
+        let probed = pipe.clone();
+        assert!(
+            answers_within(std::time::Duration::from_secs(5), &pipe, move || {
+                AttachmentFile::probe(&probed, None, &policy()).is_err()
+            }),
+            "probing a named pipe hung instead of refusing"
+        );
+    }
+
+    /// An attached file swapped for a named pipe afterwards is refused, never
+    /// waited on: the phone's call must answer.
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_swapped_for_a_named_pipe_is_refused_rather_than_waited_on() {
+        let limit = std::time::Duration::from_secs(5);
+        let outside = tempfile::tempdir().expect("desktop dir");
+        let shot = outside.path().join("shot.png");
+        std::fs::write(&shot, PNG).expect("write png");
+        let file = AttachmentFile::probe(&shot, None, &policy()).expect("probe");
+        std::fs::remove_file(&shot).expect("remove");
+        mkfifo(&shot);
+        assert!(
+            answers_within(limit, &shot, move || file.read_verified(&policy()).is_err()),
+            "reading an attachment swapped for a named pipe hung instead of refusing"
+        );
+    }
 }
 
 /// A symlink swapped in after attaching, pointing at a file that was never

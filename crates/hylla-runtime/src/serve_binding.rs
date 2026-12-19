@@ -332,47 +332,51 @@ mod tests {
         assert!(serve.server_secrets().await.is_empty());
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn child_servers_join_the_pending_parent_key_read() {
-        use futures::FutureExt;
-        use hylla_config::login_shell::EnvThenLoginShell;
-        use hylla_ingest::content_runtime::{ask_key_off_runtime, read_keys_from_terminal};
+    mod real_program {
+        use super::*;
 
-        const KEY: &str = "FX_PENDING_PARENT_KEY_937";
-        static FORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let dir = tempfile::tempdir().expect("fixture directory");
-        let shell = dir.path().join("fixture-shell");
-        let starts = dir.path().join("starts");
-        hylla_test_support::warm_up::write_admitted_script(
-            &shell,
-            &format!(
-                "#!/bin/sh\nprintf 'start\\n' >> '{}'\nexport {KEY}=fixture\nwhile [ \"$1\" != -c ]; do shift; done\nexec /bin/sh \"$@\"\n",
-                starts.display()
-            ),
-        );
-        read_keys_from_terminal(EnvThenLoginShell::shell(shell.to_str().unwrap()), &FORK);
-        let cascade = embedding_cascade(&format!(
-            "base_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{KEY}\"\ntimeout_ms = 1000\nconnect_timeout_ms = 1000"
-        ));
-        let serve = RunServe::new("/r", None, program())
-            .with_embedding_key(embedding_key_name(&cascade).expect("fixture key"));
-        let mut parent = Box::pin(ask_key_off_runtime(&cascade, EMBED_CONTENT_ALGO));
-        let mut child = Box::pin(serve.server_secrets());
-        {
-            let _held = FORK.lock().unwrap();
-            assert!(parent.as_mut().now_or_never().is_none());
-            assert!(
-                child.as_mut().now_or_never().is_none(),
-                "child missed the pending read"
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn child_servers_join_the_pending_parent_key_read() {
+            use futures::FutureExt;
+            use hylla_config::login_shell::EnvThenLoginShell;
+            use hylla_ingest::content_runtime::{ask_key_off_runtime, read_keys_from_terminal};
+
+            const KEY: &str = "FX_PENDING_PARENT_KEY_937";
+            static FORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let dir = tempfile::tempdir().expect("fixture directory");
+            let shell = dir.path().join("fixture-shell");
+            let starts = dir.path().join("starts");
+            hylla_test_support::warm_up::write_admitted_script(
+                &shell,
+                &format!(
+                    "#!/bin/sh\nprintf 'start\\n' >> '{}'\nexport {KEY}=fixture\nwhile [ \"$1\" != -c ]; do shift; done\nexec /bin/sh \"$@\"\n",
+                    starts.display()
+                ),
             );
+            read_keys_from_terminal(EnvThenLoginShell::shell(shell.to_str().unwrap()), &FORK);
+            let cascade = embedding_cascade(&format!(
+                "base_url = \"http://127.0.0.1:1/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{KEY}\"\ntimeout_ms = 1000\nconnect_timeout_ms = 1000"
+            ));
+            let serve = RunServe::new("/r", None, program())
+                .with_embedding_key(embedding_key_name(&cascade).expect("fixture key"));
+            let mut parent = Box::pin(ask_key_off_runtime(&cascade, EMBED_CONTENT_ALGO));
+            let mut child = Box::pin(serve.server_secrets());
+            {
+                let _held = FORK.lock().unwrap();
+                assert!(parent.as_mut().now_or_never().is_none());
+                assert!(
+                    child.as_mut().now_or_never().is_none(),
+                    "child missed the pending read"
+                );
+            }
+            parent.await;
+            for keys in [child.await, serve.server_secrets().await] {
+                assert!(keys.get(KEY).is_some_and(|v| v == "fixture"));
+            }
+            assert!(!serve.server_env().contains_key(KEY));
+            assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
         }
-        parent.await;
-        for keys in [child.await, serve.server_secrets().await] {
-            assert!(keys.get(KEY).is_some_and(|v| v == "fixture"));
-        }
-        assert!(!serve.server_env().contains_key(KEY));
-        assert_eq!(std::fs::read_to_string(starts).unwrap(), "start\n");
     }
 
     /// A key this process holds is handed on under its declared name. `PATH` is held by every

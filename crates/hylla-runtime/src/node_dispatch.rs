@@ -530,134 +530,6 @@ mod tests {
         }
     }
 
-    /// A drive whose server outlives EOF is killed when the session drops, and cannot close its
-    /// own audit run. The drive closes it as killed, keyed to the holder its server was pinned to;
-    /// another agent's open run is left alone.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_killed_drive_server_leaves_no_run_open() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let base = dir.path().to_str().expect("utf8").to_owned();
-        let argv_file = format!("{base}/argv");
-        let cwd_file = format!("{base}/cwd");
-        let upstream = format!("{base}/upstream.sh");
-        let answer =
-            r#"{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"units":[]},"content":[]}}"#;
-        executable(
-            &upstream,
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\npwd -P > '{cwd_file}'\n\
-                 while IFS= read -r line; do case \"$line\" in *'\"id\"'*) printf '%s\\n' '{answer}';; esac; done\n\
-                 exec /bin/sleep 30\n"
-            ),
-        );
-
-        let audit = hylla_audit::AuditDb::open(
-            format!("{base}/audit.db").as_str(),
-            hylla_test_support::shipped_lock_policy(),
-        )
-        .await
-        .expect("audit");
-        let holder = "run-1:enrich";
-        for (run_id, agent_id) in [("drive-serve", holder), ("other-serve", "another-agent")] {
-            audit
-                .start_live_run(&hylla_audit::LiveRunStart {
-                    run_id: run_id.to_owned(),
-                    workflow_id: None,
-                    agent_id: agent_id.to_owned(),
-                    run_kind: "mcp-serve".to_owned(),
-                    step_key: None,
-                    harness: "hylla-runtime-driver/0.1.0".to_owned(),
-                    model: String::new(),
-                    started_ms: 1,
-                })
-                .await
-                .expect("an open server run");
-        }
-        let spawner = WorkflowAgentSpawner::new(
-            std::collections::HashMap::new(),
-            hylla_harness::SpawnEngine::new(1),
-            audit.clone(),
-            format!("{base}/runs"),
-            std::collections::BTreeMap::new(),
-            hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
-        );
-        let drive = Drive {
-            driver: RouteDriver {
-                upstream: UpstreamCommand {
-                    command: upstream.clone(),
-                    args: vec!["serve".to_owned()],
-                    env: Vec::new(),
-                },
-                ceiling: std::time::Duration::from_secs(5),
-                run_root: format!("{base}/runs"),
-            },
-            for_each: ForEach {
-                feed_tool: "feed".to_owned(),
-                context_tool: "ctx".to_owned(),
-                bind: hylla_harness::NODE_PIN_ARG.to_owned(),
-                retry: None,
-            },
-            claim_units: 1,
-            caller_id: holder.to_owned(),
-        };
-        let req = AgentSpawnRequest {
-            run_id: "run-1".to_owned(),
-            step_key: "enrich".to_owned(),
-            agent_type: "enrichment".to_owned(),
-            name: None,
-            target: None,
-            branch: "main".to_owned(),
-            snapshot: 5,
-            authority: hylla_workflow::SpawnAuthority {
-                workflow_id: "wf".to_owned(),
-                artifact_id: "github.com/me/foo".to_owned(),
-            },
-            prompt: None,
-            inputs: json!({}),
-            for_each: None,
-        };
-
-        let outcome = run_for_each(spawner, unspawned_route(), drive, req, CancelToken::new())
-            .await
-            .expect("an empty feed completes");
-        assert_eq!(outcome.output["frontier_empty"], json!(true));
-
-        let argv = std::fs::read_to_string(&argv_file).expect("the upstream ran");
-        let argv: Vec<&str> = argv.lines().collect();
-        let pinned = argv.windows(2).any(|pair| pair == ["--agent-id", holder]);
-        assert!(
-            pinned,
-            "the drive's server is pinned to its holder: {argv:?}"
-        );
-        let closed = audit.run("drive-serve").await.expect("read").expect("row");
-        assert_eq!(closed.outcome, "killed", "{closed:?}");
-        assert!(closed.ended_ms.is_some());
-        let other = audit.run("other-serve").await.expect("read").expect("row");
-        assert_eq!(other.outcome, "running", "{other:?}");
-
-        // The drive's server ran in its own RunDir under the run root, never in this process's
-        // working dir, and that tree is gone once the drive ends.
-        let cwd = std::fs::read_to_string(&cwd_file).expect("the upstream recorded its cwd");
-        let cwd = std::path::PathBuf::from(cwd.trim_end());
-        let runs = std::path::Path::new(&base)
-            .canonicalize()
-            .expect("canonical base")
-            .join("runs")
-            .join("runs");
-        assert!(
-            cwd.starts_with(&runs),
-            "{} is not under {}",
-            cwd.display(),
-            runs.display()
-        );
-        assert!(cwd.ends_with("workspace"), "{}", cwd.display());
-        assert!(
-            !cwd.exists(),
-            "the drive's run dir outlived the drive: {}",
-            cwd.display()
-        );
-    }
-
     /// The node every retry test drives.
     const NODE: &str = "n1";
 
@@ -883,103 +755,6 @@ mod tests {
         assert!(detail.contains("prices a quote"), "{detail}");
     }
 
-    /// An attempt the feed did not accept is tried again, and the item counts as
-    /// done once an attempt is accepted.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_rejected_attempt_is_retried_until_one_is_accepted() {
-        let (outcome, runs) = drive_one(2, retry(2, ItemExhausted::FailStep)).await;
-        let output = outcome.expect("the second attempt is accepted").output;
-        assert_eq!(output["submitted"][0]["node_id"], json!(NODE));
-        assert_eq!(output["submitted"][0]["attempts"], json!(2));
-        assert_eq!(output["retried"].as_array().map(Vec::len), Some(1));
-        assert_judged(output["retried"][0]["why"].as_str());
-        assert_eq!(
-            output["counts"],
-            json!({"eligible": 1, "done": 1, "ready": 0, "blocked": 0, "failed": 0})
-        );
-        assert_eq!(runs.len(), 2, "two agents ran: {runs:?}");
-        assert_judged(runs[0].failure_detail.as_deref());
-        assert_eq!(
-            runs[1].failure_detail, None,
-            "the accepted attempt is not judged"
-        );
-    }
-
-    /// Past the declared retries the item routes as declared: `fail_step` fails the step naming
-    /// it; every attempt is audited with its reason.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn exhausted_retries_fail_the_step_when_declared() {
-        let (outcome, runs) = drive_one(0, retry(2, ItemExhausted::FailStep)).await;
-        let err = outcome.expect_err("never accepted").to_string();
-        assert!(err.contains("1 node(s) were not summarised"), "{err}");
-        assert!(
-            err.contains(NO_ACCEPTED_SUBMIT) && err.contains("prices a quote"),
-            "{err}"
-        );
-        assert!(err.contains(r#""attempt":3"#), "{err}");
-        assert!(err.contains(r#""failed":1"#), "the counts name it: {err}");
-        assert_eq!(runs.len(), 3, "one attempt plus two retries: {runs:?}");
-        for run in &runs {
-            assert_judged(run.failure_detail.as_deref());
-        }
-    }
-
-    /// `release` hands the exhausted item back and lets the step complete, still reporting it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn exhausted_retries_release_the_item_when_declared() {
-        let (outcome, runs) = drive_one(0, retry(1, ItemExhausted::Release)).await;
-        let output = outcome.expect("release completes the step").output;
-        assert_eq!(output["failed"][0]["node_id"], json!(NODE));
-        assert_eq!(output["failed"][0]["attempt"], json!(2));
-        assert_eq!(output["counts"]["failed"], json!(1));
-        assert_eq!(
-            output["counts"]["ready"],
-            json!(1),
-            "handed back, so offered again"
-        );
-        assert_eq!(runs.len(), 2);
-    }
-
-    /// An item that failed with attempts left and that no later claim offers is still held by
-    /// this drive; it is reported AND handed back, never left to its lease.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_item_never_reoffered_for_retry_is_released() {
-        let (outcome, runs, released) =
-            drive_feed(0, false, retry(2, ItemExhausted::FailStep)).await;
-        let err = outcome.expect_err("never accepted").to_string();
-        assert!(err.contains("did not offer it again"), "{err}");
-        assert_eq!(runs.len(), 1, "no later claim offered it: {runs:?}");
-        assert_eq!(released.len(), 1, "one release call: {released:?}");
-        assert!(
-            released[0].contains(&format!(r#""release":["{NODE}"]"#)),
-            "the held item is handed back: {released:?}"
-        );
-    }
-
-    /// The exhausted item `release` hands back reaches the feed's release call.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_exhausted_item_is_handed_back_to_the_feed() {
-        let (outcome, _, released) = drive_feed(0, true, retry(0, ItemExhausted::Release)).await;
-        outcome.expect("release completes the step");
-        assert_eq!(released.len(), 1, "{released:?}");
-        assert!(
-            released[0].contains(&format!(r#""release":["{NODE}"]"#)),
-            "{released:?}"
-        );
-    }
-
-    /// A retry count whose attempt total overflows is refused before the feed is touched, never
-    /// wrapped to zero attempts.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_retry_count_past_the_attempt_counter_is_refused() {
-        let (outcome, runs, released) =
-            drive_feed(1, true, retry(u32::MAX, ItemExhausted::FailStep)).await;
-        let err = outcome.expect_err("refused").to_string();
-        assert!(err.contains(&format!("max_retries {}", u32::MAX)), "{err}");
-        assert!(runs.is_empty(), "no agent ran: {runs:?}");
-        assert!(released.is_empty());
-    }
-
     /// An item whose agent's end is unknown stops the drive instead of becoming an attempt to
     /// retry. Fails if the unknown end is judged and retried like any failed attempt.
     #[test]
@@ -1066,14 +841,243 @@ mod tests {
         assert!(max_attempts(retry(u32::MAX, ItemExhausted::Release)).is_err());
     }
 
-    /// No retry declared: one attempt, and its failure fails the step.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn no_declared_retry_tries_once() {
-        let (outcome, runs) = drive_one(2, None).await;
-        let err = outcome.expect_err("one attempt, rejected").to_string();
-        assert!(err.contains(r#""attempt":1"#), "{err}");
-        assert_eq!(runs.len(), 1);
-        assert_judged(runs[0].failure_detail.as_deref());
+    mod real_program {
+        use super::*;
+
+        /// A drive whose server outlives EOF is killed when the session drops, and cannot close its
+        /// own audit run. The drive closes it as killed, keyed to the holder its server was pinned to;
+        /// another agent's open run is left alone.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_killed_drive_server_leaves_no_run_open() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let base = dir.path().to_str().expect("utf8").to_owned();
+            let argv_file = format!("{base}/argv");
+            let cwd_file = format!("{base}/cwd");
+            let upstream = format!("{base}/upstream.sh");
+            let answer = r#"{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"units":[]},"content":[]}}"#;
+            executable(
+                &upstream,
+                &format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{argv_file}'\npwd -P > '{cwd_file}'\n\
+                 while IFS= read -r line; do case \"$line\" in *'\"id\"'*) printf '%s\\n' '{answer}';; esac; done\n\
+                 exec /bin/sleep 30\n"
+                ),
+            );
+
+            let audit = hylla_audit::AuditDb::open(
+                format!("{base}/audit.db").as_str(),
+                hylla_test_support::shipped_lock_policy(),
+            )
+            .await
+            .expect("audit");
+            let holder = "run-1:enrich";
+            for (run_id, agent_id) in [("drive-serve", holder), ("other-serve", "another-agent")] {
+                audit
+                    .start_live_run(&hylla_audit::LiveRunStart {
+                        run_id: run_id.to_owned(),
+                        workflow_id: None,
+                        agent_id: agent_id.to_owned(),
+                        run_kind: "mcp-serve".to_owned(),
+                        step_key: None,
+                        harness: "hylla-runtime-driver/0.1.0".to_owned(),
+                        model: String::new(),
+                        started_ms: 1,
+                    })
+                    .await
+                    .expect("an open server run");
+            }
+            let spawner = WorkflowAgentSpawner::new(
+                std::collections::HashMap::new(),
+                hylla_harness::SpawnEngine::new(1),
+                audit.clone(),
+                format!("{base}/runs"),
+                std::collections::BTreeMap::new(),
+                hylla_harness::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            );
+            let drive = Drive {
+                driver: RouteDriver {
+                    upstream: UpstreamCommand {
+                        command: upstream.clone(),
+                        args: vec!["serve".to_owned()],
+                        env: Vec::new(),
+                    },
+                    ceiling: std::time::Duration::from_secs(5),
+                    run_root: format!("{base}/runs"),
+                },
+                for_each: ForEach {
+                    feed_tool: "feed".to_owned(),
+                    context_tool: "ctx".to_owned(),
+                    bind: hylla_harness::NODE_PIN_ARG.to_owned(),
+                    retry: None,
+                },
+                claim_units: 1,
+                caller_id: holder.to_owned(),
+            };
+            let req = AgentSpawnRequest {
+                run_id: "run-1".to_owned(),
+                step_key: "enrich".to_owned(),
+                agent_type: "enrichment".to_owned(),
+                name: None,
+                target: None,
+                branch: "main".to_owned(),
+                snapshot: 5,
+                authority: hylla_workflow::SpawnAuthority {
+                    workflow_id: "wf".to_owned(),
+                    artifact_id: "github.com/me/foo".to_owned(),
+                },
+                prompt: None,
+                inputs: json!({}),
+                for_each: None,
+            };
+
+            let outcome = run_for_each(spawner, unspawned_route(), drive, req, CancelToken::new())
+                .await
+                .expect("an empty feed completes");
+            assert_eq!(outcome.output["frontier_empty"], json!(true));
+
+            let argv = std::fs::read_to_string(&argv_file).expect("the upstream ran");
+            let argv: Vec<&str> = argv.lines().collect();
+            let pinned = argv.windows(2).any(|pair| pair == ["--agent-id", holder]);
+            assert!(
+                pinned,
+                "the drive's server is pinned to its holder: {argv:?}"
+            );
+            let closed = audit.run("drive-serve").await.expect("read").expect("row");
+            assert_eq!(closed.outcome, "killed", "{closed:?}");
+            assert!(closed.ended_ms.is_some());
+            let other = audit.run("other-serve").await.expect("read").expect("row");
+            assert_eq!(other.outcome, "running", "{other:?}");
+
+            // The drive's server ran in its own RunDir under the run root, never in this process's
+            // working dir, and that tree is gone once the drive ends.
+            let cwd = std::fs::read_to_string(&cwd_file).expect("the upstream recorded its cwd");
+            let cwd = std::path::PathBuf::from(cwd.trim_end());
+            let runs = std::path::Path::new(&base)
+                .canonicalize()
+                .expect("canonical base")
+                .join("runs")
+                .join("runs");
+            assert!(
+                cwd.starts_with(&runs),
+                "{} is not under {}",
+                cwd.display(),
+                runs.display()
+            );
+            assert!(cwd.ends_with("workspace"), "{}", cwd.display());
+            assert!(
+                !cwd.exists(),
+                "the drive's run dir outlived the drive: {}",
+                cwd.display()
+            );
+        }
+
+        /// An attempt the feed did not accept is tried again, and the item counts as
+        /// done once an attempt is accepted.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_rejected_attempt_is_retried_until_one_is_accepted() {
+            let (outcome, runs) = drive_one(2, retry(2, ItemExhausted::FailStep)).await;
+            let output = outcome.expect("the second attempt is accepted").output;
+            assert_eq!(output["submitted"][0]["node_id"], json!(NODE));
+            assert_eq!(output["submitted"][0]["attempts"], json!(2));
+            assert_eq!(output["retried"].as_array().map(Vec::len), Some(1));
+            assert_judged(output["retried"][0]["why"].as_str());
+            assert_eq!(
+                output["counts"],
+                json!({"eligible": 1, "done": 1, "ready": 0, "blocked": 0, "failed": 0})
+            );
+            assert_eq!(runs.len(), 2, "two agents ran: {runs:?}");
+            assert_judged(runs[0].failure_detail.as_deref());
+            assert_eq!(
+                runs[1].failure_detail, None,
+                "the accepted attempt is not judged"
+            );
+        }
+
+        /// Past the declared retries the item routes as declared: `fail_step` fails the step naming
+        /// it; every attempt is audited with its reason.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn exhausted_retries_fail_the_step_when_declared() {
+            let (outcome, runs) = drive_one(0, retry(2, ItemExhausted::FailStep)).await;
+            let err = outcome.expect_err("never accepted").to_string();
+            assert!(err.contains("1 node(s) were not summarised"), "{err}");
+            assert!(
+                err.contains(NO_ACCEPTED_SUBMIT) && err.contains("prices a quote"),
+                "{err}"
+            );
+            assert!(err.contains(r#""attempt":3"#), "{err}");
+            assert!(err.contains(r#""failed":1"#), "the counts name it: {err}");
+            assert_eq!(runs.len(), 3, "one attempt plus two retries: {runs:?}");
+            for run in &runs {
+                assert_judged(run.failure_detail.as_deref());
+            }
+        }
+
+        /// `release` hands the exhausted item back and lets the step complete, still reporting it.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn exhausted_retries_release_the_item_when_declared() {
+            let (outcome, runs) = drive_one(0, retry(1, ItemExhausted::Release)).await;
+            let output = outcome.expect("release completes the step").output;
+            assert_eq!(output["failed"][0]["node_id"], json!(NODE));
+            assert_eq!(output["failed"][0]["attempt"], json!(2));
+            assert_eq!(output["counts"]["failed"], json!(1));
+            assert_eq!(
+                output["counts"]["ready"],
+                json!(1),
+                "handed back, so offered again"
+            );
+            assert_eq!(runs.len(), 2);
+        }
+
+        /// An item that failed with attempts left and that no later claim offers is still held by
+        /// this drive; it is reported AND handed back, never left to its lease.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_item_never_reoffered_for_retry_is_released() {
+            let (outcome, runs, released) =
+                drive_feed(0, false, retry(2, ItemExhausted::FailStep)).await;
+            let err = outcome.expect_err("never accepted").to_string();
+            assert!(err.contains("did not offer it again"), "{err}");
+            assert_eq!(runs.len(), 1, "no later claim offered it: {runs:?}");
+            assert_eq!(released.len(), 1, "one release call: {released:?}");
+            assert!(
+                released[0].contains(&format!(r#""release":["{NODE}"]"#)),
+                "the held item is handed back: {released:?}"
+            );
+        }
+
+        /// The exhausted item `release` hands back reaches the feed's release call.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_exhausted_item_is_handed_back_to_the_feed() {
+            let (outcome, _, released) =
+                drive_feed(0, true, retry(0, ItemExhausted::Release)).await;
+            outcome.expect("release completes the step");
+            assert_eq!(released.len(), 1, "{released:?}");
+            assert!(
+                released[0].contains(&format!(r#""release":["{NODE}"]"#)),
+                "{released:?}"
+            );
+        }
+
+        /// A retry count whose attempt total overflows is refused before the feed is touched, never
+        /// wrapped to zero attempts.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_retry_count_past_the_attempt_counter_is_refused() {
+            let (outcome, runs, released) =
+                drive_feed(1, true, retry(u32::MAX, ItemExhausted::FailStep)).await;
+            let err = outcome.expect_err("refused").to_string();
+            assert!(err.contains(&format!("max_retries {}", u32::MAX)), "{err}");
+            assert!(runs.is_empty(), "no agent ran: {runs:?}");
+            assert!(released.is_empty());
+        }
+
+        /// No retry declared: one attempt, and its failure fails the step.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn no_declared_retry_tries_once() {
+            let (outcome, runs) = drive_one(2, None).await;
+            let err = outcome.expect_err("one attempt, rejected").to_string();
+            assert!(err.contains(r#""attempt":1"#), "{err}");
+            assert_eq!(runs.len(), 1);
+            assert_judged(runs[0].failure_detail.as_deref());
+        }
     }
 
     #[test]

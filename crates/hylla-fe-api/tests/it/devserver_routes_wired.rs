@@ -98,32 +98,36 @@ fn start_devserver() -> (ServerGuard, SocketAddr) {
     panic!("devserver never bound {addr}");
 }
 
-/// Every workflow/route declaration endpoint answers FROM THE ROUTER.
-///
-/// The oracle is routed-vs-unrouted, not handler success: an empty body or a
-/// missing query parameter yields a handler/extractor 400, which only a
-/// REGISTERED path can produce. Deleting any one `.route()` turns those into a
-/// router 404 and this red.
-#[test]
-fn devserver_routes_are_wired_over_http() {
-    let (_server, addr) = start_devserver();
+mod real_program {
+    use super::*;
 
-    let cases: &[(&str, &str, Option<&str>, u16)] = &[
-        ("GET", "/workflow", None, 200),
-        ("POST", "/workflow", Some("{}"), 400),
-        ("GET", "/workflow_def", None, 400),
-        ("GET", "/workflow_events", None, 200),
-        ("GET", "/routes", None, 200),
-        ("POST", "/routes", Some("{}"), 400),
-        ("DELETE", "/routes", None, 400),
-    ];
+    /// Every workflow/route declaration endpoint answers FROM THE ROUTER.
+    ///
+    /// The oracle is routed-vs-unrouted, not handler success: an empty body or a
+    /// missing query parameter yields a handler/extractor 400, which only a
+    /// REGISTERED path can produce. Deleting any one `.route()` turns those into a
+    /// router 404 and this red.
+    #[test]
+    fn devserver_routes_are_wired_over_http() {
+        let (_server, addr) = start_devserver();
 
-    for (method, target, body, want) in cases {
-        let got = status(addr, method, target, *body);
-        assert_eq!(
-            got, *want,
-            "{method} {target}: expected {want} from a REGISTERED route, got {got} \
+        let cases: &[(&str, &str, Option<&str>, u16)] = &[
+            ("GET", "/workflow", None, 200),
+            ("POST", "/workflow", Some("{}"), 400),
+            ("GET", "/workflow_def", None, 400),
+            ("GET", "/workflow_events", None, 200),
+            ("GET", "/routes", None, 200),
+            ("POST", "/routes", Some("{}"), 400),
+            ("DELETE", "/routes", None, 400),
+        ];
+
+        for (method, target, body, want) in cases {
+            let got = status(addr, method, target, *body);
+            assert_eq!(
+                got, *want,
+                "{method} {target}: expected {want} from a REGISTERED route, got {got} \
              (404/405 = the .route() registration is missing)"
-        );
+            );
+        }
     }
 }
