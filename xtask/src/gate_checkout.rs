@@ -302,11 +302,11 @@ fn own_start_time() -> Result<Option<u64>> {
     Ok(None)
 }
 
-/// The start time of process `pid` from `hylla_harness`'s process probe: `Ok(None)` when no
-/// process has that pid, the errno of a read that failed otherwise.
+/// The start time of process `pid` from xtask's process probe: `Ok(None)` when no process has
+/// that pid, the errno of a read that failed otherwise.
 #[cfg(target_os = "macos")]
 fn start_time(pid: i32) -> std::result::Result<Option<u64>, i32> {
-    match hylla_harness::proc_probe::read_proc_info(pid) {
+    match xtask::proc_probe::read_proc_info(pid) {
         Ok(info) => Ok(Some(info.start)),
         Err(libc::ESRCH) => Ok(None),
         Err(errno) => Err(errno),

@@ -666,7 +666,7 @@ fn no_hosted_job_reaches_a_narrowed_xtask_file() {
 
 /// The gate's code names exactly the run-service items [`RUN_SERVICE_ITEMS`] lists; the files
 /// defining them run every job; each is a literal constant; and the gate checkout reads a
-/// process's start time from `hylla_harness`, not through the run service.
+/// process's start time from xtask's process probe, not through the run service.
 #[test]
 fn the_gate_takes_only_the_named_run_service_items() {
     let root = root();
@@ -708,8 +708,8 @@ fn the_gate_takes_only_the_named_run_service_items() {
         .map(|(_, text)| text)
         .expect("a hosted command reaches gate_checkout.rs");
     assert!(
-        checkout.contains("hylla_harness::proc_probe::read_proc_info(pid)"),
-        "gate_checkout.rs no longer reads a process's start time from hylla_harness"
+        checkout.contains("xtask::proc_probe::read_proc_info(pid)"),
+        "gate_checkout.rs no longer reads a process's start time from xtask's process probe"
     );
 }
 

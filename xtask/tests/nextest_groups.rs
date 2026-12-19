@@ -379,8 +379,6 @@ fn direct_edges(source: &str) -> Vec<(String, Edge)> {
 fn xtask_scope(path: &Path) -> (String, String) {
     let path = path.with_extension("");
     let (binary, module) = match path.to_str().unwrap() {
-        "tests/support/constitution_board" => ("constitution", "board_install"),
-        "tests/support/constitution_harness2" => ("constitution", "board_install/harness2"),
         "src/main" | "src/lib" => ("xtask", ""),
         name if name.starts_with("src/bin/") => (&name[8..], ""),
         name if name.starts_with("src/") => ("xtask", &name[4..]),
