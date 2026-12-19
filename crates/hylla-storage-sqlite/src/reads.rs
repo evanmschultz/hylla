@@ -11747,8 +11747,7 @@ mod tests {
     /// close the open window, then insert the successor — and parks between
     /// the two statements while task B reads. B shares A's connection, so a
     /// read that did not wait its turn would run inside A's open transaction
-    /// and find no open row. Many rounds, because one lucky schedule proves
-    /// nothing.
+    /// and find no open row. Queue B before A commits on every revision.
     async fn a_read_never_sees_a_half_revised_node(read: RacingRead) {
         const ROUNDS: i64 = 40;
         let storage = store().await;
@@ -11769,7 +11768,6 @@ mod tests {
         );
 
         for round in 0..ROUNDS {
-            let prior = round + 1;
             let next = round + 2;
             let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
             let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
@@ -11817,20 +11815,13 @@ mod tests {
 
             paused_rx.await.expect("writer paused mid-revision");
             let reader = storage.clone();
-            let (rscope, rid) = (scope.clone(), id.clone());
-            let mut task_b =
-                tokio::spawn(async move { racing_read(&reader, read, &rscope, &rid).await });
-            // Room for a read that jumped its turn to run inside A's open
-            // transaction.
-            let early = tokio::time::timeout(std::time::Duration::from_millis(30), &mut task_b)
-                .await
-                .ok();
-            resume_tx.send(()).expect("resume writer");
-            task_a.await.expect("writer task");
-            let seen = match early {
-                Some(joined) => joined.expect("reader task"),
-                None => task_b.await.expect("reader task"),
-            };
+            let operation = racing_read(&reader, read, &scope, &id);
+            let seen = storage
+                .queued_behind_transaction(operation, async {
+                    resume_tx.send(()).expect("resume writer");
+                    task_a.await.expect("writer task");
+                })
+                .await;
 
             let seen = seen.unwrap_or_else(|e| {
                 panic!("round {round}: read observed an open transaction: {e}")
@@ -11840,10 +11831,7 @@ mod tests {
                 1,
                 "round {round}: exactly one head row, got {seen:?}"
             );
-            assert!(
-                seen[0] == prior || seen[0] == next,
-                "round {round}: read {seen:?}, committed states are {prior} and {next}"
-            );
+            assert_eq!(seen[0], next, "round {round}: read after commit");
         }
     }
 
