@@ -1733,6 +1733,8 @@ export type DraftClearOutcome =
  * `hylla_fe_api::CardChangeOutcome`.
  */
 export interface CardChangeOutcome {
+  /** Keys removed when the person deleted their last references. */
+  dropped_links?: string[];
   card_id: string;
   /** The card's version now. */
   version: string;

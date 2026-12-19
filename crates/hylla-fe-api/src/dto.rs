@@ -2012,8 +2012,8 @@ pub struct CardEditRequest {
     /// The new text; absent leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// What the card's new text links to, replacing what it linked; absent
-    /// leaves the links as they are. See [`LinkRequest`].
+    /// Replaces the card's links. If absent, deleting the last reference in
+    /// the text removes its link, but never a link that had no reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<LinkRequest>>,
     /// Who the card itself goes to now, replacing who it went to; absent
@@ -2242,6 +2242,9 @@ pub struct CardArchiveRequest {
 /// change left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardChangeOutcome {
+    /// Keys removed with their last reference during a text-only edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped_links: Vec<String>,
     /// Work-graph node id of the card.
     pub card_id: String,
     /// The card's version now, as [`KanbanFreeCard::version`].

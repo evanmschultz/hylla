@@ -363,9 +363,10 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "A link in this text points at nothing Hylla can link. Pick it again.",
             Some(e.to_string()),
         ),
-        CardWriteError::Work(WorkError::Link(link @ hylla_work::LinkError::Mismatch(_))) => {
-            words(&link.to_string(), None)
-        }
+        CardWriteError::Work(WorkError::Link(
+            link @ (hylla_work::LinkError::Mismatch(_)
+            | hylla_work::LinkError::UnlinkedReference(_)),
+        )) => words(&link.to_string(), None),
         CardWriteError::Work(WorkError::Link(link)) => link_refusal(link, e),
         // A file picked or named may have gone, or be refused, since it was
         // offered: the words name the file's fault, not a failed save.

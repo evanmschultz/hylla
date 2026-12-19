@@ -664,12 +664,23 @@ impl<'a> Board<'a> {
     }
 
     /// System cards never grant rights by name, even on a row listing editors.
-    async fn check_writer(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
+    async fn check_writer(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+    ) -> Result<Reader, BoardControlError> {
         let names = self.settings.board_names().await?;
+        let writer_name = names.current(by.as_str());
+        let person = names.current(crate::DEVELOPER);
+        let writer = if writer_name == person {
+            Reader::Person
+        } else {
+            Reader::Agent
+        };
         let (maker, is_maker) = self.maker_of(card, by, &names).await?;
         if maker.is_system() {
             return if self.may_edit_system(by, &names).await? {
-                Ok(())
+                Ok(writer)
             } else {
                 Err(BoardControlError::NotTheAuthor {
                     between_agents: false,
@@ -679,19 +690,17 @@ impl<'a> Board<'a> {
             };
         }
         if is_maker {
-            return Ok(());
+            return Ok(writer);
         }
         let editors: Vec<String> = card
             .editors
             .iter()
             .map(|e| names.current(e).to_owned())
             .collect();
-        let person = names.current(crate::DEVELOPER);
         let maker_name = names.current(maker.as_str());
-        let writer = names.current(by.as_str());
-        let between_agents = !maker.is_developer() && maker_name != person && writer != person;
-        if between_agents && (editors.iter().any(|e| e == writer) || self.is_orch(by).await?) {
-            return Ok(());
+        let between_agents = !maker.is_developer() && maker_name != person && writer_name != person;
+        if between_agents && (editors.iter().any(|e| e == writer_name) || self.is_orch(by).await?) {
+            return Ok(writer);
         }
         Err(BoardControlError::NotTheAuthor {
             between_agents,
@@ -1524,6 +1533,8 @@ impl<'a> Board<'a> {
     /// Changes `card`'s title, its text, or both. On agent cards,
     /// named editors and orchs may edit alongside the maker. Only the
     /// developer or an orch with a live claim may edit a system card.
+    /// Deleting a last reference as the person drops the link. A new reference
+    /// without a link refuses the save. Old unmatched keys do not block it.
     /// The card's earlier text stays in its history, and the thread line says
     /// what changed: while the card's column is the person's alone, only what
     /// kind of thing changed. Giving what the card already holds writes
@@ -1546,12 +1557,28 @@ impl<'a> Board<'a> {
         self.edit_with_links(card, by, title, body, None, limits)
     }
 
+    /// The saved card and the keys removed with their last reference, in card order.
+    ///
+    /// # Errors
+    /// As [`edit`](Self::edit), including a new reference with no link behind it.
+    pub fn edit_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        title: Option<String>,
+        body: Option<String>,
+        limits: &WorkLimits,
+    ) -> impl Future<Output = Result<(WorkNode, Vec<String>), BoardControlError>> {
+        Box::pin(self.edit_links_as(card, by, title, body, None, limits))
+    }
+
     /// [`edit`](Self::edit), with the links the card's new text makes, which
     /// replace the ones it had, in the same write: a linked file not already
-    /// on the card is attached to it. `None` leaves the links as they are.
+    /// on the card is attached to it. With `None`, a person's text edit
+    /// removes the links whose last reference was deleted.
     ///
-    /// A link left out to a card whose work is still open is refused: such a
-    /// link goes only through [`patch`](Self::patch), which names it by key.
+    /// A replacement list cannot silently omit a link to open work. A
+    /// person's text deletion and [`patch`](Self::patch) remove by key.
     /// A card is settled when it is archived, or in a column `board.settled`
     /// declares. Each left-out card is looked up alone, so the check costs one
     /// row per link dropped, never a read of the board.
@@ -1573,7 +1600,15 @@ impl<'a> Board<'a> {
     ) -> impl Future<Output = Result<WorkNode, BoardControlError>> {
         // A plain function over a boxed edit: an edit's caller holds a pointer, not copies of
         // its whole state, which in a debug build pass a 2 MiB worker stack.
-        Box::pin(self.edit_links_as(card, by, title, body, links.map(LinkEdit::Replace), limits))
+        let edit = Box::pin(self.edit_links_as(
+            card,
+            by,
+            title,
+            body,
+            links.map(LinkEdit::Replace),
+            limits,
+        ));
+        async move { Ok(edit.await?.0) }
     }
 
     /// Changes `card`'s title, text and links by key, as one write: each key
@@ -1605,6 +1640,7 @@ impl<'a> Board<'a> {
             });
         self.edit_links_as(card, by, title, body, links, limits)
             .await
+            .map(|(edited, _)| edited)
     }
 
     /// Refuses `links` replacing `card`'s when they leave out a link to a card
@@ -1679,9 +1715,9 @@ impl<'a> Board<'a> {
         body: Option<String>,
         links: Option<LinkEdit>,
         limits: &WorkLimits,
-    ) -> Result<WorkNode, BoardControlError> {
+    ) -> Result<(WorkNode, Vec<String>), BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
-        self.check_writer(card, by).await?;
+        let writer = self.check_writer(card, by).await?;
         if let Some(LinkEdit::Replace(links)) = &links {
             self.refuse_open_drops(card, by, links).await?;
         }
@@ -1697,8 +1733,23 @@ impl<'a> Board<'a> {
             }
         }
         if title.is_none() && body.is_none() && links.is_none() {
-            return Ok(self.work.node(&card.id).await?);
+            return Ok((self.work.node(&card.id).await?, Vec::new()));
         }
+        let dropped = match (writer, &links, &body) {
+            (Reader::Person, None, Some(text)) => {
+                crate::link::deleted_references(&card.body, text, &card.links)
+                    .map_err(WorkError::from)?
+            }
+            _ => Vec::new(),
+        };
+        let links = if dropped.is_empty() {
+            links
+        } else {
+            Some(LinkEdit::ByKey {
+                add: crate::ItemLinks::none(),
+                remove: dropped.clone(),
+            })
+        };
         // Read apart from the write, in another file: a column turning private
         // between the two stores public words, and no re-read follows.
         let columns = board_columns(self.settings).await?;
@@ -1723,7 +1774,7 @@ impl<'a> Board<'a> {
             }
             _ => false,
         };
-        let line_text = match (&title, &body, &links) {
+        let mut line_text = match (&title, &body, &links) {
             (None, None, Some(_)) if changes_files => "Changed its files.".to_owned(),
             (None, None, _) => "Edited the links.".to_owned(),
             (Some(_), None, _) if private => crate::PRIVATE_TITLE_WORDS.to_owned(),
@@ -1739,6 +1790,16 @@ impl<'a> Board<'a> {
                 card.title.as_deref().unwrap_or_default()
             ),
         };
+        // Private edit lines are exact privacy markers. Never add keys to them.
+        if !private && !dropped.is_empty() {
+            line_text.push_str(if dropped.len() == 1 {
+                " Removed link: "
+            } else {
+                " Removed links: "
+            });
+            line_text.push_str(&dropped.join(", "));
+            line_text.push('.');
+        }
         let line = ChangeLine {
             author: by.clone(),
             body: line_text,
@@ -1753,17 +1814,20 @@ impl<'a> Board<'a> {
             body,
             ..CardChange::default()
         };
-        match links {
-            None => self.write(card, change, Vec::new(), line, &columns).await,
-            Some(LinkEdit::Replace(links)) => Ok(self
-                .work
-                .change_card_with_links(card, change, line, &columns.declared()?, links)
-                .await?),
-            Some(LinkEdit::ByKey { add, remove }) => Ok(self
-                .work
-                .change_card_links_by_key(card, change, line, &columns.declared()?, add, remove)
-                .await?),
-        }
+        let edited = match links {
+            None => self.write(card, change, Vec::new(), line, &columns).await?,
+            Some(LinkEdit::Replace(links)) => {
+                self.work
+                    .change_card_with_links(card, change, line, &columns.declared()?, links)
+                    .await?
+            }
+            Some(LinkEdit::ByKey { add, remove }) => {
+                self.work
+                    .change_card_links_by_key(card, change, line, &columns.declared()?, add, remove)
+                    .await?
+            }
+        };
+        Ok((edited, dropped))
     }
 
     /// Changes who `card` itself goes to, to `to`, each a current name the
@@ -2618,6 +2682,115 @@ mod tests {
             .await
             .expect("add spare");
         (work, settings)
+    }
+
+    #[tokio::test]
+    async fn a_persons_text_edit_only_drops_the_last_reference() {
+        let (work, settings) = stores().await;
+        let board = Board::new(&work, &settings);
+        let columns = board_columns(&settings).await.unwrap().declared().unwrap();
+        let person = Author::new(crate::DEVELOPER).unwrap();
+        let limits = WorkLimits {
+            title_max_chars: 80,
+            body_max_chars: 500,
+            key_max_chars: 50,
+        };
+        let card = |key: String, body: &str| NewCard {
+            key,
+            author: person.clone(),
+            title: "Plan".into(),
+            column: "spare".into(),
+            body: body.into(),
+            to: vec![],
+        };
+        let target = work
+            .create_card(card("open".into(), "Task"), &columns)
+            .await
+            .unwrap();
+        let cases = [
+            (
+                "[A](./ref/a) [B](./ref/b) [C](./ref/c)",
+                "[C](./ref/c) [A](./ref/a)",
+                vec!["a", "b", "c"],
+                vec!["a", "c"],
+                vec!["b"],
+            ),
+            (
+                "[A](./ref/a) [again](./ref/a)",
+                "[again](./ref/a)",
+                vec!["a", "pin"],
+                vec!["a", "pin"],
+                vec![],
+            ),
+            (
+                "[old](./ref/old)",
+                "Edit [old](./ref/old)",
+                vec!["pin"],
+                vec!["pin"],
+                vec![],
+            ),
+            (
+                "[B](./ref/b) [A](./ref/a)",
+                "`[A](./ref/a)`",
+                vec!["b", "pin", "a"],
+                vec!["pin"],
+                vec!["b", "a"],
+            ),
+        ];
+        for (index, (old, new, keys, kept, dropped)) in cases.into_iter().enumerate() {
+            let mut links = crate::ItemLinks::none();
+            links.links = keys
+                .into_iter()
+                .map(|key| crate::NewLink {
+                    key: key.into(),
+                    target: crate::NewLinkTarget::Card(target.id.clone()),
+                })
+                .collect();
+            let (before, _) = work
+                .create_card_with_links(card(format!("case-{index}"), old), &columns, vec![], links)
+                .await
+                .unwrap();
+            let (after, removed) = board
+                .edit_outcome(&before, &person, None, Some(new.into()), &limits)
+                .await
+                .unwrap();
+            assert_eq!(
+                after
+                    .links
+                    .iter()
+                    .map(|l| l.key.as_str())
+                    .collect::<Vec<_>>(),
+                kept
+            );
+            let history = board.history(&before.id).await.unwrap();
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[0].node.links, before.links);
+            assert_eq!(history[1].node.links, after.links);
+            assert_eq!(history[1].node.body, new);
+            assert!(
+                board
+                    .edit(&before, &person, None, Some("stale".into()), &limits)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(removed, dropped);
+        }
+        let made = work
+            .create_card(card("unknown".into(), "Plain"), &columns)
+            .await
+            .unwrap();
+        let error = board
+            .edit(
+                &made,
+                &person,
+                None,
+                Some("[new](./ref/missing)".into()),
+                &limits,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("missing"));
+        assert_eq!(board.history(&made.id).await.unwrap().len(), 1);
     }
 
     // Frozen subset of f95751166's payload and strict action reader. Do not use
