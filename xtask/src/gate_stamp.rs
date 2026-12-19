@@ -480,7 +480,7 @@ pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Opti
 pub(crate) fn receipt_docs_path(path: &str) -> bool {
     matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
-        || (path.ends_with(".md")
+        || ((path.ends_with(".md") || path.starts_with(".hylla/explain/"))
             && !crate::gate_map::READS
                 .iter()
                 .any(|(_, input)| *input == path)
