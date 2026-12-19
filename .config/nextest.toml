@@ -352,7 +352,6 @@ package(hylla-foundation)
     | test(=pipeline::tests::the_re_export_pass_refuses_a_server_not_ready_as_the_calls_pass_does)
     | test(=pipeline::tests::the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe)
     | test(=pipeline::tests::two_silent_calls_do_not_stop_the_import_pass)
-    | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
     | (test(/^embedding_pipeline::[^:]+$/) & not (
         test(=embedding_pipeline::vectorless_pipeline_rejects_eligible_content_without_a_declaration)
     ))
@@ -2218,7 +2217,6 @@ filter = '''package(=hylla-ingest) & (
     | test(=pipeline::tests::the_re_export_pass_refuses_a_server_not_ready_as_the_calls_pass_does)
     | test(=pipeline::tests::the_unparseable_refusal_precedes_the_prompt_gate_and_server_probe)
     | test(=pipeline::tests::two_silent_calls_do_not_stop_the_import_pass)
-    | test(=pipeline::tests::unchanged_rows_are_kept_and_a_one_file_change_writes_only_what_depends_on_it)
     | (test(/^embedding_pipeline::[^:]+$/) & not (
         test(=embedding_pipeline::vectorless_pipeline_rejects_eligible_content_without_a_declaration)
     ))

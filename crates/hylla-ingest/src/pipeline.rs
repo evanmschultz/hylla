@@ -7409,26 +7409,6 @@ mod tests {
     /// The scripted server answering as `answers` declare, declared as the rust
     /// server with what rust-analyzer's shipped declaration says reshapes its
     /// project, so it is kept warm across a commit as rust-analyzer is.
-    fn warm_rust_server(answers: &[&[String]]) -> LanguageServers {
-        let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
-        let restart_on = shipped
-            .iter()
-            .find(|d| d.language() == "rust")
-            .expect("rust ships a server")
-            .candidates()
-            .iter()
-            .map(|c| as_declared(c).restart_on)
-            .next()
-            .expect("one rust candidate");
-        let args: Vec<String> = std::iter::once("0".to_owned())
-            .chain(answers.iter().flat_map(|a| a.iter().cloned()))
-            .collect();
-        scripted_server(&args, |candidate| crate::lsp::detect::ServerCandidate {
-            restart_on,
-            ..quiescent_signal(candidate)
-        })
-    }
-
     fn warm_rust_peer(answers: &[&[String]]) -> LanguageServers {
         let mut candidate = crate::lsp::peer::named_candidate(answers);
         candidate.restart_on = hylla_settings::shipped_lsp_declarations()
@@ -11206,7 +11186,7 @@ mod tests {
         };
         commit(CALLS_SHAPES);
         // The calls rust-analyzer finds between the crate's own units.
-        let server = warm_rust_server(&[&calls(&[
+        let server = warm_rust_peer(&[&calls(&[
             ("total_area", "describe"),
             ("total_area", "area_sum"),
             ("describe", "area"),
@@ -11319,8 +11299,9 @@ mod tests {
         // of the dependant `lib.rs` too: none of them holds a summary.
         commit(&edited_shapes);
         let third = ingest(3).await;
+        // The pool counts starts even for a peer without a PID; one start proves reuse.
         assert_eq!(
-            pool.spawned().len(),
+            pool.starts(),
             1,
             "one warm server follows every head: no ingest started it over"
         );
