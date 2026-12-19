@@ -116,6 +116,8 @@ pub(crate) struct Conn {
     reads_apart: Arc<OnceLock<()>>,
     /// Whole-operation retry observations shared by this handle's clones.
     retry_counters: RetryCounters,
+    #[cfg(test)]
+    backoff: Arc<OnceLock<crate::contention::FakeBackoff>>,
     /// VM steps the counted read statements ran, shared by this handle's clones.
     read_steps: ReadSteps,
     /// The apply's cache when one is set in place of this machine's, as a
@@ -209,6 +211,8 @@ impl Conn {
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
+            #[cfg(test)]
+            backoff: Arc::default(),
             read_steps: ReadSteps::default(),
             apply_cache_kib: None,
         }
@@ -365,10 +369,17 @@ impl Conn {
         T: Send + 'static,
     {
         let operation = Arc::new(operation);
-        with_lock_retry(policy, &self.database, Some(&self.retry_counters), || {
-            let operation = Arc::clone(&operation);
-            seam.with_conn(move |conn| operation(conn))
-        })
+        with_lock_retry(
+            policy,
+            &self.database,
+            Some(&self.retry_counters),
+            #[cfg(test)]
+            self.backoff.get(),
+            || {
+                let operation = Arc::clone(&operation);
+                seam.with_conn(move |conn| operation(conn))
+            },
+        )
         .await
     }
 
@@ -581,6 +592,10 @@ pub(crate) fn returned_node_ids<P: rusqlite::Params>(
 /// borrow from the test.
 #[cfg(test)]
 impl Conn {
+    pub(crate) fn fake_backoff(&self) -> &crate::contention::FakeBackoff {
+        self.backoff.get_or_init(Default::default)
+    }
+
     /// One turn and no retry, for a test whose operation holds a one-shot
     /// handshake and so cannot run twice.
     pub(crate) async fn with_conn_once<T, F>(&self, operation: F) -> Result<T, SqliteError>
