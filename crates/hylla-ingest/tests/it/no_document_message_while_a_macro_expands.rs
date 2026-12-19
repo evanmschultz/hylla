@@ -77,7 +77,7 @@ async fn no_document_message_reaches_the_server_while_a_macro_call_expands() {
     let files = fixture();
     let dir = TempDir::new().expect("log dir");
     let log = Utf8PathBuf::from_path_buf(dir.path().join("requests.jsonl")).expect("UTF-8");
-    let servers = testing::scripted_server_as(
+    let servers = testing::named_server(
         "rust",
         &[
             &testing::resolves(&[]),
@@ -137,7 +137,7 @@ async fn no_document_message_reaches_the_server_while_a_macro_call_expands() {
             "{from} imports {to}: {imports:?}"
         );
     }
-    let serial = testing::scripted_server_as("rust", &[&testing::resolves(&[])]);
+    let serial = testing::named_server("rust", &[&testing::resolves(&[])]);
     ingest
         .assert_same_edges_as_one_at_a_time(
             "macro-expands",

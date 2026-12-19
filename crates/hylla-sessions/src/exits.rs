@@ -479,103 +479,107 @@ mod tests {
         assert_eq!(probe.poll(), ProbeState::Exited);
     }
 
-    /// A child that has exited and is not yet reaped refuses the watch, so a
-    /// probe set on it says exited at once. Catches: a probe that a zombie,
-    /// still holding its pid, passes as running.
-    #[test]
-    fn a_probe_set_on_an_exited_unreaped_child_says_exited() {
-        let mut child = sleeper();
-        // Ends our own child through its handle; it stays unreaped.
-        child.0.kill().unwrap();
-        crate::pty::wait_exited(child.0.id()).unwrap();
-        let probe = ExitProbe::watch(child.0.id());
-        assert_eq!(probe.poll(), ProbeState::Exited);
-    }
+    mod real_program {
+        use super::*;
 
-    /// A probe on a live child says running; once the child is ended, and
-    /// before it is reaped, it says exited, and goes on saying so though the
-    /// kernel hands the event out once. Catches: a probe that misses an exit
-    /// until the reap, or forgets one it has read.
-    #[test]
-    fn a_probe_says_exited_before_the_reap_and_stays_so() {
-        let mut child = sleeper();
-        let probe = ExitProbe::watch(child.0.id());
-        assert_eq!(probe.poll(), ProbeState::Running);
-        // Ends our own child through its handle; reaped only on drop.
-        child.0.kill().unwrap();
-        assert_eq!(settled(&probe), ProbeState::Exited);
-        assert_eq!(probe.poll(), ProbeState::Exited);
-    }
-
-    /// A probe whose queue cannot be read says it cannot tell, and goes on
-    /// saying so once the queue is whole again, where a fresh probe on the
-    /// same live child says running. Catches: a read error taken as running,
-    /// or one forgotten by the next poll.
-    #[test]
-    fn a_broken_probe_says_unknown_and_stays_so() {
-        let child = sleeper();
-        let mut probe = ExitProbe::watch(child.0.id());
-        let null = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
-        let queue = probe.swap_queue(Some(null));
-        assert!(matches!(probe.poll(), ProbeState::Unknown(_)));
-        probe.swap_queue(queue);
-        assert!(matches!(probe.poll(), ProbeState::Unknown(_)));
-        // The control: the child still runs.
-        assert_eq!(ExitProbe::watch(child.0.id()).poll(), ProbeState::Running);
-    }
-
-    /// A watch for the reap alone, set by this test on a process whose parent
-    /// has gone, so launchd reaps it, is told of that reap. This is the note a
-    /// probe falls back on when an exit is posted to a tracer alone. Catches:
-    /// a kernel that refuses the note, or posts it only to the parent.
-    #[test]
-    fn a_reap_is_posted_to_a_watch_that_is_not_the_parent() {
-        // The shell starts the sleep and exits at once, so the sleep's
-        // parent is launchd before the watch is set. It ends by itself.
-        let out = Command::new("/bin/sh")
-            .args(["-c", "/bin/sleep 1 </dev/null >/dev/null 2>&1 & echo $!"])
-            .stdout(Stdio::piped())
-            .output()
-            .unwrap();
-        let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        let probe = ExitProbe::watch_for(pid, imp::NOTE_REAP);
-        // The control: the sleep runs, and the watch did not fire at once.
-        // The forked shell may not have run its exec yet, so its name is
-        // waited for.
-        assert_eq!(probe.poll(), ProbeState::Running);
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while crate::process::name(pid).as_deref() != Some("sleep") {
-            assert!(Instant::now() < deadline, "the child never ran sleep");
-            std::thread::sleep(Duration::from_millis(5));
+        /// A child that has exited and is not yet reaped refuses the watch, so a
+        /// probe set on it says exited at once. Catches: a probe that a zombie,
+        /// still holding its pid, passes as running.
+        #[test]
+        fn a_probe_set_on_an_exited_unreaped_child_says_exited() {
+            let mut child = sleeper();
+            // Ends our own child through its handle; it stays unreaped.
+            child.0.kill().unwrap();
+            crate::pty::wait_exited(child.0.id()).unwrap();
+            let probe = ExitProbe::watch(child.0.id());
+            assert_eq!(probe.poll(), ProbeState::Exited);
         }
-        assert_eq!(settled(&probe), ProbeState::Exited);
-    }
 
-    /// An exec in the watched child keeps its probe running: the watch is
-    /// on the process, not on the program it runs. Its exit after the exec
-    /// is still seen. Catches: a probe that reads an exec as an exit, which
-    /// would refuse every shell that exec'd a program.
-    #[test]
-    fn an_exec_in_the_watched_child_keeps_its_probe_running() {
-        let mut child = Owned(
-            Command::new("/bin/sh")
-                .args(["-c", "read x; exec /bin/sleep 30"])
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let pid = child.0.id();
-        let probe = ExitProbe::watch(pid);
-        assert_eq!(probe.poll(), ProbeState::Running);
-        child.0.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while crate::process::name(pid).as_deref() != Some("sleep") {
-            assert!(Instant::now() < deadline, "the child never ran sleep");
-            std::thread::sleep(Duration::from_millis(10));
+        /// A probe on a live child says running; once the child is ended, and
+        /// before it is reaped, it says exited, and goes on saying so though the
+        /// kernel hands the event out once. Catches: a probe that misses an exit
+        /// until the reap, or forgets one it has read.
+        #[test]
+        fn a_probe_says_exited_before_the_reap_and_stays_so() {
+            let mut child = sleeper();
+            let probe = ExitProbe::watch(child.0.id());
+            assert_eq!(probe.poll(), ProbeState::Running);
+            // Ends our own child through its handle; reaped only on drop.
+            child.0.kill().unwrap();
+            assert_eq!(settled(&probe), ProbeState::Exited);
+            assert_eq!(probe.poll(), ProbeState::Exited);
         }
-        assert_eq!(probe.poll(), ProbeState::Running);
-        // Ends our own child through its handle; reaped only on drop.
-        child.0.kill().unwrap();
-        assert_eq!(settled(&probe), ProbeState::Exited);
+
+        /// A probe whose queue cannot be read says it cannot tell, and goes on
+        /// saying so once the queue is whole again, where a fresh probe on the
+        /// same live child says running. Catches: a read error taken as running,
+        /// or one forgotten by the next poll.
+        #[test]
+        fn a_broken_probe_says_unknown_and_stays_so() {
+            let child = sleeper();
+            let mut probe = ExitProbe::watch(child.0.id());
+            let null = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+            let queue = probe.swap_queue(Some(null));
+            assert!(matches!(probe.poll(), ProbeState::Unknown(_)));
+            probe.swap_queue(queue);
+            assert!(matches!(probe.poll(), ProbeState::Unknown(_)));
+            // The control: the child still runs.
+            assert_eq!(ExitProbe::watch(child.0.id()).poll(), ProbeState::Running);
+        }
+
+        /// A watch for the reap alone, set by this test on a process whose parent
+        /// has gone, so launchd reaps it, is told of that reap. This is the note a
+        /// probe falls back on when an exit is posted to a tracer alone. Catches:
+        /// a kernel that refuses the note, or posts it only to the parent.
+        #[test]
+        fn a_reap_is_posted_to_a_watch_that_is_not_the_parent() {
+            // The shell starts the sleep and exits at once, so the sleep's
+            // parent is launchd before the watch is set. It ends by itself.
+            let out = Command::new("/bin/sh")
+                .args(["-c", "/bin/sleep 1 </dev/null >/dev/null 2>&1 & echo $!"])
+                .stdout(Stdio::piped())
+                .output()
+                .unwrap();
+            let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+            let probe = ExitProbe::watch_for(pid, imp::NOTE_REAP);
+            // The control: the sleep runs, and the watch did not fire at once.
+            // The forked shell may not have run its exec yet, so its name is
+            // waited for.
+            assert_eq!(probe.poll(), ProbeState::Running);
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while crate::process::name(pid).as_deref() != Some("sleep") {
+                assert!(Instant::now() < deadline, "the child never ran sleep");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(settled(&probe), ProbeState::Exited);
+        }
+
+        /// An exec in the watched child keeps its probe running: the watch is
+        /// on the process, not on the program it runs. Its exit after the exec
+        /// is still seen. Catches: a probe that reads an exec as an exit, which
+        /// would refuse every shell that exec'd a program.
+        #[test]
+        fn an_exec_in_the_watched_child_keeps_its_probe_running() {
+            let mut child = Owned(
+                Command::new("/bin/sh")
+                    .args(["-c", "read x; exec /bin/sleep 30"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let pid = child.0.id();
+            let probe = ExitProbe::watch(pid);
+            assert_eq!(probe.poll(), ProbeState::Running);
+            child.0.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::process::name(pid).as_deref() != Some("sleep") {
+                assert!(Instant::now() < deadline, "the child never ran sleep");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(probe.poll(), ProbeState::Running);
+            // Ends our own child through its handle; reaped only on drop.
+            child.0.kill().unwrap();
+            assert_eq!(settled(&probe), ProbeState::Exited);
+        }
     }
 }

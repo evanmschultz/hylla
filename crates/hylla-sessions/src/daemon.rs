@@ -3743,83 +3743,6 @@ mod tests {
         }
     }
 
-    /// A terminal failure that is not the shell going away ends the client
-    /// with the reason; a bare close would read as a dead daemon.
-    #[test]
-    fn a_terminal_write_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
-        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-        // Before the daemon end closes: macOS refuses setsockopt after that.
-        client_end
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        // Opened for reading only, so every write fails with EBADF: a
-        // terminal error that is not EIO.
-        let (core, session) = null_session();
-        hello(&mut client_end);
-        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
-        proto::write_frame(&mut client_end, Tag::Input, b"x").unwrap();
-        let server = thread::spawn(move || serve_client(1, daemon_end, &core));
-        let mut tags = Vec::new();
-        let refused = loop {
-            match proto::read_frame(&mut client_end).unwrap() {
-                Some((Tag::Refused, body)) => {
-                    break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
-                }
-                Some((tag, _)) => tags.push(tag),
-                None => panic!("a bare close after {tags:?}"),
-            }
-        };
-        assert_eq!(tags, [Tag::Attached, Tag::Replay]);
-        assert!(
-            refused
-                .message
-                .contains("writing input to the terminal of pid 0"),
-            "{refused:?}"
-        );
-        server.join().unwrap().unwrap();
-        assert!(
-            lock(&session.sink).client.is_none(),
-            "the client still holds the session"
-        );
-    }
-
-    /// The resize path's own terminal failure takes the same route as input:
-    /// a reason, never a bare close.
-    #[test]
-    fn a_terminal_resize_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
-        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-        // Before the daemon end closes: macOS refuses setsockopt after that.
-        client_end
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        // Not a terminal, so TIOCSWINSZ fails with ENOTTY: not EIO.
-        let (core, session) = null_session();
-        hello(&mut client_end);
-        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
-        proto::write_json(&mut client_end, Tag::Resize, &Resize { cols: 90, rows: 30 }).unwrap();
-        let server = thread::spawn(move || serve_client(1, daemon_end, &core));
-        let mut tags = Vec::new();
-        let refused = loop {
-            match proto::read_frame(&mut client_end).unwrap() {
-                Some((Tag::Refused, body)) => {
-                    break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
-                }
-                Some((tag, _)) => tags.push(tag),
-                None => panic!("a bare close after {tags:?}"),
-            }
-        };
-        assert_eq!(tags, [Tag::Attached, Tag::Replay]);
-        assert!(
-            refused.message.contains("resizing the terminal of pid 0"),
-            "{refused:?}"
-        );
-        server.join().unwrap().unwrap();
-        assert!(
-            lock(&session.sink).client.is_none(),
-            "the client still holds the session"
-        );
-    }
-
     /// Where in a connection a bad frame arrives.
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Stage {
@@ -3869,132 +3792,6 @@ mod tests {
         wire
     }
 
-    /// The daemon outlives the app, so a newer app's frames reach an older
-    /// daemon; each way a frame can be unreadable ends with the reason.
-    #[test]
-    fn a_frame_the_daemon_cannot_read_is_refused_with_the_reason_before_and_after_attaching() {
-        let too_large = [Tag::Input as u8, 0xff, 0xff, 0xff, 0xff];
-        let attached = [
-            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
-            (frame(Tag::Open, b"{}"), "expected a Input frame, got Open"),
-            (frame(Tag::Resize, b"{"), "Resize frame is not valid JSON"),
-            (too_large.to_vec(), "exceeds the"),
-        ];
-        for (bad, why) in attached {
-            let (tags, refused, session) = refused_for(Stage::Attached, &bad);
-            assert_eq!(tags, [Tag::Attached, Tag::Replay], "{why}");
-            assert!(
-                refused.message.contains(why) && refused.message.contains("keeps running"),
-                "{why}: {refused:?}"
-            );
-            assert!(
-                lock(&session.sink).client.is_none(),
-                "{why}: the client still holds the session"
-            );
-        }
-        let request = [
-            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
-            (frame(Tag::Input, b"x"), "expected a Open frame, got Input"),
-            (frame(Tag::Open, b"{"), "Open frame is not valid JSON"),
-            (frame(Tag::Dismiss, b"{"), "Dismiss frame is not valid JSON"),
-            (too_large.to_vec(), "exceeds the"),
-        ];
-        for (bad, why) in request {
-            let (tags, refused, _) = refused_for(Stage::Request, &bad);
-            assert_eq!(tags, [], "{why}");
-            assert!(refused.message.contains(why), "{why}: {refused:?}");
-        }
-        let greeting = [
-            (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
-            (frame(Tag::Open, b"{}"), "expected a Hello frame, got Open"),
-            (frame(Tag::Hello, b"{"), "Hello frame is not valid JSON"),
-            (too_large.to_vec(), "exceeds the"),
-        ];
-        for (bad, why) in greeting {
-            let (tags, refused, _) = refused_for(Stage::Hello, &bad);
-            assert_eq!(tags, [], "{why}");
-            assert!(refused.message.contains(why), "{why}: {refused:?}");
-        }
-    }
-
-    /// A client of another protocol is told the daemon's own and its pid,
-    /// and nothing it sends after its `Hello` is read: a request whose shape
-    /// changed between versions must never be half understood.
-    #[test]
-    fn a_client_of_another_protocol_gets_a_mismatch_and_nothing_else_is_read() {
-        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-        // Before the daemon end closes: macOS refuses setsockopt after that.
-        client_end
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        proto::write_json(
-            &mut client_end,
-            Tag::Hello,
-            &Hello {
-                protocol: PROTOCOL + 1,
-            },
-        )
-        .unwrap();
-        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
-        // A daemon that wrongly served this request waits for input once
-        // attached; the end of input ends its loop instead.
-        client_end.shutdown(Shutdown::Write).unwrap();
-        let core = Arc::new(Core::new(second(), None));
-        serve_client(1, daemon_end, &core).unwrap();
-        assert!(
-            lock(&core.sessions).is_empty(),
-            "the request after it was read"
-        );
-        let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
-        assert_eq!(tag, Tag::Mismatch);
-        let theirs: Mismatch = proto::parse(tag, &body).unwrap();
-        assert_eq!(
-            theirs,
-            Mismatch {
-                protocol: PROTOCOL,
-                pid: std::process::id(),
-            }
-        );
-        // Nothing follows the mismatch. Linux reports a socket closed with a
-        // request still unread in it as a reset rather than an end, so there
-        // the reset is itself the proof the `Open` was never read.
-        let after = proto::read_frame(&mut client_end);
-        #[cfg(target_os = "linux")]
-        assert!(
-            matches!(&after, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset),
-            "{after:?}"
-        );
-        #[cfg(not(target_os = "linux"))]
-        assert!(matches!(after, Ok(None)), "{after:?}");
-    }
-
-    #[test]
-    fn a_thread_that_cannot_start_refuses_its_one_client_by_name() {
-        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-        // Before the daemon end closes: macOS refuses setsockopt after that.
-        client_end
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        // What std does when the OS will not start a thread: the job is
-        // dropped unrun and the error comes back.
-        spawn_or_refuse(
-            7,
-            daemon_end,
-            |job| {
-                drop(job);
-                Err(io::Error::from_raw_os_error(libc::EAGAIN))
-            },
-            |_| panic!("the work was not supposed to run"),
-        );
-        let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
-        assert_eq!(tag, Tag::Refused);
-        let refused: Refused = proto::parse(tag, &body).unwrap();
-        assert!(
-            refused.message.contains("cannot start a thread"),
-            "{refused:?}"
-        );
-    }
-
     #[test]
     fn a_peer_is_served_only_when_it_runs_as_the_daemons_own_user() {
         let (daemon_end, _client_end) = UnixStream::pair().unwrap();
@@ -4009,31 +3806,6 @@ mod tests {
                 && refused.contains(&format!("from uid {own}")),
             "{refused}"
         );
-    }
-
-    #[test]
-    fn another_users_connection_gets_a_refusal_and_its_request_is_never_read() {
-        let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-        // Before the daemon end closes: macOS refuses setsockopt after that.
-        client_end
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        // A daemon that wrongly serves this peer then waits for input; the
-        // timeout turns that into a failure instead of a hang.
-        daemon_end
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
-        // A daemon that wrongly served this peer clears the read timeout once
-        // attached; the end of input ends its loop instead.
-        client_end.shutdown(Shutdown::Write).unwrap();
-        let mut core = Core::new(second(), None);
-        core.uid = core.uid.wrapping_add(1);
-        let core = Arc::new(core);
-        serve_client(1, daemon_end, &core).unwrap();
-        assert!(lock(&core.sessions).is_empty(), "a session was opened");
-        let (tag, _) = proto::read_frame(&mut client_end).unwrap().unwrap();
-        assert_eq!(tag, Tag::Refused);
     }
 
     /// `/bin/sh -c script` leading a session of its own, returned once
@@ -4087,137 +3859,6 @@ mod tests {
         Session::new(pid, About::default(), master, Ring::new(1024), exit, None)
             .unwrap()
             .0
-    }
-
-    /// The shell was reaped and its exit not yet recorded when the close came,
-    /// and its number now leads a stranger's session: the close ends nothing,
-    /// and the stranger runs on well past the grace. Catches: a close that
-    /// scans the saved pid without holding the shell unreaped.
-    #[test]
-    fn a_close_after_the_reap_ends_nothing_in_a_session_that_took_the_number() {
-        let mut stranger = leader("exec /bin/sleep 30", sleeping);
-        let reaped = Exited {
-            code: Some(0),
-            signal: None,
-        };
-        let session = session_for(stranger.id(), ExitSource::Child(ChildExit::reaped(reaped)));
-        let core = Core::new(second(), None);
-        lock(&core.sessions).insert("s".to_owned(), session);
-        assert_eq!(
-            dismiss(&core, "s", Some(Duration::from_millis(20))),
-            Some(true)
-        );
-        thread::sleep(Duration::from_millis(500));
-        let survived = stranger.try_wait().unwrap().is_none();
-        let _ = stranger.kill(); // ends the stranger; already gone is the failure
-        let _ = stranger.wait(); // reaps it; nothing to report either way
-        assert!(survived, "a close ended the session that took its number");
-    }
-
-    /// A shell this daemon holds unreaped is captured with its job; one whose
-    /// status is in, or whose reap holds the lock, captures nothing and says
-    /// why. Catches: a check that refuses a live shell's own session, or one
-    /// that lets a reaped or reaping shell's number be scanned.
-    #[test]
-    fn a_close_captures_only_while_its_shell_is_held_unreaped() {
-        // The leader execs a sleep of its own, so it ends only by the close's
-        // kill: a shell that waits on its job exits by itself when the job is
-        // killed before it, and then carries no signal.
-        let mut shell = leader("/bin/sleep 30 & exec /bin/sleep 31", with_job);
-        let pid = shell.id();
-        let listed = crate::process::session_members(pid).len();
-        let reaped = Exited {
-            code: Some(0),
-            signal: None,
-        };
-        let gone = session_for(pid, ExitSource::Child(ChildExit::reaped(reaped)));
-        let gone = closing_of(&gone).captured();
-        let held = session_for(pid, ExitSource::Child(ChildExit::default()));
-        let ExitSource::Child(child) = &held.exit else {
-            unreachable!("made as a child")
-        };
-        let reaping = child.reaping.reap_lock();
-        let busy = closing_of(&held).captured();
-        drop(reaping);
-        let live = closing_of(&held);
-        let captured = live.captured();
-        // Ends the shell and its job through the captured instances.
-        live.end_after("held-unreaped", Duration::ZERO).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let ended = loop {
-            if let Some(status) = shell.try_wait().unwrap() {
-                break Some(status);
-            }
-            if Instant::now() >= deadline {
-                let _ = shell.kill(); // the close did not end it
-                let _ = shell.wait(); // reaps it; nothing to report either way
-                break None;
-            }
-            thread::sleep(Duration::from_millis(5));
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !crate::process::session_members(pid).is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(gone, (0, Some("its shell was already reaped")));
-        assert_eq!(busy, (0, Some("the lock its shell's reap takes was busy")));
-        assert!(listed >= 2, "{listed}");
-        assert_eq!(captured, (listed, None));
-        assert_eq!(
-            ended.and_then(|s| s.signal()),
-            Some(libc::SIGKILL),
-            "the shell's exit: {ended:?}"
-        );
-        assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
-    }
-
-    /// A shell a handover brought in with no probe is not this daemon's
-    /// child, so nothing shows its number is still its own: the close
-    /// captures nothing, though the shell runs and no exit was posted.
-    /// Catches: an adopted close that scans the bare number.
-    #[test]
-    fn a_close_of_an_adopted_shell_captures_nothing() {
-        let mut shell = leader("exec /bin/sleep 30", sleeping);
-        let pid = shell.id();
-        let watched = session_for(pid, ExitSource::Watched(None));
-        let unwatched = session_for(pid, ExitSource::Unwatched);
-        let captured = [
-            closing_of(&watched).captured(),
-            closing_of(&unwatched).captured(),
-        ];
-        let _ = shell.kill(); // ends the stand-in shell
-        let _ = shell.wait(); // reaps it; nothing to report either way
-        for (members, why) in captured {
-            assert_eq!(members, 0);
-            assert!(why.is_some_and(|w| w.contains("handover")), "{why:?}");
-        }
-    }
-
-    /// An adopted shell whose probe has seen its exit captures nothing, with
-    /// that reason, while it is still unreaped; the same shell, its probe
-    /// finding no exit, is captured. Catches: a probe that misses a real
-    /// exit, or one that refuses a live shell's own session.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_close_of_an_adopted_shell_captures_only_while_its_probe_finds_no_exit() {
-        let mut shell = leader("exec /bin/sleep 30", sleeping);
-        let pid = shell.id();
-        let live = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
-        let watching = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
-        let ExitSource::Watched(Some(probe)) = &watching.exit else {
-            unreachable!("made with a probe")
-        };
-        let captured = closing_of(&live).captured();
-        // Ends our own child through its handle; it stays unreaped below.
-        let _ = shell.kill();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while probe.poll() == ProbeState::Running && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let gone = closing_of(&watching).captured();
-        let _ = shell.wait(); // reaps it; nothing to report either way
-        assert_eq!(captured, (1, None));
-        assert_eq!(gone, (0, Some(crate::process::SHELL_EXITED)));
     }
 
     /// What a session's waiter showed of its shell's exit while a close held
@@ -4277,189 +3918,230 @@ mod tests {
         signal: Some(libc::SIGKILL),
     };
 
-    /// A close holds the reap through its grace, and the shell exits: its
-    /// exit is recorded and told while the hold lasts and the shell is still
-    /// unreaped, and the reap follows once the hold goes. Catches: an exit
-    /// that waits behind a close's grace and kill rounds, which shows every
-    /// closed terminal as running for that long.
-    #[test]
-    fn an_exit_is_told_while_a_close_still_holds_the_reap() {
-        let seen = exit_under_a_held_close();
-        assert_eq!(seen.told, Some(KILLED));
-        assert!(
-            !seen.reaped_while_held,
-            "the reap did not wait for the hold"
-        );
-        assert_eq!(seen.unreaped, Some(KILLED));
-        assert!(seen.reaped_after, "the reap never came after the hold");
-    }
+    mod real_program {
+        use super::*;
 
-    /// The same: the status a handover reads is in while the reap is held,
-    /// so its wait for a shell gone before the new daemon could watch it
-    /// ends at once and carries the code. Catches: a status known only at
-    /// the reap, which stalls the handover and can lose the code.
-    #[test]
-    fn an_exit_is_known_to_a_handover_while_a_close_still_holds_the_reap() {
-        let seen = exit_under_a_held_close();
-        assert_eq!(seen.known, Some(KILLED));
-        assert!(
-            !seen.reaped_while_held,
-            "the reap did not wait for the hold"
-        );
-    }
-
-    /// A reap under way holds the lock a handover's token read takes: the
-    /// read tries again a few times, then gives no token, rather than waiting
-    /// on. A lock freed within those tries gives the token, and so does a
-    /// free one. Catches: a blocking read, which hangs a handover for the life
-    /// of a shell whose waiter is stuck in its reap; and a read that gives up
-    /// at once, which loses the exit of a shell handed over during a close's
-    /// listing.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_busy_reap_carries_no_token_and_never_waits() {
-        let mut shell = leader("exec /bin/sleep 30", sleeping);
-        let session = session_for(shell.id(), ExitSource::Child(ChildExit::default()));
-        let ExitSource::Child(child) = &session.exit else {
-            unreachable!("made as a child")
-        };
-        let free = session.carried_token();
-        let busy = {
-            let _reaping = child.reaping.reap_lock();
-            let asking = session.clone();
-            let (sent, got) = std::sync::mpsc::channel();
-            thread::spawn(move || {
-                let _ = sent.send(asking.carried_token()); // the test may have stopped waiting
-            });
-            got.recv_timeout(Duration::from_secs(5))
-        };
-        let freed = {
-            let reaping = child.reaping.reap_lock();
-            let asking = session.clone();
-            let (started, asked) = std::sync::mpsc::channel();
-            let reader = thread::spawn(move || {
-                let _ = started.send(()); // the test may have stopped waiting
-                asking.carried_token()
-            });
-            let _ = asked.recv_timeout(Duration::from_secs(5));
-            drop(reaping);
-            reader.join().expect("the token reader panicked")
-        };
-        let _ = shell.kill(); // ends the stand-in shell
-        let _ = shell.wait(); // reaps it; nothing to report either way
-        assert!(free.is_some(), "a free, unreaped shell gave no token");
-        assert_eq!(busy, Ok(None));
-        assert_eq!(
-            freed, free,
-            "a reap lock freed during the tries gave no token"
-        );
-        // The tries themselves, by count: busy twice then free gives the
-        // value on the third try; always busy gives up after every try.
-        let mut tries = 0;
-        let late = retry_while_busy(|| {
-            tries += 1;
-            (tries == 3).then_some("read")
-        });
-        assert_eq!((late, tries), (Some("read"), 3));
-        let mut tries = 0;
-        let never: Option<()> = retry_while_busy(|| {
-            tries += 1;
-            None
-        });
-        assert_eq!((never, tries), (None, TOKEN_READ_TRIES));
-    }
-
-    /// A client that writes its request and closes at once still has it
-    /// done, as on Linux: macOS refuses to set a timeout on a socket whose
-    /// peer has closed, and that refusal must not drop the request. Only its
-    /// answer has nobody to go to. Catches: a timeout's setting that returns
-    /// before the request runs.
-    #[test]
-    fn a_request_whose_client_already_left_is_still_done() {
-        fn json(value: &impl serde::Serialize) -> Vec<u8> {
-            serde_json::to_vec(value).unwrap()
-        }
-        type Done = fn(&Core, &Session) -> bool;
-        let cases: [(&str, Tag, Vec<u8>, Done); 5] = [
-            (
-                "dismiss",
-                Tag::Dismiss,
-                json(&Dismiss {
-                    session: "s".into(),
-                    grace_ms: None,
-                }),
-                |core, _| !lock(&core.sessions).contains_key("s"),
-            ),
-            (
-                "rename",
-                Tag::Rename,
-                json(&Rename {
-                    session: "s".into(),
-                    name: Some("renamed".into()),
-                    max_chars: 64,
-                }),
-                |_, s| lock(&s.about).name.as_deref() == Some("renamed"),
-            ),
-            (
-                "own",
-                Tag::Own,
-                json(&Own {
-                    session: "s".into(),
-                    owner: Some(Owner {
-                        device: "phone".into(),
-                        label: "Phone".into(),
-                    }),
-                }),
-                |_, s| {
-                    lock(&s.about)
-                        .owner
-                        .as_ref()
-                        .is_some_and(|o| o.device == "phone")
-                },
-            ),
-            (
-                "reset modes",
-                Tag::ResetModes,
-                json(&ResetModes {
-                    session: "s".into(),
-                }),
-                |_, s| {
-                    lock(&s.sink)
-                        .ring
-                        .contents()
-                        .ends_with(crate::modes::PROMPT_RESET)
-                },
-            ),
-            (
-                "open",
-                Tag::Open,
-                // A shell that ends at once, so nothing is left running.
-                json(&Open {
-                    session: "t".into(),
-                    argv: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
-                    ..open_s()
-                }),
-                |core, _| lock(&core.sessions).contains_key("t"),
-            ),
-        ];
-        for (case, tag, body, done) in cases {
-            let (core, session) = null_session();
-            // Ended already, so a dismissal forgets it with no hang-up.
-            let ended = Exited {
+        /// The shell was reaped and its exit not yet recorded when the close came,
+        /// and its number now leads a stranger's session: the close ends nothing,
+        /// and the stranger runs on well past the grace. Catches: a close that
+        /// scans the saved pid without holding the shell unreaped.
+        #[test]
+        fn a_close_after_the_reap_ends_nothing_in_a_session_that_took_the_number() {
+            let mut stranger = leader("exec /bin/sleep 30", sleeping);
+            let reaped = Exited {
                 code: Some(0),
                 signal: None,
             };
-            lock(&session.sink).exited = Some(ended);
-            session.exit_listed.set(ended).unwrap();
-            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
-            hello(&mut client_end);
-            client_end.write_all(&frame(tag, &body)).unwrap();
-            drop(client_end);
-            let served = serve_client(1, daemon_end, &core);
-            assert!(
-                done(&core, &session),
-                "{case}: the request was not done: {served:?}"
+            let session = session_for(stranger.id(), ExitSource::Child(ChildExit::reaped(reaped)));
+            let core = Core::new(second(), None);
+            lock(&core.sessions).insert("s".to_owned(), session);
+            assert_eq!(
+                dismiss(&core, "s", Some(Duration::from_millis(20))),
+                Some(true)
             );
+            thread::sleep(Duration::from_millis(500));
+            let survived = stranger.try_wait().unwrap().is_none();
+            let _ = stranger.kill(); // ends the stranger; already gone is the failure
+            let _ = stranger.wait(); // reaps it; nothing to report either way
+            assert!(survived, "a close ended the session that took its number");
+        }
+
+        /// A shell this daemon holds unreaped is captured with its job; one whose
+        /// status is in, or whose reap holds the lock, captures nothing and says
+        /// why. Catches: a check that refuses a live shell's own session, or one
+        /// that lets a reaped or reaping shell's number be scanned.
+        #[test]
+        fn a_close_captures_only_while_its_shell_is_held_unreaped() {
+            // The leader execs a sleep of its own, so it ends only by the close's
+            // kill: a shell that waits on its job exits by itself when the job is
+            // killed before it, and then carries no signal.
+            let mut shell = leader("/bin/sleep 30 & exec /bin/sleep 31", with_job);
+            let pid = shell.id();
+            let listed = crate::process::session_members(pid).len();
+            let reaped = Exited {
+                code: Some(0),
+                signal: None,
+            };
+            let gone = session_for(pid, ExitSource::Child(ChildExit::reaped(reaped)));
+            let gone = closing_of(&gone).captured();
+            let held = session_for(pid, ExitSource::Child(ChildExit::default()));
+            let ExitSource::Child(child) = &held.exit else {
+                unreachable!("made as a child")
+            };
+            let reaping = child.reaping.reap_lock();
+            let busy = closing_of(&held).captured();
+            drop(reaping);
+            let live = closing_of(&held);
+            let captured = live.captured();
+            // Ends the shell and its job through the captured instances.
+            live.end_after("held-unreaped", Duration::ZERO).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let ended = loop {
+                if let Some(status) = shell.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if Instant::now() >= deadline {
+                    let _ = shell.kill(); // the close did not end it
+                    let _ = shell.wait(); // reaps it; nothing to report either way
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !crate::process::session_members(pid).is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(gone, (0, Some("its shell was already reaped")));
+            assert_eq!(busy, (0, Some("the lock its shell's reap takes was busy")));
+            assert!(listed >= 2, "{listed}");
+            assert_eq!(captured, (listed, None));
+            assert_eq!(
+                ended.and_then(|s| s.signal()),
+                Some(libc::SIGKILL),
+                "the shell's exit: {ended:?}"
+            );
+            assert_eq!(crate::process::session_members(pid), Vec::<u32>::new());
+        }
+
+        /// A shell a handover brought in with no probe is not this daemon's
+        /// child, so nothing shows its number is still its own: the close
+        /// captures nothing, though the shell runs and no exit was posted.
+        /// Catches: an adopted close that scans the bare number.
+        #[test]
+        fn a_close_of_an_adopted_shell_captures_nothing() {
+            let mut shell = leader("exec /bin/sleep 30", sleeping);
+            let pid = shell.id();
+            let watched = session_for(pid, ExitSource::Watched(None));
+            let unwatched = session_for(pid, ExitSource::Unwatched);
+            let captured = [
+                closing_of(&watched).captured(),
+                closing_of(&unwatched).captured(),
+            ];
+            let _ = shell.kill(); // ends the stand-in shell
+            let _ = shell.wait(); // reaps it; nothing to report either way
+            for (members, why) in captured {
+                assert_eq!(members, 0);
+                assert!(why.is_some_and(|w| w.contains("handover")), "{why:?}");
+            }
+        }
+
+        /// An adopted shell whose probe has seen its exit captures nothing, with
+        /// that reason, while it is still unreaped; the same shell, its probe
+        /// finding no exit, is captured. Catches: a probe that misses a real
+        /// exit, or one that refuses a live shell's own session.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_close_of_an_adopted_shell_captures_only_while_its_probe_finds_no_exit() {
+            let mut shell = leader("exec /bin/sleep 30", sleeping);
+            let pid = shell.id();
+            let live = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
+            let watching = session_for(pid, ExitSource::Watched(Some(ExitProbe::watch(pid))));
+            let ExitSource::Watched(Some(probe)) = &watching.exit else {
+                unreachable!("made with a probe")
+            };
+            let captured = closing_of(&live).captured();
+            // Ends our own child through its handle; it stays unreaped below.
+            let _ = shell.kill();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while probe.poll() == ProbeState::Running && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let gone = closing_of(&watching).captured();
+            let _ = shell.wait(); // reaps it; nothing to report either way
+            assert_eq!(captured, (1, None));
+            assert_eq!(gone, (0, Some(crate::process::SHELL_EXITED)));
+        }
+
+        /// A close holds the reap through its grace, and the shell exits: its
+        /// exit is recorded and told while the hold lasts and the shell is still
+        /// unreaped, and the reap follows once the hold goes. Catches: an exit
+        /// that waits behind a close's grace and kill rounds, which shows every
+        /// closed terminal as running for that long.
+        #[test]
+        fn an_exit_is_told_while_a_close_still_holds_the_reap() {
+            let seen = exit_under_a_held_close();
+            assert_eq!(seen.told, Some(KILLED));
+            assert!(
+                !seen.reaped_while_held,
+                "the reap did not wait for the hold"
+            );
+            assert_eq!(seen.unreaped, Some(KILLED));
+            assert!(seen.reaped_after, "the reap never came after the hold");
+        }
+
+        /// The same: the status a handover reads is in while the reap is held,
+        /// so its wait for a shell gone before the new daemon could watch it
+        /// ends at once and carries the code. Catches: a status known only at
+        /// the reap, which stalls the handover and can lose the code.
+        #[test]
+        fn an_exit_is_known_to_a_handover_while_a_close_still_holds_the_reap() {
+            let seen = exit_under_a_held_close();
+            assert_eq!(seen.known, Some(KILLED));
+            assert!(
+                !seen.reaped_while_held,
+                "the reap did not wait for the hold"
+            );
+        }
+
+        /// A reap under way holds the lock a handover's token read takes: the
+        /// read tries again a few times, then gives no token, rather than waiting
+        /// on. A lock freed within those tries gives the token, and so does a
+        /// free one. Catches: a blocking read, which hangs a handover for the life
+        /// of a shell whose waiter is stuck in its reap; and a read that gives up
+        /// at once, which loses the exit of a shell handed over during a close's
+        /// listing.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_busy_reap_carries_no_token_and_never_waits() {
+            let mut shell = leader("exec /bin/sleep 30", sleeping);
+            let session = session_for(shell.id(), ExitSource::Child(ChildExit::default()));
+            let ExitSource::Child(child) = &session.exit else {
+                unreachable!("made as a child")
+            };
+            let free = session.carried_token();
+            let busy = {
+                let _reaping = child.reaping.reap_lock();
+                let asking = session.clone();
+                let (sent, got) = std::sync::mpsc::channel();
+                thread::spawn(move || {
+                    let _ = sent.send(asking.carried_token()); // the test may have stopped waiting
+                });
+                got.recv_timeout(Duration::from_secs(5))
+            };
+            let freed = {
+                let reaping = child.reaping.reap_lock();
+                let asking = session.clone();
+                let (started, asked) = std::sync::mpsc::channel();
+                let reader = thread::spawn(move || {
+                    let _ = started.send(()); // the test may have stopped waiting
+                    asking.carried_token()
+                });
+                let _ = asked.recv_timeout(Duration::from_secs(5));
+                drop(reaping);
+                reader.join().expect("the token reader panicked")
+            };
+            let _ = shell.kill(); // ends the stand-in shell
+            let _ = shell.wait(); // reaps it; nothing to report either way
+            assert!(free.is_some(), "a free, unreaped shell gave no token");
+            assert_eq!(busy, Ok(None));
+            assert_eq!(
+                freed, free,
+                "a reap lock freed during the tries gave no token"
+            );
+            // The tries themselves, by count: busy twice then free gives the
+            // value on the third try; always busy gives up after every try.
+            let mut tries = 0;
+            let late = retry_while_busy(|| {
+                tries += 1;
+                (tries == 3).then_some("read")
+            });
+            assert_eq!((late, tries), (Some("read"), 3));
+            let mut tries = 0;
+            let never: Option<()> = retry_while_busy(|| {
+                tries += 1;
+                None
+            });
+            assert_eq!((never, tries), (None, TOKEN_READ_TRIES));
         }
     }
 
@@ -4876,192 +4558,6 @@ mod tests {
         }
     }
 
-    /// A listing and the news of a session read under the registry only, so
-    /// a write that holds a session's sink holds up neither, and the exit the
-    /// waiter recorded still shows. Catches: a listing that waits on the sink.
-    #[test]
-    fn a_listing_and_its_news_wait_on_no_sink() {
-        let (core, session) = null_session();
-        let exited = Exited {
-            code: Some(3),
-            signal: None,
-        };
-        record_exit(&core, "s", &session, ShellEnd::observed(exited));
-        let held = lock(&session.sink);
-        let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let (core, session) = (core.clone(), session.clone());
-            thread::spawn(move || {
-                core.announce("s", &session);
-                // The receiver is gone only once the test has failed.
-                let _ = tx.send(listing(&core.sessions));
-            });
-        }
-        // A hang guard: only a listing that waits on the held sink takes long.
-        let listed = rx.recv_timeout(Duration::from_secs(30));
-        drop(held);
-        let listed = listed.expect("the listing waited on the held sink");
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        assert_eq!(listed[0].exited, Some(exited));
-        assert_eq!(listed[0].ring_bytes, 1024);
-    }
-
-    /// A write holds the sink, as the output reader's does, while an attach
-    /// waits for it. Its client is cut off only if it makes no room, no
-    /// handover runs, not even one that froze the daemon while the attach
-    /// waited on the client, and the attach will not be refused. Catches: an
-    /// attach that waits out a stuck client's write bound, or one that cuts
-    /// off a client that reads, one that is moving, or one for an attach
-    /// that is refused.
-    #[test]
-    fn an_attach_ends_a_write_to_a_stuck_client_from_outside_the_sink() {
-        use std::cell::Cell;
-        // What the attach's refusal check says.
-        #[derive(Clone, Copy)]
-        enum Asked {
-            Allowed,
-            Refused,
-            // A handover freezes the daemon as the attach first asks, so
-            // the freeze lands while it waits on the client.
-            FreezesOnFirstAsk,
-        }
-        // (case, the client reads, a handover runs, the refusal check, the
-        // client is cut off)
-        let cases = [
-            ("a stuck client", false, false, Asked::Allowed, true),
-            ("a client that reads", true, false, Asked::Allowed, false),
-            (
-                "a stuck client while a handover runs",
-                false,
-                true,
-                Asked::Allowed,
-                false,
-            ),
-            (
-                "a stuck client, the attach refused as not ready",
-                false,
-                false,
-                Asked::Refused,
-                false,
-            ),
-            (
-                "a stuck client, a handover freezing while the attach waits",
-                false,
-                false,
-                Asked::FreezesOnFirstAsk,
-                false,
-            ),
-        ];
-        for (case, reads, frozen, asked, cut_off) in cases {
-            let (core, session) = null_session();
-            core.frozen.store(frozen, Ordering::Release);
-            let (daemon_end, mut peer) = UnixStream::pair().unwrap();
-            // Only a cut ends the stuck write early; with no cut the write
-            // bound ends it.
-            let bound = if reads || cut_off {
-                Duration::from_secs(60)
-            } else {
-                Duration::from_millis(500)
-            };
-            daemon_end.set_write_timeout(Some(bound)).unwrap();
-            session.keep_client_end(7, &daemon_end);
-            const SENT: usize = 1 << 20;
-            // A stuck client keeps its end open and reads nothing.
-            let (peer_thread, _stuck) = if reads {
-                let reading = thread::spawn(move || {
-                    let mut got = vec![0; SENT];
-                    peer.read_exact(&mut got)
-                });
-                (Some(reading), None)
-            } else {
-                (None, Some(peer))
-            };
-            let (holds, held) = std::sync::mpsc::channel();
-            let writer = {
-                let session = session.clone();
-                let mut out = daemon_end.try_clone().unwrap();
-                thread::spawn(move || {
-                    let _sink = lock(&session.sink);
-                    holds.send(()).unwrap();
-                    out.write_all(&vec![0; SENT])
-                })
-            };
-            held.recv().unwrap();
-            let asks = Cell::new(0);
-            let refused = || {
-                asks.set(asks.get() + 1);
-                match asked {
-                    Asked::Allowed => false,
-                    Asked::Refused => true,
-                    Asked::FreezesOnFirstAsk => {
-                        if asks.get() == 1 {
-                            core.frozen.store(true, Ordering::Release);
-                        }
-                        false
-                    }
-                }
-            };
-            let start = Instant::now();
-            drop(attach_sink(8, &session, &core, refused));
-            let took = start.elapsed();
-            let wrote = writer.join().unwrap();
-            if let Some(peer_thread) = peer_thread {
-                let read = peer_thread.join().unwrap();
-                read.unwrap_or_else(|e| panic!("{case}: the reading client: {e}"));
-            }
-            assert!(took < Duration::from_secs(30), "{case}: waited {took:?}");
-            assert_eq!(wrote.is_ok(), reads, "{case}: {wrote:?}");
-            assert_eq!(session.client_end().is_none(), cut_off, "{case}");
-        }
-    }
-
-    /// The exit waiter writes the exit to a client that stopped reading
-    /// after it lets the registry go, and a dismissal reads the exit without
-    /// the sink, so neither a listing nor a dismissal waits on that write.
-    /// Catches: an exit recorded with the registry held across its write, or
-    /// a dismissal that takes the sink under the registry.
-    #[test]
-    fn an_exit_written_to_a_stuck_client_holds_up_no_listing_and_no_dismissal() {
-        let (core, session) = null_session();
-        let (daemon_end, _stuck) = UnixStream::pair().unwrap();
-        daemon_end.set_nonblocking(true).unwrap();
-        while (&daemon_end).write(&[0; 4096]).is_ok() {}
-        daemon_end.set_nonblocking(false).unwrap();
-        let bound = Duration::from_secs(1);
-        daemon_end.set_write_timeout(Some(bound)).unwrap();
-        session.keep_client_end(7, &daemon_end);
-        lock(&session.sink).client = Some((7, daemon_end));
-        let exited = Exited {
-            code: Some(0),
-            signal: None,
-        };
-        let recorder = {
-            let (core, session) = (core.clone(), session.clone());
-            thread::spawn(move || record_exit(&core, "s", &session, ShellEnd::observed(exited)))
-        };
-        // Into the write, which blocks for the whole bound.
-        thread::sleep(Duration::from_millis(200));
-        let start = Instant::now();
-        let listed = listing(&core.sessions);
-        let t_list = start.elapsed();
-        assert_eq!(session.exit_listed.get(), Some(&exited));
-        let start = Instant::now();
-        let dismissed = dismiss(&core, "s", None);
-        let t_dismiss = start.elapsed();
-        recorder.join().unwrap();
-        for (what, took) in [("the listing", t_list), ("the dismissal", t_dismiss)] {
-            assert!(took < bound / 2, "{what} waited {took:?} on the write");
-        }
-        assert!(listed.len() <= 1, "{listed:?}");
-        assert_eq!(dismissed, Some(true));
-        assert!(lock(&core.sessions).is_empty(), "the ended session stayed");
-        let sink = lock(&session.sink);
-        assert_eq!(sink.exited, Some(exited));
-        assert!(sink.client.is_none());
-        drop(sink);
-        assert!(session.client_end().is_none());
-    }
-
     /// Wherever the sink lets its client go, the handle an attach would cut
     /// it by goes too. Catches: a handle that points at a client the sink no
     /// longer writes to, which a later attach would cut instead of waiting.
@@ -5105,66 +4601,6 @@ mod tests {
     /// sink had the exit and had let its client go, and the frame the client had by then.
     type ToldAt = (String, Exited, bool, bool, Option<Tag>);
 
-    /// A session's end is told to the exit handler once, after its client was sent the exit
-    /// and let go, and with neither the registry nor the sink held. Fails when the handler is
-    /// told twice or not at all, before the client heard the exit, or under a lock a handler
-    /// that takes its time would hold up.
-    #[test]
-    fn a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held() {
-        let (core, session) = null_session();
-        let (daemon_end, peer) = UnixStream::pair().unwrap();
-        // Only a frame not sent yet waits this long.
-        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        session.keep_client_end(7, &daemon_end);
-        lock(&session.sink).client = Some((7, daemon_end));
-        let told: Arc<Mutex<Vec<ToldAt>>> = Arc::default();
-        {
-            // Weak: the core keeps the handler, so a strong core here would never be freed.
-            let (core, session, told) = (
-                Arc::downgrade(&core),
-                Arc::downgrade(&session),
-                told.clone(),
-            );
-            let peer = Mutex::new(peer);
-            let set = core
-                .upgrade()
-                .expect("the core")
-                .exits
-                .answer_with(Box::new(move |name: &str, exited: Exited| {
-                    let (core, session) = (
-                        core.upgrade().expect("the core"),
-                        session.upgrade().expect("the session"),
-                    );
-                    let registry_free = core.sessions.try_lock().is_ok();
-                    let (sink_free, sink_done) = match session.sink.try_lock() {
-                        Ok(sink) => (true, sink.exited == Some(exited) && sink.client.is_none()),
-                        Err(_) => (false, false),
-                    };
-                    let heard = proto::read_frame(&mut *lock(&peer))
-                        .ok()
-                        .flatten()
-                        .map(|(tag, _)| tag);
-                    lock(&told).push((
-                        name.to_owned(),
-                        exited,
-                        registry_free && sink_free,
-                        sink_done,
-                        heard,
-                    ));
-                }));
-            assert!(set.is_ok(), "an empty slot takes a handler");
-        }
-        let exited = Exited {
-            code: None,
-            signal: Some(1),
-        };
-        record_exit(&core, "s", &session, ShellEnd::observed(exited));
-        assert_eq!(
-            *lock(&told),
-            [("s".to_owned(), exited, true, true, Some(Tag::Exit))]
-        );
-    }
-
     /// Only a seen end reaches the exit handler; a guessed one (an adopted shell nothing
     /// watches, whose output ended) still marks the listing. Fails when a guessed end tells
     /// the core, which would end the record of an agent whose shell lives on, or when a seen
@@ -5196,29 +4632,604 @@ mod tests {
         }
     }
 
-    /// The farewell to a client that was taken over waits only a moment on
-    /// one that stopped reading, and reaches one that reads. Catches: a
-    /// farewell that holds the new client's input for the whole write bound.
-    #[test]
-    fn a_taken_over_client_is_told_so_unless_it_stopped_reading() {
-        for (case, stuck) in [("a client that reads", false), ("a stuck client", true)] {
-            let (daemon_end, mut peer) = UnixStream::pair().unwrap();
-            if stuck {
-                daemon_end.set_nonblocking(true).unwrap();
-                while (&daemon_end).write(&[0; 4096]).is_ok() {}
-                daemon_end.set_nonblocking(false).unwrap();
-            }
-            daemon_end
-                .set_write_timeout(Some(Duration::from_secs(60)))
+    mod real_wait {
+        use super::*;
+
+        /// A terminal failure that is not the shell going away ends the client
+        /// with the reason; a bare close would read as a dead daemon.
+        #[test]
+        fn a_terminal_write_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            // Before the daemon end closes: macOS refuses setsockopt after that.
+            client_end
+                .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
+            // Opened for reading only, so every write fails with EBADF: a
+            // terminal error that is not EIO.
+            let (core, session) = null_session();
+            hello(&mut client_end);
+            proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+            proto::write_frame(&mut client_end, Tag::Input, b"x").unwrap();
+            let server = thread::spawn(move || serve_client(1, daemon_end, &core));
+            let mut tags = Vec::new();
+            let refused = loop {
+                match proto::read_frame(&mut client_end).unwrap() {
+                    Some((Tag::Refused, body)) => {
+                        break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
+                    }
+                    Some((tag, _)) => tags.push(tag),
+                    None => panic!("a bare close after {tags:?}"),
+                }
+            };
+            assert_eq!(tags, [Tag::Attached, Tag::Replay]);
+            assert!(
+                refused
+                    .message
+                    .contains("writing input to the terminal of pid 0"),
+                "{refused:?}"
+            );
+            server.join().unwrap().unwrap();
+            assert!(
+                lock(&session.sink).client.is_none(),
+                "the client still holds the session"
+            );
+        }
+
+        /// The resize path's own terminal failure takes the same route as input:
+        /// a reason, never a bare close.
+        #[test]
+        fn a_terminal_resize_that_fails_ends_the_client_with_the_reason_not_a_bare_close() {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            // Before the daemon end closes: macOS refuses setsockopt after that.
+            client_end
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // Not a terminal, so TIOCSWINSZ fails with ENOTTY: not EIO.
+            let (core, session) = null_session();
+            hello(&mut client_end);
+            proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+            proto::write_json(&mut client_end, Tag::Resize, &Resize { cols: 90, rows: 30 })
+                .unwrap();
+            let server = thread::spawn(move || serve_client(1, daemon_end, &core));
+            let mut tags = Vec::new();
+            let refused = loop {
+                match proto::read_frame(&mut client_end).unwrap() {
+                    Some((Tag::Refused, body)) => {
+                        break proto::parse::<Refused>(Tag::Refused, &body).unwrap();
+                    }
+                    Some((tag, _)) => tags.push(tag),
+                    None => panic!("a bare close after {tags:?}"),
+                }
+            };
+            assert_eq!(tags, [Tag::Attached, Tag::Replay]);
+            assert!(
+                refused.message.contains("resizing the terminal of pid 0"),
+                "{refused:?}"
+            );
+            server.join().unwrap().unwrap();
+            assert!(
+                lock(&session.sink).client.is_none(),
+                "the client still holds the session"
+            );
+        }
+
+        /// The daemon outlives the app, so a newer app's frames reach an older
+        /// daemon; each way a frame can be unreadable ends with the reason.
+        #[test]
+        fn a_frame_the_daemon_cannot_read_is_refused_with_the_reason_before_and_after_attaching() {
+            let too_large = [Tag::Input as u8, 0xff, 0xff, 0xff, 0xff];
+            let attached = [
+                (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+                (frame(Tag::Open, b"{}"), "expected a Input frame, got Open"),
+                (frame(Tag::Resize, b"{"), "Resize frame is not valid JSON"),
+                (too_large.to_vec(), "exceeds the"),
+            ];
+            for (bad, why) in attached {
+                let (tags, refused, session) = refused_for(Stage::Attached, &bad);
+                assert_eq!(tags, [Tag::Attached, Tag::Replay], "{why}");
+                assert!(
+                    refused.message.contains(why) && refused.message.contains("keeps running"),
+                    "{why}: {refused:?}"
+                );
+                assert!(
+                    lock(&session.sink).client.is_none(),
+                    "{why}: the client still holds the session"
+                );
+            }
+            let request = [
+                (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+                (frame(Tag::Input, b"x"), "expected a Open frame, got Input"),
+                (frame(Tag::Open, b"{"), "Open frame is not valid JSON"),
+                (frame(Tag::Dismiss, b"{"), "Dismiss frame is not valid JSON"),
+                (too_large.to_vec(), "exceeds the"),
+            ];
+            for (bad, why) in request {
+                let (tags, refused, _) = refused_for(Stage::Request, &bad);
+                assert_eq!(tags, [], "{why}");
+                assert!(refused.message.contains(why), "{why}: {refused:?}");
+            }
+            let greeting = [
+                (vec![4, 0, 0, 0, 0], "unknown frame tag 4"),
+                (frame(Tag::Open, b"{}"), "expected a Hello frame, got Open"),
+                (frame(Tag::Hello, b"{"), "Hello frame is not valid JSON"),
+                (too_large.to_vec(), "exceeds the"),
+            ];
+            for (bad, why) in greeting {
+                let (tags, refused, _) = refused_for(Stage::Hello, &bad);
+                assert_eq!(tags, [], "{why}");
+                assert!(refused.message.contains(why), "{why}: {refused:?}");
+            }
+        }
+
+        /// A client of another protocol is told the daemon's own and its pid,
+        /// and nothing it sends after its `Hello` is read: a request whose shape
+        /// changed between versions must never be half understood.
+        #[test]
+        fn a_client_of_another_protocol_gets_a_mismatch_and_nothing_else_is_read() {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            // Before the daemon end closes: macOS refuses setsockopt after that.
+            client_end
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            proto::write_json(
+                &mut client_end,
+                Tag::Hello,
+                &Hello {
+                    protocol: PROTOCOL + 1,
+                },
+            )
+            .unwrap();
+            proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+            // A daemon that wrongly served this request waits for input once
+            // attached; the end of input ends its loop instead.
+            client_end.shutdown(Shutdown::Write).unwrap();
+            let core = Arc::new(Core::new(second(), None));
+            serve_client(1, daemon_end, &core).unwrap();
+            assert!(
+                lock(&core.sessions).is_empty(),
+                "the request after it was read"
+            );
+            let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
+            assert_eq!(tag, Tag::Mismatch);
+            let theirs: Mismatch = proto::parse(tag, &body).unwrap();
+            assert_eq!(
+                theirs,
+                Mismatch {
+                    protocol: PROTOCOL,
+                    pid: std::process::id(),
+                }
+            );
+            // Nothing follows the mismatch. Linux reports a socket closed with a
+            // request still unread in it as a reset rather than an end, so there
+            // the reset is itself the proof the `Open` was never read.
+            let after = proto::read_frame(&mut client_end);
+            #[cfg(target_os = "linux")]
+            assert!(
+                matches!(&after, Err(ProtoError::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset),
+                "{after:?}"
+            );
+            #[cfg(not(target_os = "linux"))]
+            assert!(matches!(after, Ok(None)), "{after:?}");
+        }
+
+        #[test]
+        fn a_thread_that_cannot_start_refuses_its_one_client_by_name() {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            // Before the daemon end closes: macOS refuses setsockopt after that.
+            client_end
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // What std does when the OS will not start a thread: the job is
+            // dropped unrun and the error comes back.
+            spawn_or_refuse(
+                7,
+                daemon_end,
+                |job| {
+                    drop(job);
+                    Err(io::Error::from_raw_os_error(libc::EAGAIN))
+                },
+                |_| panic!("the work was not supposed to run"),
+            );
+            let (tag, body) = proto::read_frame(&mut client_end).unwrap().unwrap();
+            assert_eq!(tag, Tag::Refused);
+            let refused: Refused = proto::parse(tag, &body).unwrap();
+            assert!(
+                refused.message.contains("cannot start a thread"),
+                "{refused:?}"
+            );
+        }
+
+        #[test]
+        fn another_users_connection_gets_a_refusal_and_its_request_is_never_read() {
+            let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+            // Before the daemon end closes: macOS refuses setsockopt after that.
+            client_end
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            // A daemon that wrongly serves this peer then waits for input; the
+            // timeout turns that into a failure instead of a hang.
+            daemon_end
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            proto::write_json(&mut client_end, Tag::Open, &open_s()).unwrap();
+            // A daemon that wrongly served this peer clears the read timeout once
+            // attached; the end of input ends its loop instead.
+            client_end.shutdown(Shutdown::Write).unwrap();
+            let mut core = Core::new(second(), None);
+            core.uid = core.uid.wrapping_add(1);
+            let core = Arc::new(core);
+            serve_client(1, daemon_end, &core).unwrap();
+            assert!(lock(&core.sessions).is_empty(), "a session was opened");
+            let (tag, _) = proto::read_frame(&mut client_end).unwrap().unwrap();
+            assert_eq!(tag, Tag::Refused);
+        }
+
+        /// A client that writes its request and closes at once still has it
+        /// done, as on Linux: macOS refuses to set a timeout on a socket whose
+        /// peer has closed, and that refusal must not drop the request. Only its
+        /// answer has nobody to go to. Catches: a timeout's setting that returns
+        /// before the request runs.
+        #[test]
+        fn a_request_whose_client_already_left_is_still_done() {
+            fn json(value: &impl serde::Serialize) -> Vec<u8> {
+                serde_json::to_vec(value).unwrap()
+            }
+            type Done = fn(&Core, &Session) -> bool;
+            let cases: [(&str, Tag, Vec<u8>, Done); 5] = [
+                (
+                    "dismiss",
+                    Tag::Dismiss,
+                    json(&Dismiss {
+                        session: "s".into(),
+                        grace_ms: None,
+                    }),
+                    |core, _| !lock(&core.sessions).contains_key("s"),
+                ),
+                (
+                    "rename",
+                    Tag::Rename,
+                    json(&Rename {
+                        session: "s".into(),
+                        name: Some("renamed".into()),
+                        max_chars: 64,
+                    }),
+                    |_, s| lock(&s.about).name.as_deref() == Some("renamed"),
+                ),
+                (
+                    "own",
+                    Tag::Own,
+                    json(&Own {
+                        session: "s".into(),
+                        owner: Some(Owner {
+                            device: "phone".into(),
+                            label: "Phone".into(),
+                        }),
+                    }),
+                    |_, s| {
+                        lock(&s.about)
+                            .owner
+                            .as_ref()
+                            .is_some_and(|o| o.device == "phone")
+                    },
+                ),
+                (
+                    "reset modes",
+                    Tag::ResetModes,
+                    json(&ResetModes {
+                        session: "s".into(),
+                    }),
+                    |_, s| {
+                        lock(&s.sink)
+                            .ring
+                            .contents()
+                            .ends_with(crate::modes::PROMPT_RESET)
+                    },
+                ),
+                (
+                    "open",
+                    Tag::Open,
+                    // A shell that ends at once, so nothing is left running.
+                    json(&Open {
+                        session: "t".into(),
+                        argv: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+                        ..open_s()
+                    }),
+                    |core, _| lock(&core.sessions).contains_key("t"),
+                ),
+            ];
+            for (case, tag, body, done) in cases {
+                let (core, session) = null_session();
+                // Ended already, so a dismissal forgets it with no hang-up.
+                let ended = Exited {
+                    code: Some(0),
+                    signal: None,
+                };
+                lock(&session.sink).exited = Some(ended);
+                session.exit_listed.set(ended).unwrap();
+                let (daemon_end, mut client_end) = UnixStream::pair().unwrap();
+                hello(&mut client_end);
+                client_end.write_all(&frame(tag, &body)).unwrap();
+                drop(client_end);
+                let served = serve_client(1, daemon_end, &core);
+                assert!(
+                    done(&core, &session),
+                    "{case}: the request was not done: {served:?}"
+                );
+            }
+        }
+
+        /// A listing and the news of a session read under the registry only, so
+        /// a write that holds a session's sink holds up neither, and the exit the
+        /// waiter recorded still shows. Catches: a listing that waits on the sink.
+        #[test]
+        fn a_listing_and_its_news_wait_on_no_sink() {
+            let (core, session) = null_session();
+            let exited = Exited {
+                code: Some(3),
+                signal: None,
+            };
+            record_exit(&core, "s", &session, ShellEnd::observed(exited));
+            let held = lock(&session.sink);
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let (core, session) = (core.clone(), session.clone());
+                thread::spawn(move || {
+                    core.announce("s", &session);
+                    // The receiver is gone only once the test has failed.
+                    let _ = tx.send(listing(&core.sessions));
+                });
+            }
+            // A hang guard: only a listing that waits on the held sink takes long.
+            let listed = rx.recv_timeout(Duration::from_secs(30));
+            drop(held);
+            let listed = listed.expect("the listing waited on the held sink");
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].exited, Some(exited));
+            assert_eq!(listed[0].ring_bytes, 1024);
+        }
+
+        /// A write holds the sink, as the output reader's does, while an attach
+        /// waits for it. Its client is cut off only if it makes no room, no
+        /// handover runs, not even one that froze the daemon while the attach
+        /// waited on the client, and the attach will not be refused. Catches: an
+        /// attach that waits out a stuck client's write bound, or one that cuts
+        /// off a client that reads, one that is moving, or one for an attach
+        /// that is refused.
+        #[test]
+        fn an_attach_ends_a_write_to_a_stuck_client_from_outside_the_sink() {
+            use std::cell::Cell;
+            // What the attach's refusal check says.
+            #[derive(Clone, Copy)]
+            enum Asked {
+                Allowed,
+                Refused,
+                // A handover freezes the daemon as the attach first asks, so
+                // the freeze lands while it waits on the client.
+                FreezesOnFirstAsk,
+            }
+            // (case, the client reads, a handover runs, the refusal check, the
+            // client is cut off)
+            let cases = [
+                ("a stuck client", false, false, Asked::Allowed, true),
+                ("a client that reads", true, false, Asked::Allowed, false),
+                (
+                    "a stuck client while a handover runs",
+                    false,
+                    true,
+                    Asked::Allowed,
+                    false,
+                ),
+                (
+                    "a stuck client, the attach refused as not ready",
+                    false,
+                    false,
+                    Asked::Refused,
+                    false,
+                ),
+                (
+                    "a stuck client, a handover freezing while the attach waits",
+                    false,
+                    false,
+                    Asked::FreezesOnFirstAsk,
+                    false,
+                ),
+            ];
+            for (case, reads, frozen, asked, cut_off) in cases {
+                let (core, session) = null_session();
+                core.frozen.store(frozen, Ordering::Release);
+                let (daemon_end, mut peer) = UnixStream::pair().unwrap();
+                // Only a cut ends the stuck write early; with no cut the write
+                // bound ends it.
+                let bound = if reads || cut_off {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_millis(500)
+                };
+                daemon_end.set_write_timeout(Some(bound)).unwrap();
+                session.keep_client_end(7, &daemon_end);
+                const SENT: usize = 1 << 20;
+                // A stuck client keeps its end open and reads nothing.
+                let (peer_thread, _stuck) = if reads {
+                    let reading = thread::spawn(move || {
+                        let mut got = vec![0; SENT];
+                        peer.read_exact(&mut got)
+                    });
+                    (Some(reading), None)
+                } else {
+                    (None, Some(peer))
+                };
+                let (holds, held) = std::sync::mpsc::channel();
+                let writer = {
+                    let session = session.clone();
+                    let mut out = daemon_end.try_clone().unwrap();
+                    thread::spawn(move || {
+                        let _sink = lock(&session.sink);
+                        holds.send(()).unwrap();
+                        out.write_all(&vec![0; SENT])
+                    })
+                };
+                held.recv().unwrap();
+                let asks = Cell::new(0);
+                let refused = || {
+                    asks.set(asks.get() + 1);
+                    match asked {
+                        Asked::Allowed => false,
+                        Asked::Refused => true,
+                        Asked::FreezesOnFirstAsk => {
+                            if asks.get() == 1 {
+                                core.frozen.store(true, Ordering::Release);
+                            }
+                            false
+                        }
+                    }
+                };
+                let start = Instant::now();
+                drop(attach_sink(8, &session, &core, refused));
+                let took = start.elapsed();
+                let wrote = writer.join().unwrap();
+                if let Some(peer_thread) = peer_thread {
+                    let read = peer_thread.join().unwrap();
+                    read.unwrap_or_else(|e| panic!("{case}: the reading client: {e}"));
+                }
+                assert!(took < Duration::from_secs(30), "{case}: waited {took:?}");
+                assert_eq!(wrote.is_ok(), reads, "{case}: {wrote:?}");
+                assert_eq!(session.client_end().is_none(), cut_off, "{case}");
+            }
+        }
+
+        /// The exit waiter writes the exit to a client that stopped reading
+        /// after it lets the registry go, and a dismissal reads the exit without
+        /// the sink, so neither a listing nor a dismissal waits on that write.
+        /// Catches: an exit recorded with the registry held across its write, or
+        /// a dismissal that takes the sink under the registry.
+        #[test]
+        fn an_exit_written_to_a_stuck_client_holds_up_no_listing_and_no_dismissal() {
+            let (core, session) = null_session();
+            let (daemon_end, _stuck) = UnixStream::pair().unwrap();
+            daemon_end.set_nonblocking(true).unwrap();
+            while (&daemon_end).write(&[0; 4096]).is_ok() {}
+            daemon_end.set_nonblocking(false).unwrap();
+            let bound = Duration::from_secs(1);
+            daemon_end.set_write_timeout(Some(bound)).unwrap();
+            session.keep_client_end(7, &daemon_end);
+            lock(&session.sink).client = Some((7, daemon_end));
+            let exited = Exited {
+                code: Some(0),
+                signal: None,
+            };
+            let recorder = {
+                let (core, session) = (core.clone(), session.clone());
+                thread::spawn(move || record_exit(&core, "s", &session, ShellEnd::observed(exited)))
+            };
+            // Into the write, which blocks for the whole bound.
+            thread::sleep(Duration::from_millis(200));
             let start = Instant::now();
-            let told = tell_taken_over(7, daemon_end);
-            let took = start.elapsed();
-            assert!(took < Duration::from_secs(30), "{case}: waited {took:?}");
-            assert_eq!(told, !stuck, "{case}");
-            if !stuck {
-                let (tag, _) = proto::read_frame(&mut peer).unwrap().unwrap();
-                assert_eq!(tag, Tag::TakenOver, "{case}");
+            let listed = listing(&core.sessions);
+            let t_list = start.elapsed();
+            assert_eq!(session.exit_listed.get(), Some(&exited));
+            let start = Instant::now();
+            let dismissed = dismiss(&core, "s", None);
+            let t_dismiss = start.elapsed();
+            recorder.join().unwrap();
+            for (what, took) in [("the listing", t_list), ("the dismissal", t_dismiss)] {
+                assert!(took < bound / 2, "{what} waited {took:?} on the write");
+            }
+            assert!(listed.len() <= 1, "{listed:?}");
+            assert_eq!(dismissed, Some(true));
+            assert!(lock(&core.sessions).is_empty(), "the ended session stayed");
+            let sink = lock(&session.sink);
+            assert_eq!(sink.exited, Some(exited));
+            assert!(sink.client.is_none());
+            drop(sink);
+            assert!(session.client_end().is_none());
+        }
+
+        /// A session's end is told to the exit handler once, after its client was sent the exit
+        /// and let go, and with neither the registry nor the sink held. Fails when the handler is
+        /// told twice or not at all, before the client heard the exit, or under a lock a handler
+        /// that takes its time would hold up.
+        #[test]
+        fn a_sessions_end_is_told_once_after_its_client_heard_it_with_no_lock_held() {
+            let (core, session) = null_session();
+            let (daemon_end, peer) = UnixStream::pair().unwrap();
+            // Only a frame not sent yet waits this long.
+            peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            session.keep_client_end(7, &daemon_end);
+            lock(&session.sink).client = Some((7, daemon_end));
+            let told: Arc<Mutex<Vec<ToldAt>>> = Arc::default();
+            {
+                // Weak: the core keeps the handler, so a strong core here would never be freed.
+                let (core, session, told) = (
+                    Arc::downgrade(&core),
+                    Arc::downgrade(&session),
+                    told.clone(),
+                );
+                let peer = Mutex::new(peer);
+                let set = core
+                    .upgrade()
+                    .expect("the core")
+                    .exits
+                    .answer_with(Box::new(move |name: &str, exited: Exited| {
+                        let (core, session) = (
+                            core.upgrade().expect("the core"),
+                            session.upgrade().expect("the session"),
+                        );
+                        let registry_free = core.sessions.try_lock().is_ok();
+                        let (sink_free, sink_done) = match session.sink.try_lock() {
+                            Ok(sink) => {
+                                (true, sink.exited == Some(exited) && sink.client.is_none())
+                            }
+                            Err(_) => (false, false),
+                        };
+                        let heard = proto::read_frame(&mut *lock(&peer))
+                            .ok()
+                            .flatten()
+                            .map(|(tag, _)| tag);
+                        lock(&told).push((
+                            name.to_owned(),
+                            exited,
+                            registry_free && sink_free,
+                            sink_done,
+                            heard,
+                        ));
+                    }));
+                assert!(set.is_ok(), "an empty slot takes a handler");
+            }
+            let exited = Exited {
+                code: None,
+                signal: Some(1),
+            };
+            record_exit(&core, "s", &session, ShellEnd::observed(exited));
+            assert_eq!(
+                *lock(&told),
+                [("s".to_owned(), exited, true, true, Some(Tag::Exit))]
+            );
+        }
+
+        /// The farewell to a client that was taken over waits only a moment on
+        /// one that stopped reading, and reaches one that reads. Catches: a
+        /// farewell that holds the new client's input for the whole write bound.
+        #[test]
+        fn a_taken_over_client_is_told_so_unless_it_stopped_reading() {
+            for (case, stuck) in [("a client that reads", false), ("a stuck client", true)] {
+                let (daemon_end, mut peer) = UnixStream::pair().unwrap();
+                if stuck {
+                    daemon_end.set_nonblocking(true).unwrap();
+                    while (&daemon_end).write(&[0; 4096]).is_ok() {}
+                    daemon_end.set_nonblocking(false).unwrap();
+                }
+                daemon_end
+                    .set_write_timeout(Some(Duration::from_secs(60)))
+                    .unwrap();
+                let start = Instant::now();
+                let told = tell_taken_over(7, daemon_end);
+                let took = start.elapsed();
+                assert!(took < Duration::from_secs(30), "{case}: waited {took:?}");
+                assert_eq!(told, !stuck, "{case}");
+                if !stuck {
+                    let (tag, _) = proto::read_frame(&mut peer).unwrap().unwrap();
+                    assert_eq!(tag, Tag::TakenOver, "{case}");
+                }
             }
         }
     }

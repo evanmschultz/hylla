@@ -22,70 +22,74 @@ enum AfterScan {
     InvalidWidthInCurrentGeneration,
 }
 
-#[tokio::test]
-async fn matching_generation_does_not_hide_a_scan_error() {
-    check_scan(AfterScan::InvalidWidthInCurrentGeneration).await;
-}
+mod real_wait {
+    use super::*;
 
-#[tokio::test]
-async fn narrow_changed_width_preserves_keyword_results() {
-    check_scan(AfterScan::WidthChange { whole: false }).await;
-}
+    #[tokio::test]
+    async fn matching_generation_does_not_hide_a_scan_error() {
+        check_scan(AfterScan::InvalidWidthInCurrentGeneration).await;
+    }
 
-#[tokio::test]
-async fn whole_changed_width_preserves_keyword_results() {
-    check_scan(AfterScan::WidthChange { whole: true }).await;
-}
+    #[tokio::test]
+    async fn narrow_changed_width_preserves_keyword_results() {
+        check_scan(AfterScan::WidthChange { whole: false }).await;
+    }
 
-#[tokio::test]
-async fn narrow_discards_b_scan_after_a_returns() {
-    check_scan(AfterScan::DuringQuery {
-        whole: false,
-        replace: true,
-    })
-    .await;
-}
+    #[tokio::test]
+    async fn whole_changed_width_preserves_keyword_results() {
+        check_scan(AfterScan::WidthChange { whole: true }).await;
+    }
 
-#[tokio::test]
-async fn whole_discards_b_scan_after_a_returns() {
-    check_scan(AfterScan::DuringQuery {
-        whole: true,
-        replace: true,
-    })
-    .await;
-}
+    #[tokio::test]
+    async fn narrow_discards_b_scan_after_a_returns() {
+        check_scan(AfterScan::DuringQuery {
+            whole: false,
+            replace: true,
+        })
+        .await;
+    }
 
-#[tokio::test]
-async fn narrow_accepts_a_scan() {
-    check_scan(AfterScan::DuringQuery {
-        whole: false,
-        replace: false,
-    })
-    .await;
-}
+    #[tokio::test]
+    async fn whole_discards_b_scan_after_a_returns() {
+        check_scan(AfterScan::DuringQuery {
+            whole: true,
+            replace: true,
+        })
+        .await;
+    }
 
-#[tokio::test]
-async fn whole_accepts_a_scan() {
-    check_scan(AfterScan::DuringQuery {
-        whole: true,
-        replace: false,
-    })
-    .await;
-}
+    #[tokio::test]
+    async fn narrow_accepts_a_scan() {
+        check_scan(AfterScan::DuringQuery {
+            whole: false,
+            replace: false,
+        })
+        .await;
+    }
 
-#[tokio::test]
-async fn mixed_search_keeps_valid_same_generation_scan() {
-    check_scan(AfterScan::Unchanged).await;
-}
+    #[tokio::test]
+    async fn whole_accepts_a_scan() {
+        check_scan(AfterScan::DuringQuery {
+            whole: true,
+            replace: false,
+        })
+        .await;
+    }
 
-#[tokio::test]
-async fn mixed_search_drops_valid_scan_from_another_generation() {
-    check_scan(AfterScan::ReplaceGeneration).await;
-}
+    #[tokio::test]
+    async fn mixed_search_keeps_valid_same_generation_scan() {
+        check_scan(AfterScan::Unchanged).await;
+    }
 
-#[tokio::test]
-async fn mixed_search_drops_invalid_scan_from_same_generation() {
-    check_scan(AfterScan::InvalidateVectors).await;
+    #[tokio::test]
+    async fn mixed_search_drops_valid_scan_from_another_generation() {
+        check_scan(AfterScan::ReplaceGeneration).await;
+    }
+
+    #[tokio::test]
+    async fn mixed_search_drops_invalid_scan_from_same_generation() {
+        check_scan(AfterScan::InvalidateVectors).await;
+    }
 }
 
 async fn transition(

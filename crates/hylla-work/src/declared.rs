@@ -775,280 +775,285 @@ mod cascade_search_cost {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "explicit settings recomposition measurement; run through lanes.py run"]
-    async fn board_search_current_cascade_added_cost() {
-        for statuses in [150_usize, 15_000] {
-            let dir = tempfile::tempdir().expect("owned disposable fixture");
-            let settings_path =
-                camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-            let work_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
-            let db = SettingsDb::open(&settings_path)
-                .await
-                .expect("real settings adapter");
-            let mut base = Cascade::new();
-            hylla_config::push_shipped_defaults(&mut base).unwrap();
-            let work = WorkGraph::open_at(&work_path, &base)
-                .await
-                .expect("real work adapter");
-            let columns = DeclaredColumns::new(["backlog"]).unwrap();
-            for i in 0..CARDS {
-                work.create_card(
-                    NewCard {
-                        key: format!("cost-card-{i:04}"),
-                        author: Author::new("cost-fixture").unwrap(),
-                        title: format!("plover {i}"),
-                        body: format!("varied fixture body {}", "content ".repeat(1 + i % 9)),
-                        column: "backlog".into(),
-                        to: Vec::new(),
-                    },
-                    &columns,
-                )
-                .await
-                .unwrap();
-            }
-            let (url, calls) = spawn_embeddings_server(|call| {
-                EmbeddingsReply::Vectors(
-                    call.inputs
-                        .iter()
-                        .map(|text| bag_of_words_vector(text, 16))
-                        .collect(),
-                )
-            });
-            let mut rows = Vec::new();
-            for component in hylla_config::COMPONENTS {
-                if let Some(shipped) = component.shipped {
+    mod real_wait {
+        use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[ignore = "explicit settings recomposition measurement; run through lanes.py run"]
+        async fn board_search_current_cascade_added_cost() {
+            for statuses in [150_usize, 15_000] {
+                let dir = tempfile::tempdir().expect("owned disposable fixture");
+                let settings_path =
+                    camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+                let work_path =
+                    camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).unwrap();
+                let db = SettingsDb::open(&settings_path)
+                    .await
+                    .expect("real settings adapter");
+                let mut base = Cascade::new();
+                hylla_config::push_shipped_defaults(&mut base).unwrap();
+                let work = WorkGraph::open_at(&work_path, &base)
+                    .await
+                    .expect("real work adapter");
+                let columns = DeclaredColumns::new(["backlog"]).unwrap();
+                for i in 0..CARDS {
+                    work.create_card(
+                        NewCard {
+                            key: format!("cost-card-{i:04}"),
+                            author: Author::new("cost-fixture").unwrap(),
+                            title: format!("plover {i}"),
+                            body: format!("varied fixture body {}", "content ".repeat(1 + i % 9)),
+                            column: "backlog".into(),
+                            to: Vec::new(),
+                        },
+                        &columns,
+                    )
+                    .await
+                    .unwrap();
+                }
+                let (url, calls) = spawn_embeddings_server(|call| {
+                    EmbeddingsReply::Vectors(
+                        call.inputs
+                            .iter()
+                            .map(|text| bag_of_words_vector(text, 16))
+                            .collect(),
+                    )
+                });
+                let mut rows = Vec::new();
+                for component in hylla_config::COMPONENTS {
+                    if let Some(shipped) = component.shipped {
+                        rows.push((
+                            component.key.to_owned(),
+                            serde_json::from_str(shipped).unwrap(),
+                        ));
+                    }
+                }
+                for i in 0..3 {
                     rows.push((
-                        component.key.to_owned(),
-                        serde_json::from_str(shipped).unwrap(),
+                        format!("providers.cost{i}"),
+                        serde_json::json!({
+                            "base_url": format!("{url}/v1"), "auth_mode": "none",
+                            "timeout_ms": 5000 + i, "connect_timeout_ms": 2000,
+                        }),
                     ));
                 }
-            }
-            for i in 0..3 {
-                rows.push((
-                    format!("providers.cost{i}"),
-                    serde_json::json!({
-                        "base_url": format!("{url}/v1"), "auth_mode": "none",
-                        "timeout_ms": 5000 + i, "connect_timeout_ms": 2000,
-                    }),
-                ));
-            }
-            for i in 0..12 {
-                let algo = if i == 0 {
-                    "embed_board".to_owned()
-                } else {
-                    format!("cost_model_{i}")
-                };
-                rows.push((
-                    format!("models.{algo}"),
-                    serde_json::json!({
-                        "model": format!("cost{}/fixture-{i}", i % 3), "embedding_dim": 16,
-                        "max_input_tokens": 8192, "tokenizer": "cl100k_base",
-                        "max_batch_tokens": 100000, "max_batch_items": 64,
-                    }),
-                ));
-            }
-            db.setting_set_all(&rows).await.unwrap();
-            db.board_search_set(&BoardSearchSettings {
-                embeddings: true,
-                embedding_model: Some("embed_board".into()),
-                similarity_threshold: Some(-1.0),
-                keyword_weight: 1.0,
-                vector_weight: 1.0,
-                search_deadline_ms: Some(10_000),
-                embed_comments: false,
-            })
-            .await
-            .unwrap();
-            let declared = db.current_cascade(&base).await.unwrap();
-            let model = BoardEmbedder::resolve(&declared, "embed_board").unwrap();
-            let vectors = BoardVectors::open(&work, &declared, model, -1.0)
+                for i in 0..12 {
+                    let algo = if i == 0 {
+                        "embed_board".to_owned()
+                    } else {
+                        format!("cost_model_{i}")
+                    };
+                    rows.push((
+                        format!("models.{algo}"),
+                        serde_json::json!({
+                            "model": format!("cost{}/fixture-{i}", i % 3), "embedding_dim": 16,
+                            "max_input_tokens": 8192, "tokenizer": "cl100k_base",
+                            "max_batch_tokens": 100000, "max_batch_items": 64,
+                        }),
+                    ));
+                }
+                db.setting_set_all(&rows).await.unwrap();
+                db.board_search_set(&BoardSearchSettings {
+                    embeddings: true,
+                    embedding_model: Some("embed_board".into()),
+                    similarity_threshold: Some(-1.0),
+                    keyword_weight: 1.0,
+                    vector_weight: 1.0,
+                    search_deadline_ms: Some(10_000),
+                    embed_comments: false,
+                })
                 .await
                 .unwrap();
-            // Every card's vector, as the board's embed worker stores it: the
-            // fixture's own vector of the card's text.
-            let head = work.head().await.unwrap();
-            let writes = head
-                .ids_of(crate::WorkNodeKind::Card)
-                .into_iter()
-                .map(|id| {
-                    let row = head.row_of(&id).unwrap();
-                    let node = head.node(&id).unwrap();
-                    let text = crate::search::joined(node.title.as_deref(), &node.body);
-                    hylla_storage::EmbeddingWrite {
-                        node_id: id,
-                        facet: hylla_model::EmbeddingFacet::Content,
-                        expected_snapshot_start: row.version.snapshot_start,
-                        expected_content_fingerprint: row.core.content_fingerprint(),
-                        outcome: hylla_storage::EmbeddingOutcome::Embedded(bag_of_words_vector(
-                            &text, 16,
-                        )),
-                    }
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(writes.len(), CARDS);
-            hylla_search::vector::apply_embedding_outcomes(
-                vectors.graph().storage().as_ref(),
-                &work.scope,
-                writes,
-            )
-            .await
-            .expect("real card vectors");
-            let warmup = work
-                .search_board(
-                    &BoardSearch {
-                        query: Some(BoardQuery::Vector("plover".into())),
-                        ..BoardSearch::default()
-                    },
-                    Some(&vectors),
+                let declared = db.current_cascade(&base).await.unwrap();
+                let model = BoardEmbedder::resolve(&declared, "embed_board").unwrap();
+                let vectors = BoardVectors::open(&work, &declared, model, -1.0)
+                    .await
+                    .unwrap();
+                // Every card's vector, as the board's embed worker stores it: the
+                // fixture's own vector of the card's text.
+                let head = work.head().await.unwrap();
+                let writes = head
+                    .ids_of(crate::WorkNodeKind::Card)
+                    .into_iter()
+                    .map(|id| {
+                        let row = head.row_of(&id).unwrap();
+                        let node = head.node(&id).unwrap();
+                        let text = crate::search::joined(node.title.as_deref(), &node.body);
+                        hylla_storage::EmbeddingWrite {
+                            node_id: id,
+                            facet: hylla_model::EmbeddingFacet::Content,
+                            expected_snapshot_start: row.version.snapshot_start,
+                            expected_content_fingerprint: row.core.content_fingerprint(),
+                            outcome: hylla_storage::EmbeddingOutcome::Embedded(
+                                bag_of_words_vector(&text, 16),
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(writes.len(), CARDS);
+                hylla_search::vector::apply_embedding_outcomes(
+                    vectors.graph().storage().as_ref(),
+                    &work.scope,
+                    writes,
                 )
                 .await
-                .expect("a search over the stored card vectors");
-            assert_eq!(warmup.report.not_embedded_yet, 0);
-            assert_eq!(warmup.matched, crate::MatchCount::Exactly(CARDS));
-            let mut historical = Vec::with_capacity(statuses + CARDS);
-            // Operational noise must not replace the real card-vector warmup.
-            // These status-shaped rows are synthetic, including the current cards.
-            for i in 0..statuses + CARDS {
-                let key = if i < statuses {
-                    format!("historical-{i:05}")
-                } else {
-                    format!("cost-card-{:04}", i - statuses)
-                };
-                let id = work.id_for(crate::WorkNodeKind::Card, &key).unwrap();
-                let failure = match i % 4 {
-                    0 => serde_json::Value::Null,
-                    1 => serde_json::json!("Pending"),
-                    2 => serde_json::json!("OverCap"),
-                    _ => serde_json::json!({"Failed": {
-                        "reason": format!("synthetic provider refusal {}", "detail ".repeat(1 + i % 17)),
-                    }}),
-                };
-                historical.push((
+                .expect("real card vectors");
+                let warmup = work
+                    .search_board(
+                        &BoardSearch {
+                            query: Some(BoardQuery::Vector("plover".into())),
+                            ..BoardSearch::default()
+                        },
+                        Some(&vectors),
+                    )
+                    .await
+                    .expect("a search over the stored card vectors");
+                assert_eq!(warmup.report.not_embedded_yet, 0);
+                assert_eq!(warmup.matched, crate::MatchCount::Exactly(CARDS));
+                let mut historical = Vec::with_capacity(statuses + CARDS);
+                // Operational noise must not replace the real card-vector warmup.
+                // These status-shaped rows are synthetic, including the current cards.
+                for i in 0..statuses + CARDS {
+                    let key = if i < statuses {
+                        format!("historical-{i:05}")
+                    } else {
+                        format!("cost-card-{:04}", i - statuses)
+                    };
+                    let id = work.id_for(crate::WorkNodeKind::Card, &key).unwrap();
+                    let failure = match i % 4 {
+                        0 => serde_json::Value::Null,
+                        1 => serde_json::json!("Pending"),
+                        2 => serde_json::json!("OverCap"),
+                        _ => serde_json::json!({"Failed": {
+                            "reason": format!("synthetic provider refusal {}", "detail ".repeat(1 + i % 17)),
+                        }}),
+                    };
+                    historical.push((
                     format!("board.write_embedding.{}", uuid::Uuid::new_v4()),
                     serde_json::json!({"node_id": id, "version": 1 + (i % 11), "failure": failure}),
                 ));
-            }
-            db.setting_set_all(&historical).await.unwrap();
-            let frozen = db.current_cascade(&declared).await.unwrap();
-            let listing = db.setting_list(None).await.unwrap();
-            assert!(!listing.truncated);
-            let payload_bytes: usize = listing
-                .items
-                .iter()
-                .map(|row| row.key.len() + serde_json::to_vec(&row.value).unwrap().len())
-                .sum();
-            let status_rows = listing
-                .items
-                .iter()
-                .filter(|row| row.key.starts_with("board.write_embedding."))
-                .count();
-            assert_eq!(status_rows, statuses + CARDS);
-            eprintln!(
-                "cascade-cost synthetic_historical_statuses={statuses} actual_status_rows={status_rows} actual_settings_rows={} key_plus_compact_json_bytes={payload_bytes} db_file_bytes={} wal_file_bytes={} cards={CARDS} warmups={WARMUPS} paired_samples={SAMPLES}",
-                listing.items.len(),
-                std::fs::metadata(&settings_path).unwrap().len(),
-                std::fs::metadata(format!("{settings_path}-wal"))
-                    .map(|m| m.len())
-                    .unwrap_or(0)
-            );
-            let mut direct_ns = Vec::new();
-            let mut direct_queries = Vec::new();
-            for i in 0..WARMUPS + SAMPLES {
-                let before = db.connection_query_count();
-                let start = Instant::now();
-                let current = db.current_cascade(&declared).await.unwrap();
-                let elapsed = start.elapsed().as_nanos() as f64;
-                let queries = db.connection_query_count() - before;
-                assert_eq!(queries, 1);
-                assert_eq!(
-                    current
-                        .resolve::<String>("models.embed_board.model")
-                        .unwrap()
-                        .value,
-                    frozen
-                        .resolve::<String>("models.embed_board.model")
-                        .unwrap()
-                        .value
-                );
-                if i >= WARMUPS {
-                    direct_ns.push(elapsed);
-                    direct_queries.push(queries);
                 }
-            }
-            report(
-                "direct-current-cascade",
-                SearchMode::Vector,
-                &direct_ns,
-                &direct_queries,
-            );
-            for mode in [SearchMode::Keyword, SearchMode::Vector, SearchMode::Mixed] {
-                let (mut current_ns, mut frozen_ns, mut deltas) =
-                    (Vec::new(), Vec::new(), Vec::new());
-                let (mut current_queries, mut frozen_queries) = (Vec::new(), Vec::new());
+                db.setting_set_all(&historical).await.unwrap();
+                let frozen = db.current_cascade(&declared).await.unwrap();
+                let listing = db.setting_list(None).await.unwrap();
+                assert!(!listing.truncated);
+                let payload_bytes: usize = listing
+                    .items
+                    .iter()
+                    .map(|row| row.key.len() + serde_json::to_vec(&row.value).unwrap().len())
+                    .sum();
+                let status_rows = listing
+                    .items
+                    .iter()
+                    .filter(|row| row.key.starts_with("board.write_embedding."))
+                    .count();
+                assert_eq!(status_rows, statuses + CARDS);
+                eprintln!(
+                    "cascade-cost synthetic_historical_statuses={statuses} actual_status_rows={status_rows} actual_settings_rows={} key_plus_compact_json_bytes={payload_bytes} db_file_bytes={} wal_file_bytes={} cards={CARDS} warmups={WARMUPS} paired_samples={SAMPLES}",
+                    listing.items.len(),
+                    std::fs::metadata(&settings_path).unwrap().len(),
+                    std::fs::metadata(format!("{settings_path}-wal"))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                );
+                let mut direct_ns = Vec::new();
+                let mut direct_queries = Vec::new();
                 for i in 0..WARMUPS + SAMPLES {
-                    let mut pair = Vec::new();
-                    for refresh in if i % 2 == 0 {
-                        [true, false]
-                    } else {
-                        [false, true]
-                    } {
-                        let before_http = calls.lock().unwrap().len();
-                        let before = db.connection_query_count();
-                        let start = Instant::now();
-                        let answer = search_board_reading(
-                            &work,
-                            Some(&db),
-                            Some(&frozen),
-                            BoardSearchRequest {
-                                query: Some("plover".into()),
-                                mode: Some(mode),
-                                ..BoardSearchRequest::default()
-                            },
-                            BTreeSet::new(),
-                            if refresh {
-                                DeclarationRead::Current
-                            } else {
-                                DeclarationRead::Frozen
-                            },
-                            &BoardSearchCall::started_at(Instant::now()),
-                            &crate::SearchSteps::default(),
-                        )
-                        .await
-                        .expect("same production search pipeline");
-                        let elapsed = start.elapsed().as_nanos() as f64;
-                        let queries = db.connection_query_count() - before;
-                        assert_eq!(
-                            calls.lock().unwrap().len() - before_http,
-                            usize::from(mode != SearchMode::Keyword)
-                        );
-                        assert_eq!(answer.matched, crate::MatchCount::Exactly(CARDS));
-                        assert!(!answer.truncated);
-                        assert!(answer.next_cursor.is_none());
-                        assert_eq!(answer.filtered.embedded_now, 0);
-                        assert_eq!(answer.filtered.not_embedded_yet, 0);
-                        pair.push((refresh, elapsed, queries, answer));
-                    }
-                    pair.sort_by_key(|sample| !sample.0);
-                    assert_eq!(pair[0].3, pair[1].3, "identical full answers");
+                    let before = db.connection_query_count();
+                    let start = Instant::now();
+                    let current = db.current_cascade(&declared).await.unwrap();
+                    let elapsed = start.elapsed().as_nanos() as f64;
+                    let queries = db.connection_query_count() - before;
+                    assert_eq!(queries, 1);
                     assert_eq!(
-                        pair[0].2 - pair[1].2,
-                        u64::from(mode != SearchMode::Keyword)
+                        current
+                            .resolve::<String>("models.embed_board.model")
+                            .unwrap()
+                            .value,
+                        frozen
+                            .resolve::<String>("models.embed_board.model")
+                            .unwrap()
+                            .value
                     );
                     if i >= WARMUPS {
-                        current_ns.push(pair[0].1);
-                        frozen_ns.push(pair[1].1);
-                        current_queries.push(pair[0].2);
-                        frozen_queries.push(pair[1].2);
-                        deltas.push(pair[0].1 - pair[1].1);
+                        direct_ns.push(elapsed);
+                        direct_queries.push(queries);
                     }
                 }
-                report("current-search", mode, &current_ns, &current_queries);
-                report("frozen-search", mode, &frozen_ns, &frozen_queries);
-                eprintln!(
-                    "cascade-cost paired-added mode={mode:?} historical_statuses={statuses} mean_added_ms={} raw_added_ns={deltas:?}",
-                    deltas.iter().sum::<f64>() / SAMPLES as f64 / 1_000_000.0
+                report(
+                    "direct-current-cascade",
+                    SearchMode::Vector,
+                    &direct_ns,
+                    &direct_queries,
                 );
+                for mode in [SearchMode::Keyword, SearchMode::Vector, SearchMode::Mixed] {
+                    let (mut current_ns, mut frozen_ns, mut deltas) =
+                        (Vec::new(), Vec::new(), Vec::new());
+                    let (mut current_queries, mut frozen_queries) = (Vec::new(), Vec::new());
+                    for i in 0..WARMUPS + SAMPLES {
+                        let mut pair = Vec::new();
+                        for refresh in if i % 2 == 0 {
+                            [true, false]
+                        } else {
+                            [false, true]
+                        } {
+                            let before_http = calls.lock().unwrap().len();
+                            let before = db.connection_query_count();
+                            let start = Instant::now();
+                            let answer = search_board_reading(
+                                &work,
+                                Some(&db),
+                                Some(&frozen),
+                                BoardSearchRequest {
+                                    query: Some("plover".into()),
+                                    mode: Some(mode),
+                                    ..BoardSearchRequest::default()
+                                },
+                                BTreeSet::new(),
+                                if refresh {
+                                    DeclarationRead::Current
+                                } else {
+                                    DeclarationRead::Frozen
+                                },
+                                &BoardSearchCall::started_at(Instant::now()),
+                                &crate::SearchSteps::default(),
+                            )
+                            .await
+                            .expect("same production search pipeline");
+                            let elapsed = start.elapsed().as_nanos() as f64;
+                            let queries = db.connection_query_count() - before;
+                            assert_eq!(
+                                calls.lock().unwrap().len() - before_http,
+                                usize::from(mode != SearchMode::Keyword)
+                            );
+                            assert_eq!(answer.matched, crate::MatchCount::Exactly(CARDS));
+                            assert!(!answer.truncated);
+                            assert!(answer.next_cursor.is_none());
+                            assert_eq!(answer.filtered.embedded_now, 0);
+                            assert_eq!(answer.filtered.not_embedded_yet, 0);
+                            pair.push((refresh, elapsed, queries, answer));
+                        }
+                        pair.sort_by_key(|sample| !sample.0);
+                        assert_eq!(pair[0].3, pair[1].3, "identical full answers");
+                        assert_eq!(
+                            pair[0].2 - pair[1].2,
+                            u64::from(mode != SearchMode::Keyword)
+                        );
+                        if i >= WARMUPS {
+                            current_ns.push(pair[0].1);
+                            frozen_ns.push(pair[1].1);
+                            current_queries.push(pair[0].2);
+                            frozen_queries.push(pair[1].2);
+                            deltas.push(pair[0].1 - pair[1].1);
+                        }
+                    }
+                    report("current-search", mode, &current_ns, &current_queries);
+                    report("frozen-search", mode, &frozen_ns, &frozen_queries);
+                    eprintln!(
+                        "cascade-cost paired-added mode={mode:?} historical_statuses={statuses} mean_added_ms={} raw_added_ns={deltas:?}",
+                        deltas.iter().sum::<f64>() / SAMPLES as f64 / 1_000_000.0
+                    );
+                }
             }
         }
     }

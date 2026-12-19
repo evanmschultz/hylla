@@ -219,15 +219,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_busy_counter_refuses_then_recovers() {
-        let dir = tempfile::tempdir().unwrap();
-        let ids = IdFile::at(dir.path());
-        let next = AtomicU32::new(14);
-        let held = ids.lock().unwrap();
-        assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
-        drop(held);
-        assert_eq!(allocate(&next, &ids).unwrap(), 14);
+    mod real_wait {
+        use super::*;
+
+        #[test]
+        fn a_busy_counter_refuses_then_recovers() {
+            let dir = tempfile::tempdir().unwrap();
+            let ids = IdFile::at(dir.path());
+            let next = AtomicU32::new(14);
+            let held = ids.lock().unwrap();
+            assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
+            drop(held);
+            assert_eq!(allocate(&next, &ids).unwrap(), 14);
+        }
     }
 
     fn wait_for_file(path: &Path) {
@@ -241,71 +245,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn independent_processes_share_one_high_water_mark() {
-        const WORKER_DIR: &str = "HYLLA_TEST_TERMINAL_ID_WORKER_DIR";
-        if let Some(home) = std::env::var_os(WORKER_DIR) {
-            let home = PathBuf::from(home);
-            assert!(home.is_absolute());
-            assert_eq!(home, std::env::current_dir().unwrap());
-            let root = home.parent().unwrap();
-            let ids = IdFile::at(root);
-            let next = AtomicU32::new(100);
-            assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
-            std::fs::write(home.join("ready"), []).unwrap();
-            wait_for_file(&root.join("go"));
-            let mut issued = Vec::new();
-            for _ in 0..65 {
-                issued.push(allocate(&next, &ids).unwrap());
-            }
-            std::fs::write(home.join("issued"), serde_json::to_vec(&issued).unwrap()).unwrap();
-            return;
-        }
+    mod real_program {
+        use super::*;
 
-        struct Worker(std::process::Child);
-        impl Drop for Worker {
-            fn drop(&mut self) {
-                if !matches!(self.0.try_wait(), Ok(Some(_))) {
-                    let _ = self.0.kill();
-                    let _ = self.0.wait();
+        #[test]
+        fn independent_processes_share_one_high_water_mark() {
+            const WORKER_DIR: &str = "HYLLA_TEST_TERMINAL_ID_WORKER_DIR";
+            if let Some(home) = std::env::var_os(WORKER_DIR) {
+                let home = PathBuf::from(home);
+                assert!(home.is_absolute());
+                assert_eq!(home, std::env::current_dir().unwrap());
+                let root = home.parent().unwrap();
+                let ids = IdFile::at(root);
+                let next = AtomicU32::new(100);
+                assert!(allocate(&next, &ids).unwrap_err().contains("busy"));
+                std::fs::write(home.join("ready"), []).unwrap();
+                wait_for_file(&root.join("go"));
+                let mut issued = Vec::new();
+                for _ in 0..65 {
+                    issued.push(allocate(&next, &ids).unwrap());
+                }
+                std::fs::write(home.join("issued"), serde_json::to_vec(&issued).unwrap()).unwrap();
+                return;
+            }
+
+            struct Worker(std::process::Child);
+            impl Drop for Worker {
+                fn drop(&mut self) {
+                    if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                        let _ = self.0.kill();
+                        let _ = self.0.wait();
+                    }
                 }
             }
-        }
 
-        let dir = tempfile::tempdir().unwrap();
-        let held = IdFile::at(dir.path()).lock().unwrap();
-        let mut workers = Vec::new();
-        for name in ["one", "two"] {
-            let home = dir.path().join(name);
-            std::fs::create_dir(&home).unwrap();
-            let worker = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "ids::tests::independent_processes_share_one_high_water_mark",
-                ])
-                .env(WORKER_DIR, home.canonicalize().unwrap())
-                .current_dir(&home)
-                .spawn()
-                .unwrap();
-            workers.push((Worker(worker), home));
+            let dir = tempfile::tempdir().unwrap();
+            let held = IdFile::at(dir.path()).lock().unwrap();
+            let mut workers = Vec::new();
+            for name in ["one", "two"] {
+                let home = dir.path().join(name);
+                std::fs::create_dir(&home).unwrap();
+                let worker = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "ids::tests::real_program::independent_processes_share_one_high_water_mark",
+                    ])
+                    .env(WORKER_DIR, home.canonicalize().unwrap())
+                    .current_dir(&home)
+                    .spawn()
+                    .unwrap();
+                workers.push((Worker(worker), home));
+            }
+            for (_, home) in &workers {
+                wait_for_file(&home.join("ready"));
+            }
+            drop(held);
+            std::fs::write(dir.path().join("go"), []).unwrap();
+            let mut all = Vec::<u32>::new();
+            for (mut worker, home) in workers {
+                assert!(worker.0.wait().unwrap().success());
+                let bytes = std::fs::read(home.join("issued")).unwrap();
+                all.extend(serde_json::from_slice::<Vec<u32>>(&bytes).unwrap());
+            }
+            all.sort_unstable();
+            assert_eq!(all, (100..230).collect::<Vec<_>>());
+            assert_eq!(
+                allocate(&AtomicU32::new(1), &IdFile::at(dir.path())).unwrap(),
+                230
+            );
         }
-        for (_, home) in &workers {
-            wait_for_file(&home.join("ready"));
-        }
-        drop(held);
-        std::fs::write(dir.path().join("go"), []).unwrap();
-        let mut all = Vec::<u32>::new();
-        for (mut worker, home) in workers {
-            assert!(worker.0.wait().unwrap().success());
-            let bytes = std::fs::read(home.join("issued")).unwrap();
-            all.extend(serde_json::from_slice::<Vec<u32>>(&bytes).unwrap());
-        }
-        all.sort_unstable();
-        assert_eq!(all, (100..230).collect::<Vec<_>>());
-        assert_eq!(
-            allocate(&AtomicU32::new(1), &IdFile::at(dir.path())).unwrap(),
-            230
-        );
     }
 
     /// A terminal's name holds its id, stays the same across launches on one

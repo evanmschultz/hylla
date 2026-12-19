@@ -23,85 +23,6 @@ fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts
 }
 
-#[tokio::test]
-async fn every_board_text_gets_one_vector_of_exactly_the_text_search_embeds() {
-    let rig = Rig::plain(true).await;
-    let card = rig.card("c1", "todo", "plover", "the card's body").await;
-    let comment = rig
-        .entry(WorkNodeKind::Comment, "c1-c", &card.id, "a comment")
-        .await;
-    let question = rig.question("c1-q", &card.id, "why so", "tell me").await;
-    let answer = rig
-        .work
-        .answer(&question, orch(), "because")
-        .await
-        .expect("answer");
-    let outcome = rig
-        .entry(WorkNodeKind::Outcome, "c1-o", &card.id, "it shipped")
-        .await;
-    let (mut worker, requests) = rig.worker();
-
-    until_idle(&mut worker).await;
-
-    let texts = [
-        (&card, "plover\n\nthe card's body"),
-        (&comment, "a comment"),
-        (&question, "why so\n\ntell me"),
-        (&answer, "because"),
-        (&outcome, "it shipped"),
-    ];
-    for (node, _) in &texts {
-        assert_eq!(rig.open_vectors(&node.id), 1, "{:?}", node.kind);
-    }
-    assert_eq!(rig.queued(), 0, "the queue is empty");
-    assert_eq!(
-        sorted(rig.sent()),
-        sorted(texts.iter().map(|(_, t)| (*t).to_owned()).collect()),
-        "the provider got exactly the texts search embeds"
-    );
-    let stored = rig.open_vector_bytes();
-    for (node, text) in &texts {
-        let want = bytes_of(&vector_of("fixture-a", text));
-        assert!(
-            stored
-                .iter()
-                .any(|(id, bytes)| id == node.id.as_str() && *bytes == want),
-            "{:?} holds the vector of its own text",
-            node.kind
-        );
-    }
-    assert_eq!(
-        requests.attempts(),
-        rig.requests() as u64,
-        "every request counted"
-    );
-    assert_eq!(requests.texts(), 5);
-    assert_eq!(requests.completed(), requests.attempts());
-}
-
-#[tokio::test]
-async fn a_private_card_and_its_comment_are_never_sent_and_wait_untried() {
-    let rig = Rig::plain(true).await;
-    let open = rig.card("open", "todo", "open", "in sight").await;
-    let secret = rig.card("hid", "secret", "hidden", "never send").await;
-    let note = rig
-        .entry(WorkNodeKind::Comment, "hid-c", &secret.id, "nor this")
-        .await;
-    let (mut worker, _) = rig.worker();
-
-    until_idle(&mut worker).await;
-
-    assert_eq!(rig.sent(), vec!["open\n\nin sight".to_owned()]);
-    assert_eq!(rig.open_vectors(&open.id), 1);
-    for id in [&secret.id, &note.id] {
-        assert_eq!(rig.open_vectors(id), 0);
-        let row = rig.queue_row(id).expect("still queued");
-        assert_eq!(row.state, "waiting");
-        assert_eq!(row.tries, 0, "holding back is not a try");
-        assert_eq!(row.next_try_ms, Some(START_MS + limits().held_wait_ms));
-    }
-}
-
 /// A search by meaning in each read, the narrow one and the whole one,
 /// through the model the worker embeds with.
 async fn by_meaning(rig: &Rig, text: &str) -> Vec<BoardSearchPage> {
@@ -125,113 +46,196 @@ async fn by_meaning(rig: &Rig, text: &str) -> Vec<BoardSearchPage> {
     ]
 }
 
-#[tokio::test]
-async fn a_write_is_found_by_meaning_after_the_worker_runs_and_not_before() {
-    let rig = Rig::plain(true).await;
-    let card = rig
-        .card("heron", "todo", "heron migration", "the birds fly south")
-        .await;
-    let query = "heron birds south";
+mod real_wait {
+    use super::*;
 
-    for page in by_meaning(&rig, query).await {
-        assert!(page.cards.is_empty(), "no vector yet: {:?}", page.cards);
-        assert_eq!(page.report.not_embedded_yet, 1, "{:?}", page.report);
-    }
-    assert_eq!(rig.all_open_vectors(), 0, "a search writes no vector");
+    #[tokio::test]
+    async fn every_board_text_gets_one_vector_of_exactly_the_text_search_embeds() {
+        let rig = Rig::plain(true).await;
+        let card = rig.card("c1", "todo", "plover", "the card's body").await;
+        let comment = rig
+            .entry(WorkNodeKind::Comment, "c1-c", &card.id, "a comment")
+            .await;
+        let question = rig.question("c1-q", &card.id, "why so", "tell me").await;
+        let answer = rig
+            .work
+            .answer(&question, orch(), "because")
+            .await
+            .expect("answer");
+        let outcome = rig
+            .entry(WorkNodeKind::Outcome, "c1-o", &card.id, "it shipped")
+            .await;
+        let (mut worker, requests) = rig.worker();
 
-    let (mut worker, _) = rig.worker();
-    until_idle(&mut worker).await;
+        until_idle(&mut worker).await;
 
-    assert_eq!(rig.open_vectors(&card.id), 1);
-    for page in by_meaning(&rig, query).await {
-        let hit = page.cards.first().expect("the card is found");
-        assert_eq!(hit.key, "heron", "{:?}", page.cards);
-        assert_eq!(hit.reasons[0].via, MatchVia::Vector, "{:?}", hit.reasons);
-        assert_eq!(page.report.not_embedded_yet, 0, "{:?}", page.report);
-    }
-}
-
-#[tokio::test]
-async fn with_comments_off_comments_wait_and_cards_are_embedded() {
-    let rig = Rig::plain(false).await;
-    let card = rig.card("c", "todo", "a card", "text").await;
-    let comment = rig
-        .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
-        .await;
-    let (mut worker, _) = rig.worker();
-
-    until_idle(&mut worker).await;
-
-    assert_eq!(rig.sent(), vec!["a card\n\ntext".to_owned()]);
-    assert_eq!(rig.open_vectors(&card.id), 1);
-    assert_eq!(rig.open_vectors(&comment.id), 0);
-    let row = rig.queue_row(&comment.id).expect("parked");
-    assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
-    assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
-}
-
-#[tokio::test]
-async fn a_run_step_and_a_file_send_nothing_and_store_nothing() {
-    let rig = Rig::plain(true).await;
-    let card = rig.card("c", "todo", "a card", "text").await;
-    let run = rig
-        .work
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Run,
-                key: "run1".to_owned(),
-                author: orch(),
-                body: "wf".to_owned(),
-                to: Vec::new(),
-            },
-            &[],
-        )
-        .await
-        .expect("run");
-    let step = rig
-        .work
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Card,
-                key: "run1:step".to_owned(),
-                author: orch(),
-                body: "running".to_owned(),
-                to: Vec::new(),
-            },
-            &[(WorkEdgeKind::StepOf, run.id.clone())],
-        )
-        .await
-        .expect("step");
-    let files = tempfile::tempdir().expect("files");
-    let path = files.path().join("notes.txt");
-    std::fs::write(&path, b"file words").expect("file");
-    let policy = rig.work.attach_policy(AttachPolicy::new(
-        std::num::NonZeroU64::new(1024).expect("non-zero"),
-    ));
-    let file = AttachmentFile::probe(&path, Some("text/plain"), &policy).expect("probe");
-    let attached = rig
-        .work
-        .attach(&card.id, orch(), file)
-        .await
-        .expect("attach");
-    let ports = rig.ports();
-    for node in [&step, &attached] {
-        let version = rig.open_version(&node.id);
+        let texts = [
+            (&card, "plover\n\nthe card's body"),
+            (&comment, "a comment"),
+            (&question, "why so\n\ntell me"),
+            (&answer, "because"),
+            (&outcome, "it shipped"),
+        ];
+        for (node, _) in &texts {
+            assert_eq!(rig.open_vectors(&node.id), 1, "{:?}", node.kind);
+        }
+        assert_eq!(rig.queued(), 0, "the queue is empty");
         assert_eq!(
-            ports.pieces.read(&node.id, version).await.expect("read"),
-            PieceNow::Gone,
-            "{:?}",
-            node.kind
+            sorted(rig.sent()),
+            sorted(texts.iter().map(|(_, t)| (*t).to_owned()).collect()),
+            "the provider got exactly the texts search embeds"
         );
+        let stored = rig.open_vector_bytes();
+        for (node, text) in &texts {
+            let want = bytes_of(&vector_of("fixture-a", text));
+            assert!(
+                stored
+                    .iter()
+                    .any(|(id, bytes)| id == node.id.as_str() && *bytes == want),
+                "{:?} holds the vector of its own text",
+                node.kind
+            );
+        }
+        assert_eq!(
+            requests.attempts(),
+            rig.requests() as u64,
+            "every request counted"
+        );
+        assert_eq!(requests.texts(), 5);
+        assert_eq!(requests.completed(), requests.attempts());
     }
-    let (mut worker, _) = rig.worker();
 
-    until_idle(&mut worker).await;
+    #[tokio::test]
+    async fn a_private_card_and_its_comment_are_never_sent_and_wait_untried() {
+        let rig = Rig::plain(true).await;
+        let open = rig.card("open", "todo", "open", "in sight").await;
+        let secret = rig.card("hid", "secret", "hidden", "never send").await;
+        let note = rig
+            .entry(WorkNodeKind::Comment, "hid-c", &secret.id, "nor this")
+            .await;
+        let (mut worker, _) = rig.worker();
 
-    assert_eq!(rig.sent(), vec!["a card\n\ntext".to_owned()]);
-    assert_eq!(rig.open_vectors(&step.id), 0);
-    assert_eq!(rig.open_vectors(&attached.id), 0);
-    assert_eq!(rig.all_open_vectors(), 1);
+        until_idle(&mut worker).await;
+
+        assert_eq!(rig.sent(), vec!["open\n\nin sight".to_owned()]);
+        assert_eq!(rig.open_vectors(&open.id), 1);
+        for id in [&secret.id, &note.id] {
+            assert_eq!(rig.open_vectors(id), 0);
+            let row = rig.queue_row(id).expect("still queued");
+            assert_eq!(row.state, "waiting");
+            assert_eq!(row.tries, 0, "holding back is not a try");
+            assert_eq!(row.next_try_ms, Some(START_MS + limits().held_wait_ms));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_is_found_by_meaning_after_the_worker_runs_and_not_before() {
+        let rig = Rig::plain(true).await;
+        let card = rig
+            .card("heron", "todo", "heron migration", "the birds fly south")
+            .await;
+        let query = "heron birds south";
+
+        for page in by_meaning(&rig, query).await {
+            assert!(page.cards.is_empty(), "no vector yet: {:?}", page.cards);
+            assert_eq!(page.report.not_embedded_yet, 1, "{:?}", page.report);
+        }
+        assert_eq!(rig.all_open_vectors(), 0, "a search writes no vector");
+
+        let (mut worker, _) = rig.worker();
+        until_idle(&mut worker).await;
+
+        assert_eq!(rig.open_vectors(&card.id), 1);
+        for page in by_meaning(&rig, query).await {
+            let hit = page.cards.first().expect("the card is found");
+            assert_eq!(hit.key, "heron", "{:?}", page.cards);
+            assert_eq!(hit.reasons[0].via, MatchVia::Vector, "{:?}", hit.reasons);
+            assert_eq!(page.report.not_embedded_yet, 0, "{:?}", page.report);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_comments_off_comments_wait_and_cards_are_embedded() {
+        let rig = Rig::plain(false).await;
+        let card = rig.card("c", "todo", "a card", "text").await;
+        let comment = rig
+            .entry(WorkNodeKind::Comment, "c-c", &card.id, "a remark")
+            .await;
+        let (mut worker, _) = rig.worker();
+
+        until_idle(&mut worker).await;
+
+        assert_eq!(rig.sent(), vec!["a card\n\ntext".to_owned()]);
+        assert_eq!(rig.open_vectors(&card.id), 1);
+        assert_eq!(rig.open_vectors(&comment.id), 0);
+        let row = rig.queue_row(&comment.id).expect("parked");
+        assert_eq!((row.state.as_str(), row.tries), ("waiting", 0));
+        assert_eq!(row.next_try_ms, Some(BOARD_EMBED_PARKED_MS));
+    }
+
+    #[tokio::test]
+    async fn a_run_step_and_a_file_send_nothing_and_store_nothing() {
+        let rig = Rig::plain(true).await;
+        let card = rig.card("c", "todo", "a card", "text").await;
+        let run = rig
+            .work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Run,
+                    key: "run1".to_owned(),
+                    author: orch(),
+                    body: "wf".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        let step = rig
+            .work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: "run1:step".to_owned(),
+                    author: orch(),
+                    body: "running".to_owned(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("step");
+        let files = tempfile::tempdir().expect("files");
+        let path = files.path().join("notes.txt");
+        std::fs::write(&path, b"file words").expect("file");
+        let policy = rig.work.attach_policy(AttachPolicy::new(
+            std::num::NonZeroU64::new(1024).expect("non-zero"),
+        ));
+        let file = AttachmentFile::probe(&path, Some("text/plain"), &policy).expect("probe");
+        let attached = rig
+            .work
+            .attach(&card.id, orch(), file)
+            .await
+            .expect("attach");
+        let ports = rig.ports();
+        for node in [&step, &attached] {
+            let version = rig.open_version(&node.id);
+            assert_eq!(
+                ports.pieces.read(&node.id, version).await.expect("read"),
+                PieceNow::Gone,
+                "{:?}",
+                node.kind
+            );
+        }
+        let (mut worker, _) = rig.worker();
+
+        until_idle(&mut worker).await;
+
+        assert_eq!(rig.sent(), vec!["a card\n\ntext".to_owned()]);
+        assert_eq!(rig.open_vectors(&step.id), 0);
+        assert_eq!(rig.open_vectors(&attached.id), 0);
+        assert_eq!(rig.all_open_vectors(), 1);
+    }
 }
 
 #[tokio::test]

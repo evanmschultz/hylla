@@ -199,163 +199,167 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The move off the app's executable: the daemon that takes over runs the
-/// daemon's own program, is listed under that name, and holds the same shell,
-/// still running.
-#[test]
-fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
-    let install = Install::new(true);
-    let socket = install.socket();
-    let mut old = serve_as_the_app(&install);
-    let before = identify(&socket, HANG).expect("identify the old daemon");
-    assert_eq!(
-        before.exe.as_deref().map(|e| canonical(Path::new(e))),
-        Some(canonical(&install.app)),
-        "the old daemon runs the app's executable"
-    );
-    assert!(
-        listed_name(before.pid).ends_with("/Hylla"),
-        "listed as {:?}",
-        listed_name(before.pid)
-    );
-    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
-    let shell_pid = client.attached().pid;
-    drop(client);
+mod real_program {
+    use super::*;
 
-    let asked = move_from(&socket, &install.app);
-    let moved = moved_from(&socket, before.pid);
-    let new_pid = asked.expect("the move");
-    assert_eq!(moved.0, new_pid);
+    /// The move off the app's executable: the daemon that takes over runs the
+    /// daemon's own program, is listed under that name, and holds the same shell,
+    /// still running.
+    #[test]
+    fn a_daemon_run_as_the_app_moves_to_its_own_program_and_keeps_every_shell() {
+        let install = Install::new(true);
+        let socket = install.socket();
+        let mut old = serve_as_the_app(&install);
+        let before = identify(&socket, HANG).expect("identify the old daemon");
+        assert_eq!(
+            before.exe.as_deref().map(|e| canonical(Path::new(e))),
+            Some(canonical(&install.app)),
+            "the old daemon runs the app's executable"
+        );
+        assert!(
+            listed_name(before.pid).ends_with("/Hylla"),
+            "listed as {:?}",
+            listed_name(before.pid)
+        );
+        let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
+        let shell_pid = client.attached().pid;
+        drop(client);
 
-    let after = identify(&socket, HANG).expect("identify the new daemon");
-    assert_eq!(after.pid, new_pid);
-    assert_ne!(after.pid, before.pid);
-    assert_eq!(
-        after.exe.as_deref().map(|e| canonical(Path::new(e))),
-        Some(canonical(&install.program)),
-        "the new daemon runs its own program"
-    );
-    let name = listed_name(after.pid);
-    assert!(
-        name.ends_with(&format!("/{PROGRAM}")),
-        "the new daemon is listed as {name:?}"
-    );
-    let listed = list(&socket, HANG).expect("list");
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(
-        (listed[0].session.as_str(), listed[0].pid),
-        ("kept", shell_pid)
-    );
-    assert!(listed[0].exited.is_none(), "{listed:?}");
-    assert!(alive(shell_pid), "the shell died in the move");
-    // The old daemon started the new one disclaimed and the new one then
-    // became its own program by exec, so it answers for itself, and a shell
-    // it opens answers to it.
-    let opened = Client::open(&socket, &shell("after"), HANG).expect("open a shell");
-    let opened_pid = opened.attached().pid;
-    drop(opened);
-    assert_eq!(
-        (responsible_for(after.pid), responsible_for(opened_pid)),
-        (Some(after.pid), Some(after.pid))
-    );
-    let deadline = Instant::now() + HANG;
-    while old.0.try_wait().expect("try_wait").is_none() {
-        assert!(Instant::now() < deadline, "the old daemon never left");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
+        let asked = move_from(&socket, &install.app);
+        let moved = moved_from(&socket, before.pid);
+        let new_pid = asked.expect("the move");
+        assert_eq!(moved.0, new_pid);
 
-/// An install missing the daemon's own program cannot take the terminals:
-/// the move fails, saying which file is missing, and the old daemon keeps
-/// serving every shell.
-#[test]
-fn without_its_own_program_the_move_fails_loudly_and_the_old_daemon_keeps_every_shell() {
-    let install = Install::new(false);
-    let socket = install.socket();
-    let _old = serve_as_the_app(&install);
-    let before = identify(&socket, HANG).expect("identify");
-    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
-    let shell_pid = client.attached().pid;
-    drop(client);
-
-    let asked = move_from(&socket, &install.app);
-    // A move that wrongly worked leaves a daemon no child of this test.
-    let _stray = identify(&socket, HANG)
-        .ok()
-        .filter(|i| i.pid != before.pid)
-        .map(|i| Moved(i.pid));
-    match asked {
-        Err(ClientError::HandoverFailed(why)) => {
-            // The new process exits before it says a word; which of the two
-            // the old daemon notices first is a race.
-            assert!(
-                why.contains("closed the channel") || why.contains("exited"),
-                "{why}"
-            );
+        let after = identify(&socket, HANG).expect("identify the new daemon");
+        assert_eq!(after.pid, new_pid);
+        assert_ne!(after.pid, before.pid);
+        assert_eq!(
+            after.exe.as_deref().map(|e| canonical(Path::new(e))),
+            Some(canonical(&install.program)),
+            "the new daemon runs its own program"
+        );
+        let name = listed_name(after.pid);
+        assert!(
+            name.ends_with(&format!("/{PROGRAM}")),
+            "the new daemon is listed as {name:?}"
+        );
+        let listed = list(&socket, HANG).expect("list");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(
+            (listed[0].session.as_str(), listed[0].pid),
+            ("kept", shell_pid)
+        );
+        assert!(listed[0].exited.is_none(), "{listed:?}");
+        assert!(alive(shell_pid), "the shell died in the move");
+        // The old daemon started the new one disclaimed and the new one then
+        // became its own program by exec, so it answers for itself, and a shell
+        // it opens answers to it.
+        let opened = Client::open(&socket, &shell("after"), HANG).expect("open a shell");
+        let opened_pid = opened.attached().pid;
+        drop(opened);
+        assert_eq!(
+            (responsible_for(after.pid), responsible_for(opened_pid)),
+            (Some(after.pid), Some(after.pid))
+        );
+        let deadline = Instant::now() + HANG;
+        while old.0.try_wait().expect("try_wait").is_none() {
+            assert!(Instant::now() < deadline, "the old daemon never left");
+            thread::sleep(Duration::from_millis(10));
         }
-        other => panic!("the move was meant to fail: {other:?}"),
     }
-    let after = identify(&socket, HANG).expect("identify");
-    assert_eq!(after.pid, before.pid, "the old daemon still serves");
-    let listed = list(&socket, HANG).expect("list");
-    assert_eq!(
-        listed
-            .iter()
-            .map(|l| (l.session.as_str(), l.pid))
-            .collect::<Vec<_>>(),
-        [("kept", shell_pid)]
-    );
-    assert!(alive(shell_pid));
-}
 
-/// The command line the install tool reads: which daemon serves, and what it
-/// holds, as JSON, starting nothing.
-#[test]
-fn identify_and_list_print_json_and_start_nothing() {
-    let install = Install::new(true);
-    let socket = install.socket();
-    let run = |what: &str| {
-        Command::new(&install.program)
-            .args([what, "--socket"])
-            .arg(&socket)
-            .arg("--timeout-ms")
-            .arg(HANG.as_millis().to_string())
-            .output()
-            .expect("run")
-    };
-    let none = run("identify");
-    assert!(!none.status.success(), "no daemon runs yet");
-    // `.claude/tools/stable_install.py` reads "nothing is running" from these words.
-    assert!(
-        String::from_utf8_lossy(&none.stderr).contains("no session daemon is listening"),
-        "{none:?}"
-    );
-    assert!(
-        UnixStream::connect(&socket).is_err(),
-        "identify started a daemon"
-    );
-    let _old = serve_as_the_app(&install);
-    let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
-    let shell_pid = client.attached().pid;
-    drop(client);
-    let out = run("identify");
-    assert!(out.status.success(), "{out:?}");
-    let identity: hylla_sessions::Identity =
-        serde_json::from_slice(&out.stdout).expect("identity json");
-    assert_eq!(
-        identity,
-        identify(&socket, HANG).expect("identify"),
-        "the same answer the client reads"
-    );
-    let out = run("list");
-    assert!(out.status.success(), "{out:?}");
-    let listed: Vec<hylla_sessions::Listed> =
-        serde_json::from_slice(&out.stdout).expect("listing json");
-    assert_eq!(
-        listed
-            .iter()
-            .map(|l| (l.session.as_str(), l.pid))
-            .collect::<Vec<_>>(),
-        [("kept", shell_pid)]
-    );
+    /// An install missing the daemon's own program cannot take the terminals:
+    /// the move fails, saying which file is missing, and the old daemon keeps
+    /// serving every shell.
+    #[test]
+    fn without_its_own_program_the_move_fails_loudly_and_the_old_daemon_keeps_every_shell() {
+        let install = Install::new(false);
+        let socket = install.socket();
+        let _old = serve_as_the_app(&install);
+        let before = identify(&socket, HANG).expect("identify");
+        let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
+        let shell_pid = client.attached().pid;
+        drop(client);
+
+        let asked = move_from(&socket, &install.app);
+        // A move that wrongly worked leaves a daemon no child of this test.
+        let _stray = identify(&socket, HANG)
+            .ok()
+            .filter(|i| i.pid != before.pid)
+            .map(|i| Moved(i.pid));
+        match asked {
+            Err(ClientError::HandoverFailed(why)) => {
+                // The new process exits before it says a word; which of the two
+                // the old daemon notices first is a race.
+                assert!(
+                    why.contains("closed the channel") || why.contains("exited"),
+                    "{why}"
+                );
+            }
+            other => panic!("the move was meant to fail: {other:?}"),
+        }
+        let after = identify(&socket, HANG).expect("identify");
+        assert_eq!(after.pid, before.pid, "the old daemon still serves");
+        let listed = list(&socket, HANG).expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid))
+                .collect::<Vec<_>>(),
+            [("kept", shell_pid)]
+        );
+        assert!(alive(shell_pid));
+    }
+
+    /// The command line the install tool reads: which daemon serves, and what it
+    /// holds, as JSON, starting nothing.
+    #[test]
+    fn identify_and_list_print_json_and_start_nothing() {
+        let install = Install::new(true);
+        let socket = install.socket();
+        let run = |what: &str| {
+            Command::new(&install.program)
+                .args([what, "--socket"])
+                .arg(&socket)
+                .arg("--timeout-ms")
+                .arg(HANG.as_millis().to_string())
+                .output()
+                .expect("run")
+        };
+        let none = run("identify");
+        assert!(!none.status.success(), "no daemon runs yet");
+        // `.claude/tools/stable_install.py` reads "nothing is running" from these words.
+        assert!(
+            String::from_utf8_lossy(&none.stderr).contains("no session daemon is listening"),
+            "{none:?}"
+        );
+        assert!(
+            UnixStream::connect(&socket).is_err(),
+            "identify started a daemon"
+        );
+        let _old = serve_as_the_app(&install);
+        let client = Client::open(&socket, &shell("kept"), HANG).expect("open a shell");
+        let shell_pid = client.attached().pid;
+        drop(client);
+        let out = run("identify");
+        assert!(out.status.success(), "{out:?}");
+        let identity: hylla_sessions::Identity =
+            serde_json::from_slice(&out.stdout).expect("identity json");
+        assert_eq!(
+            identity,
+            identify(&socket, HANG).expect("identify"),
+            "the same answer the client reads"
+        );
+        let out = run("list");
+        assert!(out.status.success(), "{out:?}");
+        let listed: Vec<hylla_sessions::Listed> =
+            serde_json::from_slice(&out.stdout).expect("listing json");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid))
+                .collect::<Vec<_>>(),
+            [("kept", shell_pid)]
+        );
+    }
 }

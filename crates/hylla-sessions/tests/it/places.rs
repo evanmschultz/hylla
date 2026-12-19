@@ -205,189 +205,194 @@ fn names(listed: &[Listed]) -> BTreeSet<String> {
     listed.iter().map(|l| l.session.clone()).collect()
 }
 
-/// It fails when tabs are listed by session id instead of by place, when a new tab does not go
-/// to the end of its own space, or when two spaces share one count.
-#[test]
-fn tabs_take_places_in_the_order_they_opened_and_each_space_counts_apart() {
-    let dir = socket_dir();
-    let work = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    for session in ["c", "a", "b"] {
-        opened(&daemon.socket, &shell(session, work.path()));
+mod real_program {
+    use super::*;
+
+    /// It fails when tabs are listed by session id instead of by place, when a new tab does not go
+    /// to the end of its own space, or when two spaces share one count.
+    #[test]
+    fn tabs_take_places_in_the_order_they_opened_and_each_space_counts_apart() {
+        let dir = socket_dir();
+        let work = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        for session in ["c", "a", "b"] {
+            opened(&daemon.socket, &shell(session, work.path()));
+        }
+        for (session, space) in [("y", "space-7"), ("z", "space-8"), ("x", "space-7")] {
+            let held = opener(&daemon.socket, &in_space(session, work.path(), space));
+            let_go(&daemon.socket, held, session);
+        }
+        let listed = list(&daemon.socket, TIMEOUT).expect("list");
+        assert_whole(&listed);
+        assert_eq!(
+            places(&listed),
+            [
+                own_tab("c", None, 0),
+                own_tab("a", None, 1),
+                own_tab("b", None, 2),
+                own_tab("y", Some("space-7"), 0),
+                own_tab("x", Some("space-7"), 1),
+                own_tab("z", Some("space-8"), 0),
+            ]
+        );
     }
-    for (session, space) in [("y", "space-7"), ("z", "space-8"), ("x", "space-7")] {
-        let held = opener(&daemon.socket, &in_space(session, work.path(), space));
-        let_go(&daemon.socket, held, session);
+
+    /// It fails when a dismissed middle tab leaves a gap or a repeat, in the listing that follows or
+    /// in any listing on the way.
+    #[test]
+    fn dismissing_the_middle_tab_moves_the_tabs_behind_it_up() {
+        let dir = socket_dir();
+        let work = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        for session in ["t1", "t2", "t3", "t4"] {
+            opened(&daemon.socket, &shell(session, work.path()));
+        }
+        dismissed(&daemon.socket, "t2");
+        let listed = listed_until(&daemon.socket, "t2 gone", |l| !names(l).contains("t2"));
+        assert_eq!(
+            places(&listed),
+            [
+                own_tab("t1", None, 0),
+                own_tab("t3", None, 1),
+                own_tab("t4", None, 2),
+            ]
+        );
     }
-    let listed = list(&daemon.socket, TIMEOUT).expect("list");
-    assert_whole(&listed);
-    assert_eq!(
-        places(&listed),
-        [
-            own_tab("c", None, 0),
-            own_tab("a", None, 1),
-            own_tab("b", None, 2),
-            own_tab("y", Some("space-7"), 0),
-            own_tab("x", Some("space-7"), 1),
-            own_tab("z", Some("space-8"), 0),
-        ]
-    );
-}
 
-/// It fails when a dismissed middle tab leaves a gap or a repeat, in the listing that follows or
-/// in any listing on the way.
-#[test]
-fn dismissing_the_middle_tab_moves_the_tabs_behind_it_up() {
-    let dir = socket_dir();
-    let work = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    for session in ["t1", "t2", "t3", "t4"] {
-        opened(&daemon.socket, &shell(session, work.path()));
+    /// It fails when a shell that ended, and is still listed, loses its place or lets a later tab
+    /// take it; or when its dismissal leaves a gap.
+    #[test]
+    fn an_ended_shell_keeps_its_place_until_it_is_dismissed() {
+        let dir = socket_dir();
+        let work = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        opened(&daemon.socket, &shell("e1", work.path()));
+        let mut ending = opener(&daemon.socket, &shell("e2", work.path()));
+        opened(&daemon.socket, &shell("e3", work.path()));
+        ending.send(b"exit 0\n").expect("send");
+        drop(ending);
+        let ended = listed_until(&daemon.socket, "e2 ended", |l| {
+            l.iter().any(|s| s.session == "e2" && s.exited.is_some())
+        });
+        assert_eq!(
+            places(&ended),
+            [
+                own_tab("e1", None, 0),
+                own_tab("e2", None, 1),
+                own_tab("e3", None, 2),
+            ]
+        );
+        opened(&daemon.socket, &shell("e4", work.path()));
+        dismissed(&daemon.socket, "e2");
+        // An ended session goes at once.
+        let listed = list(&daemon.socket, TIMEOUT).expect("list");
+        assert_whole(&listed);
+        assert_eq!(
+            places(&listed),
+            [
+                own_tab("e1", None, 0),
+                own_tab("e3", None, 1),
+                own_tab("e4", None, 2),
+            ]
+        );
     }
-    dismissed(&daemon.socket, "t2");
-    let listed = listed_until(&daemon.socket, "t2 gone", |l| !names(l).contains("t2"));
-    assert_eq!(
-        places(&listed),
-        [
-            own_tab("t1", None, 0),
-            own_tab("t3", None, 1),
-            own_tab("t4", None, 2),
-        ]
-    );
-}
 
-/// It fails when a shell that ended, and is still listed, loses its place or lets a later tab
-/// take it; or when its dismissal leaves a gap.
-#[test]
-fn an_ended_shell_keeps_its_place_until_it_is_dismissed() {
-    let dir = socket_dir();
-    let work = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    opened(&daemon.socket, &shell("e1", work.path()));
-    let mut ending = opener(&daemon.socket, &shell("e2", work.path()));
-    opened(&daemon.socket, &shell("e3", work.path()));
-    ending.send(b"exit 0\n").expect("send");
-    drop(ending);
-    let ended = listed_until(&daemon.socket, "e2 ended", |l| {
-        l.iter().any(|s| s.session == "e2" && s.exited.is_some())
-    });
-    assert_eq!(
-        places(&ended),
-        [
-            own_tab("e1", None, 0),
-            own_tab("e2", None, 1),
-            own_tab("e3", None, 2),
-        ]
-    );
-    opened(&daemon.socket, &shell("e4", work.path()));
-    dismissed(&daemon.socket, "e2");
-    // An ended session goes at once.
-    let listed = list(&daemon.socket, TIMEOUT).expect("list");
-    assert_whole(&listed);
-    assert_eq!(
-        places(&listed),
-        [
-            own_tab("e1", None, 0),
-            own_tab("e3", None, 1),
-            own_tab("e4", None, 2),
-        ]
-    );
-}
+    /// It fails when a session its opener still holds takes a place the listing then shows as a
+    /// gap, or when it does not go to the end of its space once its opener lets go.
+    #[test]
+    fn a_hidden_session_leaves_no_gap_and_takes_the_end_when_its_opener_lets_go() {
+        let dir = socket_dir();
+        let work = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        let open =
+            |session: &str| opener(&daemon.socket, &in_space(session, work.path(), "space-7"));
+        let a = open("a");
+        let_go(&daemon.socket, a, "a");
+        let held = open("b");
+        let c = open("c");
+        let_go(&daemon.socket, c, "c");
+        let listed = list(&daemon.socket, TIMEOUT).expect("list");
+        assert_whole(&listed);
+        assert_eq!(
+            places(&listed),
+            [
+                own_tab("a", Some("space-7"), 0),
+                own_tab("c", Some("space-7"), 1),
+            ]
+        );
+        let_go(&daemon.socket, held, "b");
+        assert_eq!(
+            places(&list(&daemon.socket, TIMEOUT).expect("list")),
+            [
+                own_tab("a", Some("space-7"), 0),
+                own_tab("c", Some("space-7"), 1),
+                own_tab("b", Some("space-7"), 2),
+            ]
+        );
+    }
 
-/// It fails when a session its opener still holds takes a place the listing then shows as a
-/// gap, or when it does not go to the end of its space once its opener lets go.
-#[test]
-fn a_hidden_session_leaves_no_gap_and_takes_the_end_when_its_opener_lets_go() {
-    let dir = socket_dir();
-    let work = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let open = |session: &str| opener(&daemon.socket, &in_space(session, work.path(), "space-7"));
-    let a = open("a");
-    let_go(&daemon.socket, a, "a");
-    let held = open("b");
-    let c = open("c");
-    let_go(&daemon.socket, c, "c");
-    let listed = list(&daemon.socket, TIMEOUT).expect("list");
-    assert_whole(&listed);
-    assert_eq!(
-        places(&listed),
-        [
-            own_tab("a", Some("space-7"), 0),
-            own_tab("c", Some("space-7"), 1),
-        ]
-    );
-    let_go(&daemon.socket, held, "b");
-    assert_eq!(
-        places(&list(&daemon.socket, TIMEOUT).expect("list")),
-        [
-            own_tab("a", Some("space-7"), 0),
-            own_tab("c", Some("space-7"), 1),
-            own_tab("b", Some("space-7"), 2),
-        ]
-    );
-}
-
-/// It fails when opens and dismissals from several clients at once leave a gap or a repeat in
-/// any project and space, in a listing taken while they run or in the last one.
-#[test]
-fn many_opens_and_dismisses_at_once_leave_every_group_whole() {
-    let dir = socket_dir();
-    let work = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(&dir.path().join("s.sock"));
-    let start = Arc::new(Barrier::new(5));
-    let done = Arc::new(AtomicBool::new(false));
-    // Lists over and over, from the moment the workers start until they are all done.
-    let lister = {
-        let (socket, start, done) = (daemon.socket.clone(), start.clone(), done.clone());
-        thread::spawn(move || {
-            start.wait();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            loop {
-                assert_whole(&list(&socket, TIMEOUT).expect("list"));
-                if done.load(Ordering::Acquire) {
-                    return;
-                }
-                assert!(Instant::now() < deadline, "the workers never finished");
-            }
-        })
-    };
-    let kept: Vec<Vec<String>> = (0..4)
-        .map(|worker| {
-            let socket = daemon.socket.clone();
-            let cwd = work.path().to_owned();
-            let start = start.clone();
+    /// It fails when opens and dismissals from several clients at once leave a gap or a repeat in
+    /// any project and space, in a listing taken while they run or in the last one.
+    #[test]
+    fn many_opens_and_dismisses_at_once_leave_every_group_whole() {
+        let dir = socket_dir();
+        let work = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(&dir.path().join("s.sock"));
+        let start = Arc::new(Barrier::new(5));
+        let done = Arc::new(AtomicBool::new(false));
+        // Lists over and over, from the moment the workers start until they are all done.
+        let lister = {
+            let (socket, start, done) = (daemon.socket.clone(), start.clone(), done.clone());
             thread::spawn(move || {
                 start.wait();
-                let mut kept = Vec::new();
-                for i in 0..8 {
-                    let session = format!("t{worker}-{i}");
-                    let open = if i % 2 == 0 {
-                        shell(&session, &cwd)
-                    } else {
-                        in_space(&session, &cwd, &format!("space-{}", worker % 2))
-                    };
-                    // A session made for a space is let go of here too.
-                    opened(&socket, &open);
-                    if i % 3 == 0 {
-                        dismissed(&socket, &session);
-                    } else {
-                        kept.push(session);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    assert_whole(&list(&socket, TIMEOUT).expect("list"));
+                    if done.load(Ordering::Acquire) {
+                        return;
                     }
+                    assert!(Instant::now() < deadline, "the workers never finished");
                 }
-                kept
             })
-        })
-        .collect::<Vec<_>>()
-        .into_iter()
-        .map(|running| running.join().expect("a worker"))
-        .collect();
-    done.store(true, Ordering::Release);
-    lister
-        .join()
-        .expect("every listing while the workers ran was whole");
-    let kept: BTreeSet<String> = kept.into_iter().flatten().collect();
-    let listed = listed_until(&daemon.socket, "only the kept sessions listed", |l| {
-        names(l) == kept
-    });
-    assert_eq!(listed.len(), kept.len());
+        };
+        let kept: Vec<Vec<String>> = (0..4)
+            .map(|worker| {
+                let socket = daemon.socket.clone();
+                let cwd = work.path().to_owned();
+                let start = start.clone();
+                thread::spawn(move || {
+                    start.wait();
+                    let mut kept = Vec::new();
+                    for i in 0..8 {
+                        let session = format!("t{worker}-{i}");
+                        let open = if i % 2 == 0 {
+                            shell(&session, &cwd)
+                        } else {
+                            in_space(&session, &cwd, &format!("space-{}", worker % 2))
+                        };
+                        // A session made for a space is let go of here too.
+                        opened(&socket, &open);
+                        if i % 3 == 0 {
+                            dismissed(&socket, &session);
+                        } else {
+                            kept.push(session);
+                        }
+                    }
+                    kept
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|running| running.join().expect("a worker"))
+            .collect();
+        done.store(true, Ordering::Release);
+        lister
+            .join()
+            .expect("every listing while the workers ran was whole");
+        let kept: BTreeSet<String> = kept.into_iter().flatten().collect();
+        let listed = listed_until(&daemon.socket, "only the kept sessions listed", |l| {
+            names(l) == kept
+        });
+        assert_eq!(listed.len(), kept.len());
+    }
 }

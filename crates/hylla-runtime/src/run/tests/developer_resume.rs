@@ -1304,60 +1304,6 @@ async fn a_finished_run_whose_projection_and_audit_both_fail_keeps_its_report() 
     );
 }
 
-/// Every upstream a declared run starts for itself, on the first drive and on the resume, runs
-/// in a RunDir under the host's `agent-runs`, never under this process's working dir: that dir is
-/// whatever checkout the host was launched from.
-#[tokio::test]
-async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
-    let fixture = Fixture::build(HOUR_MS, true).await;
-    fixture.suspend(RUN_ID).await;
-    let report = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
-        .await
-        .expect("the developer resume runs");
-    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-
-    // Unlike the in-memory child, the real harness must promote both answers itself.
-    let agents = fixture
-        .audit()
-        .await
-        .runs_by_workflow_run(RUN_ID, None)
-        .await
-        .expect("read promoted agents")
-        .items;
-    assert_eq!(agents.len(), 2, "one agent per step: {agents:?}");
-    for agent in agents {
-        assert!(
-            agent
-                .output_bytes
-                .expect("a promoted agent records its bytes")
-                > 0,
-            "the stub harness answered: {agent:?}"
-        );
-    }
-
-    let runs = fixture
-        .dirs
-        .agent_runs()
-        .path
-        .as_std_path()
-        .join("runs")
-        .canonicalize()
-        .expect("the runs made their RunDir tree");
-    let starts = std::fs::read_to_string(upstream_starts(fixture.tmp.path()))
-        .expect("the runs started the upstream");
-    assert!(
-        starts.lines().count() >= 2,
-        "the drive and the resume each probe the route: {starts:?}"
-    );
-    for start in starts.lines() {
-        assert!(
-            Path::new(start).starts_with(&runs),
-            "an upstream ran in {start}, not a RunDir under {}",
-            runs.display()
-        );
-    }
-}
-
 /// A run whose definition was removed after it suspended has nothing to resume under.
 #[tokio::test]
 async fn developer_resume_refuses_an_unknown_definition() {
@@ -1856,42 +1802,100 @@ fn upstream_start_count(fixture: &Fixture) -> usize {
     }
 }
 
-/// A run whose agent's end is unknown is refused by `run_declared` with the typed refusal, and
-/// before anything is composed: no route probe starts an upstream server for it.
-#[tokio::test]
-async fn a_redrive_of_a_run_with_an_unknown_end_starts_no_route_probe() {
-    let fixture = Fixture::build(HOUR_MS, true).await;
-    let token = fixture.suspend(RUN_ID).await;
-    let probed = upstream_start_count(&fixture);
-    assert!(probed > 0, "CONTROL: the first drive probed its route");
-    EventEmitter::new(fixture.settings().await, 16)
-        .emit_caused(
-            EventName::StepFailed,
-            None,
-            Some(RUN_ID.to_owned()),
-            Some(WF_ID.to_owned()),
-            Some("elsewhere".to_owned()),
-            json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
-        )
-        .await
-        .expect("append the marked step_failed");
+mod real_program {
+    use super::*;
 
-    let host = fixture.host().await;
-    let err = run_declared(&host, &token, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, HOOK_SEED)
-        .await
-        .expect_err("a run whose agent's end is unknown is never driven again");
-    match engine_refusal(&err) {
-        EngineError::EndUnknown {
-            run_id, step_key, ..
-        } => {
-            assert_eq!(run_id, RUN_ID);
-            assert_eq!(step_key.as_deref(), Some("elsewhere"));
+    /// Every upstream a declared run starts for itself, on the first drive and on the resume, runs
+    /// in a RunDir under the host's `agent-runs`, never under this process's working dir: that dir is
+    /// whatever checkout the host was launched from.
+    #[tokio::test]
+    async fn every_upstream_a_declared_run_starts_runs_under_the_hosts_run_root() {
+        let fixture = Fixture::build(HOUR_MS, true).await;
+        fixture.suspend(RUN_ID).await;
+        let report = resume_as_developer(&fixture.host().await, RUN_ID, GATED, json!(ANSWER))
+            .await
+            .expect("the developer resume runs");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+        // Unlike the in-memory child, the real harness must promote both answers itself.
+        let agents = fixture
+            .audit()
+            .await
+            .runs_by_workflow_run(RUN_ID, None)
+            .await
+            .expect("read promoted agents")
+            .items;
+        assert_eq!(agents.len(), 2, "one agent per step: {agents:?}");
+        for agent in agents {
+            assert!(
+                agent
+                    .output_bytes
+                    .expect("a promoted agent records its bytes")
+                    > 0,
+                "the stub harness answered: {agent:?}"
+            );
         }
-        other => panic!("got {other:?}"),
+
+        let runs = fixture
+            .dirs
+            .agent_runs()
+            .path
+            .as_std_path()
+            .join("runs")
+            .canonicalize()
+            .expect("the runs made their RunDir tree");
+        let starts = std::fs::read_to_string(upstream_starts(fixture.tmp.path()))
+            .expect("the runs started the upstream");
+        assert!(
+            starts.lines().count() >= 2,
+            "the drive and the resume each probe the route: {starts:?}"
+        );
+        for start in starts.lines() {
+            assert!(
+                Path::new(start).starts_with(&runs),
+                "an upstream ran in {start}, not a RunDir under {}",
+                runs.display()
+            );
+        }
     }
-    assert_eq!(
-        upstream_start_count(&fixture),
-        probed,
-        "a refused drive started an upstream server for its route"
-    );
+
+    /// A run whose agent's end is unknown is refused by `run_declared` with the typed refusal, and
+    /// before anything is composed: no route probe starts an upstream server for it.
+    #[tokio::test]
+    async fn a_redrive_of_a_run_with_an_unknown_end_starts_no_route_probe() {
+        let fixture = Fixture::build(HOUR_MS, true).await;
+        let token = fixture.suspend(RUN_ID).await;
+        let probed = upstream_start_count(&fixture);
+        assert!(probed > 0, "CONTROL: the first drive probed its route");
+        EventEmitter::new(fixture.settings().await, 16)
+            .emit_caused(
+                EventName::StepFailed,
+                None,
+                Some(RUN_ID.to_owned()),
+                Some(WF_ID.to_owned()),
+                Some("elsewhere".to_owned()),
+                json!({ "attempts": 1, "error": "reap ran out", "end_unknown": true }),
+            )
+            .await
+            .expect("append the marked step_failed");
+
+        let host = fixture.host().await;
+        let err = run_declared(&host, &token, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, HOOK_SEED)
+            .await
+            .expect_err("a run whose agent's end is unknown is never driven again");
+        match engine_refusal(&err) {
+            EngineError::EndUnknown {
+                run_id, step_key, ..
+            } => {
+                assert_eq!(run_id, RUN_ID);
+                assert_eq!(step_key.as_deref(), Some("elsewhere"));
+            }
+            other => panic!("got {other:?}"),
+        }
+        assert_eq!(
+            upstream_start_count(&fixture),
+            probed,
+            "a refused drive started an upstream server for its route"
+        );
+    }
 }

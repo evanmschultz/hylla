@@ -180,63 +180,67 @@ fn sorted_keys(answer: &BoardSearchAnswer) -> Vec<&str> {
     keys
 }
 
-/// The card is edited after the search read the board and while the provider
-/// embeds the query. The search answers with both cards, as the board it read
-/// holds them, and embeds no card's text.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_card_edited_while_a_search_waits_on_its_query_never_fails_the_search() {
-    let w = world().await;
-    let answer = search_across(&w, async |w: &World| {
-        let limits = WorkLimits::resolve(&w.cascade).expect("limits");
-        Board::new(&w.work, &w.settings)
-            .edit(
-                &w.changing,
-                &Author::new("orch").expect("author"),
-                None,
-                Some(format!("plover {HELD} now edited")),
-                &limits,
-            )
-            .await
-            .expect("the edit lands while the search waits on the model");
-    })
-    .await;
-    assert_eq!(
-        sorted_keys(&answer),
-        ["changing", "steady"],
-        "{:?}",
-        answer.cards
-    );
-    assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
-    assert!(answer.filtered.changed_while_embedding.is_empty());
+mod real_wait {
+    use super::*;
 
-    // No vector was stored by either search: both cards still wait.
-    let after = search(&w).await;
-    assert_eq!(sorted_keys(&after), ["changing", "steady"]);
-    assert_eq!(after.filtered.not_embedded_yet, 2, "{:?}", after.filtered);
-}
+    /// The card is edited after the search read the board and while the provider
+    /// embeds the query. The search answers with both cards, as the board it read
+    /// holds them, and embeds no card's text.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_card_edited_while_a_search_waits_on_its_query_never_fails_the_search() {
+        let w = world().await;
+        let answer = search_across(&w, async |w: &World| {
+            let limits = WorkLimits::resolve(&w.cascade).expect("limits");
+            Board::new(&w.work, &w.settings)
+                .edit(
+                    &w.changing,
+                    &Author::new("orch").expect("author"),
+                    None,
+                    Some(format!("plover {HELD} now edited")),
+                    &limits,
+                )
+                .await
+                .expect("the edit lands while the search waits on the model");
+        })
+        .await;
+        assert_eq!(
+            sorted_keys(&answer),
+            ["changing", "steady"],
+            "{:?}",
+            answer.cards
+        );
+        assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
+        assert!(answer.filtered.changed_while_embedding.is_empty());
 
-/// The card is deleted while the provider embeds the query. The search
-/// answers with the board it read, the deleted card in it, and the next search
-/// no longer has it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_card_deleted_while_a_search_waits_on_its_query_never_fails_the_search() {
-    let w = world().await;
-    let answer = search_across(&w, async |w: &World| {
-        w.work
-            .delete_card(&w.changing)
-            .await
-            .expect("the delete lands while the search waits on the model");
-    })
-    .await;
-    assert_eq!(
-        sorted_keys(&answer),
-        ["changing", "steady"],
-        "{:?}",
-        answer.cards
-    );
-    assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
+        // No vector was stored by either search: both cards still wait.
+        let after = search(&w).await;
+        assert_eq!(sorted_keys(&after), ["changing", "steady"]);
+        assert_eq!(after.filtered.not_embedded_yet, 2, "{:?}", after.filtered);
+    }
 
-    let after = search(&w).await;
-    assert_eq!(sorted_keys(&after), ["steady"], "{:?}", after.cards);
-    assert_eq!(after.filtered.not_embedded_yet, 1, "{:?}", after.filtered);
+    /// The card is deleted while the provider embeds the query. The search
+    /// answers with the board it read, the deleted card in it, and the next search
+    /// no longer has it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_card_deleted_while_a_search_waits_on_its_query_never_fails_the_search() {
+        let w = world().await;
+        let answer = search_across(&w, async |w: &World| {
+            w.work
+                .delete_card(&w.changing)
+                .await
+                .expect("the delete lands while the search waits on the model");
+        })
+        .await;
+        assert_eq!(
+            sorted_keys(&answer),
+            ["changing", "steady"],
+            "{:?}",
+            answer.cards
+        );
+        assert_eq!(answer.filtered.embedded_now, 0, "{:?}", answer.filtered);
+
+        let after = search(&w).await;
+        assert_eq!(sorted_keys(&after), ["steady"], "{:?}", after.cards);
+        assert_eq!(after.filtered.not_embedded_yet, 1, "{:?}", after.filtered);
+    }
 }

@@ -129,138 +129,6 @@ impl<M: Model> Model for EditsAfterAnswer<M> {
     }
 }
 
-#[tokio::test]
-async fn text_edited_before_the_publish_stores_nothing_old_and_embeds_the_new() {
-    let rig = Arc::new(Rig::plain(true).await);
-    let card = rig.card("c", "todo", "title", "old words").await;
-    let ports = rig.ports();
-    let model = EditsAfterAnswer {
-        inner: ports.model,
-        rig: Arc::clone(&rig),
-        card: card.id.clone(),
-        calls: AtomicUsize::new(0),
-    };
-    let mut worker = Worker::new(
-        ports.store,
-        ports.pieces,
-        model,
-        ports.timer,
-        worker_config(),
-        "owner-a",
-    );
-
-    let turns = until_idle(&mut worker).await;
-
-    assert_eq!(
-        rig.sent(),
-        vec![
-            "title\n\nold words".to_owned(),
-            "title\n\nnew words".to_owned()
-        ]
-    );
-    assert_eq!(rig.open_vectors(&card.id), 1);
-    let stored = rig.open_vector_bytes();
-    assert_eq!(
-        stored,
-        vec![(
-            card.id.as_str().to_owned(),
-            bytes_of(&vector_of("fixture-a", "title\n\nnew words"))
-        )],
-        "only the new text's vector is stored"
-    );
-    assert!(
-        turns.iter().any(|turn| matches!(
-            turn,
-            Turn::Published {
-                embedded: 0,
-                withdrawn: 1,
-                ..
-            }
-        )),
-        "the old text's answer was withdrawn: {turns:?}"
-    );
-    assert_eq!(rig.queued(), 0);
-}
-
-#[tokio::test]
-async fn another_model_of_the_same_width_closes_the_old_vectors_and_makes_them_again() {
-    let rig = Rig::plain(true).await;
-    let card = rig.card("c", "todo", "title", "body").await;
-    let comment = rig
-        .entry(WorkNodeKind::Comment, "c-c", &card.id, "a note")
-        .await;
-    let (mut worker, _) = rig.worker();
-    until_idle(&mut worker).await;
-    let first = rig.generation().expect("a generation");
-    assert_eq!(rig.all_open_vectors(), 2);
-
-    rig.settings
-        .board_search_set(&search_row("embed_b", true))
-        .await
-        .expect("another model");
-    let turns = until_idle(&mut worker).await;
-
-    let second = rig.generation().expect("a generation");
-    assert_ne!(second, first, "the generation names the model");
-    assert!(
-        matches!(turns.first(), Some(Turn::Closed { .. })),
-        "the change starts with the close: {turns:?}"
-    );
-    let mut want = vec![
-        (
-            card.id.as_str().to_owned(),
-            bytes_of(&vector_of("fixture-b", "title\n\nbody")),
-        ),
-        (
-            comment.id.as_str().to_owned(),
-            bytes_of(&vector_of("fixture-b", "a note")),
-        ),
-    ];
-    want.sort();
-    assert_eq!(
-        rig.open_vector_bytes(),
-        want,
-        "every open vector is the new model's"
-    );
-    assert_eq!(rig.queued(), 0);
-}
-
-#[tokio::test]
-async fn two_workers_share_one_lease_and_the_second_finishes_when_it_ends() {
-    let rig = Rig::plain(true).await;
-    let mut cards = Vec::new();
-    for i in 0..3 {
-        cards.push(
-            rig.card(&format!("c{i}"), "todo", "t", &format!("body {i}"))
-                .await,
-        );
-    }
-    let (mut first, _) = rig.worker();
-    let (mut second, _) = rig.worker();
-
-    assert!(matches!(first.turn().await, Turn::Closed { .. }));
-    let held = first.fence().expect("the first holds it").clone();
-    assert_eq!(
-        second.turn().await,
-        Turn::NoLease {
-            owner: Some(held.owner),
-            lease_until_ms: Some(held.lease_until_ms),
-        },
-        "one lease at a time, and the refusal names its holder"
-    );
-    rig.advance(worker_config().lease_ms + 1);
-    until_idle(&mut second).await;
-    let owner = second.fence().expect("the second holds it").owner.clone();
-    let (_, _, _, held_by) = rig.state_row();
-    assert_eq!(held_by, Some(owner));
-    assert_eq!(first.turn().await, Turn::FenceLost, "the first lost it");
-
-    for card in &cards {
-        assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
-    }
-    assert_eq!(rig.queued(), 0);
-}
-
 /// Switches the declared model in the settings file once the model has
 /// answered for the old one.
 struct SwitchesModelAfterAnswer<M> {
@@ -294,59 +162,6 @@ impl<M: Model> Model for SwitchesModelAfterAnswer<M> {
         }
         answer
     }
-}
-
-#[tokio::test]
-async fn a_model_changed_in_the_settings_after_the_answer_stores_no_old_vector_and_the_queue_finishes()
- {
-    let rig = Rig::plain(true).await;
-    let card = rig.card("c", "todo", "title", "body").await;
-    let ports = rig.ports();
-    let model = SwitchesModelAfterAnswer {
-        inner: ports.model,
-        settings: rig.settings.clone(),
-        calls: AtomicUsize::new(0),
-    };
-    let mut worker = Worker::new(
-        ports.store,
-        ports.pieces,
-        model,
-        ports.timer,
-        worker_config(),
-        "owner-a",
-    );
-
-    let turns = until_idle(&mut worker).await;
-
-    let models: Vec<String> = rig
-        .calls
-        .lock()
-        .expect("log")
-        .iter()
-        .map(|call| call.model.clone())
-        .collect();
-    assert_eq!(models, vec!["fixture-a", "fixture-b"], "{turns:?}");
-    assert!(
-        turns.iter().any(|turn| matches!(
-            turn,
-            Turn::Published {
-                embedded: 0,
-                withdrawn: 1,
-                ..
-            }
-        )),
-        "the old model's answer was withdrawn: {turns:?}"
-    );
-    assert_eq!(
-        rig.open_vector_bytes(),
-        vec![(
-            card.id.as_str().to_owned(),
-            bytes_of(&vector_of("fixture-b", "title\n\nbody"))
-        )],
-        "the open vector is the new model's"
-    );
-    assert_eq!(vectors_made(&rig, &card.id), 1, "no old vector was stored");
-    assert_eq!(rig.queued(), 0);
 }
 
 /// Every content vector of `id`, closed ones too.
@@ -433,67 +248,6 @@ impl Running {
         self.stop.send(()).expect("the worker still runs");
         self.task.await.expect("the worker's task")
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_running_workers_publish_each_piece_once_across_a_stop() {
-    let rig = Rig::plain(true).await;
-    turn_fast(&rig).await;
-    let mut cards = Vec::new();
-    for i in 0..6 {
-        cards.push(
-            rig.card(&format!("c{i}"), "todo", "t", &format!("body {i}"))
-                .await,
-        );
-    }
-
-    let first = Running::start(&rig, Arc::clone(&rig.work));
-    let first_owner = eventually("the first claim", || owner(&rig)).await;
-    let other = WorkGraph::open_at(&rig.path, &rig.host)
-        .await
-        .expect("a second handle on the board");
-    let second = Running::start(&rig, Arc::new(other));
-    first.stop().await.expect("the first stops");
-    let second_owner = eventually("the second claim", || {
-        owner(&rig).filter(|owner| *owner != first_owner)
-    })
-    .await;
-    eventually("every piece embedded", || {
-        (rig.queued() == 0 && cards.iter().all(|card| rig.open_vectors(&card.id) == 1))
-            .then_some(())
-    })
-    .await;
-    second.stop().await.expect("the second stops");
-
-    assert_ne!(second_owner, first_owner);
-    // A request the stop cut short may be sent again by the next holder;
-    // what is stored is each piece's one vector.
-    for card in &cards {
-        assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
-        assert_eq!(vectors_made(&rig, &card.id), 1, "each piece published once");
-    }
-    assert_eq!(rig.state_row().3, None, "the lease is given up");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_releases_the_lease() {
-    let rig = Rig::plain(true).await;
-    turn_fast(&rig).await;
-    rig.card("c", "todo", "t", "body").await;
-    let running = Running::start(&rig, Arc::clone(&rig.work));
-    eventually("the claim", || owner(&rig)).await;
-
-    running.stop().await.expect("the worker stops");
-
-    // The rig's clock does not move, so a lease not given up would still
-    // hold.
-    assert_eq!(rig.state_row().3, None, "the lease is given up");
-    let (mut next, _) = rig.worker();
-    let turn = next.turn().await;
-    assert!(
-        !matches!(turn, Turn::NoLease { .. }),
-        "the next worker claims at once: {turn:?}"
-    );
 }
 
 /// Startup must refuse before running, even when the host is already stopping.
@@ -607,34 +361,284 @@ async fn incompatible_required_rows_refuse_start_without_repair() {
     ));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_key_does_not_fail_the_start() {
-    let rig = Rig::new(
-        "embed_keyed",
-        true,
-        Some(DIM),
-        Provider::Answer(Box::new(vectors)),
-    )
-    .await;
-    turn_fast(&rig).await;
-    rig.card("c", "todo", "t", "body").await;
-    let before = rig.settings.setting_list(None).await.expect("settings");
-    run_board_embed(
-        Arc::clone(&rig.work),
-        rig.settings.clone(),
-        rig.cascades(),
-        DeclaredEmbedders,
-        rig.clock(),
-        tokio::time::sleep(Duration::from_millis(50)),
-    )
-    .await
-    .expect("valid settings and a missing key are no startup failure");
+mod real_wait {
+    use super::*;
 
-    assert_eq!(rig.requests(), 0, "nothing was sent");
-    assert_eq!(epoch(&rig), 0, "without a key nothing is claimed");
-    assert_eq!(
-        rig.settings.setting_list(None).await.expect("settings"),
-        before,
-        "starting leaves the host's settings unchanged"
-    );
+    #[tokio::test]
+    async fn text_edited_before_the_publish_stores_nothing_old_and_embeds_the_new() {
+        let rig = Arc::new(Rig::plain(true).await);
+        let card = rig.card("c", "todo", "title", "old words").await;
+        let ports = rig.ports();
+        let model = EditsAfterAnswer {
+            inner: ports.model,
+            rig: Arc::clone(&rig),
+            card: card.id.clone(),
+            calls: AtomicUsize::new(0),
+        };
+        let mut worker = Worker::new(
+            ports.store,
+            ports.pieces,
+            model,
+            ports.timer,
+            worker_config(),
+            "owner-a",
+        );
+
+        let turns = until_idle(&mut worker).await;
+
+        assert_eq!(
+            rig.sent(),
+            vec![
+                "title\n\nold words".to_owned(),
+                "title\n\nnew words".to_owned()
+            ]
+        );
+        assert_eq!(rig.open_vectors(&card.id), 1);
+        let stored = rig.open_vector_bytes();
+        assert_eq!(
+            stored,
+            vec![(
+                card.id.as_str().to_owned(),
+                bytes_of(&vector_of("fixture-a", "title\n\nnew words"))
+            )],
+            "only the new text's vector is stored"
+        );
+        assert!(
+            turns.iter().any(|turn| matches!(
+                turn,
+                Turn::Published {
+                    embedded: 0,
+                    withdrawn: 1,
+                    ..
+                }
+            )),
+            "the old text's answer was withdrawn: {turns:?}"
+        );
+        assert_eq!(rig.queued(), 0);
+    }
+
+    #[tokio::test]
+    async fn another_model_of_the_same_width_closes_the_old_vectors_and_makes_them_again() {
+        let rig = Rig::plain(true).await;
+        let card = rig.card("c", "todo", "title", "body").await;
+        let comment = rig
+            .entry(WorkNodeKind::Comment, "c-c", &card.id, "a note")
+            .await;
+        let (mut worker, _) = rig.worker();
+        until_idle(&mut worker).await;
+        let first = rig.generation().expect("a generation");
+        assert_eq!(rig.all_open_vectors(), 2);
+
+        rig.settings
+            .board_search_set(&search_row("embed_b", true))
+            .await
+            .expect("another model");
+        let turns = until_idle(&mut worker).await;
+
+        let second = rig.generation().expect("a generation");
+        assert_ne!(second, first, "the generation names the model");
+        assert!(
+            matches!(turns.first(), Some(Turn::Closed { .. })),
+            "the change starts with the close: {turns:?}"
+        );
+        let mut want = vec![
+            (
+                card.id.as_str().to_owned(),
+                bytes_of(&vector_of("fixture-b", "title\n\nbody")),
+            ),
+            (
+                comment.id.as_str().to_owned(),
+                bytes_of(&vector_of("fixture-b", "a note")),
+            ),
+        ];
+        want.sort();
+        assert_eq!(
+            rig.open_vector_bytes(),
+            want,
+            "every open vector is the new model's"
+        );
+        assert_eq!(rig.queued(), 0);
+    }
+
+    #[tokio::test]
+    async fn two_workers_share_one_lease_and_the_second_finishes_when_it_ends() {
+        let rig = Rig::plain(true).await;
+        let mut cards = Vec::new();
+        for i in 0..3 {
+            cards.push(
+                rig.card(&format!("c{i}"), "todo", "t", &format!("body {i}"))
+                    .await,
+            );
+        }
+        let (mut first, _) = rig.worker();
+        let (mut second, _) = rig.worker();
+
+        assert!(matches!(first.turn().await, Turn::Closed { .. }));
+        let held = first.fence().expect("the first holds it").clone();
+        assert_eq!(
+            second.turn().await,
+            Turn::NoLease {
+                owner: Some(held.owner),
+                lease_until_ms: Some(held.lease_until_ms),
+            },
+            "one lease at a time, and the refusal names its holder"
+        );
+        rig.advance(worker_config().lease_ms + 1);
+        until_idle(&mut second).await;
+        let owner = second.fence().expect("the second holds it").owner.clone();
+        let (_, _, _, held_by) = rig.state_row();
+        assert_eq!(held_by, Some(owner));
+        assert_eq!(first.turn().await, Turn::FenceLost, "the first lost it");
+
+        for card in &cards {
+            assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
+        }
+        assert_eq!(rig.queued(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_model_changed_in_the_settings_after_the_answer_stores_no_old_vector_and_the_queue_finishes()
+     {
+        let rig = Rig::plain(true).await;
+        let card = rig.card("c", "todo", "title", "body").await;
+        let ports = rig.ports();
+        let model = SwitchesModelAfterAnswer {
+            inner: ports.model,
+            settings: rig.settings.clone(),
+            calls: AtomicUsize::new(0),
+        };
+        let mut worker = Worker::new(
+            ports.store,
+            ports.pieces,
+            model,
+            ports.timer,
+            worker_config(),
+            "owner-a",
+        );
+
+        let turns = until_idle(&mut worker).await;
+
+        let models: Vec<String> = rig
+            .calls
+            .lock()
+            .expect("log")
+            .iter()
+            .map(|call| call.model.clone())
+            .collect();
+        assert_eq!(models, vec!["fixture-a", "fixture-b"], "{turns:?}");
+        assert!(
+            turns.iter().any(|turn| matches!(
+                turn,
+                Turn::Published {
+                    embedded: 0,
+                    withdrawn: 1,
+                    ..
+                }
+            )),
+            "the old model's answer was withdrawn: {turns:?}"
+        );
+        assert_eq!(
+            rig.open_vector_bytes(),
+            vec![(
+                card.id.as_str().to_owned(),
+                bytes_of(&vector_of("fixture-b", "title\n\nbody"))
+            )],
+            "the open vector is the new model's"
+        );
+        assert_eq!(vectors_made(&rig, &card.id), 1, "no old vector was stored");
+        assert_eq!(rig.queued(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_running_workers_publish_each_piece_once_across_a_stop() {
+        let rig = Rig::plain(true).await;
+        turn_fast(&rig).await;
+        let mut cards = Vec::new();
+        for i in 0..6 {
+            cards.push(
+                rig.card(&format!("c{i}"), "todo", "t", &format!("body {i}"))
+                    .await,
+            );
+        }
+
+        let first = Running::start(&rig, Arc::clone(&rig.work));
+        let first_owner = eventually("the first claim", || owner(&rig)).await;
+        let other = WorkGraph::open_at(&rig.path, &rig.host)
+            .await
+            .expect("a second handle on the board");
+        let second = Running::start(&rig, Arc::new(other));
+        first.stop().await.expect("the first stops");
+        let second_owner = eventually("the second claim", || {
+            owner(&rig).filter(|owner| *owner != first_owner)
+        })
+        .await;
+        eventually("every piece embedded", || {
+            (rig.queued() == 0 && cards.iter().all(|card| rig.open_vectors(&card.id) == 1))
+                .then_some(())
+        })
+        .await;
+        second.stop().await.expect("the second stops");
+
+        assert_ne!(second_owner, first_owner);
+        // A request the stop cut short may be sent again by the next holder;
+        // what is stored is each piece's one vector.
+        for card in &cards {
+            assert_eq!(rig.open_vectors(&card.id), 1, "one open vector each");
+            assert_eq!(vectors_made(&rig, &card.id), 1, "each piece published once");
+        }
+        assert_eq!(rig.state_row().3, None, "the lease is given up");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_releases_the_lease() {
+        let rig = Rig::plain(true).await;
+        turn_fast(&rig).await;
+        rig.card("c", "todo", "t", "body").await;
+        let running = Running::start(&rig, Arc::clone(&rig.work));
+        eventually("the claim", || owner(&rig)).await;
+
+        running.stop().await.expect("the worker stops");
+
+        // The rig's clock does not move, so a lease not given up would still
+        // hold.
+        assert_eq!(rig.state_row().3, None, "the lease is given up");
+        let (mut next, _) = rig.worker();
+        let turn = next.turn().await;
+        assert!(
+            !matches!(turn, Turn::NoLease { .. }),
+            "the next worker claims at once: {turn:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_key_does_not_fail_the_start() {
+        let rig = Rig::new(
+            "embed_keyed",
+            true,
+            Some(DIM),
+            Provider::Answer(Box::new(vectors)),
+        )
+        .await;
+        turn_fast(&rig).await;
+        rig.card("c", "todo", "t", "body").await;
+        let before = rig.settings.setting_list(None).await.expect("settings");
+        run_board_embed(
+            Arc::clone(&rig.work),
+            rig.settings.clone(),
+            rig.cascades(),
+            DeclaredEmbedders,
+            rig.clock(),
+            tokio::time::sleep(Duration::from_millis(50)),
+        )
+        .await
+        .expect("valid settings and a missing key are no startup failure");
+
+        assert_eq!(rig.requests(), 0, "nothing was sent");
+        assert_eq!(epoch(&rig), 0, "without a key nothing is claimed");
+        assert_eq!(
+            rig.settings.setting_list(None).await.expect("settings"),
+            before,
+            "starting leaves the host's settings unchanged"
+        );
+    }
 }

@@ -192,8 +192,6 @@ fn real_edge(body: &str) -> Option<Edge> {
         "spawn_echo_embeddings_server(",
         "spawn_recording_fixture_server(",
         "spawn_silent_server(",
-        "spawn_bag_of_words_embeddings_server(",
-        "spawn_bag_of_words_embeddings_server_holding(",
     ]
     .iter()
     .any(|call| body.contains(call))
@@ -204,9 +202,16 @@ fn real_edge(body: &str) -> Option<Edge> {
     {
         return Some(Edge::Launch);
     }
-    (["thread::sleep(", "time::sleep(", "thread::park_timeout("]
-        .iter()
-        .any(|call| body.contains(call))
+    ([
+        "thread::sleep(",
+        "time::sleep(",
+        "thread::park_timeout(",
+        // Both loopback responders run on a thread in the test process.
+        "spawn_bag_of_words_embeddings_server(",
+        "spawn_bag_of_words_embeddings_server_holding(",
+    ]
+    .iter()
+    .any(|call| body.contains(call))
         || body.split("time::timeout(").skip(1).any(|tail| {
             let expression = tail.split(';').next().unwrap_or_default();
             expression.contains(".is_err()") || expression.contains(".expect_err(")
@@ -245,14 +250,19 @@ fn the_edge_lint_distinguishes_launching_and_waiting_from_building_commands() {
     let waits = concat!(
         "mod real_wait {\n",
         "    #[test]\n    fn pause() { thread::sleep(delay); }\n",
+        "    #[test]\n    fn socket() { spawn_bag_of_words_embeddings_server(); }\n",
+        "    #[test]\n    fn held() { spawn_bag_of_words_embeddings_server_holding(); }\n",
         "    #[test]\n    fn launch() { Command::new(\"tool\").output(); }\n",
         "    #[test]\n    fn both() { thread::sleep(delay); arrange(); }\n",
         "    fn arrange() { start_child(); }\n",
         "    fn start_child() { Command::new(\"git\").status(); }\n",
         "}\n",
     );
+    let edges = direct_edges(waits);
+    assert!(edges.contains(&("real_wait::socket".to_owned(), Edge::Wait)));
+    assert!(edges.contains(&("real_wait::held".to_owned(), Edge::Wait)));
     assert_eq!(
-        unmarked_edges(direct_edges(waits)),
+        unmarked_edges(edges),
         ["real_wait::launch", "real_wait::both"]
     );
 }

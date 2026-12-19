@@ -1553,68 +1553,6 @@ mod tests {
     use std::io::Read;
     use std::os::unix::net::UnixListener;
 
-    /// A bare close says how it showed, and a read counts the bytes of the
-    /// frame that came before it: none at a clean end between frames, some
-    /// when a header is cut. Catches: two ends that read alike, or a count
-    /// that misses part of a frame.
-    #[test]
-    fn a_bare_close_says_how_it_showed_and_how_much_of_the_frame_came() {
-        let cases = [
-            (Gone::EndBeforeFrame, "end of file before a frame"),
-            (Gone::CutShort, "end of file part way through a frame"),
-            (Gone::Reset, "connection reset"),
-            (Gone::BrokenPipe, "broken pipe"),
-        ];
-        for (gone, words) in cases {
-            assert_eq!(
-                ClientError::DaemonGone(gone).to_string(),
-                format!("the session daemon closed the connection ({words})"),
-                "{gone:?}"
-            );
-        }
-        for (case, sent) in [("a clean end", &[][..]), ("a cut header", &[1, 0, 0][..])] {
-            let (mut ours, mut theirs) = UnixStream::pair().unwrap();
-            std::io::Write::write_all(&mut theirs, sent).unwrap();
-            drop(theirs);
-            let (read, arrived) = read_frame_counted(&mut ours, Duration::from_secs(5));
-            let gone = if sent.is_empty() {
-                Gone::EndBeforeFrame
-            } else {
-                Gone::CutShort
-            };
-            assert!(
-                matches!(read, Err(ClientError::DaemonGone(g)) if g == gone),
-                "{case}: {read:?}"
-            );
-            assert_eq!(arrived, sent.len(), "{case}");
-        }
-        let cut = ClientError::DaemonGone(Gone::CutShort);
-        let cases = [
-            (
-                "new",
-                "move",
-                ": its first read on the new connection of a move (descriptor 7) failed with 3 \
-                 byte(s) of the frame in: the session daemon closed the connection (end of file \
-                 part way through a frame)",
-            ),
-            (
-                "old",
-                "rejoin",
-                ": its first read on the old connection of a rejoin (descriptor 7) failed with 3 \
-                 byte(s) of the frame in: the session daemon closed the connection (end of file \
-                 part way through a frame)",
-            ),
-        ];
-        for (which, reason, ends) in cases {
-            let line = move_read_words("count", which, reason, 7, 3, &cut);
-            assert!(
-                line.starts_with("hylla-sessions: a client of \"count\" in pid "),
-                "{line}"
-            );
-            assert!(line.ends_with(ends), "{line}");
-        }
-    }
-
     /// Only an end, a protocol fault or a protocol mismatch on the new
     /// connection's first read after a move is logged; a quiet shell's
     /// time-out is not. Catches: a move line for a shell that only printed
@@ -1702,281 +1640,7 @@ mod tests {
         }
     }
 
-    /// A daemon that answers a launch ask and closes before the asker sets its wait is still
-    /// heard: the answer is read. Fails when that close reads as "the agent may have started",
-    /// which is what a launch that was answered would then tell its caller.
-    #[test]
-    fn a_launch_answer_sent_before_the_asker_sets_its_wait_is_read() {
-        let wait = Duration::from_secs(10);
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (closed, was_closed) = std::sync::mpsc::channel();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(wait)).unwrap();
-            for expected in [Tag::Hello, Tag::AgentLaunch] {
-                match proto::read_frame(&mut stream).unwrap() {
-                    Some((tag, _)) if tag == expected => {}
-                    other => panic!(
-                        "expected {expected:?}, read {:?}",
-                        other.map(|(tag, _)| tag)
-                    ),
-                }
-            }
-            let answer = AgentLaunchAnswer::Refused {
-                code: "no-such-type".into(),
-                words: "no agent type is named builder".into(),
-            };
-            proto::write_json(&mut stream, Tag::AgentLaunched, &answer).unwrap();
-            drop(stream);
-            closed.send(()).unwrap();
-        });
-        let ask = AgentLaunchAsk {
-            agent_type: "builder".into(),
-            name: "b-ada".into(),
-            prompt: "the work".into(),
-            folder: "/work".into(),
-            space: None,
-            ..AgentLaunchAsk::default()
-        };
-        let answer = agent_launch_after(&socket, &ask, wait, || {
-            was_closed
-                .recv_timeout(wait)
-                .expect("the daemon answered and closed");
-        });
-        daemon.join().unwrap();
-        match answer {
-            Ok(AgentLaunchAnswer::Refused { code, .. }) => assert_eq!(code, "no-such-type"),
-            Ok(_) => panic!("another answer than the one sent"),
-            Err(e) => panic!("the answer that was sent was not read: {e}"),
-        }
-    }
-
-    /// The wait for word of a stall belongs to one cut: once the line was
-    /// mended and cut again, the first cut's wait ends nothing, and only the
-    /// second cut's wait ends the connection.
-    #[test]
-    fn a_stall_wait_from_an_earlier_cut_never_ends_a_later_one() {
-        let wait = Duration::from_millis(3000);
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
-        let line = Arc::new(Mutex::new(Line {
-            stream,
-            timeout: Duration::from_millis(20),
-            broken: None,
-            stall: Some(Stall {
-                margin: wait,
-                fallback: Duration::ZERO,
-            }),
-            daemon_bound: None,
-            cuts: 0,
-            waiting: None,
-        }));
-        let mut writer = Writer {
-            line: line.clone(),
-            ends: Arc::default(),
-        };
-        let big = vec![b'a'; 1024 * 1024];
-        assert!(matches!(
-            writer.send(&big),
-            Err(ClientError::NoReply { .. })
-        ));
-        // Mended as a rejoin mends it, most of a wait later: the first cut's
-        // wait ends after the mend, and nine tenths of a wait before the
-        // second's can, so only a scheduler that late could hide a stale end.
-        thread::sleep(wait * 9 / 10);
-        lock(&line).broken = None;
-        let second = Instant::now();
-        assert!(matches!(
-            writer.send(&big),
-            Err(ClientError::NoReply { .. })
-        ));
-
-        // A wait never ends early, however loaded the machine: only the
-        // second cut's, begun after `second`, may end the line.
-        let ended_at = loop {
-            if ended(&mut peer) {
-                break Instant::now();
-            }
-            assert!(
-                second.elapsed() < wait * 10,
-                "the second cut's wait never ended the line"
-            );
-            thread::sleep(Duration::from_millis(10));
-        };
-        assert!(
-            ended_at >= second + wait,
-            "the line ended {:?} into the second cut's wait of {wait:?}",
-            ended_at - second
-        );
-    }
-
-    /// A connection both halves let go of closes at once, though a cut on it
-    /// still waits for word of a stall: the wait never keeps its socket open.
-    #[test]
-    fn a_stall_wait_never_keeps_a_dropped_connection_open() {
-        let wait = Duration::from_secs(30);
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
-        let mut writer = Writer {
-            line: Arc::new(Mutex::new(Line {
-                stream,
-                timeout: Duration::from_millis(20),
-                broken: None,
-                stall: Some(Stall {
-                    margin: wait,
-                    fallback: Duration::ZERO,
-                }),
-                daemon_bound: None,
-                cuts: 0,
-                waiting: None,
-            })),
-            ends: Arc::default(),
-        };
-        assert!(matches!(
-            writer.send(&vec![b'a'; 1024 * 1024]),
-            Err(ClientError::NoReply { .. })
-        ));
-        drop(writer);
-        let dropped = Instant::now();
-        while !ended(&mut peer) {
-            assert!(
-                dropped.elapsed() < Duration::from_secs(3),
-                "the socket stayed open after both halves were dropped"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    /// Letting go while the reading half attaches again, after a stall, to a
-    /// daemon that has not answered yet: the let-go returns at once, the
-    /// attach in flight ends, and the reading half says it was let go of.
-    #[test]
-    fn letting_go_during_an_attach_again_returns_at_once_and_ends_the_attach() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (asked, attaching) = std::sync::mpsc::channel();
-        let (go, ready) = std::sync::mpsc::channel::<()>();
-        let daemon = thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
-            for want in [Tag::Hello, Tag::Open] {
-                assert_eq!(proto::read_frame(&mut first).unwrap().unwrap().0, want);
-            }
-            proto::write_json(&mut first, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut first, b"").unwrap();
-            ready.recv().unwrap();
-            let stalled = InputStalled {
-                undelivered: 1,
-                waited_ms: 10,
-            };
-            proto::write_json(&mut first, Tag::InputStalled, &stalled).unwrap();
-            drop(first);
-            let (mut again, _) = listener.accept().unwrap();
-            for want in [Tag::Hello, Tag::Attach] {
-                assert_eq!(proto::read_frame(&mut again).unwrap().unwrap().0, want);
-            }
-            // Never answers: the attach waits on it.
-            asked.send(()).unwrap();
-            again
-        });
-        let timeout = Duration::from_secs(10);
-        let client = Client::open(&socket, &shell(), timeout).unwrap();
-        let Parts {
-            mut reader, writer, ..
-        } = client.into_parts().unwrap();
-        let (told, hear) = std::sync::mpsc::channel();
-        let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
-        go.send(()).unwrap();
-        attaching.recv_timeout(timeout).unwrap();
-        let mut again = daemon.join().unwrap();
-
-        let from = Instant::now();
-        let let_go = writer.disconnect();
-        let took = from.elapsed();
-        let heard = hear.recv_timeout(timeout * 2);
-        reading.join().unwrap();
-        assert!(let_go.is_ok(), "{let_go:?}");
-        assert!(
-            took < Duration::from_secs(2),
-            "letting go waited {took:?} on the attach"
-        );
-        assert!(
-            matches!(
-                &heard,
-                Ok(Err(ClientError::InputStalled { why, .. })) if why == "this connection was let go of"
-            ),
-            "{heard:?}"
-        );
-        assert!(
-            from.elapsed() < Duration::from_secs(2),
-            "the reading half heard of the let-go {:?} after it",
-            from.elapsed()
-        );
-        assert!(ended(&mut again), "the attach in flight was left open");
-    }
-
-    /// Letting go ends the attached connection itself, both halves: the
-    /// daemon hears the end, the reading half stops waiting, and letting go
-    /// again of a connection already ended is no error.
-    #[test]
-    fn letting_go_ends_the_attached_connection_and_twice_is_no_error() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            attach_one(&mut stream);
-            // Reads to the end the client's let-go makes.
-            while let Ok(Some(_)) = proto::read_frame(&mut stream) {}
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let Parts {
-            mut reader, writer, ..
-        } = client.into_parts().unwrap();
-        let (told, hear) = std::sync::mpsc::channel();
-        let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
-        writer.disconnect().unwrap();
-        let heard = hear.recv_timeout(Duration::from_secs(5));
-        assert!(heard.as_ref().is_ok_and(Result::is_err), "{heard:?}");
-        reading.join().unwrap();
-        daemon.join().unwrap();
-        let again = writer.disconnect();
-        assert!(again.is_ok(), "{again:?}");
-    }
-
     extern "C" fn ignore(_: libc::c_int) {}
-
-    /// A signal that interrupts the wait for output is no error: the wait
-    /// goes on, and ends as a quiet spell.
-    #[test]
-    fn a_signal_during_the_wait_for_output_is_no_error() {
-        // SAFETY: a handler that does nothing, for a signal only this test sends.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = ignore as *const () as usize;
-            assert_eq!(
-                libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
-                0
-            );
-        }
-        let (stream, _peer) = UnixStream::pair().unwrap();
-        // SAFETY: the calling thread's own handle.
-        let me = unsafe { libc::pthread_self() } as usize;
-        let poke = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(100));
-            // SAFETY: `me` is the waiting test thread, alive until `poke` is joined.
-            unsafe { libc::pthread_kill(me as libc::pthread_t, libc::SIGUSR1) };
-        });
-        let quiet = readable(&stream, Duration::from_millis(400));
-        poke.join().unwrap();
-        assert!(matches!(quiet, Ok(false)), "{quiet:?}");
-    }
 
     /// A daemon serving `stream`'s session: attaches it with no replay.
     fn attach_one(stream: &mut UnixStream) {
@@ -1996,612 +1660,6 @@ mod tests {
             exe_ino: None,
             can_hand_over: false,
         }
-    }
-
-    /// A connection quiet for the declared time asks, on a new connection,
-    /// whether the daemon still answers; one that does not answer within the
-    /// bound ends the reading half, saying both times, never left dark.
-    #[test]
-    fn a_quiet_connection_to_a_daemon_that_does_not_answer_a_check_ends_loudly() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (held, hold) = std::sync::mpsc::channel();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            attach_one(&mut stream);
-            // Hung: it accepts nothing more, and says nothing more.
-            held.send((listener, stream)).unwrap();
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let _hung = hold.recv().unwrap();
-        daemon.join().unwrap();
-        let mut reader = client.into_parts().unwrap().reader;
-        let (quiet, within) = (Duration::from_millis(200), Duration::from_millis(300));
-        reader.set_liveness(quiet, within);
-        let from = Instant::now();
-        let heard = reader.next_event();
-        let took = from.elapsed();
-        assert!(
-            matches!(
-                &heard,
-                Err(ClientError::DaemonUnanswered { quiet: q, waited, .. })
-                    if *q == quiet && *waited == within
-            ),
-            "{heard:?}"
-        );
-        assert!(
-            took >= quiet + within && took < Duration::from_secs(5),
-            "ended {took:?} after the read began"
-        );
-    }
-
-    /// The edge the check cannot see, as it is today: a daemon that answers
-    /// the check while this session's own connection says nothing (one
-    /// session's stuck thread). The reading half waits on, dark, through every
-    /// check, and reads what comes once the connection speaks.
-    #[test]
-    fn a_quiet_connection_to_a_daemon_that_answers_the_check_waits_on() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let checks = 3;
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            attach_one(&mut stream);
-            for _ in 0..checks {
-                let (mut check, _) = listener.accept().unwrap();
-                let (tag, _) = proto::read_frame(&mut check).unwrap().unwrap();
-                assert_eq!(tag, Tag::Identify);
-                proto::write_json(&mut check, Tag::Identity, &identity_of(7)).unwrap();
-            }
-            proto::write_frame(&mut stream, Tag::Output, b"late").unwrap();
-            stream
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let mut reader = client.into_parts().unwrap().reader;
-        let quiet = Duration::from_millis(150);
-        reader.set_liveness(quiet, Duration::from_secs(2));
-        let from = Instant::now();
-        let heard = reader.next_event();
-        let _open = daemon.join().unwrap();
-        assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
-        assert!(from.elapsed() >= quiet * checks, "{:?}", from.elapsed());
-    }
-
-    /// A known gap, as it is today: the check runs only between frames, so a
-    /// daemon that stops part way through one holds the read past every
-    /// check; its end, when it comes, is still heard.
-    #[test]
-    fn a_daemon_stopped_inside_a_frame_holds_the_read_past_the_check() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (held, hold) = std::sync::mpsc::channel();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            attach_one(&mut stream);
-            // The header of a ten-byte frame, and nothing of its body.
-            std::io::Write::write_all(&mut stream, &[Tag::Output as u8, 0, 0, 0, 10]).unwrap();
-            held.send((listener, stream)).unwrap();
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let (listener, stream) = hold.recv().unwrap();
-        daemon.join().unwrap();
-        let mut reader = client.into_parts().unwrap().reader;
-        reader.set_liveness(Duration::from_millis(100), Duration::from_millis(200));
-        let (told, hear) = std::sync::mpsc::channel();
-        let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
-        assert!(
-            hear.recv_timeout(Duration::from_millis(1500)).is_err(),
-            "the read inside a frame ended: the gap is closed, so this test is stale"
-        );
-        drop((listener, stream));
-        let heard = hear.recv_timeout(Duration::from_secs(5)).unwrap();
-        reading.join().unwrap();
-        assert!(
-            matches!(heard, Err(ClientError::DaemonGone(Gone::CutShort))),
-            "{heard:?}"
-        );
-    }
-
-    /// The daemon a connection attaches to again says its own input bound, as
-    /// a newer one taking over can: the stall wait follows it, never the
-    /// bound of the daemon first attached.
-    #[test]
-    fn the_stall_wait_follows_the_bound_of_the_daemon_attached_again() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (held, hold) = std::sync::mpsc::channel();
-        let (go, ready) = std::sync::mpsc::channel::<()>();
-        let daemon = thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
-            for want in [Tag::Hello, Tag::Open] {
-                assert_eq!(proto::read_frame(&mut first).unwrap().unwrap().0, want);
-            }
-            let started = Attached {
-                input_timeout_ms: Some(100_000),
-                ..attached(0, 0, false)
-            };
-            proto::write_json(&mut first, Tag::Attached, &started).unwrap();
-            proto::write_replay(&mut first, b"").unwrap();
-            // Once the client has split: a socket both sides have shut can
-            // no longer be configured.
-            ready.recv().unwrap();
-            let stalled = InputStalled {
-                undelivered: 1,
-                waited_ms: 100_000,
-            };
-            proto::write_json(&mut first, Tag::InputStalled, &stalled).unwrap();
-            drop(first);
-            let (mut again, _) = listener.accept().unwrap();
-            for want in [Tag::Hello, Tag::Attach] {
-                assert_eq!(proto::read_frame(&mut again).unwrap().unwrap().0, want);
-            }
-            let newer = Attached {
-                input_timeout_ms: Some(2000),
-                ..attached(0, 0, true)
-            };
-            proto::write_json(&mut again, Tag::Attached, &newer).unwrap();
-            proto::write_replay(&mut again, b"").unwrap();
-            held.send(again).unwrap();
-        });
-        let margin = Duration::from_millis(300);
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let Parts {
-            mut reader,
-            mut writer,
-            ..
-        } = client.into_parts().unwrap();
-        writer.set_stall_wait(margin, Duration::from_secs(9));
-        assert_eq!(
-            writer.stall_wait(),
-            Some(Duration::from_millis(100_000) + margin)
-        );
-
-        go.send(()).unwrap();
-        let heard = reader.next_event();
-        assert!(matches!(heard, Ok(Event::InputDropped { .. })), "{heard:?}");
-        let _open = hold.recv().unwrap();
-        daemon.join().unwrap();
-        assert_eq!(
-            writer.stall_wait(),
-            Some(Duration::from_millis(2000) + margin)
-        );
-    }
-
-    /// An older daemon says nothing of its input bound: the stall wait is the
-    /// caller's fallback and margin.
-    #[test]
-    fn the_stall_wait_falls_back_where_the_daemon_does_not_say_its_bound() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (held, hold) = std::sync::mpsc::channel();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            for want in [Tag::Hello, Tag::Open] {
-                assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, want);
-            }
-            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut stream, b"").unwrap();
-            held.send(stream).unwrap();
-        });
-        let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let _open = hold.recv().unwrap();
-        daemon.join().unwrap();
-        assert_eq!(client.attached().input_timeout_ms, None);
-        client
-            .writer
-            .set_stall_wait(Duration::from_millis(300), Duration::from_secs(9));
-        assert_eq!(
-            client.writer.stall_wait(),
-            Some(Duration::from_secs(9) + Duration::from_millis(300))
-        );
-    }
-
-    /// A refusal after attaching carries the daemon's reason to the app, which
-    /// must not mistake it for a dead daemon or a protocol fault.
-    #[test]
-    fn a_refusal_after_attaching_is_refused_with_the_reason() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
-            assert_eq!(tag, Tag::Hello);
-            let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
-            assert_eq!(tag, Tag::Open);
-            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut stream, b"").unwrap();
-            let why = Refused {
-                message: "the terminal failed".into(),
-            };
-            proto::write_json(&mut stream, Tag::Refused, &why).unwrap();
-        });
-        let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        daemon.join().unwrap();
-        match client.next_event() {
-            Err(ClientError::Refused(message)) => assert_eq!(message, "the terminal failed"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// Every request opens with this client's protocol, and a daemon of
-    /// another one is reported as a mismatch naming both and the daemon's
-    /// pid, never as a refusal, a dead daemon or a garbled frame.
-    #[test]
-    fn a_daemon_of_another_protocol_is_reported_as_a_mismatch_by_every_request() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = thread::spawn(move || {
-            let mut said = Vec::new();
-            for _ in 0..3 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let (tag, body) = proto::read_frame(&mut stream).unwrap().unwrap();
-                assert_eq!(tag, Tag::Hello);
-                said.push(proto::parse::<Hello>(tag, &body).unwrap().protocol);
-                let theirs = Mismatch {
-                    protocol: PROTOCOL + 1,
-                    pid: 4242,
-                };
-                proto::write_json(&mut stream, Tag::Mismatch, &theirs).unwrap();
-            }
-            said
-        });
-        let timeout = Duration::from_secs(5);
-        let results = [
-            Client::open(&socket, &shell(), timeout).map(drop),
-            list(&socket, timeout).map(drop),
-            dismiss(&socket, "s", Duration::ZERO, timeout).map(drop),
-        ];
-        assert_eq!(daemon.join().unwrap(), [PROTOCOL; 3]);
-        for got in results {
-            match got {
-                Err(ClientError::ProtocolMismatch {
-                    daemon,
-                    client,
-                    pid,
-                }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
-                other => panic!("{other:?}"),
-            }
-        }
-    }
-
-    /// It fails when a daemon that cannot read the watch is not told apart
-    /// from one that refuses for another reason: only the first is too old.
-    #[test]
-    fn a_watch_refused_as_an_unknown_frame_is_not_supported_and_any_other_refusal_stays() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let old_words = format!(
-            "the session daemon cannot read a frame on this connection: {}; any session keeps \
-             running",
-            ProtoError::UnknownTag(Tag::Watch as u8)
-        );
-        let answers = [old_words, "another user's client".to_owned()];
-        let daemon = thread::spawn(move || {
-            for message in answers {
-                let (mut stream, _) = listener.accept().unwrap();
-                let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
-                assert_eq!(hello, Tag::Hello);
-                let (asked, _) = proto::read_frame(&mut stream).unwrap().unwrap();
-                assert_eq!(asked, Tag::Watch);
-                proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
-            }
-        });
-        let timeout = Duration::from_secs(5);
-        match watch(&socket, timeout) {
-            Err(ClientError::NotSupported(why)) => assert!(why.contains("tag 35"), "{why}"),
-            Ok(_) => panic!("an old daemon was said to watch"),
-            Err(e) => panic!("{e:?}"),
-        }
-        match watch(&socket, timeout) {
-            Err(ClientError::Refused(why)) => assert_eq!(why, "another user's client"),
-            Ok(_) => panic!("a refusing daemon was said to watch"),
-            Err(e) => panic!("{e:?}"),
-        }
-        daemon.join().unwrap();
-    }
-
-    #[test]
-    fn a_buffered_matching_announcement_survives_the_peer_closing() {
-        for remaining in [Duration::from_secs(1), Duration::ZERO] {
-            let dir = tempfile::tempdir().unwrap();
-            let socket = dir.path().join("s.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
-            let daemon = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                for expected in [Tag::Hello, Tag::Watch] {
-                    assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
-                }
-                proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
-                let tab = Listed {
-                    session: "desktop-2".into(),
-                    ..Listed::default()
-                };
-                proto::write_json(&mut stream, Tag::Opened, &tab).unwrap();
-            });
-            let watching = watch(&socket, Duration::from_secs(5)).unwrap();
-            daemon.join().unwrap();
-            let result = watching.wait_for_session("desktop-2", Instant::now() + remaining);
-            assert!(result.is_ok(), "remaining {remaining:?}: {result:?}");
-        }
-    }
-
-    #[test]
-    fn a_partial_announcement_cannot_outlive_the_session_wait() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            for expected in [Tag::Hello, Tag::Watch] {
-                assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
-            }
-            proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
-            io::Write::write_all(&mut stream, &[0]).unwrap();
-            let _ = held.recv_timeout(Duration::from_secs(2));
-        });
-        let watch = watch(&socket, Duration::from_secs(5)).unwrap();
-        let answer =
-            watch.wait_for_session("desktop-2", Instant::now() + Duration::from_millis(100));
-        drop(release);
-        daemon.join().unwrap();
-        assert!(
-            matches!(answer, Err(ClientError::NoReply { .. })),
-            "{answer:?}"
-        );
-    }
-
-    /// A daemon that answers the greeting and closes before the request is
-    /// written: the request meets a closed socket, and the answer already
-    /// waiting is still what the caller is told.
-    #[test]
-    fn an_answer_that_closed_the_socket_before_the_request_is_still_reported() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (closed, gone) = std::sync::mpsc::channel();
-        let daemon = thread::spawn(move || {
-            let theirs = Mismatch {
-                protocol: PROTOCOL + 1,
-                pid: 4242,
-            };
-            let why = Refused {
-                message: "another user's client".into(),
-            };
-            let answers = [
-                (Tag::Mismatch, serde_json::to_vec(&theirs).unwrap()),
-                (Tag::Refused, serde_json::to_vec(&why).unwrap()),
-            ];
-            for (tag, body) in answers {
-                let (mut stream, _) = listener.accept().unwrap();
-                let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
-                assert_eq!(hello, Tag::Hello);
-                proto::write_frame(&mut stream, tag, &body).unwrap();
-                drop(stream);
-                closed.send(()).unwrap();
-            }
-        });
-        let timeout = Duration::from_secs(5);
-        let request = || {
-            let mut conn = Conn::connect(&socket, timeout).unwrap();
-            gone.recv_timeout(timeout).unwrap();
-            conn.write_json(Tag::Open, &shell())
-                .and_then(|()| conn.frame())
-                .map(drop)
-        };
-        match request() {
-            Err(ClientError::ProtocolMismatch {
-                daemon,
-                client,
-                pid,
-            }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
-            other => panic!("{other:?}"),
-        }
-        match request() {
-            Err(ClientError::Refused(message)) => assert_eq!(message, "another user's client"),
-            other => panic!("{other:?}"),
-        }
-        daemon.join().unwrap();
-    }
-
-    /// A moved client sends the rest of its input and closes its side on the
-    /// old connection, attaches again from exactly its offset, and hands the
-    /// caller what it missed as ordinary output; its next input goes out on
-    /// the new connection.
-    #[test]
-    fn a_moving_session_is_followed_from_the_exact_offset_with_input_kept_in_order() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = thread::spawn(move || {
-            let (mut old, _) = listener.accept().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::write_json(&mut old, Tag::Attached, &attached(3, 3, false)).unwrap();
-            proto::write_replay(&mut old, b"abc").unwrap();
-            proto::write_frame(&mut old, Tag::Output, b"defg").unwrap();
-            let (tag, typed) = proto::read_frame(&mut old).unwrap().unwrap();
-            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"before"[..]));
-            let moving = Moving {
-                offset: 7,
-                wait_ms: 5000,
-            };
-            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
-            old.shutdown(Shutdown::Write).unwrap();
-            // Nothing else arrives on the old connection before its end.
-            assert_eq!(proto::read_frame(&mut old).unwrap(), None);
-            let (mut new, _) = listener.accept().unwrap();
-            let (tag, _) = proto::read_frame(&mut new).unwrap().unwrap();
-            assert_eq!(tag, Tag::Hello);
-            let (tag, body) = proto::read_frame(&mut new).unwrap().unwrap();
-            assert_eq!(tag, Tag::Attach);
-            let asked: AttachOnly = proto::parse(tag, &body).unwrap();
-            assert_eq!(asked.from, Some(7), "the client's own count");
-            proto::write_json(&mut new, Tag::Attached, &attached(2, 9, true)).unwrap();
-            proto::write_replay(&mut new, b"hi").unwrap();
-            proto::write_frame(&mut new, Tag::Output, b"jk").unwrap();
-            let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
-            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let Parts {
-            mut reader,
-            mut writer,
-            replay,
-            ..
-        } = client.into_parts().unwrap();
-        assert_eq!(replay, b"abc");
-        assert_eq!(
-            reader.next_event().unwrap(),
-            Event::Output(b"defg".to_vec())
-        );
-        writer.send(b"before").unwrap();
-        assert_eq!(reader.next_event().unwrap(), Event::Output(b"hi".to_vec()));
-        assert_eq!(reader.next_event().unwrap(), Event::Output(b"jk".to_vec()));
-        writer.send(b"after").unwrap();
-        daemon.join().unwrap();
-    }
-
-    /// A session that ended during a move is told of its exit by the new
-    /// daemon, which closes the connection straight after: the follow still
-    /// lands, and the exit reaches the caller.
-    #[test]
-    fn a_session_that_ended_during_a_move_is_followed_to_its_exit() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let exit = Exited {
-            code: Some(5),
-            signal: None,
-        };
-        let daemon = thread::spawn(move || {
-            let (mut old, _) = listener.accept().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut old, b"").unwrap();
-            let moving = Moving {
-                offset: 0,
-                wait_ms: 5000,
-            };
-            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
-            old.shutdown(Shutdown::Write).unwrap();
-            assert_eq!(proto::read_frame(&mut old).unwrap(), None);
-            let (mut new, _) = listener.accept().unwrap();
-            proto::read_frame(&mut new).unwrap().unwrap();
-            proto::read_frame(&mut new).unwrap().unwrap();
-            proto::write_json(&mut new, Tag::Attached, &attached(0, 0, true)).unwrap();
-            proto::write_replay(&mut new, b"").unwrap();
-            proto::write_json(&mut new, Tag::Exit, &exit).unwrap();
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let mut reader = client.into_parts().unwrap().reader;
-        let heard = reader.next_event();
-        daemon.join().unwrap();
-        assert_eq!(heard.unwrap(), Event::Exit(exit));
-    }
-
-    /// Seen with the service paused (SIGSTOP): an input timed out part way
-    /// through its frame, the next frames went out after the torn one, and
-    /// once the service resumed it read them from the torn frame's middle, so
-    /// nothing typed ever reached the shell again and the pane never said so.
-    /// A write that fails ends the connection: no later input goes out, and
-    /// the reading half hears the end, so the terminal is said to be lost.
-    #[test]
-    fn an_input_cut_part_way_ends_the_connection_and_nothing_follows_it() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (resume, paused) = std::sync::mpsc::channel::<()>();
-        let daemon = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            proto::read_frame(&mut stream).unwrap().unwrap();
-            proto::read_frame(&mut stream).unwrap().unwrap();
-            proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut stream, b"").unwrap();
-            // Paused: reads nothing until told, as a stopped process.
-            paused.recv().unwrap();
-            let mut frames = Vec::new();
-            // To the connection's end, or the first frame it cannot read.
-            while let Ok(Some((tag, body))) = proto::read_frame(&mut stream) {
-                frames.push((tag, body.len()));
-            }
-            frames
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_millis(300)).unwrap();
-        let Parts {
-            mut reader,
-            mut writer,
-            ..
-        } = client.into_parts().unwrap();
-        let (told, hear) = std::sync::mpsc::channel();
-        let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
-        // More than any socket buffer holds, so the write stops part way.
-        let flood = vec![b'x'; 8 << 20];
-        let cut = writer.send(&flood);
-        let after = writer.send(b"after");
-        let heard = hear.recv_timeout(Duration::from_secs(5));
-        // Bounded either way: a reading half still waiting is let go here.
-        writer.disconnect().unwrap();
-        resume.send(()).unwrap();
-        let frames = daemon.join().unwrap();
-        reading.join().unwrap();
-        let heard = heard.map_err(|e| format!("the reading half heard nothing: {e}"));
-        assert!(
-            matches!(cut, Err(ClientError::NoReply { .. }))
-                && after.is_err()
-                && heard.as_ref().is_ok_and(Result::is_err)
-                && !frames.iter().any(|(_, len)| *len == b"after".len()),
-            "cut {cut:?}\nafter {after:?}\nheard {heard:?}\nframes {frames:?}"
-        );
-    }
-
-    /// A new daemon that no longer holds the client's offset cannot resume
-    /// it exactly; the client says so rather than show a screen with a hole
-    /// or a repeat in it.
-    #[test]
-    fn a_move_that_cannot_resume_exactly_fails_loudly_and_input_fails_with_it() {
-        let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
-        let socket = dir.path().join("s.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let daemon = thread::spawn(move || {
-            let (mut old, _) = listener.accept().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::read_frame(&mut old).unwrap().unwrap();
-            proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
-            proto::write_replay(&mut old, b"").unwrap();
-            let moving = Moving {
-                offset: 0,
-                wait_ms: 5000,
-            };
-            proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
-            old.shutdown(Shutdown::Write).unwrap();
-            let (mut new, _) = listener.accept().unwrap();
-            proto::read_frame(&mut new).unwrap().unwrap();
-            proto::read_frame(&mut new).unwrap().unwrap();
-            proto::write_json(&mut new, Tag::Attached, &attached(1, 50, false)).unwrap();
-            proto::write_replay(&mut new, b"z").unwrap();
-        });
-        let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
-        let Parts {
-            mut reader,
-            mut writer,
-            ..
-        } = client.into_parts().unwrap();
-        match reader.next_event() {
-            Err(ClientError::MoveFailed(why)) => assert!(why.contains("byte 0"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        assert!(matches!(writer.send(b"x"), Err(ClientError::MoveFailed(_))));
-        daemon.join().unwrap();
     }
 
     /// A daemon that stops reading the first connection until told a write
@@ -2671,41 +1729,987 @@ mod tests {
         (reader, writer, armed)
     }
 
-    /// A write cut on the old connection marks only that connection: once a
-    /// move lands, input goes out on the new one.
-    #[test]
-    fn a_write_cut_before_a_move_does_not_break_the_line_after_it() {
-        let (_dir, socket, cut, daemon) = moves_after_a_cut(|mut new| {
-            let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
-            assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
-        });
-        let (_reader, mut writer, _) = cut_then_followed(&socket, &cut, Duration::from_secs(5));
-        let after = writer.send(b"after");
-        assert!(after.is_ok(), "input after the move: {after:?}");
-        daemon.join().unwrap();
-    }
+    mod real_wait {
+        use super::*;
 
-    /// A stall wait armed by a cut on the old connection, and ending after a
-    /// move landed, never ends the connection the move put in place.
-    #[test]
-    fn a_stall_wait_armed_before_a_move_never_ends_the_new_connection() {
-        // Long enough that only a hung runner has the wait end before the
-        // move lands; the move landing is awaited, never slept for.
-        let wait = Duration::from_secs(3);
-        let (late, send_late) = std::sync::mpsc::channel::<()>();
-        let (_dir, socket, cut, daemon) = moves_after_a_cut(move |mut new| {
-            send_late.recv().unwrap();
-            // A connection ended meanwhile fails this write; the reading
-            // half then says what it heard.
-            let _ = proto::write_frame(&mut new, Tag::Output, b"late");
-        });
-        let (mut reader, _writer, armed) = cut_then_followed(&socket, &cut, wait);
-        // The move has landed; the stall wait has ended once this passes.
-        let ended = armed + wait + Duration::from_millis(500);
-        thread::sleep(ended.saturating_duration_since(Instant::now()));
-        late.send(()).unwrap();
-        let heard = reader.next_event();
-        daemon.join().unwrap();
-        assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
+        /// A bare close says how it showed, and a read counts the bytes of the
+        /// frame that came before it: none at a clean end between frames, some
+        /// when a header is cut. Catches: two ends that read alike, or a count
+        /// that misses part of a frame.
+        #[test]
+        fn a_bare_close_says_how_it_showed_and_how_much_of_the_frame_came() {
+            let cases = [
+                (Gone::EndBeforeFrame, "end of file before a frame"),
+                (Gone::CutShort, "end of file part way through a frame"),
+                (Gone::Reset, "connection reset"),
+                (Gone::BrokenPipe, "broken pipe"),
+            ];
+            for (gone, words) in cases {
+                assert_eq!(
+                    ClientError::DaemonGone(gone).to_string(),
+                    format!("the session daemon closed the connection ({words})"),
+                    "{gone:?}"
+                );
+            }
+            for (case, sent) in [("a clean end", &[][..]), ("a cut header", &[1, 0, 0][..])] {
+                let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+                std::io::Write::write_all(&mut theirs, sent).unwrap();
+                drop(theirs);
+                let (read, arrived) = read_frame_counted(&mut ours, Duration::from_secs(5));
+                let gone = if sent.is_empty() {
+                    Gone::EndBeforeFrame
+                } else {
+                    Gone::CutShort
+                };
+                assert!(
+                    matches!(read, Err(ClientError::DaemonGone(g)) if g == gone),
+                    "{case}: {read:?}"
+                );
+                assert_eq!(arrived, sent.len(), "{case}");
+            }
+            let cut = ClientError::DaemonGone(Gone::CutShort);
+            let cases = [
+                (
+                    "new",
+                    "move",
+                    ": its first read on the new connection of a move (descriptor 7) failed with 3 \
+                 byte(s) of the frame in: the session daemon closed the connection (end of file \
+                 part way through a frame)",
+                ),
+                (
+                    "old",
+                    "rejoin",
+                    ": its first read on the old connection of a rejoin (descriptor 7) failed with 3 \
+                 byte(s) of the frame in: the session daemon closed the connection (end of file \
+                 part way through a frame)",
+                ),
+            ];
+            for (which, reason, ends) in cases {
+                let line = move_read_words("count", which, reason, 7, 3, &cut);
+                assert!(
+                    line.starts_with("hylla-sessions: a client of \"count\" in pid "),
+                    "{line}"
+                );
+                assert!(line.ends_with(ends), "{line}");
+            }
+        }
+
+        /// A daemon that answers a launch ask and closes before the asker sets its wait is still
+        /// heard: the answer is read. Fails when that close reads as "the agent may have started",
+        /// which is what a launch that was answered would then tell its caller.
+        #[test]
+        fn a_launch_answer_sent_before_the_asker_sets_its_wait_is_read() {
+            let wait = Duration::from_secs(10);
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (closed, was_closed) = std::sync::mpsc::channel();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(wait)).unwrap();
+                for expected in [Tag::Hello, Tag::AgentLaunch] {
+                    match proto::read_frame(&mut stream).unwrap() {
+                        Some((tag, _)) if tag == expected => {}
+                        other => panic!(
+                            "expected {expected:?}, read {:?}",
+                            other.map(|(tag, _)| tag)
+                        ),
+                    }
+                }
+                let answer = AgentLaunchAnswer::Refused {
+                    code: "no-such-type".into(),
+                    words: "no agent type is named builder".into(),
+                };
+                proto::write_json(&mut stream, Tag::AgentLaunched, &answer).unwrap();
+                drop(stream);
+                closed.send(()).unwrap();
+            });
+            let ask = AgentLaunchAsk {
+                agent_type: "builder".into(),
+                name: "b-ada".into(),
+                prompt: "the work".into(),
+                folder: "/work".into(),
+                space: None,
+                ..AgentLaunchAsk::default()
+            };
+            let answer = agent_launch_after(&socket, &ask, wait, || {
+                was_closed
+                    .recv_timeout(wait)
+                    .expect("the daemon answered and closed");
+            });
+            daemon.join().unwrap();
+            match answer {
+                Ok(AgentLaunchAnswer::Refused { code, .. }) => assert_eq!(code, "no-such-type"),
+                Ok(_) => panic!("another answer than the one sent"),
+                Err(e) => panic!("the answer that was sent was not read: {e}"),
+            }
+        }
+
+        /// The wait for word of a stall belongs to one cut: once the line was
+        /// mended and cut again, the first cut's wait ends nothing, and only the
+        /// second cut's wait ends the connection.
+        #[test]
+        fn a_stall_wait_from_an_earlier_cut_never_ends_a_later_one() {
+            let wait = Duration::from_millis(3000);
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            let line = Arc::new(Mutex::new(Line {
+                stream,
+                timeout: Duration::from_millis(20),
+                broken: None,
+                stall: Some(Stall {
+                    margin: wait,
+                    fallback: Duration::ZERO,
+                }),
+                daemon_bound: None,
+                cuts: 0,
+                waiting: None,
+            }));
+            let mut writer = Writer {
+                line: line.clone(),
+                ends: Arc::default(),
+            };
+            let big = vec![b'a'; 1024 * 1024];
+            assert!(matches!(
+                writer.send(&big),
+                Err(ClientError::NoReply { .. })
+            ));
+            // Mended as a rejoin mends it, most of a wait later: the first cut's
+            // wait ends after the mend, and nine tenths of a wait before the
+            // second's can, so only a scheduler that late could hide a stale end.
+            thread::sleep(wait * 9 / 10);
+            lock(&line).broken = None;
+            let second = Instant::now();
+            assert!(matches!(
+                writer.send(&big),
+                Err(ClientError::NoReply { .. })
+            ));
+
+            // A wait never ends early, however loaded the machine: only the
+            // second cut's, begun after `second`, may end the line.
+            let ended_at = loop {
+                if ended(&mut peer) {
+                    break Instant::now();
+                }
+                assert!(
+                    second.elapsed() < wait * 10,
+                    "the second cut's wait never ended the line"
+                );
+                thread::sleep(Duration::from_millis(10));
+            };
+            assert!(
+                ended_at >= second + wait,
+                "the line ended {:?} into the second cut's wait of {wait:?}",
+                ended_at - second
+            );
+        }
+
+        /// A connection both halves let go of closes at once, though a cut on it
+        /// still waits for word of a stall: the wait never keeps its socket open.
+        #[test]
+        fn a_stall_wait_never_keeps_a_dropped_connection_open() {
+            let wait = Duration::from_secs(30);
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            let mut writer = Writer {
+                line: Arc::new(Mutex::new(Line {
+                    stream,
+                    timeout: Duration::from_millis(20),
+                    broken: None,
+                    stall: Some(Stall {
+                        margin: wait,
+                        fallback: Duration::ZERO,
+                    }),
+                    daemon_bound: None,
+                    cuts: 0,
+                    waiting: None,
+                })),
+                ends: Arc::default(),
+            };
+            assert!(matches!(
+                writer.send(&vec![b'a'; 1024 * 1024]),
+                Err(ClientError::NoReply { .. })
+            ));
+            drop(writer);
+            let dropped = Instant::now();
+            while !ended(&mut peer) {
+                assert!(
+                    dropped.elapsed() < Duration::from_secs(3),
+                    "the socket stayed open after both halves were dropped"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// Letting go while the reading half attaches again, after a stall, to a
+        /// daemon that has not answered yet: the let-go returns at once, the
+        /// attach in flight ends, and the reading half says it was let go of.
+        #[test]
+        fn letting_go_during_an_attach_again_returns_at_once_and_ends_the_attach() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (asked, attaching) = std::sync::mpsc::channel();
+            let (go, ready) = std::sync::mpsc::channel::<()>();
+            let daemon = thread::spawn(move || {
+                let (mut first, _) = listener.accept().unwrap();
+                for want in [Tag::Hello, Tag::Open] {
+                    assert_eq!(proto::read_frame(&mut first).unwrap().unwrap().0, want);
+                }
+                proto::write_json(&mut first, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut first, b"").unwrap();
+                ready.recv().unwrap();
+                let stalled = InputStalled {
+                    undelivered: 1,
+                    waited_ms: 10,
+                };
+                proto::write_json(&mut first, Tag::InputStalled, &stalled).unwrap();
+                drop(first);
+                let (mut again, _) = listener.accept().unwrap();
+                for want in [Tag::Hello, Tag::Attach] {
+                    assert_eq!(proto::read_frame(&mut again).unwrap().unwrap().0, want);
+                }
+                // Never answers: the attach waits on it.
+                asked.send(()).unwrap();
+                again
+            });
+            let timeout = Duration::from_secs(10);
+            let client = Client::open(&socket, &shell(), timeout).unwrap();
+            let Parts {
+                mut reader, writer, ..
+            } = client.into_parts().unwrap();
+            let (told, hear) = std::sync::mpsc::channel();
+            let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
+            go.send(()).unwrap();
+            attaching.recv_timeout(timeout).unwrap();
+            let mut again = daemon.join().unwrap();
+
+            let from = Instant::now();
+            let let_go = writer.disconnect();
+            let took = from.elapsed();
+            let heard = hear.recv_timeout(timeout * 2);
+            reading.join().unwrap();
+            assert!(let_go.is_ok(), "{let_go:?}");
+            assert!(
+                took < Duration::from_secs(2),
+                "letting go waited {took:?} on the attach"
+            );
+            assert!(
+                matches!(
+                    &heard,
+                    Ok(Err(ClientError::InputStalled { why, .. })) if why == "this connection was let go of"
+                ),
+                "{heard:?}"
+            );
+            assert!(
+                from.elapsed() < Duration::from_secs(2),
+                "the reading half heard of the let-go {:?} after it",
+                from.elapsed()
+            );
+            assert!(ended(&mut again), "the attach in flight was left open");
+        }
+
+        /// Letting go ends the attached connection itself, both halves: the
+        /// daemon hears the end, the reading half stops waiting, and letting go
+        /// again of a connection already ended is no error.
+        #[test]
+        fn letting_go_ends_the_attached_connection_and_twice_is_no_error() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                attach_one(&mut stream);
+                // Reads to the end the client's let-go makes.
+                while let Ok(Some(_)) = proto::read_frame(&mut stream) {}
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let Parts {
+                mut reader, writer, ..
+            } = client.into_parts().unwrap();
+            let (told, hear) = std::sync::mpsc::channel();
+            let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
+            writer.disconnect().unwrap();
+            let heard = hear.recv_timeout(Duration::from_secs(5));
+            assert!(heard.as_ref().is_ok_and(Result::is_err), "{heard:?}");
+            reading.join().unwrap();
+            daemon.join().unwrap();
+            let again = writer.disconnect();
+            assert!(again.is_ok(), "{again:?}");
+        }
+
+        /// A signal that interrupts the wait for output is no error: the wait
+        /// goes on, and ends as a quiet spell.
+        #[test]
+        fn a_signal_during_the_wait_for_output_is_no_error() {
+            // SAFETY: a handler that does nothing, for a signal only this test sends.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = ignore as *const () as usize;
+                assert_eq!(
+                    libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
+                    0
+                );
+            }
+            let (stream, _peer) = UnixStream::pair().unwrap();
+            // SAFETY: the calling thread's own handle.
+            let me = unsafe { libc::pthread_self() } as usize;
+            let poke = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                // SAFETY: `me` is the waiting test thread, alive until `poke` is joined.
+                unsafe { libc::pthread_kill(me as libc::pthread_t, libc::SIGUSR1) };
+            });
+            let quiet = readable(&stream, Duration::from_millis(400));
+            poke.join().unwrap();
+            assert!(matches!(quiet, Ok(false)), "{quiet:?}");
+        }
+
+        /// A connection quiet for the declared time asks, on a new connection,
+        /// whether the daemon still answers; one that does not answer within the
+        /// bound ends the reading half, saying both times, never left dark.
+        #[test]
+        fn a_quiet_connection_to_a_daemon_that_does_not_answer_a_check_ends_loudly() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (held, hold) = std::sync::mpsc::channel();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                attach_one(&mut stream);
+                // Hung: it accepts nothing more, and says nothing more.
+                held.send((listener, stream)).unwrap();
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let _hung = hold.recv().unwrap();
+            daemon.join().unwrap();
+            let mut reader = client.into_parts().unwrap().reader;
+            let (quiet, within) = (Duration::from_millis(200), Duration::from_millis(300));
+            reader.set_liveness(quiet, within);
+            let from = Instant::now();
+            let heard = reader.next_event();
+            let took = from.elapsed();
+            assert!(
+                matches!(
+                    &heard,
+                    Err(ClientError::DaemonUnanswered { quiet: q, waited, .. })
+                        if *q == quiet && *waited == within
+                ),
+                "{heard:?}"
+            );
+            assert!(
+                took >= quiet + within && took < Duration::from_secs(5),
+                "ended {took:?} after the read began"
+            );
+        }
+
+        /// The edge the check cannot see, as it is today: a daemon that answers
+        /// the check while this session's own connection says nothing (one
+        /// session's stuck thread). The reading half waits on, dark, through every
+        /// check, and reads what comes once the connection speaks.
+        #[test]
+        fn a_quiet_connection_to_a_daemon_that_answers_the_check_waits_on() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let checks = 3;
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                attach_one(&mut stream);
+                for _ in 0..checks {
+                    let (mut check, _) = listener.accept().unwrap();
+                    let (tag, _) = proto::read_frame(&mut check).unwrap().unwrap();
+                    assert_eq!(tag, Tag::Identify);
+                    proto::write_json(&mut check, Tag::Identity, &identity_of(7)).unwrap();
+                }
+                proto::write_frame(&mut stream, Tag::Output, b"late").unwrap();
+                stream
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let mut reader = client.into_parts().unwrap().reader;
+            let quiet = Duration::from_millis(150);
+            reader.set_liveness(quiet, Duration::from_secs(2));
+            let from = Instant::now();
+            let heard = reader.next_event();
+            let _open = daemon.join().unwrap();
+            assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
+            assert!(from.elapsed() >= quiet * checks, "{:?}", from.elapsed());
+        }
+
+        /// A known gap, as it is today: the check runs only between frames, so a
+        /// daemon that stops part way through one holds the read past every
+        /// check; its end, when it comes, is still heard.
+        #[test]
+        fn a_daemon_stopped_inside_a_frame_holds_the_read_past_the_check() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (held, hold) = std::sync::mpsc::channel();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                attach_one(&mut stream);
+                // The header of a ten-byte frame, and nothing of its body.
+                std::io::Write::write_all(&mut stream, &[Tag::Output as u8, 0, 0, 0, 10]).unwrap();
+                held.send((listener, stream)).unwrap();
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let (listener, stream) = hold.recv().unwrap();
+            daemon.join().unwrap();
+            let mut reader = client.into_parts().unwrap().reader;
+            reader.set_liveness(Duration::from_millis(100), Duration::from_millis(200));
+            let (told, hear) = std::sync::mpsc::channel();
+            let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
+            assert!(
+                hear.recv_timeout(Duration::from_millis(1500)).is_err(),
+                "the read inside a frame ended: the gap is closed, so this test is stale"
+            );
+            drop((listener, stream));
+            let heard = hear.recv_timeout(Duration::from_secs(5)).unwrap();
+            reading.join().unwrap();
+            assert!(
+                matches!(heard, Err(ClientError::DaemonGone(Gone::CutShort))),
+                "{heard:?}"
+            );
+        }
+
+        /// The daemon a connection attaches to again says its own input bound, as
+        /// a newer one taking over can: the stall wait follows it, never the
+        /// bound of the daemon first attached.
+        #[test]
+        fn the_stall_wait_follows_the_bound_of_the_daemon_attached_again() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (held, hold) = std::sync::mpsc::channel();
+            let (go, ready) = std::sync::mpsc::channel::<()>();
+            let daemon = thread::spawn(move || {
+                let (mut first, _) = listener.accept().unwrap();
+                for want in [Tag::Hello, Tag::Open] {
+                    assert_eq!(proto::read_frame(&mut first).unwrap().unwrap().0, want);
+                }
+                let started = Attached {
+                    input_timeout_ms: Some(100_000),
+                    ..attached(0, 0, false)
+                };
+                proto::write_json(&mut first, Tag::Attached, &started).unwrap();
+                proto::write_replay(&mut first, b"").unwrap();
+                // Once the client has split: a socket both sides have shut can
+                // no longer be configured.
+                ready.recv().unwrap();
+                let stalled = InputStalled {
+                    undelivered: 1,
+                    waited_ms: 100_000,
+                };
+                proto::write_json(&mut first, Tag::InputStalled, &stalled).unwrap();
+                drop(first);
+                let (mut again, _) = listener.accept().unwrap();
+                for want in [Tag::Hello, Tag::Attach] {
+                    assert_eq!(proto::read_frame(&mut again).unwrap().unwrap().0, want);
+                }
+                let newer = Attached {
+                    input_timeout_ms: Some(2000),
+                    ..attached(0, 0, true)
+                };
+                proto::write_json(&mut again, Tag::Attached, &newer).unwrap();
+                proto::write_replay(&mut again, b"").unwrap();
+                held.send(again).unwrap();
+            });
+            let margin = Duration::from_millis(300);
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let Parts {
+                mut reader,
+                mut writer,
+                ..
+            } = client.into_parts().unwrap();
+            writer.set_stall_wait(margin, Duration::from_secs(9));
+            assert_eq!(
+                writer.stall_wait(),
+                Some(Duration::from_millis(100_000) + margin)
+            );
+
+            go.send(()).unwrap();
+            let heard = reader.next_event();
+            assert!(matches!(heard, Ok(Event::InputDropped { .. })), "{heard:?}");
+            let _open = hold.recv().unwrap();
+            daemon.join().unwrap();
+            assert_eq!(
+                writer.stall_wait(),
+                Some(Duration::from_millis(2000) + margin)
+            );
+        }
+
+        /// An older daemon says nothing of its input bound: the stall wait is the
+        /// caller's fallback and margin.
+        #[test]
+        fn the_stall_wait_falls_back_where_the_daemon_does_not_say_its_bound() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (held, hold) = std::sync::mpsc::channel();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                for want in [Tag::Hello, Tag::Open] {
+                    assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, want);
+                }
+                proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut stream, b"").unwrap();
+                held.send(stream).unwrap();
+            });
+            let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let _open = hold.recv().unwrap();
+            daemon.join().unwrap();
+            assert_eq!(client.attached().input_timeout_ms, None);
+            client
+                .writer
+                .set_stall_wait(Duration::from_millis(300), Duration::from_secs(9));
+            assert_eq!(
+                client.writer.stall_wait(),
+                Some(Duration::from_secs(9) + Duration::from_millis(300))
+            );
+        }
+
+        /// A refusal after attaching carries the daemon's reason to the app, which
+        /// must not mistake it for a dead daemon or a protocol fault.
+        #[test]
+        fn a_refusal_after_attaching_is_refused_with_the_reason() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(tag, Tag::Hello);
+                let (tag, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                assert_eq!(tag, Tag::Open);
+                proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut stream, b"").unwrap();
+                let why = Refused {
+                    message: "the terminal failed".into(),
+                };
+                proto::write_json(&mut stream, Tag::Refused, &why).unwrap();
+            });
+            let mut client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            daemon.join().unwrap();
+            match client.next_event() {
+                Err(ClientError::Refused(message)) => assert_eq!(message, "the terminal failed"),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// Every request opens with this client's protocol, and a daemon of
+        /// another one is reported as a mismatch naming both and the daemon's
+        /// pid, never as a refusal, a dead daemon or a garbled frame.
+        #[test]
+        fn a_daemon_of_another_protocol_is_reported_as_a_mismatch_by_every_request() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let mut said = Vec::new();
+                for _ in 0..3 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (tag, body) = proto::read_frame(&mut stream).unwrap().unwrap();
+                    assert_eq!(tag, Tag::Hello);
+                    said.push(proto::parse::<Hello>(tag, &body).unwrap().protocol);
+                    let theirs = Mismatch {
+                        protocol: PROTOCOL + 1,
+                        pid: 4242,
+                    };
+                    proto::write_json(&mut stream, Tag::Mismatch, &theirs).unwrap();
+                }
+                said
+            });
+            let timeout = Duration::from_secs(5);
+            let results = [
+                Client::open(&socket, &shell(), timeout).map(drop),
+                list(&socket, timeout).map(drop),
+                dismiss(&socket, "s", Duration::ZERO, timeout).map(drop),
+            ];
+            assert_eq!(daemon.join().unwrap(), [PROTOCOL; 3]);
+            for got in results {
+                match got {
+                    Err(ClientError::ProtocolMismatch {
+                        daemon,
+                        client,
+                        pid,
+                    }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+
+        /// It fails when a daemon that cannot read the watch is not told apart
+        /// from one that refuses for another reason: only the first is too old.
+        #[test]
+        fn a_watch_refused_as_an_unknown_frame_is_not_supported_and_any_other_refusal_stays() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let old_words = format!(
+                "the session daemon cannot read a frame on this connection: {}; any session keeps \
+             running",
+                ProtoError::UnknownTag(Tag::Watch as u8)
+            );
+            let answers = [old_words, "another user's client".to_owned()];
+            let daemon = thread::spawn(move || {
+                for message in answers {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                    assert_eq!(hello, Tag::Hello);
+                    let (asked, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                    assert_eq!(asked, Tag::Watch);
+                    proto::write_json(&mut stream, Tag::Refused, &Refused { message }).unwrap();
+                }
+            });
+            let timeout = Duration::from_secs(5);
+            match watch(&socket, timeout) {
+                Err(ClientError::NotSupported(why)) => assert!(why.contains("tag 35"), "{why}"),
+                Ok(_) => panic!("an old daemon was said to watch"),
+                Err(e) => panic!("{e:?}"),
+            }
+            match watch(&socket, timeout) {
+                Err(ClientError::Refused(why)) => assert_eq!(why, "another user's client"),
+                Ok(_) => panic!("a refusing daemon was said to watch"),
+                Err(e) => panic!("{e:?}"),
+            }
+            daemon.join().unwrap();
+        }
+
+        #[test]
+        fn a_buffered_matching_announcement_survives_the_peer_closing() {
+            for remaining in [Duration::from_secs(1), Duration::ZERO] {
+                let dir = tempfile::tempdir().unwrap();
+                let socket = dir.path().join("s.sock");
+                let listener = UnixListener::bind(&socket).unwrap();
+                let daemon = thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    for expected in [Tag::Hello, Tag::Watch] {
+                        assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
+                    }
+                    proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
+                    let tab = Listed {
+                        session: "desktop-2".into(),
+                        ..Listed::default()
+                    };
+                    proto::write_json(&mut stream, Tag::Opened, &tab).unwrap();
+                });
+                let watching = watch(&socket, Duration::from_secs(5)).unwrap();
+                daemon.join().unwrap();
+                let result = watching.wait_for_session("desktop-2", Instant::now() + remaining);
+                assert!(result.is_ok(), "remaining {remaining:?}: {result:?}");
+            }
+        }
+
+        #[test]
+        fn a_partial_announcement_cannot_outlive_the_session_wait() {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                for expected in [Tag::Hello, Tag::Watch] {
+                    assert_eq!(proto::read_frame(&mut stream).unwrap().unwrap().0, expected);
+                }
+                proto::write_frame(&mut stream, Tag::Watching, &[]).unwrap();
+                io::Write::write_all(&mut stream, &[0]).unwrap();
+                let _ = held.recv_timeout(Duration::from_secs(2));
+            });
+            let watch = watch(&socket, Duration::from_secs(5)).unwrap();
+            let answer =
+                watch.wait_for_session("desktop-2", Instant::now() + Duration::from_millis(100));
+            drop(release);
+            daemon.join().unwrap();
+            assert!(
+                matches!(answer, Err(ClientError::NoReply { .. })),
+                "{answer:?}"
+            );
+        }
+
+        /// A daemon that answers the greeting and closes before the request is
+        /// written: the request meets a closed socket, and the answer already
+        /// waiting is still what the caller is told.
+        #[test]
+        fn an_answer_that_closed_the_socket_before_the_request_is_still_reported() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (closed, gone) = std::sync::mpsc::channel();
+            let daemon = thread::spawn(move || {
+                let theirs = Mismatch {
+                    protocol: PROTOCOL + 1,
+                    pid: 4242,
+                };
+                let why = Refused {
+                    message: "another user's client".into(),
+                };
+                let answers = [
+                    (Tag::Mismatch, serde_json::to_vec(&theirs).unwrap()),
+                    (Tag::Refused, serde_json::to_vec(&why).unwrap()),
+                ];
+                for (tag, body) in answers {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let (hello, _) = proto::read_frame(&mut stream).unwrap().unwrap();
+                    assert_eq!(hello, Tag::Hello);
+                    proto::write_frame(&mut stream, tag, &body).unwrap();
+                    drop(stream);
+                    closed.send(()).unwrap();
+                }
+            });
+            let timeout = Duration::from_secs(5);
+            let request = || {
+                let mut conn = Conn::connect(&socket, timeout).unwrap();
+                gone.recv_timeout(timeout).unwrap();
+                conn.write_json(Tag::Open, &shell())
+                    .and_then(|()| conn.frame())
+                    .map(drop)
+            };
+            match request() {
+                Err(ClientError::ProtocolMismatch {
+                    daemon,
+                    client,
+                    pid,
+                }) => assert_eq!((daemon, client, pid), (PROTOCOL + 1, PROTOCOL, 4242)),
+                other => panic!("{other:?}"),
+            }
+            match request() {
+                Err(ClientError::Refused(message)) => assert_eq!(message, "another user's client"),
+                other => panic!("{other:?}"),
+            }
+            daemon.join().unwrap();
+        }
+
+        /// A moved client sends the rest of its input and closes its side on the
+        /// old connection, attaches again from exactly its offset, and hands the
+        /// caller what it missed as ordinary output; its next input goes out on
+        /// the new connection.
+        #[test]
+        fn a_moving_session_is_followed_from_the_exact_offset_with_input_kept_in_order() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let (mut old, _) = listener.accept().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::write_json(&mut old, Tag::Attached, &attached(3, 3, false)).unwrap();
+                proto::write_replay(&mut old, b"abc").unwrap();
+                proto::write_frame(&mut old, Tag::Output, b"defg").unwrap();
+                let (tag, typed) = proto::read_frame(&mut old).unwrap().unwrap();
+                assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"before"[..]));
+                let moving = Moving {
+                    offset: 7,
+                    wait_ms: 5000,
+                };
+                proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+                old.shutdown(Shutdown::Write).unwrap();
+                // Nothing else arrives on the old connection before its end.
+                assert_eq!(proto::read_frame(&mut old).unwrap(), None);
+                let (mut new, _) = listener.accept().unwrap();
+                let (tag, _) = proto::read_frame(&mut new).unwrap().unwrap();
+                assert_eq!(tag, Tag::Hello);
+                let (tag, body) = proto::read_frame(&mut new).unwrap().unwrap();
+                assert_eq!(tag, Tag::Attach);
+                let asked: AttachOnly = proto::parse(tag, &body).unwrap();
+                assert_eq!(asked.from, Some(7), "the client's own count");
+                proto::write_json(&mut new, Tag::Attached, &attached(2, 9, true)).unwrap();
+                proto::write_replay(&mut new, b"hi").unwrap();
+                proto::write_frame(&mut new, Tag::Output, b"jk").unwrap();
+                let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
+                assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let Parts {
+                mut reader,
+                mut writer,
+                replay,
+                ..
+            } = client.into_parts().unwrap();
+            assert_eq!(replay, b"abc");
+            assert_eq!(
+                reader.next_event().unwrap(),
+                Event::Output(b"defg".to_vec())
+            );
+            writer.send(b"before").unwrap();
+            assert_eq!(reader.next_event().unwrap(), Event::Output(b"hi".to_vec()));
+            assert_eq!(reader.next_event().unwrap(), Event::Output(b"jk".to_vec()));
+            writer.send(b"after").unwrap();
+            daemon.join().unwrap();
+        }
+
+        /// A session that ended during a move is told of its exit by the new
+        /// daemon, which closes the connection straight after: the follow still
+        /// lands, and the exit reaches the caller.
+        #[test]
+        fn a_session_that_ended_during_a_move_is_followed_to_its_exit() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let exit = Exited {
+                code: Some(5),
+                signal: None,
+            };
+            let daemon = thread::spawn(move || {
+                let (mut old, _) = listener.accept().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut old, b"").unwrap();
+                let moving = Moving {
+                    offset: 0,
+                    wait_ms: 5000,
+                };
+                proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+                old.shutdown(Shutdown::Write).unwrap();
+                assert_eq!(proto::read_frame(&mut old).unwrap(), None);
+                let (mut new, _) = listener.accept().unwrap();
+                proto::read_frame(&mut new).unwrap().unwrap();
+                proto::read_frame(&mut new).unwrap().unwrap();
+                proto::write_json(&mut new, Tag::Attached, &attached(0, 0, true)).unwrap();
+                proto::write_replay(&mut new, b"").unwrap();
+                proto::write_json(&mut new, Tag::Exit, &exit).unwrap();
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let mut reader = client.into_parts().unwrap().reader;
+            let heard = reader.next_event();
+            daemon.join().unwrap();
+            assert_eq!(heard.unwrap(), Event::Exit(exit));
+        }
+
+        /// Seen with the service paused (SIGSTOP): an input timed out part way
+        /// through its frame, the next frames went out after the torn one, and
+        /// once the service resumed it read them from the torn frame's middle, so
+        /// nothing typed ever reached the shell again and the pane never said so.
+        /// A write that fails ends the connection: no later input goes out, and
+        /// the reading half hears the end, so the terminal is said to be lost.
+        #[test]
+        fn an_input_cut_part_way_ends_the_connection_and_nothing_follows_it() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let (resume, paused) = std::sync::mpsc::channel::<()>();
+            let daemon = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                proto::read_frame(&mut stream).unwrap().unwrap();
+                proto::read_frame(&mut stream).unwrap().unwrap();
+                proto::write_json(&mut stream, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut stream, b"").unwrap();
+                // Paused: reads nothing until told, as a stopped process.
+                paused.recv().unwrap();
+                let mut frames = Vec::new();
+                // To the connection's end, or the first frame it cannot read.
+                while let Ok(Some((tag, body))) = proto::read_frame(&mut stream) {
+                    frames.push((tag, body.len()));
+                }
+                frames
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_millis(300)).unwrap();
+            let Parts {
+                mut reader,
+                mut writer,
+                ..
+            } = client.into_parts().unwrap();
+            let (told, hear) = std::sync::mpsc::channel();
+            let reading = thread::spawn(move || told.send(reader.next_event()).unwrap());
+            // More than any socket buffer holds, so the write stops part way.
+            let flood = vec![b'x'; 8 << 20];
+            let cut = writer.send(&flood);
+            let after = writer.send(b"after");
+            let heard = hear.recv_timeout(Duration::from_secs(5));
+            // Bounded either way: a reading half still waiting is let go here.
+            writer.disconnect().unwrap();
+            resume.send(()).unwrap();
+            let frames = daemon.join().unwrap();
+            reading.join().unwrap();
+            let heard = heard.map_err(|e| format!("the reading half heard nothing: {e}"));
+            assert!(
+                matches!(cut, Err(ClientError::NoReply { .. }))
+                    && after.is_err()
+                    && heard.as_ref().is_ok_and(Result::is_err)
+                    && !frames.iter().any(|(_, len)| *len == b"after".len()),
+                "cut {cut:?}\nafter {after:?}\nheard {heard:?}\nframes {frames:?}"
+            );
+        }
+
+        /// A new daemon that no longer holds the client's offset cannot resume
+        /// it exactly; the client says so rather than show a screen with a hole
+        /// or a repeat in it.
+        #[test]
+        fn a_move_that_cannot_resume_exactly_fails_loudly_and_input_fails_with_it() {
+            let dir = tempfile::Builder::new().prefix("hs").tempdir().unwrap();
+            let socket = dir.path().join("s.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let daemon = thread::spawn(move || {
+                let (mut old, _) = listener.accept().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::read_frame(&mut old).unwrap().unwrap();
+                proto::write_json(&mut old, Tag::Attached, &attached(0, 0, false)).unwrap();
+                proto::write_replay(&mut old, b"").unwrap();
+                let moving = Moving {
+                    offset: 0,
+                    wait_ms: 5000,
+                };
+                proto::write_json(&mut old, Tag::Moving, &moving).unwrap();
+                old.shutdown(Shutdown::Write).unwrap();
+                let (mut new, _) = listener.accept().unwrap();
+                proto::read_frame(&mut new).unwrap().unwrap();
+                proto::read_frame(&mut new).unwrap().unwrap();
+                proto::write_json(&mut new, Tag::Attached, &attached(1, 50, false)).unwrap();
+                proto::write_replay(&mut new, b"z").unwrap();
+            });
+            let client = Client::open(&socket, &shell(), Duration::from_secs(5)).unwrap();
+            let Parts {
+                mut reader,
+                mut writer,
+                ..
+            } = client.into_parts().unwrap();
+            match reader.next_event() {
+                Err(ClientError::MoveFailed(why)) => assert!(why.contains("byte 0"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(writer.send(b"x"), Err(ClientError::MoveFailed(_))));
+            daemon.join().unwrap();
+        }
+
+        /// A write cut on the old connection marks only that connection: once a
+        /// move lands, input goes out on the new one.
+        #[test]
+        fn a_write_cut_before_a_move_does_not_break_the_line_after_it() {
+            let (_dir, socket, cut, daemon) = moves_after_a_cut(|mut new| {
+                let (tag, typed) = proto::read_frame(&mut new).unwrap().unwrap();
+                assert_eq!((tag, typed.as_slice()), (Tag::Input, &b"after"[..]));
+            });
+            let (_reader, mut writer, _) = cut_then_followed(&socket, &cut, Duration::from_secs(5));
+            let after = writer.send(b"after");
+            assert!(after.is_ok(), "input after the move: {after:?}");
+            daemon.join().unwrap();
+        }
+
+        /// A stall wait armed by a cut on the old connection, and ending after a
+        /// move landed, never ends the connection the move put in place.
+        #[test]
+        fn a_stall_wait_armed_before_a_move_never_ends_the_new_connection() {
+            // Long enough that only a hung runner has the wait end before the
+            // move lands; the move landing is awaited, never slept for.
+            let wait = Duration::from_secs(3);
+            let (late, send_late) = std::sync::mpsc::channel::<()>();
+            let (_dir, socket, cut, daemon) = moves_after_a_cut(move |mut new| {
+                send_late.recv().unwrap();
+                // A connection ended meanwhile fails this write; the reading
+                // half then says what it heard.
+                let _ = proto::write_frame(&mut new, Tag::Output, b"late");
+            });
+            let (mut reader, _writer, armed) = cut_then_followed(&socket, &cut, wait);
+            // The move has landed; the stall wait has ended once this passes.
+            let ended = armed + wait + Duration::from_millis(500);
+            thread::sleep(ended.saturating_duration_since(Instant::now()));
+            late.send(()).unwrap();
+            let heard = reader.next_event();
+            daemon.join().unwrap();
+            assert_eq!(heard.unwrap(), Event::Output(b"late".to_vec()));
+        }
     }
 }
