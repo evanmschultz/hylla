@@ -2821,6 +2821,7 @@ dependencies = [
  "hylla-config",
  "hylla-ingest",
  "hylla-model",
+ "hylla-notify",
  "hylla-runtime",
  "hylla-sessions",
  "hylla-settings",

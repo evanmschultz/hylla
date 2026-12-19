@@ -152,7 +152,7 @@ impl BootIdentity for SystemBoot {
 }
 
 /// The boot id `boot` reads now, when it has the shape of one. Any other text proves nothing.
-fn boot_now(boot: &dyn BootIdentity) -> Option<String> {
+pub(crate) fn boot_now(boot: &dyn BootIdentity) -> Option<String> {
     boot.current().filter(|id| is_boot_id(id))
 }
 

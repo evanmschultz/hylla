@@ -781,6 +781,8 @@ impl CoreHost {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("core-host-worker")
+            // The board watch sends phone notices from a worker, never the scheduling loop.
+            .enable_io()
             .enable_time()
             .build()?;
         let loop_runtime = tokio::runtime::Builder::new_current_thread()

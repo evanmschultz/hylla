@@ -611,7 +611,7 @@ impl Starter {
             }
             let (config, gate) = (self.config(), self.gate());
             let spawn = &mut self.spawn;
-            let pieces = registry(&self.socket);
+            let pieces = registry(&self.socket, self.fork_lock, self.sink);
             let started = panic::catch_unwind(AssertUnwindSafe(|| spawn(pieces, config, gate)));
             let error = match started {
                 Ok(Ok(host)) => {
@@ -695,10 +695,11 @@ impl Starter {
 /// The pieces the core's host runs, for the daemon that serves `socket`. Each piece of the core
 /// registers here. The audit retention needs the data root the socket sits in; a socket that is
 /// not a data root's gets none, and the hook has already said so.
-fn registry(socket: &Path) -> CoreRegistry {
+fn registry(socket: &Path, fork: &'static Mutex<()>, sink: fn(&str)) -> CoreRegistry {
     let mut registry = CoreRegistry::new();
     if let Ok(dirs) = DataDirs::of_terminal_sessions_socket(socket) {
         Arc::new(AuditRetention::in_data_root(&dirs)).register(&mut registry);
+        crate::board_notice::register(&mut registry, dirs, fork, move |line| sink(&log_line(line)));
     }
     registry
 }
