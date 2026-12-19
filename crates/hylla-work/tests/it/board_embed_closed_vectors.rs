@@ -50,43 +50,47 @@ fn print_counts(rig: &Rig, id: &NodeId, kind: &str, step: &str) -> i64 {
     open
 }
 
-#[tokio::test]
-async fn closed_vectors_after_each_edit_of_a_card() {
-    let rig = Rig::plain(false).await;
-    let (mut worker, _) = rig.worker();
-    let card = rig.card("edited", "todo", "Edited card", "words 0").await;
-    until_idle(&mut worker).await;
-    assert_eq!(print_counts(&rig, &card.id, "edit", "0"), 1);
-    for step in 1..=STEPS {
-        let now = rig.work.node(&card.id).await.expect("card");
-        rig.work
-            .revise(&now, orch(), &format!("words {step}"))
-            .await
-            .expect("edit");
+mod real_wait {
+    use super::*;
+
+    #[tokio::test]
+    async fn closed_vectors_after_each_edit_of_a_card() {
+        let rig = Rig::plain(false).await;
+        let (mut worker, _) = rig.worker();
+        let card = rig.card("edited", "todo", "Edited card", "words 0").await;
         until_idle(&mut worker).await;
-        if PRINTED.contains(&step) {
-            let open = print_counts(&rig, &card.id, "edit", &step.to_string());
-            assert_eq!(open, 1, "one open vector after edit {step}");
+        assert_eq!(print_counts(&rig, &card.id, "edit", "0"), 1);
+        for step in 1..=STEPS {
+            let now = rig.work.node(&card.id).await.expect("card");
+            rig.work
+                .revise(&now, orch(), &format!("words {step}"))
+                .await
+                .expect("edit");
+            until_idle(&mut worker).await;
+            if PRINTED.contains(&step) {
+                let open = print_counts(&rig, &card.id, "edit", &step.to_string());
+                assert_eq!(open, 1, "one open vector after edit {step}");
+            }
         }
     }
-}
 
-#[tokio::test]
-async fn closed_vectors_after_each_move_of_a_card() {
-    let rig = Rig::plain(false).await;
-    let (mut worker, _) = rig.worker();
-    let card = rig
-        .card("moved", "todo", "Moved card", "words that stay")
-        .await;
-    until_idle(&mut worker).await;
-    assert_eq!(print_counts(&rig, &card.id, "move", "0"), 1);
-    for step in 1..=STEPS {
-        let column = if step % 2 == 1 { "doing" } else { "todo" };
-        rig.move_to(&card.id, column).await;
+    #[tokio::test]
+    async fn closed_vectors_after_each_move_of_a_card() {
+        let rig = Rig::plain(false).await;
+        let (mut worker, _) = rig.worker();
+        let card = rig
+            .card("moved", "todo", "Moved card", "words that stay")
+            .await;
         until_idle(&mut worker).await;
-        if PRINTED.contains(&step) {
-            let open = print_counts(&rig, &card.id, "move", &step.to_string());
-            assert_eq!(open, 1, "one open vector after move {step}");
+        assert_eq!(print_counts(&rig, &card.id, "move", "0"), 1);
+        for step in 1..=STEPS {
+            let column = if step % 2 == 1 { "doing" } else { "todo" };
+            rig.move_to(&card.id, column).await;
+            until_idle(&mut worker).await;
+            if PRINTED.contains(&step) {
+                let open = print_counts(&rig, &card.id, "move", &step.to_string());
+                assert_eq!(open, 1, "one open vector after move {step}");
+            }
         }
     }
 }

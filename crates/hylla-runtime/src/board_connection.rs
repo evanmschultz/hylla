@@ -1614,20 +1614,24 @@ mod tests {
         );
     }
 
-    /// A runtime shut down while the check runs, the check then answering true: the identity
-    /// is committed, and the name and the folder go only after the commit. See
-    /// [`shut_down_at_the_check`] for the control.
-    #[test]
-    fn a_runtime_shut_down_before_a_true_check_commits_then_lets_go() {
-        shut_down_at_the_check(true);
-    }
+    mod real_wait {
+        use super::*;
 
-    /// A runtime shut down while the check runs, the check observing it: nothing is bound,
-    /// and the name and the folder go only after the rollback. See [`shut_down_at_the_check`]
-    /// for the control.
-    #[test]
-    fn a_runtime_shut_down_at_the_check_rolls_back_then_lets_go() {
-        shut_down_at_the_check(false);
+        /// A runtime shut down while the check runs, the check then answering true: the identity
+        /// is committed, and the name and the folder go only after the commit. See
+        /// [`shut_down_at_the_check`] for the control.
+        #[test]
+        fn a_runtime_shut_down_before_a_true_check_commits_then_lets_go() {
+            shut_down_at_the_check(true);
+        }
+
+        /// A runtime shut down while the check runs, the check observing it: nothing is bound,
+        /// and the name and the folder go only after the rollback. See [`shut_down_at_the_check`]
+        /// for the control.
+        #[test]
+        fn a_runtime_shut_down_at_the_check_rolls_back_then_lets_go() {
+            shut_down_at_the_check(false);
+        }
     }
 
     /// The written entry holds the gate's command and arguments and the data root, and nothing

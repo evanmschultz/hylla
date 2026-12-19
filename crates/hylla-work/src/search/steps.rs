@@ -289,18 +289,22 @@ mod tests {
         assert_eq!(steps.rows(), SearchRows::default());
     }
 
-    #[test]
-    fn a_step_that_works_again_adds_its_time() {
-        let steps = SearchSteps::default();
-        steps.ended(SearchStep::KeywordPart, Instant::now());
-        let first = steps.took(SearchStep::KeywordPart).expect("ended");
-        let started = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
-        steps.extend(SearchStep::KeywordPart, started);
-        let both = steps.took(SearchStep::KeywordPart).expect("ended");
-        assert!(both >= first + Duration::from_millis(2), "{both:?}");
-        steps.extend(SearchStep::Fuse, Instant::now());
-        assert!(steps.took(SearchStep::Fuse).is_some());
+    mod real_wait {
+        use super::*;
+
+        #[test]
+        fn a_step_that_works_again_adds_its_time() {
+            let steps = SearchSteps::default();
+            steps.ended(SearchStep::KeywordPart, Instant::now());
+            let first = steps.took(SearchStep::KeywordPart).expect("ended");
+            let started = Instant::now();
+            std::thread::sleep(Duration::from_millis(2));
+            steps.extend(SearchStep::KeywordPart, started);
+            let both = steps.took(SearchStep::KeywordPart).expect("ended");
+            assert!(both >= first + Duration::from_millis(2), "{both:?}");
+            steps.extend(SearchStep::Fuse, Instant::now());
+            assert!(steps.took(SearchStep::Fuse).is_some());
+        }
     }
 
     #[test]

@@ -158,64 +158,6 @@ async fn handshake_params_with(
         .collect()
 }
 
-/// ACCEPT: a declared options blob arrives verbatim, and a declaration of no
-/// pid sends `null` rather than this process's id.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_declared_handshake_reaches_the_server() {
-    let declared = json!({"preferences": {"disableAutomaticTypingAcquisition": true}});
-    let experimental = json!({"serverStatusNotification": true});
-    let params = handshake_params(Some(declared.clone()), false, Some(experimental.clone())).await;
-
-    assert_eq!(
-        params.get("initializationOptions"),
-        Some(&declared),
-        "declared initializationOptions did not reach the server: {params}"
-    );
-    assert_eq!(
-        params.pointer("/capabilities/experimental"),
-        Some(&experimental),
-        "declared experimental capabilities did not reach the server: {params}"
-    );
-    assert_eq!(
-        params.get("processId"),
-        Some(&Value::Null),
-        "`send_process_id: false` still sent a pid: {params}"
-    );
-}
-
-/// CONTROL: the same path with nothing declared sends neither declared member
-/// and this process's id, so the two columns are behaviour-neutral by default.
-/// What it does send unasked is the translator's own: the hover formats.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_undeclared_handshake_sends_only_the_translators_defaults() {
-    let params = handshake_params(None, true, None).await;
-
-    assert!(
-        params
-            .get("initializationOptions")
-            .is_none_or(Value::is_null),
-        "an undeclared options blob still sent a member: {params}"
-    );
-    assert!(
-        params
-            .pointer("/capabilities/experimental")
-            .is_none_or(Value::is_null),
-        "undeclared experimental capabilities still sent a member: {params}"
-    );
-    assert_eq!(
-        params.get("processId").and_then(Value::as_u64),
-        Some(u64::from(std::process::id())),
-        "the default stopped sending this process's id: {params}"
-    );
-    // Declared by the translator, not by a candidate: a server that is told
-    // the client reads markdown keeps a signature apart from its documentation.
-    assert_eq!(
-        params.pointer("/capabilities/textDocument/hover/contentFormat"),
-        Some(&json!(["markdown", "plaintext"])),
-        "the translated bounds stopped declaring the hover formats: {params}"
-    );
-}
-
 /// The located workspace `sh` command: each directory names its own
 /// `Cargo.toml`, as `cargo locate-project` does for a nested workspace.
 fn located(build_dir: Option<&str>) -> LspWorkspace {
@@ -235,91 +177,154 @@ fn located(build_dir: Option<&str>) -> LspWorkspace {
     }
 }
 
-/// ACCEPT: a declared project discovery runs its command in each directory
-/// asked, inside the server's workspace copy, and each distinct project gets
-/// a server of its own, told that one project at the declared
-/// pointer beside the options declared with it. CONTROL is the test above:
-/// nothing declared, one server, no member sent.
-// Races its stand-in server when many tests start at once; card
-// skip-the-lsp-handshake-test-races-its-stand-in-server-2026-11-18.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "turn back on and fix once the feature is built; card skip-the-lsp-handshake-test-races-its-stand-in-server-2026-11-18"]
-async fn each_declared_project_gets_its_own_server_told_it_at_the_pointer() {
-    let sent = handshake_params_with(
-        Some(json!({"checkOnSave": false})),
-        true,
-        None,
-        Some(located(None)),
-        &["", "app/shell"],
-    )
-    .await;
-    assert_eq!(sent.len(), 2, "one server per project: {sent:?}");
-    let mut told = Vec::new();
-    for params in &sent {
+mod real_program {
+    use super::*;
+
+    /// ACCEPT: a declared options blob arrives verbatim, and a declaration of no
+    /// pid sends `null` rather than this process's id.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declared_handshake_reaches_the_server() {
+        let declared = json!({"preferences": {"disableAutomaticTypingAcquisition": true}});
+        let experimental = json!({"serverStatusNotification": true});
+        let params =
+            handshake_params(Some(declared.clone()), false, Some(experimental.clone())).await;
+
         assert_eq!(
-            params.pointer("/initializationOptions/checkOnSave"),
-            Some(&json!(false)),
-            "the declared options were dropped: {params}"
+            params.get("initializationOptions"),
+            Some(&declared),
+            "declared initializationOptions did not reach the server: {params}"
         );
-        let linked = params
-            .pointer("/initializationOptions/linkedProjects")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("no project list sent: {params}"));
-        assert_eq!(linked.len(), 1, "one project per server: {linked:?}");
-        let root = params
-            .get("rootUri")
-            .and_then(Value::as_str)
-            .and_then(|uri| uri.strip_prefix("file://"))
-            .expect("rootUri");
-        let project = linked[0].as_str().expect("a path");
-        told.push(
-            project
-                .strip_prefix(root)
-                .expect("inside the copy")
-                .to_owned(),
+        assert_eq!(
+            params.pointer("/capabilities/experimental"),
+            Some(&experimental),
+            "declared experimental capabilities did not reach the server: {params}"
+        );
+        assert_eq!(
+            params.get("processId"),
+            Some(&Value::Null),
+            "`send_process_id: false` still sent a pid: {params}"
         );
     }
-    told.sort();
-    assert_eq!(told, ["/Cargo.toml", "/app/shell/Cargo.toml"]);
-}
 
-/// ACCEPT: a declared build directory reaches each server at its pointer, an
-/// absolute directory outside the copy the server reads, one per project so
-/// two servers never wait on one build lock. CONTROL: declared without it, no
-/// member is sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_declared_build_dir_reaches_each_server_one_per_project() {
-    let sent = handshake_params_with(
-        None,
-        true,
-        None,
-        Some(located(Some("/cargo/targetDir"))),
-        &["", "app/shell"],
-    )
-    .await;
-    let mut dirs = Vec::new();
-    for params in &sent {
-        let root = params
-            .get("rootUri")
-            .and_then(Value::as_str)
-            .and_then(|uri| uri.strip_prefix("file://"))
-            .expect("rootUri");
-        let dir = params
-            .pointer("/initializationOptions/cargo/targetDir")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("no build dir sent: {params}"))
-            .to_owned();
-        assert!(Utf8Path::new(&dir).is_absolute(), "{dir}");
-        assert!(!dir.starts_with(root), "a build dir inside the copy: {dir}");
-        dirs.push(dir);
+    /// CONTROL: the same path with nothing declared sends neither declared member
+    /// and this process's id, so the two columns are behaviour-neutral by default.
+    /// What it does send unasked is the translator's own: the hover formats.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_undeclared_handshake_sends_only_the_translators_defaults() {
+        let params = handshake_params(None, true, None).await;
+
+        assert!(
+            params
+                .get("initializationOptions")
+                .is_none_or(Value::is_null),
+            "an undeclared options blob still sent a member: {params}"
+        );
+        assert!(
+            params
+                .pointer("/capabilities/experimental")
+                .is_none_or(Value::is_null),
+            "undeclared experimental capabilities still sent a member: {params}"
+        );
+        assert_eq!(
+            params.get("processId").and_then(Value::as_u64),
+            Some(u64::from(std::process::id())),
+            "the default stopped sending this process's id: {params}"
+        );
+        // Declared by the translator, not by a candidate: a server that is told
+        // the client reads markdown keeps a signature apart from its documentation.
+        assert_eq!(
+            params.pointer("/capabilities/textDocument/hover/contentFormat"),
+            Some(&json!(["markdown", "plaintext"])),
+            "the translated bounds stopped declaring the hover formats: {params}"
+        );
     }
-    assert_eq!(dirs.len(), 2);
-    assert_ne!(dirs[0], dirs[1], "two servers share one build dir");
 
-    let control = handshake_params_with(None, true, None, Some(located(None)), &[""]).await;
-    assert!(
-        control[0].pointer("/initializationOptions/cargo").is_none(),
-        "an undeclared build dir still sent a member: {:?}",
-        control[0]
-    );
+    /// ACCEPT: a declared project discovery runs its command in each directory
+    /// asked, inside the server's workspace copy, and each distinct project gets
+    /// a server of its own, told that one project at the declared
+    /// pointer beside the options declared with it. CONTROL is the test above:
+    /// nothing declared, one server, no member sent.
+    // Races its stand-in server when many tests start at once; card
+    // skip-the-lsp-handshake-test-races-its-stand-in-server-2026-11-18.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "turn back on and fix once the feature is built; card skip-the-lsp-handshake-test-races-its-stand-in-server-2026-11-18"]
+    async fn each_declared_project_gets_its_own_server_told_it_at_the_pointer() {
+        let sent = handshake_params_with(
+            Some(json!({"checkOnSave": false})),
+            true,
+            None,
+            Some(located(None)),
+            &["", "app/shell"],
+        )
+        .await;
+        assert_eq!(sent.len(), 2, "one server per project: {sent:?}");
+        let mut told = Vec::new();
+        for params in &sent {
+            assert_eq!(
+                params.pointer("/initializationOptions/checkOnSave"),
+                Some(&json!(false)),
+                "the declared options were dropped: {params}"
+            );
+            let linked = params
+                .pointer("/initializationOptions/linkedProjects")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("no project list sent: {params}"));
+            assert_eq!(linked.len(), 1, "one project per server: {linked:?}");
+            let root = params
+                .get("rootUri")
+                .and_then(Value::as_str)
+                .and_then(|uri| uri.strip_prefix("file://"))
+                .expect("rootUri");
+            let project = linked[0].as_str().expect("a path");
+            told.push(
+                project
+                    .strip_prefix(root)
+                    .expect("inside the copy")
+                    .to_owned(),
+            );
+        }
+        told.sort();
+        assert_eq!(told, ["/Cargo.toml", "/app/shell/Cargo.toml"]);
+    }
+
+    /// ACCEPT: a declared build directory reaches each server at its pointer, an
+    /// absolute directory outside the copy the server reads, one per project so
+    /// two servers never wait on one build lock. CONTROL: declared without it, no
+    /// member is sent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declared_build_dir_reaches_each_server_one_per_project() {
+        let sent = handshake_params_with(
+            None,
+            true,
+            None,
+            Some(located(Some("/cargo/targetDir"))),
+            &["", "app/shell"],
+        )
+        .await;
+        let mut dirs = Vec::new();
+        for params in &sent {
+            let root = params
+                .get("rootUri")
+                .and_then(Value::as_str)
+                .and_then(|uri| uri.strip_prefix("file://"))
+                .expect("rootUri");
+            let dir = params
+                .pointer("/initializationOptions/cargo/targetDir")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("no build dir sent: {params}"))
+                .to_owned();
+            assert!(Utf8Path::new(&dir).is_absolute(), "{dir}");
+            assert!(!dir.starts_with(root), "a build dir inside the copy: {dir}");
+            dirs.push(dir);
+        }
+        assert_eq!(dirs.len(), 2);
+        assert_ne!(dirs[0], dirs[1], "two servers share one build dir");
+
+        let control = handshake_params_with(None, true, None, Some(located(None)), &[""]).await;
+        assert!(
+            control[0].pointer("/initializationOptions/cargo").is_none(),
+            "an undeclared build dir still sent a member: {:?}",
+            control[0]
+        );
+    }
 }

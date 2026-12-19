@@ -538,72 +538,77 @@ mod tests {
         assert_eq!(s.settings.unsent_upload(SEND).await.expect("read"), None);
     }
 
-    /// The link drops the moment the desktop names the copy's file: the
-    /// phone's call is dropped there. The save still runs to its end, so the
-    /// file is whole and recorded for the send, never an empty stray.
-    ///
-    /// One thread, so the call moves only when this test polls it and the
-    /// save only when this test yields. A try whose save finished before its
-    /// file was seen dropped nothing, so it is tried again under a new name.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_save_whose_link_drops_as_its_file_appears_still_finishes() {
-        let s = scene().await;
-        let bound = Duration::from_secs(10);
-        let mut dropped = 0;
-        for n in 0..20 {
-            let send = format!("drop-{n}");
-            let path = s.folder.join(format!("drop-{n}.png"));
-            let part = UploadPart {
-                upload: format!("u-drop-{n}"),
-                dir: s.project.display().to_string(),
-                name: format!("drop-{n}.png"),
-                offset: 0,
-                total: INKED.len() as u64,
-                send: Some(send.clone()),
-            };
-            let until = std::time::Instant::now() + bound;
-            // The call is dropped at the end of this block, as a dropped link
-            // drops it.
-            let cut = {
-                let mut call = std::pin::pin!(s.uploads.part(&s.work, &s.settings, part, INKED));
-                loop {
-                    if futures::poll!(call.as_mut()).is_ready() {
-                        break false;
+    mod real_wait {
+        use super::*;
+
+        /// The link drops the moment the desktop names the copy's file: the
+        /// phone's call is dropped there. The save still runs to its end, so the
+        /// file is whole and recorded for the send, never an empty stray.
+        ///
+        /// One thread, so the call moves only when this test polls it and the
+        /// save only when this test yields. A try whose save finished before its
+        /// file was seen dropped nothing, so it is tried again under a new name.
+        #[tokio::test(flavor = "current_thread")]
+        async fn a_save_whose_link_drops_as_its_file_appears_still_finishes() {
+            let s = scene().await;
+            let bound = Duration::from_secs(10);
+            let mut dropped = 0;
+            for n in 0..20 {
+                let send = format!("drop-{n}");
+                let path = s.folder.join(format!("drop-{n}.png"));
+                let part = UploadPart {
+                    upload: format!("u-drop-{n}"),
+                    dir: s.project.display().to_string(),
+                    name: format!("drop-{n}.png"),
+                    offset: 0,
+                    total: INKED.len() as u64,
+                    send: Some(send.clone()),
+                };
+                let until = std::time::Instant::now() + bound;
+                // The call is dropped at the end of this block, as a dropped link
+                // drops it.
+                let cut = {
+                    let mut call =
+                        std::pin::pin!(s.uploads.part(&s.work, &s.settings, part, INKED));
+                    loop {
+                        if futures::poll!(call.as_mut()).is_ready() {
+                            break false;
+                        }
+                        if path.exists() {
+                            break true;
+                        }
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "the save never named its file"
+                        );
+                        tokio::task::yield_now().await;
                     }
-                    if path.exists() {
-                        break true;
-                    }
+                };
+                if !cut {
+                    continue;
+                }
+                dropped += 1;
+                let until = std::time::Instant::now() + bound;
+                while std::fs::read(&path).ok().as_deref() != Some(INKED) {
                     assert!(
                         std::time::Instant::now() < until,
-                        "the save never named its file"
+                        "a save dropped as its file appeared left {:?}",
+                        std::fs::read(&path).ok()
                     );
-                    tokio::task::yield_now().await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-            };
-            if !cut {
-                continue;
-            }
-            dropped += 1;
-            let until = std::time::Instant::now() + bound;
-            while std::fs::read(&path).ok().as_deref() != Some(INKED) {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "a save dropped as its file appeared left {:?}",
-                    std::fs::read(&path).ok()
+                assert_eq!(
+                    s.settings
+                        .unsent_upload(&send)
+                        .await
+                        .expect("read")
+                        .map(|u| u.paths),
+                    Some(vec![path.display().to_string()]),
+                    "the finished file is recorded for its send"
                 );
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            assert_eq!(
-                s.settings
-                    .unsent_upload(&send)
-                    .await
-                    .expect("read")
-                    .map(|u| u.paths),
-                Some(vec![path.display().to_string()]),
-                "the finished file is recorded for its send"
-            );
+            assert!(dropped > 0, "no try dropped its call while the save ran");
         }
-        assert!(dropped > 0, "no try dropped its call while the save ran");
     }
 
     /// The phone comes back after the keep has passed and sends the copy it

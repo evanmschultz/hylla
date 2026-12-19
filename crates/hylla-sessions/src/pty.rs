@@ -591,82 +591,6 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    /// Many sessions starting at once: every shell must see only its own
-    /// stdio, never a PTY another session opened in the same moment.
-    #[test]
-    fn a_shell_started_alongside_others_inherits_no_other_sessions_pty() {
-        fn listed() -> usize {
-            let Pty {
-                mut master,
-                mut child,
-            } = spawn(&run(&["/bin/ls", "/dev/fd"])).expect("spawn");
-            let listed = drain(&mut master);
-            child.wait().expect("reap");
-            listed.split_whitespace().count()
-        }
-        // Started alone, a shell holds only its stdio plus what `ls` opens
-        // for itself; anything above that came from another session. A count
-        // below it is output macOS dropped when `ls` exited before the master
-        // read it, which says nothing about descriptors.
-        let alone = (0..10).map(|_| listed()).max().unwrap_or(0);
-        assert!(alone >= 3, "a lone shell listed {alone} descriptors");
-        let workers: Vec<_> = (0..8)
-            .map(|_| {
-                thread::spawn(move || {
-                    (0..40)
-                        .map(|_| listed())
-                        .filter(|&n| n > alone)
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        let leaks: Vec<usize> = workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("worker"))
-            .collect();
-        assert!(
-            leaks.is_empty(),
-            "{} of 320 shells held more than the {alone} descriptors of a lone shell: {leaks:?}",
-            leaks.len()
-        );
-    }
-
-    #[test]
-    fn input_the_shell_never_reads_stalls_within_the_timeout() {
-        // Raw mode, so the PTY holds a bounded queue and then refuses more.
-        let Pty {
-            mut master,
-            mut child,
-        } = spawn(&run(&[
-            "/bin/sh",
-            "-c",
-            "stty raw -echo; echo ready; sleep 30",
-        ]))
-        .expect("spawn");
-        let mut seen = Vec::new();
-        let mut buf = [0u8; 256];
-        while !String::from_utf8_lossy(&seen).contains("ready") {
-            let n = read_output(&mut master, &mut buf).expect("read");
-            assert!(n > 0, "the shell ended early");
-            seen.extend_from_slice(&buf[..n]);
-        }
-        let started = Instant::now();
-        let result = write_input(&mut master, &[b'a'; 64 * 1024], Duration::from_millis(300));
-        let took = started.elapsed();
-        child.kill().expect("kill");
-        child.wait().expect("reap");
-        match result {
-            Err(InputError::Stalled { undelivered }) => {
-                assert!(undelivered > 0 && undelivered < 64 * 1024, "{undelivered}");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(
-            took >= Duration::from_millis(300) && took < Duration::from_secs(3),
-            "{took:?}"
-        );
-    }
-
     /// Script only the OS write/readiness boundary; the production loop must
     /// renew its inactivity deadline without relying on reader scheduling.
     #[test]
@@ -718,91 +642,176 @@ mod tests {
         assert!(clock.get().duration_since(start) > timeout * 2);
     }
 
-    #[test]
-    fn input_resumes_when_the_real_pty_reader_drains_it() {
-        let (master, slave) = open_pty(80, 24).expect("openpty");
-        // SAFETY: termios acts only on this test's live slave descriptor.
-        unsafe {
-            let mut mode: libc::termios = std::mem::zeroed();
-            assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut mode), 0);
-            libc::cfmakeraw(&mut mode);
-            assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &mode), 0);
+    mod real_wait {
+        use super::*;
+
+        #[test]
+        fn input_resumes_when_the_real_pty_reader_drains_it() {
+            let (master, slave) = open_pty(80, 24).expect("openpty");
+            // SAFETY: termios acts only on this test's live slave descriptor.
+            unsafe {
+                let mut mode: libc::termios = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(slave.as_raw_fd(), &mut mode), 0);
+                libc::cfmakeraw(&mut mode);
+                assert_eq!(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &mode), 0);
+            }
+            set_nonblocking(master.as_raw_fd()).expect("nonblocking");
+            let input: Vec<u8> = (0..64 * 1024).map(|n| (n % 251) as u8).collect();
+            let expected = input.clone();
+            let (ready, started) = std::sync::mpsc::sync_channel(0);
+            let reader = thread::spawn(move || {
+                let mut slave = File::from(slave);
+                ready.send(()).expect("reader ready");
+                let mut received = vec![0; expected.len()];
+                std::io::Read::read_exact(&mut slave, &mut received).expect("read whole input");
+                assert_eq!(received, expected);
+            });
+            started.recv().expect("reader ready before writing");
+            let mut master = File::from(master);
+            write_input(&mut master, &input, Duration::from_millis(400))
+                .expect("real PTY progress");
+            reader.join().expect("reader completed");
         }
-        set_nonblocking(master.as_raw_fd()).expect("nonblocking");
-        let input: Vec<u8> = (0..64 * 1024).map(|n| (n % 251) as u8).collect();
-        let expected = input.clone();
-        let (ready, started) = std::sync::mpsc::sync_channel(0);
-        let reader = thread::spawn(move || {
-            let mut slave = File::from(slave);
-            ready.send(()).expect("reader ready");
-            let mut received = vec![0; expected.len()];
-            std::io::Read::read_exact(&mut slave, &mut received).expect("read whole input");
-            assert_eq!(received, expected);
-        });
-        started.recv().expect("reader ready before writing");
-        let mut master = File::from(master);
-        write_input(&mut master, &input, Duration::from_millis(400)).expect("real PTY progress");
-        reader.join().expect("reader completed");
     }
 
-    #[test]
-    fn a_resize_reaches_the_pty() {
-        let Pty {
-            mut master,
-            mut child,
-        } = spawn(&run(&["/bin/sh", "-c", "sleep 0.5; stty size"])).expect("spawn");
-        set_size(&master, 123, 45).expect("resize");
-        let printed = drain(&mut master);
-        child.wait().expect("reap");
-        assert!(printed.contains("45 123"), "{printed:?}");
-    }
+    mod real_program {
+        use super::*;
 
-    /// A child's status is read as a reap would read it, an exit code or a
-    /// killing signal, and the child stays unreaped: the reap still finds
-    /// it, with the same status. One still running reads as none. Catches: a
-    /// read that reaps, which frees the pid while a close still needs it, or
-    /// a status decoded unlike the reap's.
-    #[test]
-    fn an_exit_is_read_without_the_reap() {
-        use std::os::unix::process::ExitStatusExt;
-        let mut running = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let mut coded = std::process::Command::new("/bin/sh")
-            .args(["-c", "exit 3"])
-            .spawn()
-            .unwrap();
-        let mut killed = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let still = exited_unreaped(running.id());
-        killed.kill().unwrap();
-        wait_exited(coded.id()).unwrap();
-        wait_exited(killed.id()).unwrap();
-        let read = [
-            exited_unreaped_once_gone(coded.id()),
-            exited_unreaped_once_gone(killed.id()),
-        ];
-        let reaped = [coded.wait().unwrap(), killed.wait().unwrap()];
-        let _ = running.kill(); // ends the stand-in
-        let _ = running.wait(); // reaps it; nothing to report either way
-        assert_eq!(still, None);
-        assert_eq!(
-            read,
-            [
-                Some(crate::proto::Exited {
-                    code: Some(3),
-                    signal: None,
-                }),
-                Some(crate::proto::Exited {
-                    code: None,
-                    signal: Some(libc::SIGKILL),
-                }),
-            ]
-        );
-        assert_eq!(reaped[0].code(), Some(3));
-        assert_eq!(reaped[1].signal(), Some(libc::SIGKILL));
+        /// Many sessions starting at once: every shell must see only its own
+        /// stdio, never a PTY another session opened in the same moment.
+        #[test]
+        fn a_shell_started_alongside_others_inherits_no_other_sessions_pty() {
+            fn listed() -> usize {
+                let Pty {
+                    mut master,
+                    mut child,
+                } = spawn(&run(&["/bin/ls", "/dev/fd"])).expect("spawn");
+                let listed = drain(&mut master);
+                child.wait().expect("reap");
+                listed.split_whitespace().count()
+            }
+            // Started alone, a shell holds only its stdio plus what `ls` opens
+            // for itself; anything above that came from another session. A count
+            // below it is output macOS dropped when `ls` exited before the master
+            // read it, which says nothing about descriptors.
+            let alone = (0..10).map(|_| listed()).max().unwrap_or(0);
+            assert!(alone >= 3, "a lone shell listed {alone} descriptors");
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    thread::spawn(move || {
+                        (0..40)
+                            .map(|_| listed())
+                            .filter(|&n| n > alone)
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let leaks: Vec<usize> = workers
+                .into_iter()
+                .flat_map(|w| w.join().expect("worker"))
+                .collect();
+            assert!(
+                leaks.is_empty(),
+                "{} of 320 shells held more than the {alone} descriptors of a lone shell: {leaks:?}",
+                leaks.len()
+            );
+        }
+
+        #[test]
+        fn input_the_shell_never_reads_stalls_within_the_timeout() {
+            // Raw mode, so the PTY holds a bounded queue and then refuses more.
+            let Pty {
+                mut master,
+                mut child,
+            } = spawn(&run(&[
+                "/bin/sh",
+                "-c",
+                "stty raw -echo; echo ready; sleep 30",
+            ]))
+            .expect("spawn");
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 256];
+            while !String::from_utf8_lossy(&seen).contains("ready") {
+                let n = read_output(&mut master, &mut buf).expect("read");
+                assert!(n > 0, "the shell ended early");
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let started = Instant::now();
+            let result = write_input(&mut master, &[b'a'; 64 * 1024], Duration::from_millis(300));
+            let took = started.elapsed();
+            child.kill().expect("kill");
+            child.wait().expect("reap");
+            match result {
+                Err(InputError::Stalled { undelivered }) => {
+                    assert!(undelivered > 0 && undelivered < 64 * 1024, "{undelivered}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(
+                took >= Duration::from_millis(300) && took < Duration::from_secs(3),
+                "{took:?}"
+            );
+        }
+
+        #[test]
+        fn a_resize_reaches_the_pty() {
+            let Pty {
+                mut master,
+                mut child,
+            } = spawn(&run(&["/bin/sh", "-c", "sleep 0.5; stty size"])).expect("spawn");
+            set_size(&master, 123, 45).expect("resize");
+            let printed = drain(&mut master);
+            child.wait().expect("reap");
+            assert!(printed.contains("45 123"), "{printed:?}");
+        }
+
+        /// A child's status is read as a reap would read it, an exit code or a
+        /// killing signal, and the child stays unreaped: the reap still finds
+        /// it, with the same status. One still running reads as none. Catches: a
+        /// read that reaps, which frees the pid while a close still needs it, or
+        /// a status decoded unlike the reap's.
+        #[test]
+        fn an_exit_is_read_without_the_reap() {
+            use std::os::unix::process::ExitStatusExt;
+            let mut running = std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let mut coded = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 3"])
+                .spawn()
+                .unwrap();
+            let mut killed = std::process::Command::new("/bin/sleep")
+                .arg("30")
+                .spawn()
+                .unwrap();
+            let still = exited_unreaped(running.id());
+            killed.kill().unwrap();
+            wait_exited(coded.id()).unwrap();
+            wait_exited(killed.id()).unwrap();
+            let read = [
+                exited_unreaped_once_gone(coded.id()),
+                exited_unreaped_once_gone(killed.id()),
+            ];
+            let reaped = [coded.wait().unwrap(), killed.wait().unwrap()];
+            let _ = running.kill(); // ends the stand-in
+            let _ = running.wait(); // reaps it; nothing to report either way
+            assert_eq!(still, None);
+            assert_eq!(
+                read,
+                [
+                    Some(crate::proto::Exited {
+                        code: Some(3),
+                        signal: None,
+                    }),
+                    Some(crate::proto::Exited {
+                        code: None,
+                        signal: Some(libc::SIGKILL),
+                    }),
+                ]
+            );
+            assert_eq!(reaped[0].code(), Some(3));
+            assert_eq!(reaped[1].signal(), Some(libc::SIGKILL));
+        }
     }
 }

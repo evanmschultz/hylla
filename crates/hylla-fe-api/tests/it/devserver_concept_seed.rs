@@ -179,62 +179,66 @@ const DECL: &str = r#"{
   }]
 }"#;
 
-/// A declared concept group is served by `/graph_view` after `--seed-concepts`.
-///
-/// The members span three files and share no edge with one another — the
-/// property that distinguishes a concept group from topological detection,
-/// which this workspace does not implement.
-#[test]
-fn seeded_concept_groups_reach_the_graph_view_wire() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-    let db = root.join("corpus.db");
-    let decl = root.join("concepts.json");
-    std::fs::write(decl.as_std_path(), DECL).expect("declaration writes");
+mod real_program {
+    use super::*;
 
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime")
-        .block_on(write_corpus(&db));
+    /// A declared concept group is served by `/graph_view` after `--seed-concepts`.
+    ///
+    /// The members span three files and share no edge with one another — the
+    /// property that distinguishes a concept group from topological detection,
+    /// which this workspace does not implement.
+    #[test]
+    fn seeded_concept_groups_reach_the_graph_view_wire() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let db = root.join("corpus.db");
+        let decl = root.join("concepts.json");
+        std::fs::write(decl.as_std_path(), DECL).expect("declaration writes");
 
-    let (_server, addr) = start_devserver(&db, &decl);
-    let response = post(
-        addr,
-        "/graph_view",
-        r#"{"scope":{"Artifact":{"artifact_id":"hylla-fixture/e2e-seed","branch":"main"}},
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(write_corpus(&db));
+
+        let (_server, addr) = start_devserver(&db, &decl);
+        let response = post(
+            addr,
+            "/graph_view",
+            r#"{"scope":{"Artifact":{"artifact_id":"hylla-fixture/e2e-seed","branch":"main"}},
             "kinds":[],"include_concept_groups":true}"#,
-    );
-
-    // Parsed, never substring-matched: every member id ALSO appears in the
-    // response's `nodes` array, so `contains` would pass with `concept_groups`
-    // empty — the exact state this test exists to catch.
-    let body = response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .unwrap_or_else(|| panic!("no header/body split in {response}"));
-    let view: serde_json::Value = serde_json::from_str(body)
-        .unwrap_or_else(|e| panic!("graph_view body is not JSON ({e}): {response}"));
-    let groups = view["concept_groups"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no concept_groups array in {body}"));
-
-    assert_eq!(groups.len(), 1, "one declared concept = one group: {body}");
-    assert_eq!(groups[0]["slug"], "money-in-minor-units");
-    let members: Vec<&str> = groups[0]["members"]
-        .as_array()
-        .expect("members array")
-        .iter()
-        .map(|m| m.as_str().expect("member id is a string"))
-        .collect();
-    for member in [
-        "src/pricing.rs/line_cents",
-        "src/inventory.rs/total_cents",
-        "src/report.rs/format_cents",
-    ] {
-        assert!(
-            members.iter().any(|id| id.ends_with(member)),
-            "member {member} missing from the served group: {members:?}"
         );
+
+        // Parsed, never substring-matched: every member id ALSO appears in the
+        // response's `nodes` array, so `contains` would pass with `concept_groups`
+        // empty — the exact state this test exists to catch.
+        let body = response
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or_else(|| panic!("no header/body split in {response}"));
+        let view: serde_json::Value = serde_json::from_str(body)
+            .unwrap_or_else(|e| panic!("graph_view body is not JSON ({e}): {response}"));
+        let groups = view["concept_groups"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no concept_groups array in {body}"));
+
+        assert_eq!(groups.len(), 1, "one declared concept = one group: {body}");
+        assert_eq!(groups[0]["slug"], "money-in-minor-units");
+        let members: Vec<&str> = groups[0]["members"]
+            .as_array()
+            .expect("members array")
+            .iter()
+            .map(|m| m.as_str().expect("member id is a string"))
+            .collect();
+        for member in [
+            "src/pricing.rs/line_cents",
+            "src/inventory.rs/total_cents",
+            "src/report.rs/format_cents",
+        ] {
+            assert!(
+                members.iter().any(|id| id.ends_with(member)),
+                "member {member} missing from the served group: {members:?}"
+            );
+        }
     }
 }

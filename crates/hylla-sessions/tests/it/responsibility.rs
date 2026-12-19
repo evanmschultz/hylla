@@ -384,127 +384,131 @@ fn hand_over(socket: &Path, daemon: &Daemon) -> u32 {
     hylla_sessions::handover(socket, &request, Duration::from_secs(25)).expect("the hand-over")
 }
 
-/// A daemon the one daemon start started answers for itself, and so do a
-/// shell it opens and a program in that shell. The daemon a hand-over starts
-/// from it answers for itself too: the hand-over keeps the shell it carries,
-/// and a shell opened after it answers to the new daemon. The control, a
-/// daemon started plainly, does not have its shell answer to it. A process
-/// whose responsible process has ended is named as its own, so only the
-/// shells tell a real disclaim apart.
-#[test]
-fn a_launched_daemon_and_its_successor_each_answer_for_themselves() {
-    let control_dir = socket_dir();
-    let control = Daemon::plain(control_dir.path(), None);
-    let (_c, control_shell, _ck) =
-        a_shell_and_a_program(&control_dir.path().join("s.sock"), "control");
-    let dir = socket_dir();
-    let socket = dir.path().join("s.sock");
-    let mut daemon = Daemon::launch(dir.path(), staged_program());
-    let disclaimed = match &daemon.child {
-        Started::Launched(c) => c.not_disclaimed().map(str::to_owned),
-        Started::Plain(_) => unreachable!("launched"),
-    };
-    let (client, before_shell, kid) = a_shell_and_a_program(&socket, "kept");
-    assert_eq!(
-        (
-            disclaimed,
-            identify(&socket, TIMEOUT).expect("identify").pid,
-            responsible_for(daemon.pid),
-            responsible_for(before_shell),
-            responsible_for(kid.0),
-            responsible_for(control_shell) == Some(control.pid),
-        ),
-        (
-            None,
-            daemon.pid,
-            Some(daemon.pid),
-            Some(daemon.pid),
-            Some(daemon.pid),
-            false
-        ),
-        "{}",
-        daemon.log_text()
-    );
-    drop(client);
+mod real_program {
+    use super::*;
 
-    let new = hand_over(&socket, &daemon);
-    daemon.successor_took_the_channel(new);
-    assert_ne!(new, daemon.pid);
-    assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, new);
-    let listed = list(&socket, TIMEOUT).expect("list");
-    assert_eq!(
-        listed
-            .iter()
-            .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
-            .collect::<Vec<_>>(),
-        [("kept", before_shell, true)],
-        "the hand-over lost the shell"
-    );
-    let (_client, after_shell, after_kid) = a_shell_and_a_program(&socket, "after");
-    assert_eq!(
-        (
-            responsible_for(new),
-            responsible_for(after_shell),
-            responsible_for(after_kid.0),
-        ),
-        (Some(new), Some(new), Some(new)),
-        "{}",
-        daemon.log_text()
-    );
-}
-
-/// The one daemon start leaves no signal blocked, as `Command` does, even
-/// when the thread that starts the daemon blocks one. `ps` shows no mask on
-/// macOS, so the test sends the daemon SIGUSR2, which the daemon does not
-/// handle: unblocked, it ends the daemon. The control, a plain daemon started
-/// with it blocked, keeps it blocked and serves on, which shows the daemon
-/// does not unblock it itself.
-#[test]
-fn the_launch_leaves_no_signal_blocked() {
-    let control_dir = socket_dir();
-    let control = Daemon::plain(control_dir.path(), Some(libc::SIGUSR2));
-    let dir = socket_dir();
-    let program = staged_program();
-    // SAFETY: each call writes or reads one live local signal set and changes
-    // only this thread's mask.
-    let mut set: libc::sigset_t = 0;
-    let mut before: libc::sigset_t = 0;
-    unsafe {
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGUSR2);
-        assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut before), 0);
-    }
-    let daemon = std::panic::catch_unwind(|| Daemon::launch(dir.path(), program));
-    // SAFETY: as above, putting this thread's mask back.
-    unsafe {
+    /// A daemon the one daemon start started answers for itself, and so do a
+    /// shell it opens and a program in that shell. The daemon a hand-over starts
+    /// from it answers for itself too: the hand-over keeps the shell it carries,
+    /// and a shell opened after it answers to the new daemon. The control, a
+    /// daemon started plainly, does not have its shell answer to it. A process
+    /// whose responsible process has ended is named as its own, so only the
+    /// shells tell a real disclaim apart.
+    #[test]
+    fn a_launched_daemon_and_its_successor_each_answer_for_themselves() {
+        let control_dir = socket_dir();
+        let control = Daemon::plain(control_dir.path(), None);
+        let (_c, control_shell, _ck) =
+            a_shell_and_a_program(&control_dir.path().join("s.sock"), "control");
+        let dir = socket_dir();
+        let socket = dir.path().join("s.sock");
+        let mut daemon = Daemon::launch(dir.path(), staged_program());
+        let disclaimed = match &daemon.child {
+            Started::Launched(c) => c.not_disclaimed().map(str::to_owned),
+            Started::Plain(_) => unreachable!("launched"),
+        };
+        let (client, before_shell, kid) = a_shell_and_a_program(&socket, "kept");
         assert_eq!(
-            libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut()),
-            0
+            (
+                disclaimed,
+                identify(&socket, TIMEOUT).expect("identify").pid,
+                responsible_for(daemon.pid),
+                responsible_for(before_shell),
+                responsible_for(kid.0),
+                responsible_for(control_shell) == Some(control.pid),
+            ),
+            (
+                None,
+                daemon.pid,
+                Some(daemon.pid),
+                Some(daemon.pid),
+                Some(daemon.pid),
+                false
+            ),
+            "{}",
+            daemon.log_text()
+        );
+        drop(client);
+
+        let new = hand_over(&socket, &daemon);
+        daemon.successor_took_the_channel(new);
+        assert_ne!(new, daemon.pid);
+        assert_eq!(identify(&socket, TIMEOUT).expect("identify").pid, new);
+        let listed = list(&socket, TIMEOUT).expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|l| (l.session.as_str(), l.pid, l.exited.is_none()))
+                .collect::<Vec<_>>(),
+            [("kept", before_shell, true)],
+            "the hand-over lost the shell"
+        );
+        let (_client, after_shell, after_kid) = a_shell_and_a_program(&socket, "after");
+        assert_eq!(
+            (
+                responsible_for(new),
+                responsible_for(after_shell),
+                responsible_for(after_kid.0),
+            ),
+            (Some(new), Some(new), Some(new)),
+            "{}",
+            daemon.log_text()
         );
     }
-    let mut daemon = daemon.unwrap_or_else(|p| std::panic::resume_unwind(p));
-    for pid in [control.pid, daemon.pid] {
-        // SAFETY: kill(2) on a daemon this test started and still holds.
-        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR2) }, 0);
+
+    /// The one daemon start leaves no signal blocked, as `Command` does, even
+    /// when the thread that starts the daemon blocks one. `ps` shows no mask on
+    /// macOS, so the test sends the daemon SIGUSR2, which the daemon does not
+    /// handle: unblocked, it ends the daemon. The control, a plain daemon started
+    /// with it blocked, keeps it blocked and serves on, which shows the daemon
+    /// does not unblock it itself.
+    #[test]
+    fn the_launch_leaves_no_signal_blocked() {
+        let control_dir = socket_dir();
+        let control = Daemon::plain(control_dir.path(), Some(libc::SIGUSR2));
+        let dir = socket_dir();
+        let program = staged_program();
+        // SAFETY: each call writes or reads one live local signal set and changes
+        // only this thread's mask.
+        let mut set: libc::sigset_t = 0;
+        let mut before: libc::sigset_t = 0;
+        unsafe {
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGUSR2);
+            assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut before), 0);
+        }
+        let daemon = std::panic::catch_unwind(|| Daemon::launch(dir.path(), program));
+        // SAFETY: as above, putting this thread's mask back.
+        unsafe {
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut()),
+                0
+            );
+        }
+        let mut daemon = daemon.unwrap_or_else(|p| std::panic::resume_unwind(p));
+        for pid in [control.pid, daemon.pid] {
+            // SAFETY: kill(2) on a daemon this test started and still holds.
+            assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR2) }, 0);
+        }
+        // The control must run to answer, and a signal it did not block would
+        // be taken on that way back to its own code.
+        let control_serves = identify(&control_dir.path().join("s.sock"), TIMEOUT).map(|i| i.pid);
+        let deadline = Instant::now() + EXITING;
+        let ended = loop {
+            if let Some(status) = daemon.child.try_wait().expect("try_wait") {
+                break std::os::unix::process::ExitStatusExt::signal(&status);
+            }
+            if Instant::now() > deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            (ended, control_serves.ok()),
+            (Some(libc::SIGUSR2), Some(control.pid)),
+            "{}\n{}",
+            daemon.log_text(),
+            control.log_text()
+        );
     }
-    // The control must run to answer, and a signal it did not block would
-    // be taken on that way back to its own code.
-    let control_serves = identify(&control_dir.path().join("s.sock"), TIMEOUT).map(|i| i.pid);
-    let deadline = Instant::now() + EXITING;
-    let ended = loop {
-        if let Some(status) = daemon.child.try_wait().expect("try_wait") {
-            break std::os::unix::process::ExitStatusExt::signal(&status);
-        }
-        if Instant::now() > deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(
-        (ended, control_serves.ok()),
-        (Some(libc::SIGUSR2), Some(control.pid)),
-        "{}\n{}",
-        daemon.log_text(),
-        control.log_text()
-    );
 }

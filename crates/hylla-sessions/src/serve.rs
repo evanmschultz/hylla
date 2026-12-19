@@ -982,222 +982,226 @@ mod tests {
         })
     }
 
-    /// For both labels `serve_with` passes on: the hook runs once, on the
-    /// bound daemon, before it answers anyone; it is told the socket,
-    /// the way in and the daemon's own fork lock; and what it returns lives
-    /// while the daemon serves and is dropped as `serve` returns, not before.
-    #[test]
-    fn the_hook_runs_once_before_the_first_answer_and_its_value_lives_while_serving() {
-        // Both runs bind the daemon: this checks the label the hook is told.
-        // `tests/it/serve_hook.rs` drives `run`'s take-over arm in a real
-        // handover.
-        for start in [Start::Serve, Start::Import] {
+    mod real_wait {
+        use super::*;
+
+        /// For both labels `serve_with` passes on: the hook runs once, on the
+        /// bound daemon, before it answers anyone; it is told the socket,
+        /// the way in and the daemon's own fork lock; and what it returns lives
+        /// while the daemon serves and is dropped as `serve` returns, not before.
+        #[test]
+        fn the_hook_runs_once_before_the_first_answer_and_its_value_lives_while_serving() {
+            // Both runs bind the daemon: this checks the label the hook is told.
+            // `tests/it/serve_hook.rs` drives `run`'s take-over arm in a real
+            // handover.
+            for start in [Start::Serve, Start::Import] {
+                let dir = socket_dir();
+                let (daemon, socket) = bound(dir.path());
+                let stop = daemon.stopper();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let (tx, seen) = mpsc::channel();
+                let hook = {
+                    let (tx, calls) = (tx.clone(), calls.clone());
+                    ServeHook::new(move |context| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let socket = context.socket();
+                        let own_lock = std::ptr::eq(context.fork_lock(), crate::fork_lock())
+                            && std::ptr::eq(context.fork_lock(), &crate::pty::OPENING);
+                        // WHY: the receiver is gone only once the test has already failed.
+                        let _ = tx.send(Seen::Hook {
+                            socket: socket.to_owned(),
+                            start: context.start(),
+                            bound: UnixStream::connect(socket).is_ok(),
+                            answered: crate::identify(socket, UNANSWERED).is_ok(),
+                            own_lock,
+                        });
+                        let kept: Kept = Box::new(Held(tx));
+                        Some(kept)
+                    })
+                };
+                let server = serving(daemon, &socket, start, hook, tx);
+                match seen.recv_timeout(TIMEOUT) {
+                    Ok(Seen::Hook {
+                        socket: told,
+                        start: told_start,
+                        bound,
+                        answered,
+                        own_lock,
+                    }) => {
+                        assert_eq!(told, socket, "{start:?}");
+                        assert_eq!(told_start, start);
+                        assert!(bound, "{start:?}: the hook ran before the bind");
+                        assert!(
+                            !answered,
+                            "{start:?}: a client was answered before the hook returned"
+                        );
+                        assert!(own_lock, "{start:?}: the hook was given another lock");
+                    }
+                    other => panic!("{start:?}: the hook did not run: {other:?}"),
+                }
+                let identity = crate::identify(&socket, TIMEOUT)
+                    .unwrap_or_else(|e| panic!("{start:?}: not serving after the hook: {e}"));
+                assert_eq!(identity.pid, std::process::id());
+                assert!(
+                    matches!(seen.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                    "{start:?}: something happened while serving"
+                );
+                stop();
+                assert!(
+                    matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
+                    "{start:?}: the kept value was not dropped as serving ended"
+                );
+                assert!(
+                    matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Returned(Ok(())))),
+                    "{start:?}: serve did not return after the kept value was dropped"
+                );
+                server.join().expect("the serving thread");
+                assert_eq!(calls.load(Ordering::SeqCst), 1, "{start:?}");
+            }
+        }
+
+        /// A hook that panics costs only itself: the daemon serves, and returns
+        /// as usual once stopped. This holds only where panics unwind, as in a
+        /// test build; a build with `panic = "abort"` ends the daemon.
+        #[test]
+        fn a_hook_that_panics_leaves_the_daemon_serving() {
             let dir = socket_dir();
             let (daemon, socket) = bound(dir.path());
             let stop = daemon.stopper();
-            let calls = Arc::new(AtomicUsize::new(0));
             let (tx, seen) = mpsc::channel();
+            let hook = ServeHook::new(|_| panic!("the hook's own panic"));
+            let server = serving(daemon, &socket, Start::Serve, hook, tx);
+            crate::identify(&socket, TIMEOUT).expect("serving after the hook panicked");
+            stop();
+            assert!(matches!(
+                seen.recv_timeout(TIMEOUT),
+                Ok(Seen::Returned(Ok(())))
+            ));
+            server.join().expect("the serving thread");
+        }
+
+        /// A kept value whose drop panics still lets serving end as usual, as the
+        /// exit after a handover must. This holds only where panics unwind, as in
+        /// a test build; a build with `panic = "abort"` ends the daemon.
+        #[test]
+        fn a_kept_value_that_panics_as_it_drops_still_lets_serve_return() {
+            let dir = socket_dir();
+            let (daemon, socket) = bound(dir.path());
+            let stop = daemon.stopper();
+            let (tx, seen) = mpsc::channel();
+            let hook = ServeHook::new(|_| {
+                let kept: Kept = Box::new(Bad);
+                Some(kept)
+            });
+            let server = serving(daemon, &socket, Start::Serve, hook, tx);
+            crate::identify(&socket, TIMEOUT).expect("serving");
+            stop();
+            assert!(matches!(
+                seen.recv_timeout(TIMEOUT),
+                Ok(Seen::Returned(Ok(())))
+            ));
+            server.join().expect("the serving thread");
+        }
+
+        /// A hook that blocks past its bound costs only that wait: the daemon
+        /// answers a client while the hook still runs, one line says it serves
+        /// without the hook, and what the hook returns once let go is dropped at
+        /// once on the hook's own thread, never kept.
+        #[test]
+        fn a_hook_that_blocks_past_its_bound_leaves_the_daemon_serving() {
+            let dir = socket_dir();
+            let (daemon, socket) = bound(dir.path());
+            let stop = daemon.stopper();
+            let (tx, seen) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
             let hook = {
-                let (tx, calls) = (tx.clone(), calls.clone());
-                ServeHook::new(move |context| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    let socket = context.socket();
-                    let own_lock = std::ptr::eq(context.fork_lock(), crate::fork_lock())
-                        && std::ptr::eq(context.fork_lock(), &crate::pty::OPENING);
-                    // WHY: the receiver is gone only once the test has already failed.
-                    let _ = tx.send(Seen::Hook {
-                        socket: socket.to_owned(),
-                        start: context.start(),
-                        bound: UnixStream::connect(socket).is_ok(),
-                        answered: crate::identify(socket, UNANSWERED).is_ok(),
-                        own_lock,
-                    });
+                let tx = tx.clone();
+                ServeHook::new(move |_| {
+                    // A check that failed drops its sender, which lets this go too.
+                    let _ = released.recv_timeout(HELD);
                     let kept: Kept = Box::new(Held(tx));
                     Some(kept)
                 })
             };
-            let server = serving(daemon, &socket, start, hook, tx);
-            match seen.recv_timeout(TIMEOUT) {
-                Ok(Seen::Hook {
-                    socket: told,
-                    start: told_start,
-                    bound,
-                    answered,
-                    own_lock,
-                }) => {
-                    assert_eq!(told, socket, "{start:?}");
-                    assert_eq!(told_start, start);
-                    assert!(bound, "{start:?}: the hook ran before the bind");
-                    assert!(
-                        !answered,
-                        "{start:?}: a client was answered before the hook returned"
-                    );
-                    assert!(own_lock, "{start:?}: the hook was given another lock");
-                }
-                other => panic!("{start:?}: the hook did not run: {other:?}"),
-            }
-            let identity = crate::identify(&socket, TIMEOUT)
-                .unwrap_or_else(|e| panic!("{start:?}: not serving after the hook: {e}"));
-            assert_eq!(identity.pid, std::process::id());
+            let server = {
+                let socket = socket.clone();
+                thread::spawn(move || {
+                    let wait = HookWait {
+                        bound: SHORT,
+                        log: captured,
+                    };
+                    let served = serve_waiting(daemon, &socket, Start::Import, Some(hook), wait);
+                    // WHY: the receiver is gone only once the test has already failed.
+                    let _ = tx.send(Seen::Returned(served.map_err(|e| e.to_string())));
+                })
+            };
+            crate::identify(&socket, TIMEOUT).expect("serving while the hook still runs");
+            assert_eq!(
+                captured_count(PAST_LINE),
+                1,
+                "one line for the hook past its bound"
+            );
             assert!(
                 matches!(seen.try_recv(), Err(mpsc::TryRecvError::Empty)),
-                "{start:?}: something happened while serving"
+                "something happened before the hook was let go"
             );
-            stop();
+            release.send(()).expect("the hook still runs");
             assert!(
                 matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
-                "{start:?}: the kept value was not dropped as serving ended"
+                "the late value was not dropped as the hook returned"
             );
+            assert_eq!(captured_count(LATE_LINE), 1, "one line for the late return");
+            crate::identify(&socket, TIMEOUT).expect("serving after the late return");
+            stop();
             assert!(
                 matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Returned(Ok(())))),
-                "{start:?}: serve did not return after the kept value was dropped"
+                "the late value was kept, or serve did not return"
             );
             server.join().expect("the serving thread");
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "{start:?}");
+            assert_eq!(captured_count(PAST_LINE), 1);
         }
-    }
 
-    /// A hook that panics costs only itself: the daemon serves, and returns
-    /// as usual once stopped. This holds only where panics unwind, as in a
-    /// test build; a build with `panic = "abort"` ends the daemon.
-    #[test]
-    fn a_hook_that_panics_leaves_the_daemon_serving() {
-        let dir = socket_dir();
-        let (daemon, socket) = bound(dir.path());
-        let stop = daemon.stopper();
-        let (tx, seen) = mpsc::channel();
-        let hook = ServeHook::new(|_| panic!("the hook's own panic"));
-        let server = serving(daemon, &socket, Start::Serve, hook, tx);
-        crate::identify(&socket, TIMEOUT).expect("serving after the hook panicked");
-        stop();
-        assert!(matches!(
-            seen.recv_timeout(TIMEOUT),
-            Ok(Seen::Returned(Ok(())))
-        ));
-        server.join().expect("the serving thread");
-    }
-
-    /// A kept value whose drop panics still lets serving end as usual, as the
-    /// exit after a handover must. This holds only where panics unwind, as in
-    /// a test build; a build with `panic = "abort"` ends the daemon.
-    #[test]
-    fn a_kept_value_that_panics_as_it_drops_still_lets_serve_return() {
-        let dir = socket_dir();
-        let (daemon, socket) = bound(dir.path());
-        let stop = daemon.stopper();
-        let (tx, seen) = mpsc::channel();
-        let hook = ServeHook::new(|_| {
-            let kept: Kept = Box::new(Bad);
-            Some(kept)
-        });
-        let server = serving(daemon, &socket, Start::Serve, hook, tx);
-        crate::identify(&socket, TIMEOUT).expect("serving");
-        stop();
-        assert!(matches!(
-            seen.recv_timeout(TIMEOUT),
-            Ok(Seen::Returned(Ok(())))
-        ));
-        server.join().expect("the serving thread");
-    }
-
-    /// A hook that blocks past its bound costs only that wait: the daemon
-    /// answers a client while the hook still runs, one line says it serves
-    /// without the hook, and what the hook returns once let go is dropped at
-    /// once on the hook's own thread, never kept.
-    #[test]
-    fn a_hook_that_blocks_past_its_bound_leaves_the_daemon_serving() {
-        let dir = socket_dir();
-        let (daemon, socket) = bound(dir.path());
-        let stop = daemon.stopper();
-        let (tx, seen) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let hook = {
-            let tx = tx.clone();
-            ServeHook::new(move |_| {
-                // A check that failed drops its sender, which lets this go too.
-                let _ = released.recv_timeout(HELD);
-                let kept: Kept = Box::new(Held(tx));
-                Some(kept)
-            })
-        };
-        let server = {
-            let socket = socket.clone();
-            thread::spawn(move || {
-                let wait = HookWait {
-                    bound: SHORT,
-                    log: captured,
-                };
-                let served = serve_waiting(daemon, &socket, Start::Import, Some(hook), wait);
-                // WHY: the receiver is gone only once the test has already failed.
-                let _ = tx.send(Seen::Returned(served.map_err(|e| e.to_string())));
-            })
-        };
-        crate::identify(&socket, TIMEOUT).expect("serving while the hook still runs");
-        assert_eq!(
-            captured_count(PAST_LINE),
-            1,
-            "one line for the hook past its bound"
-        );
-        assert!(
-            matches!(seen.try_recv(), Err(mpsc::TryRecvError::Empty)),
-            "something happened before the hook was let go"
-        );
-        release.send(()).expect("the hook still runs");
-        assert!(
-            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
-            "the late value was not dropped as the hook returned"
-        );
-        assert_eq!(captured_count(LATE_LINE), 1, "one line for the late return");
-        crate::identify(&socket, TIMEOUT).expect("serving after the late return");
-        stop();
-        assert!(
-            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Returned(Ok(())))),
-            "the late value was kept, or serve did not return"
-        );
-        server.join().expect("the serving thread");
-        assert_eq!(captured_count(PAST_LINE), 1);
-    }
-
-    /// A kept value whose drop blocks holds the end of serving no longer than
-    /// the drop's bound: `serve_with` returns while the drop still runs, and
-    /// the drop ends on its own thread once let go.
-    #[test]
-    fn a_kept_value_whose_drop_blocks_does_not_hold_serve_past_its_bound() {
-        let dir = socket_dir();
-        let (daemon, socket) = bound(dir.path());
-        let stop = daemon.stopper();
-        let (tx, seen) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        let hook = {
-            let tx = tx.clone();
-            ServeHook::new(move |_| {
-                let kept: Kept = Box::new(Stuck {
-                    seen: tx,
-                    release: released,
-                });
-                Some(kept)
-            })
-        };
-        let server = serving(daemon, &socket, Start::Serve, hook, tx);
-        crate::identify(&socket, TIMEOUT).expect("serving");
-        stop();
-        assert!(
-            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropping)),
-            "the kept value's drop did not start as serving ended"
-        );
-        assert!(
-            matches!(
-                seen.recv_timeout(KEPT_DROP_BOUND + TIMEOUT),
-                Ok(Seen::Returned(Ok(())))
-            ),
-            "serve waited on a drop that blocks"
-        );
-        release.send(()).expect("the drop still runs");
-        assert!(
-            matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
-            "the drop did not end once let go"
-        );
-        server.join().expect("the serving thread");
+        /// A kept value whose drop blocks holds the end of serving no longer than
+        /// the drop's bound: `serve_with` returns while the drop still runs, and
+        /// the drop ends on its own thread once let go.
+        #[test]
+        fn a_kept_value_whose_drop_blocks_does_not_hold_serve_past_its_bound() {
+            let dir = socket_dir();
+            let (daemon, socket) = bound(dir.path());
+            let stop = daemon.stopper();
+            let (tx, seen) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let hook = {
+                let tx = tx.clone();
+                ServeHook::new(move |_| {
+                    let kept: Kept = Box::new(Stuck {
+                        seen: tx,
+                        release: released,
+                    });
+                    Some(kept)
+                })
+            };
+            let server = serving(daemon, &socket, Start::Serve, hook, tx);
+            crate::identify(&socket, TIMEOUT).expect("serving");
+            stop();
+            assert!(
+                matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropping)),
+                "the kept value's drop did not start as serving ended"
+            );
+            assert!(
+                matches!(
+                    seen.recv_timeout(KEPT_DROP_BOUND + TIMEOUT),
+                    Ok(Seen::Returned(Ok(())))
+                ),
+                "serve waited on a drop that blocks"
+            );
+            release.send(()).expect("the drop still runs");
+            assert!(
+                matches!(seen.recv_timeout(TIMEOUT), Ok(Seen::Dropped)),
+                "the drop did not end once let go"
+            );
+            server.join().expect("the serving thread");
+        }
     }
 
     thread_local! {

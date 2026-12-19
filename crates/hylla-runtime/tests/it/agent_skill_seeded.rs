@@ -203,168 +203,173 @@ fn definition() -> WorkflowDefinition {
     }
 }
 
-/// THE ORACLE: a real run through the production entry point leaves the agent-protocol skill in
-/// the spawned agent's own cwd, generated from the tools THIS run pinned.
-#[tokio::test]
-async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
-    let capture = format!("{base}/captured-by-the-agent.md");
-    let argv_capture = format!("{base}/captured-argv.txt");
-    let argv0 = write_capture_script(&base, &capture, &argv_capture);
+mod real_program {
+    use super::*;
 
-    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
-        .await
-        .expect("open settings.db");
-    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
-    settings.group_create(&group).await.expect("prompt group");
-    settings
-        .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", PROMPT_BODY)
-        .await
-        .expect("persist the prompt body");
-    settings
-        .harness_upsert(&declared_profile(&base, &argv0))
-        .await
-        .expect("persist the harness row");
-    settings
-        .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
-        .await
-        .expect("persist the route row");
-    let audit = AuditDb::open(
-        format!("{base}/audit.db").as_str(),
-        hylla_test_support::shipped_lock_policy(),
-    )
-    .await
-    .expect("open audit.db");
-    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+    /// THE ORACLE: a real run through the production entry point leaves the agent-protocol skill in
+    /// the spawned agent's own cwd, generated from the tools THIS run pinned.
+    #[tokio::test]
+    async fn a_spawned_agent_finds_the_protocol_skill_in_its_own_cwd() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+        let capture = format!("{base}/captured-by-the-agent.md");
+        let argv_capture = format!("{base}/captured-argv.txt");
+        let argv0 = write_capture_script(&base, &capture, &argv_capture);
 
-    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
-        .await
-        .expect("mint the root capability");
-    let admitted = admit_run(
-        &audit,
-        &minted.token,
-        definition(),
-        ARTIFACT,
-        BRANCH,
-        SNAPSHOT,
-    )
-    .await
-    .expect("the minted capability admits its own definition and scope");
-
-    let prompts = render_step_prompts(&settings, admitted.definition())
-        .await
-        .expect("the declared prompt renders");
-    let mut route_inputs = HashMap::new();
-    route_inputs.insert(
-        AGENT_TYPE.to_string(),
-        RouteInputs {
-            pin_tools: pin_tools(),
-            bind_gdd_identity: false,
-            // The route declares NO extra files of its own: the skill must arrive because the
-            // spawner seeds it, never because this test handed it over.
-            extra_seed_files: Vec::new(),
-            driver: None,
-        },
-    );
-    let spawner = resolve_spawner(
-        &admitted,
-        SpawnerComposition {
-            settings: settings.clone(),
-            prompts,
-            audit,
-            run_root: format!("{base}/runs"),
-            route_inputs,
-            spawn_concurrency: 1,
-            serve: hylla_runtime::serve_binding::RunServe::new(
-                format!("{base}/data"),
-                None,
-                hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
-            ),
-            gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
-        },
-    )
-    .await
-    .expect("the persisted routes resolve");
-
-    let report = run_admitted(
-        &admitted,
-        RunComposition {
-            spawner,
-            step_cache_root: PathBuf::from(format!("{base}/cache")),
-            step_concurrency: 1,
-            emitter: emitter.clone(),
-            hook_seed: 0,
-            retry: RetryPolicy::none(),
-        },
-        CancelToken::new(),
-    )
-    .await
-    .expect("assembly must not fail on infra");
-    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
-
-    // THE ASSERTION: the bytes the agent process itself read out of its cwd.
-    let seeded = std::fs::read_to_string(&capture).unwrap_or_else(|err| {
-        panic!(
-            "the spawned agent found no {SEEDED_AT} in its own cwd ({err}): the protocol skill \
-             never reached the RunDir"
+        let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+            .await
+            .expect("open settings.db");
+        let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group");
+        settings.group_create(&group).await.expect("prompt group");
+        settings
+            .prompt_upsert(&[], &group, AGENT_TYPE, "summarize", PROMPT_BODY)
+            .await
+            .expect("persist the prompt body");
+        settings
+            .harness_upsert(&declared_profile(&base, &argv0))
+            .await
+            .expect("persist the harness row");
+        settings
+            .routes_set(&declared_route(stub_floor(&settings, &argv0).await))
+            .await
+            .expect("persist the route row");
+        let audit = AuditDb::open(
+            format!("{base}/audit.db").as_str(),
+            hylla_test_support::shipped_lock_policy(),
         )
-    });
+        .await
+        .expect("open audit.db");
+        let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
-    // …and the harness was actually told to load it. Seeding alone leaves the channel dead.
-    let argv: Vec<String> = std::fs::read_to_string(&argv_capture)
-        .expect("the spawned agent recorded its argv")
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    let at = argv
-        .iter()
-        .position(|a| a == "--append-system-prompt-file")
-        .unwrap_or_else(|| panic!("the spawn was never told to load the protocol: {argv:?}"));
-    assert!(
-        argv[at + 1].ends_with(&format!("workspace/{SEEDED_AT}")),
-        "the load flag points somewhere else: {:?}",
-        argv[at + 1]
-    );
+        let minted =
+            mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+                .await
+                .expect("mint the root capability");
+        let admitted = admit_run(
+            &audit,
+            &minted.token,
+            definition(),
+            ARTIFACT,
+            BRANCH,
+            SNAPSHOT,
+        )
+        .await
+        .expect("the minted capability admits its own definition and scope");
 
-    assert!(
-        seeded.starts_with("# Hylla agent protocol (generated)"),
-        "the seeded file is not the rendered protocol skill: {seeded:?}"
-    );
+        let prompts = render_step_prompts(&settings, admitted.definition())
+            .await
+            .expect("the declared prompt renders");
+        let mut route_inputs = HashMap::new();
+        route_inputs.insert(
+            AGENT_TYPE.to_string(),
+            RouteInputs {
+                pin_tools: pin_tools(),
+                bind_gdd_identity: false,
+                // The route declares NO extra files of its own: the skill must arrive because the
+                // spawner seeds it, never because this test handed it over.
+                extra_seed_files: Vec::new(),
+                driver: None,
+            },
+        );
+        let spawner = resolve_spawner(
+            &admitted,
+            SpawnerComposition {
+                settings: settings.clone(),
+                prompts,
+                audit,
+                run_root: format!("{base}/runs"),
+                route_inputs,
+                spawn_concurrency: 1,
+                serve: hylla_runtime::serve_binding::RunServe::new(
+                    format!("{base}/data"),
+                    None,
+                    hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+                ),
+                gate: hylla_runtime::GateProgram::new("/opt/hylla/bin/hylla").expect("absolute"),
+            },
+        )
+        .await
+        .expect("the persisted routes resolve");
 
-    // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool the
-    // ceiling keeps appears carrying the summary the declared upstream advertised…
-    for name in KEPT {
+        let report = run_admitted(
+            &admitted,
+            RunComposition {
+                spawner,
+                step_cache_root: PathBuf::from(format!("{base}/cache")),
+                step_concurrency: 1,
+                emitter: emitter.clone(),
+                hook_seed: 0,
+                retry: RetryPolicy::none(),
+            },
+            CancelToken::new(),
+        )
+        .await
+        .expect("assembly must not fail on infra");
+        assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+        // THE ASSERTION: the bytes the agent process itself read out of its cwd.
+        let seeded = std::fs::read_to_string(&capture).unwrap_or_else(|err| {
+            panic!(
+                "the spawned agent found no {SEEDED_AT} in its own cwd ({err}): the protocol skill \
+             never reached the RunDir"
+            )
+        });
+
+        // …and the harness was actually told to load it. Seeding alone leaves the channel dead.
+        let argv: Vec<String> = std::fs::read_to_string(&argv_capture)
+            .expect("the spawned agent recorded its argv")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let at = argv
+            .iter()
+            .position(|a| a == "--append-system-prompt-file")
+            .unwrap_or_else(|| panic!("the spawn was never told to load the protocol: {argv:?}"));
         assert!(
-            seeded.contains(&format!("- `{name}` — {ADVERTISED}")),
-            "the generated block omits {name} or did not render the advertised summary"
+            argv[at + 1].ends_with(&format!("workspace/{SEEDED_AT}")),
+            "the load flag points somewhere else: {:?}",
+            argv[at + 1]
+        );
+
+        assert!(
+            seeded.starts_with("# Hylla agent protocol (generated)"),
+            "the seeded file is not the rendered protocol skill: {seeded:?}"
+        );
+
+        // GENERATED FROM THE PINNED INVENTORY, not from a list compiled in here: every pinned tool the
+        // ceiling keeps appears carrying the summary the declared upstream advertised…
+        for name in KEPT {
+            assert!(
+                seeded.contains(&format!("- `{name}` — {ADVERTISED}")),
+                "the generated block omits {name} or did not render the advertised summary"
+            );
+        }
+        // …and one the upstream advertises but the ceiling drops is never named to the agent.
+        for name in PINNED.iter().filter(|name| !KEPT.contains(name)) {
+            assert!(
+                !seeded.contains(name),
+                "{name} was named to an agent its ceiling keeps it from calling"
+            );
+        }
+
+        // SPAWN-FILTERED, and this is the discriminating half: a tool this run did not pin appears
+        // nowhere, so the body cannot have come from a fixed list.
+        assert!(
+            !seeded.contains(UNPINNED),
+            "{UNPINNED} was named to an agent that cannot call it"
+        );
+
+        // STARVED: the skill carries the protocol and the spawn's own tools, not a corpus of prose.
+        assert!(
+            seeded.len() < 4096,
+            "the seeded skill is {} bytes — context bloat in every spawned agent",
+            seeded.len()
+        );
+
+        eprintln!(
+            "AGENT-READ SKILL for {RUN_ID}: {} bytes, {} pinned tools",
+            seeded.len(),
+            PINNED.len()
         );
     }
-    // …and one the upstream advertises but the ceiling drops is never named to the agent.
-    for name in PINNED.iter().filter(|name| !KEPT.contains(name)) {
-        assert!(
-            !seeded.contains(name),
-            "{name} was named to an agent its ceiling keeps it from calling"
-        );
-    }
-
-    // SPAWN-FILTERED, and this is the discriminating half: a tool this run did not pin appears
-    // nowhere, so the body cannot have come from a fixed list.
-    assert!(
-        !seeded.contains(UNPINNED),
-        "{UNPINNED} was named to an agent that cannot call it"
-    );
-
-    // STARVED: the skill carries the protocol and the spawn's own tools, not a corpus of prose.
-    assert!(
-        seeded.len() < 4096,
-        "the seeded skill is {} bytes — context bloat in every spawned agent",
-        seeded.len()
-    );
-
-    eprintln!(
-        "AGENT-READ SKILL for {RUN_ID}: {} bytes, {} pinned tools",
-        seeded.len(),
-        PINNED.len()
-    );
 }

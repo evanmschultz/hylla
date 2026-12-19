@@ -162,222 +162,229 @@ fn field(v: &Value, key: &str) -> String {
         .to_owned()
 }
 
-/// THE ORACLE. Two groups, same `(node_type, action)`, different bodies: each
-/// read returns ITS OWN body. A lookup that drops the group returns the other
-/// group's body and fails here, which a single-group round-trip could not see.
-#[test]
-fn two_groups_hold_different_bodies_for_one_node_type_and_action() {
-    let (_server, addr) = start_devserver();
-    write_template(addr, GROUP_A, BODY_A);
-    write_template(addr, GROUP_B, BODY_B);
+mod real_program {
+    use super::*;
 
-    for (group, want, other) in [(GROUP_A, BODY_A, BODY_B), (GROUP_B, BODY_B, BODY_A)] {
-        let (status, body) = read_template(addr, group);
-        assert_eq!(status, 200, "GET for {group} failed: {body}");
-        let row: Value = serde_json::from_str(&body).expect("single-template read returns JSON");
-        assert_eq!(field(&row, "template"), want, "{group} served a wrong body");
-        assert_ne!(field(&row, "template"), other, "{group} served {other:?}");
-        assert_eq!(field(&row, "prompt_group"), group);
-        assert_eq!(field(&row, "node_type"), NODE_TYPE);
-        assert_eq!(field(&row, "action"), ACTION);
-    }
-}
+    /// THE ORACLE. Two groups, same `(node_type, action)`, different bodies: each
+    /// read returns ITS OWN body. A lookup that drops the group returns the other
+    /// group's body and fails here, which a single-group round-trip could not see.
+    #[test]
+    fn two_groups_hold_different_bodies_for_one_node_type_and_action() {
+        let (_server, addr) = start_devserver();
+        write_template(addr, GROUP_A, BODY_A);
+        write_template(addr, GROUP_B, BODY_B);
 
-/// A delete is scoped to ONE group. The surviving row is READ BACK rather than
-/// merely counted, so a delete that removes both — or reports 204 while
-/// removing nothing — is separated from a correct one.
-#[test]
-fn deleting_one_group_leaves_the_sibling_group_readable() {
-    let (_server, addr) = start_devserver();
-    write_template(addr, GROUP_A, BODY_A);
-    write_template(addr, GROUP_B, BODY_B);
-
-    let target = format!("/prompt?prompt_group={GROUP_A}&node_type={NODE_TYPE}&action={ACTION}");
-    let (status, body) = request(addr, "DELETE", &target, None);
-    assert_eq!(status, 204, "DELETE for {GROUP_A} failed: {body}");
-
-    let (gone_status, gone_body) = read_template(addr, GROUP_A);
-    assert_eq!(
-        gone_status, 404,
-        "the deleted group must be gone, got {gone_body}"
-    );
-
-    let (kept_status, kept_body) = read_template(addr, GROUP_B);
-    assert_eq!(
-        kept_status, 200,
-        "deleting {GROUP_A} removed {GROUP_B}: {kept_body}"
-    );
-    let row: Value = serde_json::from_str(&kept_body).expect("surviving read returns JSON");
-    assert_eq!(field(&row, "template"), BODY_B);
-    assert_eq!(field(&row, "prompt_group"), GROUP_B);
-}
-
-/// Every listed row reports the group it is STORED under, checked by RANGING
-/// over whatever the surface returns rather than by naming groups: each row's
-/// reported group is used as the scope of a second list, and the row must
-/// reappear there. A row carrying a wrong or invented group vanishes from its
-/// own scope and fails.
-///
-/// COVERAGE LIMIT: it cannot see a group no row uses, and it says nothing about
-/// group NAMING rules, which are storage-side.
-#[test]
-fn every_listed_row_reports_its_own_group() {
-    let (_server, addr) = start_devserver();
-    write_template(addr, GROUP_A, BODY_A);
-    write_template(addr, GROUP_B, BODY_B);
-
-    let (status, body) = request(addr, "GET", "/prompt", None);
-    assert_eq!(status, 200, "GET /prompt failed: {body}");
-    let rows: Vec<Value> = serde_json::from_str(&body).expect("list returns a JSON array");
-    assert!(
-        !rows.is_empty(),
-        "the ranging check needs rows to range over"
-    );
-
-    for row in &rows {
-        let group = field(row, "prompt_group");
-        assert!(!group.is_empty(), "a listed row reported a blank group");
-        let scoped_target = format!("/prompt?prompt_group={group}");
-        let (scoped_status, scoped_body) = request(addr, "GET", &scoped_target, None);
-        assert_eq!(scoped_status, 200, "scoped list failed: {scoped_body}");
-        let scoped: Vec<Value> =
-            serde_json::from_str(&scoped_body).expect("scoped list returns a JSON array");
-        assert!(
-            scoped.contains(row),
-            "row {row} claims group {group:?} but does not appear in that group's own list"
-        );
-    }
-}
-
-/// A read naming a group that holds no such template is a LOUD refusal naming
-/// that group — and it is distinguishable on the wire from the empty successful
-/// list the same missing group yields on the list surface. Answering the read
-/// from another group's body, or with a bare empty 200, fails here.
-#[test]
-fn a_group_miss_is_a_typed_refusal_not_an_empty_success() {
-    let (_server, addr) = start_devserver();
-    write_template(addr, GROUP_A, BODY_A);
-
-    let (status, body) = read_template(addr, GROUP_B);
-    assert_eq!(status, 404, "a group miss must refuse, got body {body}");
-    assert!(
-        body.contains(GROUP_B),
-        "the refusal must name the group the lookup used: {body}"
-    );
-    assert!(
-        !body.contains(BODY_A),
-        "the refusal must not carry another group's body: {body}"
-    );
-
-    // The contrast that makes the refusal meaningful: the SAME missing group on
-    // the list surface is a successful empty answer, so status alone separates
-    // "no such template" from "nothing to list".
-    let (list_status, list_body) = request(
-        addr,
-        "GET",
-        &format!("/prompt?prompt_group={GROUP_B}"),
-        None,
-    );
-    assert_eq!(list_status, 200, "an empty scope still lists: {list_body}");
-    let empty: Vec<Value> = serde_json::from_str(&list_body).expect("list returns a JSON array");
-    assert!(empty.is_empty(), "expected no rows, got {list_body}");
-    assert_ne!(status, list_status);
-}
-
-/// No keyed route picks a component for the caller, and none writes into one
-/// that does not exist. A write, read or delete naming no `prompt_group` is a
-/// 400 naming the field; a write naming an absent component is a 404 naming it.
-/// Neither left a row: the list is exactly what it was.
-#[test]
-fn a_prompt_call_must_name_an_existing_component() {
-    let (_server, addr) = start_devserver();
-    let (_, before) = request(addr, "GET", "/prompt", None);
-
-    let unnamed = serde_json::json!({
-        "node_type": NODE_TYPE, "action": ACTION, "template": BODY_A,
-    })
-    .to_string();
-    let (status, body) = request(addr, "POST", "/prompt", Some(&unnamed));
-    assert_eq!(status, 400, "a write naming no component: {body}");
-    assert!(
-        body.contains("prompt_group"),
-        "the refusal must name the field: {body}"
-    );
-    for (method, target) in [("GET", "/prompt_template"), ("DELETE", "/prompt")] {
-        let target = format!("{target}?node_type={NODE_TYPE}&action={ACTION}");
-        let (status, body) = request(addr, method, &target, None);
-        assert_eq!(status, 400, "{method} {target} naming no component: {body}");
+        for (group, want, other) in [(GROUP_A, BODY_A, BODY_B), (GROUP_B, BODY_B, BODY_A)] {
+            let (status, body) = read_template(addr, group);
+            assert_eq!(status, 200, "GET for {group} failed: {body}");
+            let row: Value =
+                serde_json::from_str(&body).expect("single-template read returns JSON");
+            assert_eq!(field(&row, "template"), want, "{group} served a wrong body");
+            assert_ne!(field(&row, "template"), other, "{group} served {other:?}");
+            assert_eq!(field(&row, "prompt_group"), group);
+            assert_eq!(field(&row, "node_type"), NODE_TYPE);
+            assert_eq!(field(&row, "action"), ACTION);
+        }
     }
 
-    let absent = serde_json::json!({
-        "prompt_group": "no-such-component", "node_type": NODE_TYPE,
-        "action": ACTION, "template": BODY_A,
-    })
-    .to_string();
-    let (status, body) = request(addr, "POST", "/prompt", Some(&absent));
-    assert_eq!(status, 404, "a write into an absent component: {body}");
-    assert!(
-        body.contains("no-such-component"),
-        "the refusal must name it: {body}"
-    );
+    /// A delete is scoped to ONE group. The surviving row is READ BACK rather than
+    /// merely counted, so a delete that removes both — or reports 204 while
+    /// removing nothing — is separated from a correct one.
+    #[test]
+    fn deleting_one_group_leaves_the_sibling_group_readable() {
+        let (_server, addr) = start_devserver();
+        write_template(addr, GROUP_A, BODY_A);
+        write_template(addr, GROUP_B, BODY_B);
 
-    let (_, after) = request(addr, "GET", "/prompt", None);
-    assert_eq!(after, before, "a refused write left a row");
-}
+        let target =
+            format!("/prompt?prompt_group={GROUP_A}&node_type={NODE_TYPE}&action={ACTION}");
+        let (status, body) = request(addr, "DELETE", &target, None);
+        assert_eq!(status, 204, "DELETE for {GROUP_A} failed: {body}");
 
-/// A component is created once, with a description: a taken
-/// name is a 409 naming it, a blank description a 400, and a body written into
-/// the new component lands. The refused creates made no component: a body for
-/// the undescribed name is still refused 404.
-#[test]
-fn a_component_is_created_once_and_described() {
-    let (_server, addr) = start_devserver();
-
-    let (status, body) = create_group(addr, GROUP_A);
-    assert_eq!(status, 409, "a second create of {GROUP_A}: {body}");
-    assert!(body.contains(GROUP_A), "the refusal must name it: {body}");
-
-    let blank = serde_json::json!({"name": "undescribed", "description": "  "}).to_string();
-    let (status, body) = request(addr, "POST", "/prompt_group", Some(&blank));
-    assert_eq!(status, 400, "a blank description: {body}");
-
-    let (status, body) = create_group(addr, "fresh-component");
-    assert_eq!(status, 204, "a new name: {body}");
-    write_template(addr, "fresh-component", BODY_A);
-
-    let orphan = serde_json::json!({
-        "prompt_group": "undescribed", "node_type": NODE_TYPE,
-        "action": ACTION, "template": BODY_A,
-    })
-    .to_string();
-    let (status, body) = request(addr, "POST", "/prompt", Some(&orphan));
-    assert_eq!(status, 404, "the refused create made a component: {body}");
-}
-
-/// GUARD, not an oracle: the prompt routes answer FROM THE ROUTER.
-///
-/// Routed-vs-unrouted, not handler success — a missing query parameter yields
-/// an extractor 400, which only a REGISTERED path can produce. Deleting a
-/// `.route()` turns each into a router 404/405 and this goes red. It says
-/// nothing about handler correctness, which the cases above own.
-#[test]
-fn prompt_routes_answer_from_the_router() {
-    let (_server, addr) = start_devserver();
-
-    let cases: &[(&str, &str, Option<&str>, u16)] = &[
-        ("GET", "/prompt", None, 200),
-        ("POST", "/prompt", Some("{}"), 400),
-        ("DELETE", "/prompt", None, 400),
-        ("GET", "/prompt_template", None, 400),
-        ("POST", "/prompt_group", Some("{}"), 400),
-    ];
-
-    for (method, target, body, want) in cases {
-        let (got, payload) = request(addr, method, target, *body);
+        let (gone_status, gone_body) = read_template(addr, GROUP_A);
         assert_eq!(
-            got, *want,
-            "{method} {target}: expected {want} from a REGISTERED route, got {got} \
-             (404/405 = the .route() registration is missing): {payload}"
+            gone_status, 404,
+            "the deleted group must be gone, got {gone_body}"
         );
+
+        let (kept_status, kept_body) = read_template(addr, GROUP_B);
+        assert_eq!(
+            kept_status, 200,
+            "deleting {GROUP_A} removed {GROUP_B}: {kept_body}"
+        );
+        let row: Value = serde_json::from_str(&kept_body).expect("surviving read returns JSON");
+        assert_eq!(field(&row, "template"), BODY_B);
+        assert_eq!(field(&row, "prompt_group"), GROUP_B);
+    }
+
+    /// Every listed row reports the group it is STORED under, checked by RANGING
+    /// over whatever the surface returns rather than by naming groups: each row's
+    /// reported group is used as the scope of a second list, and the row must
+    /// reappear there. A row carrying a wrong or invented group vanishes from its
+    /// own scope and fails.
+    ///
+    /// COVERAGE LIMIT: it cannot see a group no row uses, and it says nothing about
+    /// group NAMING rules, which are storage-side.
+    #[test]
+    fn every_listed_row_reports_its_own_group() {
+        let (_server, addr) = start_devserver();
+        write_template(addr, GROUP_A, BODY_A);
+        write_template(addr, GROUP_B, BODY_B);
+
+        let (status, body) = request(addr, "GET", "/prompt", None);
+        assert_eq!(status, 200, "GET /prompt failed: {body}");
+        let rows: Vec<Value> = serde_json::from_str(&body).expect("list returns a JSON array");
+        assert!(
+            !rows.is_empty(),
+            "the ranging check needs rows to range over"
+        );
+
+        for row in &rows {
+            let group = field(row, "prompt_group");
+            assert!(!group.is_empty(), "a listed row reported a blank group");
+            let scoped_target = format!("/prompt?prompt_group={group}");
+            let (scoped_status, scoped_body) = request(addr, "GET", &scoped_target, None);
+            assert_eq!(scoped_status, 200, "scoped list failed: {scoped_body}");
+            let scoped: Vec<Value> =
+                serde_json::from_str(&scoped_body).expect("scoped list returns a JSON array");
+            assert!(
+                scoped.contains(row),
+                "row {row} claims group {group:?} but does not appear in that group's own list"
+            );
+        }
+    }
+
+    /// A read naming a group that holds no such template is a LOUD refusal naming
+    /// that group — and it is distinguishable on the wire from the empty successful
+    /// list the same missing group yields on the list surface. Answering the read
+    /// from another group's body, or with a bare empty 200, fails here.
+    #[test]
+    fn a_group_miss_is_a_typed_refusal_not_an_empty_success() {
+        let (_server, addr) = start_devserver();
+        write_template(addr, GROUP_A, BODY_A);
+
+        let (status, body) = read_template(addr, GROUP_B);
+        assert_eq!(status, 404, "a group miss must refuse, got body {body}");
+        assert!(
+            body.contains(GROUP_B),
+            "the refusal must name the group the lookup used: {body}"
+        );
+        assert!(
+            !body.contains(BODY_A),
+            "the refusal must not carry another group's body: {body}"
+        );
+
+        // The contrast that makes the refusal meaningful: the SAME missing group on
+        // the list surface is a successful empty answer, so status alone separates
+        // "no such template" from "nothing to list".
+        let (list_status, list_body) = request(
+            addr,
+            "GET",
+            &format!("/prompt?prompt_group={GROUP_B}"),
+            None,
+        );
+        assert_eq!(list_status, 200, "an empty scope still lists: {list_body}");
+        let empty: Vec<Value> =
+            serde_json::from_str(&list_body).expect("list returns a JSON array");
+        assert!(empty.is_empty(), "expected no rows, got {list_body}");
+        assert_ne!(status, list_status);
+    }
+
+    /// No keyed route picks a component for the caller, and none writes into one
+    /// that does not exist. A write, read or delete naming no `prompt_group` is a
+    /// 400 naming the field; a write naming an absent component is a 404 naming it.
+    /// Neither left a row: the list is exactly what it was.
+    #[test]
+    fn a_prompt_call_must_name_an_existing_component() {
+        let (_server, addr) = start_devserver();
+        let (_, before) = request(addr, "GET", "/prompt", None);
+
+        let unnamed = serde_json::json!({
+            "node_type": NODE_TYPE, "action": ACTION, "template": BODY_A,
+        })
+        .to_string();
+        let (status, body) = request(addr, "POST", "/prompt", Some(&unnamed));
+        assert_eq!(status, 400, "a write naming no component: {body}");
+        assert!(
+            body.contains("prompt_group"),
+            "the refusal must name the field: {body}"
+        );
+        for (method, target) in [("GET", "/prompt_template"), ("DELETE", "/prompt")] {
+            let target = format!("{target}?node_type={NODE_TYPE}&action={ACTION}");
+            let (status, body) = request(addr, method, &target, None);
+            assert_eq!(status, 400, "{method} {target} naming no component: {body}");
+        }
+
+        let absent = serde_json::json!({
+            "prompt_group": "no-such-component", "node_type": NODE_TYPE,
+            "action": ACTION, "template": BODY_A,
+        })
+        .to_string();
+        let (status, body) = request(addr, "POST", "/prompt", Some(&absent));
+        assert_eq!(status, 404, "a write into an absent component: {body}");
+        assert!(
+            body.contains("no-such-component"),
+            "the refusal must name it: {body}"
+        );
+
+        let (_, after) = request(addr, "GET", "/prompt", None);
+        assert_eq!(after, before, "a refused write left a row");
+    }
+
+    /// A component is created once, with a description: a taken
+    /// name is a 409 naming it, a blank description a 400, and a body written into
+    /// the new component lands. The refused creates made no component: a body for
+    /// the undescribed name is still refused 404.
+    #[test]
+    fn a_component_is_created_once_and_described() {
+        let (_server, addr) = start_devserver();
+
+        let (status, body) = create_group(addr, GROUP_A);
+        assert_eq!(status, 409, "a second create of {GROUP_A}: {body}");
+        assert!(body.contains(GROUP_A), "the refusal must name it: {body}");
+
+        let blank = serde_json::json!({"name": "undescribed", "description": "  "}).to_string();
+        let (status, body) = request(addr, "POST", "/prompt_group", Some(&blank));
+        assert_eq!(status, 400, "a blank description: {body}");
+
+        let (status, body) = create_group(addr, "fresh-component");
+        assert_eq!(status, 204, "a new name: {body}");
+        write_template(addr, "fresh-component", BODY_A);
+
+        let orphan = serde_json::json!({
+            "prompt_group": "undescribed", "node_type": NODE_TYPE,
+            "action": ACTION, "template": BODY_A,
+        })
+        .to_string();
+        let (status, body) = request(addr, "POST", "/prompt", Some(&orphan));
+        assert_eq!(status, 404, "the refused create made a component: {body}");
+    }
+
+    /// GUARD, not an oracle: the prompt routes answer FROM THE ROUTER.
+    ///
+    /// Routed-vs-unrouted, not handler success — a missing query parameter yields
+    /// an extractor 400, which only a REGISTERED path can produce. Deleting a
+    /// `.route()` turns each into a router 404/405 and this goes red. It says
+    /// nothing about handler correctness, which the cases above own.
+    #[test]
+    fn prompt_routes_answer_from_the_router() {
+        let (_server, addr) = start_devserver();
+
+        let cases: &[(&str, &str, Option<&str>, u16)] = &[
+            ("GET", "/prompt", None, 200),
+            ("POST", "/prompt", Some("{}"), 400),
+            ("DELETE", "/prompt", None, 400),
+            ("GET", "/prompt_template", None, 400),
+            ("POST", "/prompt_group", Some("{}"), 400),
+        ];
+
+        for (method, target, body, want) in cases {
+            let (got, payload) = request(addr, method, target, *body);
+            assert_eq!(
+                got, *want,
+                "{method} {target}: expected {want} from a REGISTERED route, got {got} \
+             (404/405 = the .route() registration is missing): {payload}"
+            );
+        }
     }
 }
