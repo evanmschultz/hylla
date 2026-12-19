@@ -5,15 +5,15 @@ const HOUR: Duration = Duration::from_secs(3600);
 
 fn first_archive_save(target: &Path, count: u32) {
     let debug = target.join("debug");
-    for dir in [".fingerprint", "build", "deps"] {
-        fs::create_dir_all(debug.join(dir)).unwrap();
-    }
+    fs::create_dir_all(debug.join("incremental")).unwrap();
     let mut names = String::new();
     for n in 1..=count {
         let package = if n == 1 { "xtask" } else { "dep" };
         let unit = format!("{package}-{}", h(n));
-        let fp = debug.join(".fingerprint").join(&unit);
-        fs::create_dir(&fp).unwrap();
+        let dir = debug.join("build").join(package).join(h(n));
+        let fp = dir.join("fingerprint");
+        fs::create_dir_all(&fp).unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
         if n == 1 {
             fs::write(fp.join("bin-xtask.json"), "{}").unwrap();
         }
@@ -64,6 +64,16 @@ fn archive_trim_first_save_accepts_the_seed_boundary_without_lowering_it() {
     assert_eq!(
         fs::read_to_string(t.path().join(".archive-count-v1")).unwrap(),
         "861"
+    );
+}
+
+#[test]
+fn archive_trim_first_full_save_raises_the_seed() {
+    let t = build_folder();
+    first_archive_save(t.path(), 863);
+    assert_eq!(
+        fs::read_to_string(t.path().join(".archive-count-v1")).unwrap(),
+        "863"
     );
 }
 
@@ -178,6 +188,138 @@ fn archive_trim_refusal_still_bounds_every_profile() {
         assert!(all_exist(&new));
         assert!(none_exist(&old));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_empty_output_placeholder_is_not_a_prune_candidate() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let t = build_folder();
+    let debug = t.path().join("debug");
+    let package = debug.join("build/dep");
+    let empty = package.join(h(1)).join("out");
+    fs::create_dir_all(&empty).unwrap();
+    let scan = || object_prune::plan(&debug, HOUR, SystemTime::now());
+    let plan = scan();
+    assert_eq!(plan.nested_unknown, 0);
+    assert!(plan.units.is_empty());
+    assert_eq!(object_prune::delete(&plan).removed, 0);
+    assert!(empty.is_dir());
+
+    let placeholder = |n| {
+        let dir = package.join(h(n));
+        fs::create_dir_all(dir.join("out")).unwrap();
+        dir
+    };
+    fs::write(placeholder(2).join("out/artifact"), "").unwrap();
+    fs::write(placeholder(3).join("other"), "").unwrap();
+    symlink(&empty, placeholder(4).join("out/link")).unwrap();
+    fs::create_dir(package.join(h(5))).unwrap();
+    symlink(&empty, package.join(h(5)).join("out")).unwrap();
+    symlink(package.join(h(1)), package.join(h(6))).unwrap();
+    assert_eq!(scan().nested_unknown, 5);
+
+    let out = placeholder(7).join("out");
+    let permissions = out.metadata().unwrap().permissions();
+    fs::set_permissions(&out, fs::Permissions::from_mode(0)).unwrap();
+    let unreadable = fs::read_dir(&out).is_err();
+    let plan = scan();
+    fs::set_permissions(&out, permissions).unwrap();
+    // A privileged process can still read a mode-000 directory.
+    assert_eq!(plan.nested_unknown, if unreadable { 6 } else { 5 });
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_trim_validates_every_nested_unit_before_removing_whole_folders() {
+    let t = build_folder();
+    let target = t.path();
+    let build = target.join("debug/build");
+    let file = target.join("units");
+    let marker = target.join(".archive-count-v1");
+    fs::write(&marker, "7").unwrap();
+    let sentinel = target.join("outside");
+    fs::write(&sentinel, "safe").unwrap();
+    let mut names = Vec::new();
+    let mut dirs = Vec::new();
+    for (n, pkg, record, output) in [
+        (1, "xtask", "bin-xtask", "xtask"),
+        (
+            2,
+            "my-sys",
+            "build-script-build-script-build",
+            "build_script_build",
+        ),
+        (
+            3,
+            "my-sys",
+            "run-build-script-build-script-build",
+            "generated.rs",
+        ),
+        (
+            4,
+            "my-derive",
+            "lib-my_derive",
+            "libmy_derive-0000000000000004.so",
+        ),
+        (5, "dep", "lib-dep", "libdep-0000000000000005.rlib"),
+        (6, "xtask", "test-bin-xtask", "xtask-0000000000000006"),
+        (7, "my-sys", "run-build-script-build-script-build", "old.rs"),
+    ] {
+        let dir = build.join(pkg).join(h(n));
+        fs::create_dir_all(dir.join("fingerprint")).unwrap();
+        fs::write(dir.join(format!("fingerprint/{record}.json")), "{}").unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        fs::write(dir.join("out").join(output), "data").unwrap();
+        if record.starts_with("run-") {
+            fs::create_dir(dir.join("run")).unwrap();
+            std::os::unix::fs::symlink(&sentinel, dir.join("out/link")).unwrap();
+        }
+        names.push(format!("{pkg}-{}", h(n)));
+        dirs.push(dir);
+    }
+    let trim = |list: &str| {
+        fs::write(&file, list).unwrap();
+        run_with(
+            &[
+                target.display().to_string(),
+                "--archive-units".into(),
+                file.display().to_string(),
+                "--delete".into(),
+            ],
+            &output_only(3),
+        )
+        .unwrap();
+    };
+    let valid = format!("{}\ncount=6\n", names[..6].join("\n"));
+    for bad in [
+        format!("{}\ncount=5\n", names[..5].join("\n")),
+        valid.replace("dep-", "wrong-"),
+        valid.replace(&h(5), &h(9)),
+        valid.replace(&names[0], &names[6]),
+    ] {
+        trim(&bad);
+        assert!(dirs.iter().all(|d| d.exists()), "{bad}");
+    }
+    let incomplete = build.join("dep").join(h(8));
+    std::os::unix::fs::symlink(&dirs[4], &incomplete).unwrap();
+    trim(&valid);
+    assert!(dirs[6].exists());
+    fs::remove_file(&incomplete).unwrap();
+    fs::create_dir_all(incomplete.join("fingerprint")).unwrap();
+    trim(&valid);
+    assert!(dirs[6].exists());
+    fs::create_dir(incomplete.join("out")).unwrap();
+    let empty = build.join("dep").join(h(9)).join("out");
+    fs::create_dir_all(&empty).unwrap();
+    trim(&valid);
+    assert!(empty.is_dir());
+    assert!(dirs[..6].iter().all(|d| d.join("out").is_dir()));
+    assert!(dirs[2].join("run").is_dir());
+    assert!(!dirs[6].exists());
+    assert!(!incomplete.exists());
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "safe");
+    assert_eq!(fs::read_to_string(marker).unwrap(), "7");
 }
 
 #[cfg(unix)]

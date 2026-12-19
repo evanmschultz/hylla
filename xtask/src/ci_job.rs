@@ -6592,7 +6592,14 @@ pub(crate) mod tests {
             let output = Command::new("bash")
                 .current_dir(root())
                 .args([".github/cargo-fingerprints.sh", "archive", "sh", "-c"])
-                .arg(format!("printf '%s\\n' 'cargo::core::compiler::fingerprint: fingerprint at: /target/debug/.fingerprint/xtask-0123456789abcdef/bin-xtask' 'cargo::compiler::fingerprint: fingerprint at: unknown'; exit {code}"))
+                .arg(r#"code=$1; shift; printf 'cargo::core::compiler::fingerprint: fingerprint at: /target/debug/%s\n' "$@"; exit "$code""#)
+                .args([
+                    "replay",
+                    &code.to_string(),
+                    ".fingerprint/xtask-0123456789abcdef/bin-xtask",
+                    "build/my-sys/0123456789abcdee/fingerprint/lib-my_sys",
+                    "unknown", "second", "third", "fourth",
+                ])
                 .env("GITHUB_STEP_SUMMARY", temp.path().join("summary"))
                 .env("ARCHIVE_UNITS", &list)
                 .output().unwrap();
@@ -6600,8 +6607,13 @@ pub(crate) mod tests {
             if code == 0 {
                 assert_eq!(
                     std::fs::read_to_string(&list).unwrap(),
-                    "xtask-0123456789abcdef\ncount=2\n"
+                    "xtask-0123456789abcdef\nmy-sys-0123456789abcdee\ncount=6\n"
                 );
+                let log = String::from_utf8(output.stdout).unwrap();
+                assert!(log.contains("fresh: 6"));
+                assert!(log.contains("/target/debug/unknown"));
+                assert!(log.contains("/target/debug/third"));
+                assert!(!log.contains("/target/debug/fourth"));
             } else {
                 assert!(!list.exists());
             }
