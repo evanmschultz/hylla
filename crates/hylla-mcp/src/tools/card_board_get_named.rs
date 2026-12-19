@@ -84,6 +84,16 @@ impl HyllaServer {
             )
             .map(|fact| fact.id.clone())
             .collect();
+        let revised: Vec<_> = shown
+            .iter()
+            .take(viewed.len())
+            .filter(|f| f.current_start != f.first_start)
+            .map(|f| f.id.clone())
+            .collect();
+        let origins = work
+            .first_card_authors_at(&revised, at)
+            .await
+            .map_err(work_err)?;
         // A failed batch is read again card by card below, which refuses as before.
         let batch = work.card_threads_batch_head_at(&viewed, at).await.ok();
         let mut cards = Vec::with_capacity(shown.len());
@@ -111,6 +121,7 @@ impl HyllaServer {
                 fact.first_start,
                 placed.of_fact(fact),
                 CardViewOptions {
+                    first_author: origins.get(&fact.id),
                     names: names.as_ref(),
                     sight: &sight,
                     shows: &shows_in(head, &ahead, &sight),

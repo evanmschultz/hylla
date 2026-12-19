@@ -511,6 +511,7 @@ async fn an_edit_replaces_the_cards_links_and_one_without_keeps_them() {
         links,
         to: None,
         editors: None,
+        make_project_owned: false,
     };
     orch.run_card_edit(edit(
         "[notes](./ref/n)",

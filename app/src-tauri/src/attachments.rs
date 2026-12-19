@@ -10,7 +10,7 @@
 //! A file a card links opens where every file opens, once its trust is read
 //! here; a thumbnail shows the bytes read here, on the desktop and on the
 //! phone. The one file handed to another app is a copy Hylla saved for the
-//! person to mark up there (DL-585 item 3); the original never is.
+//! person to mark up there; the original never is.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -798,7 +798,7 @@ pub async fn hylla_card_comment(
 }
 
 /// Saves a copy of a card's file beside it, for the person to mark up in
-/// another app (DL-585 item 3). The file is read as an open reads it: by id,
+/// another app. The file is read as an open reads it: by id,
 /// trusted, and only while it still hashes as attached. `send` is the key the
 /// copy's comment is written under; a copy it never links is removed.
 #[tauri::command]
@@ -836,7 +836,7 @@ pub async fn hylla_markup_copy_now(
 }
 
 /// The app a marked copy opens in: macOS's own, which has the markup tools
-/// this app lacks (DL-585 item 3).
+/// this app lacks.
 const MARKUP_APP: &str = "Preview";
 
 /// Opens a marked copy in Preview. Only a file inside a folder open in Hylla
@@ -1928,6 +1928,7 @@ mod tests {
                 }]),
                 to: None,
                 editors: None,
+                make_project_owned: false,
             },
         )
         .await

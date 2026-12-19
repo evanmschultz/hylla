@@ -69,6 +69,7 @@ async fn card_and_edit(
         links: None,
         to: None,
         editors: None,
+        make_project_owned: false,
     };
     (card.id, request)
 }
