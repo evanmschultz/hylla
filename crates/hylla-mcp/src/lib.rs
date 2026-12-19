@@ -1807,6 +1807,40 @@ impl HyllaServer {
 // where a literal would freeze at whatever was typed.
 #[rmcp::tool_handler(router = Self::served_tool_router(), name = "hylla")]
 impl rmcp::ServerHandler for HyllaServer {
+    // Some clients probe every server regardless of its capabilities. Keep the empty
+    // answers from before rmcp 3.11 without claiming support for these methods.
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListResourcesResult::default())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListResourceTemplatesResult::default())
+    }
+
+    async fn list_prompts(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListPromptsResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListPromptsResult::default())
+    }
+
+    async fn complete(
+        &self,
+        _: rmcp::model::CompleteRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CompleteResult, rmcp::ErrorData> {
+        Ok(rmcp::model::CompleteResult::default())
+    }
+
     /// The macro's `get_info` plus, only when a board channel is declared, the
     /// Claude Code channel capability and what its events mean. A client that
     /// never opted in would drop the events anyway; declaring it unasked is
@@ -5431,6 +5465,7 @@ mod tests_conformance {
 #[cfg(test)]
 mod tests_session_end {
     mod audit_close;
+    mod probes;
     mod transport;
     use std::sync::Arc;
     use std::time::Duration;
