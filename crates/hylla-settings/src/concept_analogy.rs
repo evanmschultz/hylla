@@ -452,37 +452,41 @@ mod tests {
         one_winner_whole(&path, ended).await;
     }
 
-    /// The race's verdict holds when writers run out of lock budget, made
-    /// certain by a rival handle holding the write lock: some exhaust and the
-    /// rest race once it is released, or the winner lands first and every
-    /// other writer exhausts.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_writer_out_of_lock_budget_is_a_loud_non_winner() {
-        use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
+    mod real_wait {
+        use super::*;
 
-        let (_dir, path) = seeded().await;
-        let holder = SettingsDb::open(&path).await.expect("open holder");
-        hold_write_lock_forever(&holder).await;
-        let mut ended = race(&path, 0..2).await;
-        release_write_lock(&holder).await;
-        assert!(
-            ended.iter().all(|(_, _, o)| *o == Outcome::Exhausted),
-            "every writer under the held lock exhausts"
-        );
-        ended.extend(race(&path, 2..8).await);
-        one_winner_whole(&path, ended).await;
+        /// The race's verdict holds when writers run out of lock budget, made
+        /// certain by a rival handle holding the write lock: some exhaust and the
+        /// rest race once it is released, or the winner lands first and every
+        /// other writer exhausts.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_writer_out_of_lock_budget_is_a_loud_non_winner() {
+            use crate::retry::contention::{hold_write_lock_forever, release_write_lock};
 
-        let (_dir, path) = seeded().await;
-        let first = SettingsDb::open(&path).await.expect("open winner");
-        let mut ended = vec![(0, first.clone(), write(&first, 0).await)];
-        let holder = SettingsDb::open(&path).await.expect("open holder");
-        hold_write_lock_forever(&holder).await;
-        ended.extend(race(&path, 1..8).await);
-        release_write_lock(&holder).await;
-        assert!(
-            ended[1..].iter().all(|(_, _, o)| *o == Outcome::Exhausted),
-            "every writer under the held lock exhausts"
-        );
-        one_winner_whole(&path, ended).await;
+            let (_dir, path) = seeded().await;
+            let holder = SettingsDb::open(&path).await.expect("open holder");
+            hold_write_lock_forever(&holder).await;
+            let mut ended = race(&path, 0..2).await;
+            release_write_lock(&holder).await;
+            assert!(
+                ended.iter().all(|(_, _, o)| *o == Outcome::Exhausted),
+                "every writer under the held lock exhausts"
+            );
+            ended.extend(race(&path, 2..8).await);
+            one_winner_whole(&path, ended).await;
+
+            let (_dir, path) = seeded().await;
+            let first = SettingsDb::open(&path).await.expect("open winner");
+            let mut ended = vec![(0, first.clone(), write(&first, 0).await)];
+            let holder = SettingsDb::open(&path).await.expect("open holder");
+            hold_write_lock_forever(&holder).await;
+            ended.extend(race(&path, 1..8).await);
+            release_write_lock(&holder).await;
+            assert!(
+                ended[1..].iter().all(|(_, _, o)| *o == Outcome::Exhausted),
+                "every writer under the held lock exhausts"
+            );
+            one_winner_whole(&path, ended).await;
+        }
     }
 }

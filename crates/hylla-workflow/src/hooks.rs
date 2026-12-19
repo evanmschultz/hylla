@@ -1528,26 +1528,30 @@ mod tests {
         assert_eq!(out, json!(19_999_900_000i64));
     }
 
-    /// CAP 5 — wall-clock deadline kills a sleep-free busy loop → typed
-    /// [`HookError::DeadlineExceeded`] (op budget huge so the clock wins).
-    #[test]
-    fn deadline_trips_busy_loop() {
-        let l = HookLimits {
-            ops_budget: u64::MAX,
-            deadline: Duration::from_millis(50),
-            ..HookLimits::default()
-        };
-        let hr = HookRuntime::new(l, 1);
-        let start = Instant::now();
-        let err = hr
-            .invoke("reduce", "(() => { while (true) {} })()", &json!({}))
-            .expect_err("must trip deadline");
-        assert!(
-            matches!(err, HookError::DeadlineExceeded { timeout_ms } if timeout_ms == 50),
-            "expected DeadlineExceeded, got {err:?}"
-        );
-        // Sanity: it actually stopped near the deadline, not after minutes.
-        assert!(start.elapsed() < Duration::from_secs(10));
+    mod real_wait {
+        use super::*;
+
+        /// CAP 5 — wall-clock deadline kills a sleep-free busy loop → typed
+        /// [`HookError::DeadlineExceeded`] (op budget huge so the clock wins).
+        #[test]
+        fn deadline_trips_busy_loop() {
+            let l = HookLimits {
+                ops_budget: u64::MAX,
+                deadline: Duration::from_millis(50),
+                ..HookLimits::default()
+            };
+            let hr = HookRuntime::new(l, 1);
+            let start = Instant::now();
+            let err = hr
+                .invoke("reduce", "(() => { while (true) {} })()", &json!({}))
+                .expect_err("must trip deadline");
+            assert!(
+                matches!(err, HookError::DeadlineExceeded { timeout_ms } if timeout_ms == 50),
+                "expected DeadlineExceeded, got {err:?}"
+            );
+            // Sanity: it actually stopped near the deadline, not after minutes.
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
     }
 
     /// CAP 6 — ambient-authority absence: `require`/`fetch`/`process` are

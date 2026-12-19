@@ -8026,67 +8026,73 @@ mod tests {
         (conn_a, reader)
     }
 
-    /// THE ORACLE. A step's COMMIT is a contended acquisition, and it exhausts
-    /// the SHARED budget as the typed [`SettingsError::LockRetryExhausted`]
-    /// rather than handing the busy file up as [`SettingsError::Backend`] — the
-    /// variant reserved for server faults, which no caller above can tell from
-    /// a corrupt database.
-    ///
-    /// A READER is the contender, and only a reader can be: under the rollback
-    /// journal a file not yet in WAL migrates in, a step holds RESERVED from
-    /// its `BEGIN`, and the
-    /// EXCLUSIVE upgrade the commit needs is refused while any other connection
-    /// holds SHARED.
-    ///
-    /// CONTROL: the same fixture with the reader's transaction ended migrates,
-    /// and a REOPENED connection carries both the step's table and the new
-    /// version — so the refusal above is the reader, and a fixture that could
-    /// never have migrated cannot pass. A commit that meets a reader and lands
-    /// once it leaves is `retry`'s own test:
-    /// `a_commit_refused_by_a_reader_lands_once_the_reader_leaves`.
-    #[tokio::test]
-    async fn a_step_commit_exhausts_the_shared_budget_under_a_held_reader() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (conn_a, _reader) = v11_file_under_a_held_reader(&dir).await;
+    mod real_wait {
+        use super::*;
 
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), migrate(&conn_a))
-            .await
-            .expect("the contended step must not hang");
+        /// THE ORACLE. A step's COMMIT is a contended acquisition, and it exhausts
+        /// the SHARED budget as the typed [`SettingsError::LockRetryExhausted`]
+        /// rather than handing the busy file up as [`SettingsError::Backend`] — the
+        /// variant reserved for server faults, which no caller above can tell from
+        /// a corrupt database.
+        ///
+        /// A READER is the contender, and only a reader can be: under the rollback
+        /// journal a file not yet in WAL migrates in, a step holds RESERVED from
+        /// its `BEGIN`, and the
+        /// EXCLUSIVE upgrade the commit needs is refused while any other connection
+        /// holds SHARED.
+        ///
+        /// CONTROL: the same fixture with the reader's transaction ended migrates,
+        /// and a REOPENED connection carries both the step's table and the new
+        /// version — so the refusal above is the reader, and a fixture that could
+        /// never have migrated cannot pass. A commit that meets a reader and lands
+        /// once it leaves is `retry`'s own test:
+        /// `a_commit_refused_by_a_reader_lands_once_the_reader_leaves`.
+        #[tokio::test]
+        async fn a_step_commit_exhausts_the_shared_budget_under_a_held_reader() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (conn_a, _reader) = v11_file_under_a_held_reader(&dir).await;
 
-        match outcome {
-            Err(SettingsError::LockRetryExhausted {
-                attempts,
-                primary_code,
-            }) => {
-                assert_eq!(attempts, retry::LOCK_RETRY_MAX_ATTEMPTS);
-                assert!(
-                    matches!(primary_code, 5 | 6),
-                    "exhaustion must report the busy/locked family, got {primary_code}"
-                );
+            let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), migrate(&conn_a))
+                .await
+                .expect("the contended step must not hang");
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(attempts, retry::LOCK_RETRY_MAX_ATTEMPTS);
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+                Ok(()) => {
+                    panic!("expected LockRetryExhausted, got a migration under a held reader")
+                }
             }
-            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
-            Ok(()) => panic!("expected LockRetryExhausted, got a migration under a held reader"),
+
+            let control = tempfile::tempdir().expect("tempdir control");
+            let path = control.path().join("settings.db");
+            let (conn_a, reader) = v11_file_under_a_held_reader(&control).await;
+            reader.execute_batch("ROLLBACK").expect("end the read");
+            migrate(&conn_a)
+                .await
+                .expect("with the reader gone the step commits");
+            drop(conn_a);
+
+            let after = Connection::open(&path).await.expect("reopen");
+            assert_eq!(
+                user_version(&after).await.expect("uv"),
+                SCHEMA_VERSION,
+                "the control's commit must have landed the version stamp"
+            );
+            assert!(
+                table_present(&after, "agent_routes").await,
+                "the control's commit must have landed the step's DDL"
+            );
         }
-
-        let control = tempfile::tempdir().expect("tempdir control");
-        let path = control.path().join("settings.db");
-        let (conn_a, reader) = v11_file_under_a_held_reader(&control).await;
-        reader.execute_batch("ROLLBACK").expect("end the read");
-        migrate(&conn_a)
-            .await
-            .expect("with the reader gone the step commits");
-        drop(conn_a);
-
-        let after = Connection::open(&path).await.expect("reopen");
-        assert_eq!(
-            user_version(&after).await.expect("uv"),
-            SCHEMA_VERSION,
-            "the control's commit must have landed the version stamp"
-        );
-        assert!(
-            table_present(&after, "agent_routes").await,
-            "the control's commit must have landed the step's DDL"
-        );
     }
 
     /// GUARD, may only say NO. EVERY transaction opened in this file is inside
