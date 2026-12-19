@@ -101,12 +101,21 @@ pub(crate) fn counted_runtime(
     model: &str,
     width: NonZeroU32,
 ) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
+    counted_declared(model, width, 8_192, FallbackPolicy::Reject)
+}
+
+fn counted_declared(
+    model: &str,
+    width: NonZeroU32,
+    max_input_tokens: usize,
+    fallback: FallbackPolicy,
+) -> (ContentEmbeddingRuntime, Arc<std::sync::atomic::AtomicUsize>) {
     let (embedder, calls) = hylla_ingest::testing::counting_fixed_embedder(
         model,
         vec![LOOPBACK_COMPONENT; width.get() as usize],
     );
     (
-        declared_runtime(embedder, model, width, 8_192, FallbackPolicy::Reject),
+        declared_runtime(embedder, model, width, max_input_tokens, fallback),
         calls,
     )
 }
@@ -122,7 +131,7 @@ pub(crate) fn counted_runtime(
 pub(crate) fn splitting_content_embedding_runtime(
     max_input_tokens: usize,
 ) -> ContentEmbeddingRuntime {
-    loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Split).0
+    counted_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Split).0
 }
 
 /// A `reject`-policy runtime capped at `max_input_tokens` that carries no
@@ -134,7 +143,7 @@ pub(crate) fn splitting_content_embedding_runtime(
 pub(crate) fn rejecting_content_embedding_runtime(
     max_input_tokens: usize,
 ) -> ContentEmbeddingRuntime {
-    loopback_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Reject).0
+    counted_declared(MODEL, dimension(), max_input_tokens, FallbackPolicy::Reject).0
 }
 
 /// A declaration for hand-built fixtures: every node routes to language
@@ -357,7 +366,7 @@ fn declared_runtime(
         width,
         fallback,
     )
-    .expect("loopback runtime values are self-consistent")
+    .expect("embedding runtime values are self-consistent")
 }
 
 /// Every component of a [`loopback_runtime`] vector, as the loopback model
@@ -1594,6 +1603,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn counted_embeddings_keep_the_callers_cap_and_fallback() {
+        for (runtime, expected) in [
+            (
+                splitting_content_embedding_runtime(37),
+                ContentFallback::Split,
+            ),
+            (
+                rejecting_content_embedding_runtime(37),
+                ContentFallback::Reject,
+            ),
+        ] {
+            assert_eq!(runtime.guard().effective_cap(), 37);
+            assert_eq!(runtime.fallback(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn counted_embeddings_match_the_recorded_mcp_echo_batches() {
         // fixture_server::write_echo_reply sent one row of 0.5 per input.
@@ -1639,7 +1665,7 @@ mod tests {
     /// a split-size test is never green on a cap nothing reaches.
     #[test]
     fn the_splitting_runtime_holds_the_callers_cap_and_splits() {
-        let runtime = splitting_content_embedding_runtime(37);
+        let (runtime, _) = loopback_declared(MODEL, dimension(), 37, FallbackPolicy::Split);
         assert_eq!(
             (runtime.guard().effective_cap(), runtime.fallback()),
             (37, ContentFallback::Split)
