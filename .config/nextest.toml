@@ -304,7 +304,7 @@ package(hylla-foundation)
     | test(=spawn::tests::setsid_descendant_escape_is_bounded_by_drain_timeout)
 )
 | package(=hylla-ingest) & (
-    test(/^lsp::pool::tests::/)
+    (test(/^lsp::pool::tests::/) & not test(=lsp::pool::tests::a_leased_session_is_refused_to_a_second_ingest))
     | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
     | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_message)
     | test(=pipeline::tests::a_plan_refusal_is_reported_after_the_parse_and_the_gate)
@@ -2150,7 +2150,7 @@ test-group = 'real-program'
 
 [[profile.default.overrides]]
 filter = '''package(=hylla-ingest) & (
-    test(/^lsp::pool::tests::/)
+    (test(/^lsp::pool::tests::/) & not test(=lsp::pool::tests::a_leased_session_is_refused_to_a_second_ingest))
     | test(=pipeline::tests::a_crate_in_no_workspace_refuses_the_ingest_naming_it)
     | test(=pipeline::tests::a_latest_signal_is_withdrawn_by_a_later_message)
     | test(=pipeline::tests::a_plan_refusal_is_reported_after_the_parse_and_the_gate)
