@@ -59,7 +59,7 @@ async fn discovery_probes_keep_empty_replies_without_advertising_more_capabiliti
 }
 
 #[tokio::test]
-async fn legacy_tool_schemas_and_structured_list_results_are_objects() {
+async fn legacy_tool_input_and_output_schemas_are_objects() {
     let (running, mut client) = served().await;
     let list = request(&mut client, 2, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().expect("tools");
@@ -73,17 +73,31 @@ async fn legacy_tool_schemas_and_structured_list_results_are_objects() {
             assert_eq!(tool["outputSchema"]["type"], "object", "{}", tool["name"]);
         }
     }
+    drop(client);
+    running.waiting().await.expect("join");
+}
+
+#[tokio::test]
+async fn a_no_argument_call_accepts_missing_or_empty_arguments_but_not_null() {
+    let (running, mut client) = served().await;
+    for (id, params) in [
+        (2, json!({"name":"hylla_skill_list"})),
+        (3, json!({"name":"hylla_skill_list","arguments":{}})),
+    ] {
+        let reply = request(&mut client, id, "tools/call", params).await;
+        assert!(
+            reply["result"]["structuredContent"]["skills"].is_array(),
+            "{reply}"
+        );
+    }
     let reply = request(
         &mut client,
-        3,
+        4,
         "tools/call",
-        json!({"name":"hylla_skill_list","arguments":{}}),
+        json!({"name":"hylla_skill_list","arguments":null}),
     )
     .await;
-    assert!(
-        reply["result"]["structuredContent"]["skills"].is_array(),
-        "{reply}"
-    );
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
     drop(client);
     running.waiting().await.expect("join");
 }
