@@ -272,7 +272,11 @@ fn verified_exit(source: &impl Events, owner: Instance) -> io::Result<Note> {
             result => break result?,
         }
     };
-    if source.program(raw)? != Path::new(PROGRAM) || source.instance(pid) != Some(owner) {
+    let path = source.program(raw)?;
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::other("proc_pidpath returned no path"));
+    }
+    if path != Path::new(PROGRAM) || source.instance(pid) != Some(owner) {
         return Err(io::Error::other("not the registered Hylla program"));
     }
     source.watching(pid);
@@ -408,6 +412,8 @@ mod tests {
         withdraw(state, owner).unwrap();
         withdraw(state, owner).unwrap(); // AppKit and Tauri both announce the same quit.
         observed(state, owner, 11, &mut Keeper::default(), &mut app);
+        fs::write(state.join(OWNER), b"malformed").unwrap();
+        assert!(withdraw(state, owner).is_err());
         assert!(app.opened.is_empty());
         assert_eq!(
             app.problems,
@@ -437,7 +443,29 @@ mod tests {
         assert_eq!(app.opened, [0]);
     }
 
+    #[test]
+    fn attach_refusal_and_empty_path_are_distinct_failures() {
+        let owner = Instance([0, 0, 0, 0, 0, 42, 0, 1]);
+        let denied = Probe {
+            denied: true.into(),
+            ..probe(owner)
+        };
+        assert_eq!(
+            verified_exit(&denied, owner).err().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let missing = Probe {
+            path: "",
+            ..probe(owner)
+        };
+        assert_eq!(
+            verified_exit(&missing, owner).err().unwrap().to_string(),
+            "proc_pidpath returned no path"
+        );
+    }
+
     struct Probe {
+        denied: std::cell::Cell<bool>,
         interrupted: std::cell::Cell<bool>,
         path_error: std::cell::Cell<bool>,
         before: Option<Instance>,
@@ -462,6 +490,9 @@ mod tests {
             Ok(self.path.into())
         }
         fn attach(&self, _: i32) -> io::Result<Answer> {
+            if self.denied.take() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             if self.interrupted.take() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -474,6 +505,7 @@ mod tests {
     }
     fn probe(owner: Instance) -> Probe {
         Probe {
+            denied: Default::default(),
             interrupted: Default::default(),
             path_error: Default::default(),
             before: Some(owner),
