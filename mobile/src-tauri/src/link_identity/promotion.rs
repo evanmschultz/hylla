@@ -11,6 +11,7 @@ const KEY: &str = "device-static-pending";
 const PIN: &str = "desktop-pending";
 const MARK: &str = "pair-promote";
 const PUBLIC: AccessPolicy = AccessPolicy::DeviceUnlocked;
+const FORGET: &[u8] = b"forget";
 const CLEAN: &[u8] = b"cleanup";
 
 type Result<T> = std::result::Result<T, IdentityError>;
@@ -99,6 +100,20 @@ impl Replacement {
     }
 }
 
+/// Atomically supersede any promotion, even an unreadable one. Simply
+/// deleting its marker could expose a new live key beside the old pin.
+pub(super) fn erase(store: &dyn SecretStore) -> Result<()> {
+    store.write(MARK, FORGET, PUBLIC)?;
+    finish_erase(store)
+}
+
+fn finish_erase(store: &dyn SecretStore) -> Result<()> {
+    discard(store)?;
+    store.delete(PIN_ACCOUNT)?;
+    super::forget(store)?;
+    cleaned(store)
+}
+
 /// A protected replay never starts from status. Only the explicit unlock
 /// supplies the private key, from its blocking worker, and gets it for cache.
 pub(super) fn reconcile(
@@ -109,6 +124,10 @@ pub(super) fn reconcile(
         discard(store)?;
         return Ok((None, None));
     };
+    if record == FORGET {
+        finish_erase(store)?;
+        return Ok((None, None));
+    }
     let split = record
         .iter()
         .position(|b| *b == 0)

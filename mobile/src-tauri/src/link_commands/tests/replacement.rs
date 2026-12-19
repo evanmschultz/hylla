@@ -454,3 +454,91 @@ fn forget_escapes_missing_key_corrupt_or_unreadable_marker() {
         });
     }
 }
+
+#[test]
+fn interrupted_forget_never_replays_or_exposes_a_half_installed_pair() {
+    for partially_installed in [false, true] {
+        for stop in [
+            "device-static-pending",
+            "desktop-pending",
+            PIN_ACCOUNT,
+            link_identity::ACCOUNT,
+            ALT_ACCOUNT,
+            link_identity::PROTECTION_ACCOUNT,
+            "pair-promote",
+        ] {
+            block_on(async {
+                let (disk, new) = interrupted();
+                if partially_installed {
+                    disk.delete(link_identity::ACCOUNT).unwrap();
+                    disk.write(link_identity::ACCOUNT, new.private(), POLICY)
+                        .unwrap();
+                }
+                disk.break_deletes_of(Some(stop));
+                let secrets = Secrets::new(disk.clone());
+                assert!(secrets
+                    .erase(&shipped_lock(), &LinkSession::default())
+                    .await
+                    .is_err());
+                disk.break_deletes_of(None);
+                let restart = Secrets::new(disk.clone());
+                let ready = restart
+                    .ready()
+                    .await
+                    .expect("Forget must not ask to replay");
+                assert!(ready.previous().is_none());
+                assert!(
+                    read_pin(ready.store().as_ref()).unwrap().is_none(),
+                    "pin returned at {stop}"
+                );
+                assert!(disk.key().is_none());
+                for name in [
+                    "pair-promote",
+                    "device-static-pending",
+                    "desktop-pending",
+                    link_identity::PROTECTION_ACCOUNT,
+                ] {
+                    assert!(disk.get(name).is_none(), "{name} stayed at {stop}");
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn failed_forget_intent_keeps_the_existing_live_pair() {
+    block_on(async {
+        let disk = Arc::new(MemoryStore::default());
+        let old = link_identity::load_or_create(disk.as_ref(), POLICY).unwrap();
+        let before = pin(4500);
+        disk.write(PIN_ACCOUNT, &encode_pin(&before).unwrap(), PUBLIC)
+            .unwrap();
+        disk.break_writes_to(Some("pair-promote"));
+        assert!(Secrets::new(disk.clone())
+            .erase(&shipped_lock(), &LinkSession::default())
+            .await
+            .is_err());
+        disk.break_writes_to(None);
+        let restart = Secrets::new(disk);
+        let store = restart.ready().await.unwrap().store();
+        assert_eq!(
+            load(store.as_ref(), POLICY).unwrap().unwrap().public(),
+            old.public()
+        );
+        assert_eq!(
+            read_pin(store.as_ref()).unwrap().unwrap().public,
+            before.public
+        );
+    });
+}
+
+#[test]
+fn noninteractive_probe_distinguishes_protected_from_missing() {
+    let disk = MemoryStore::default();
+    let account = "device-static-pending";
+    assert!(!disk.exists(account).unwrap());
+    let key = StaticKeypair::generate().unwrap();
+    disk.write(account, key.private(), POLICY).unwrap();
+    assert!(disk.exists(account).unwrap());
+    assert!(disk.read_unprotected(account).unwrap().is_none());
+}

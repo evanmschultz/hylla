@@ -191,6 +191,16 @@ pub mod access {
 /// write would otherwise overwrite the earlier key via the Keychain's update-on-duplicate.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(any(test, target_os = "ios"))]
+fn presence(status: i32) -> Result<bool, IdentityError> {
+    match status {
+        // Only for a no-data check after a successful add, never a data read.
+        0 | crate::phone_lock::ERR_SEC_INTERACTION_NOT_ALLOWED => Ok(true),
+        -25300 => Ok(false), // errSecItemNotFound
+        status => Err(IdentityError::Keychain { status }),
+    }
+}
+
 /// Where the link's secrets live, one entry per account under [`SERVICE`]. The seam exists so
 /// host tests run the link commands against memory; the real store is the iOS Keychain.
 pub trait SecretStore: Send + Sync {
@@ -286,11 +296,7 @@ impl Secrets {
         lock.recache(None);
         ready.state = State::Recover;
         let store = ready.store.as_ref();
-        // Never strand a half-copied live pair without its replay record.
-        store.delete(crate::link_commands::PIN_ACCOUNT)?;
-        promotion::cleaned(store)?;
-        promotion::discard(store)?;
-        forget(store)?;
+        promotion::erase(store)?;
         ready.state = State::Live;
         Ok(())
     }
@@ -847,7 +853,13 @@ impl MemoryStore {
 impl SecretStore for MemoryStore {
     fn exists(&self, account: &str) -> Result<bool, IdentityError> {
         self.reads_broken(account)?;
-        Ok(self.policy(account).is_some())
+        presence(match self.policy(account) {
+            None => -25300,
+            Some(policy) if policy.requires_user() => {
+                crate::phone_lock::ERR_SEC_INTERACTION_NOT_ALLOWED
+            }
+            Some(_) => 0,
+        })
     }
     fn read(&self, account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
         self.log(StoreOp::Read(account.to_owned()));

@@ -45,20 +45,18 @@ pub fn read(account: &str) -> Result<Option<Vec<u8>>, IdentityError> {
     }
 }
 
-/// No return flags: SecItemCopyMatching answers only success or an error.
-/// Never request data or allow authentication UI for a presence check.
+/// No data crosses the bridge. The separate migration probe below really
+/// does want Skip: it asks whether bytes are readable *without* a prompt.
 pub fn exists(account: &str) -> Result<bool, IdentityError> {
-    match ItemSearchOptions::new()
-        .class(ItemClass::generic_password())
-        .service(SERVICE)
-        .account(account)
-        .skip_authenticated_items(true)
-        .search()
-    {
-        Ok(_) => Ok(true),
-        Err(e) if e.code() == errSecItemNotFound => Ok(false),
-        Err(e) => Err(status(e)),
+    use std::ffi::{c_char, CString};
+    extern "C" {
+        fn hylla_key_presence(service: *const c_char, account: *const c_char) -> i32;
     }
+    let name = |s: &str| CString::new(s).map_err(|_| IdentityError::UnexpectedKeychainResult);
+    let service = name(SERVICE)?;
+    let account = name(account)?;
+    // SAFETY: both UTF-8 C strings live through this synchronous query.
+    super::presence(unsafe { hylla_key_presence(service.as_ptr(), account.as_ptr()) })
 }
 
 /// `kSecUseAuthenticationUISkip` (via `skip_authenticated_items`) silently skips every item that
