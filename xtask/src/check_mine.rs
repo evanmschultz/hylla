@@ -1660,7 +1660,7 @@ fn plan(
     let p = gate_map::plan_with(
         &pkgs,
         &changed,
-        gate_map::READS,
+        gate_map::reads(),
         &delta,
         None,
         gate_map::Target::Local,
@@ -2894,7 +2894,7 @@ mod tests {
         let mut p = gate_map::plan_with(
             pkgs,
             &changed,
-            gate_map::READS,
+            gate_map::reads(),
             &delta,
             None,
             gate_map::Target::Local,

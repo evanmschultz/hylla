@@ -194,6 +194,9 @@ pub(crate) fn judge(root: &Path, mode: Mode, head: &str) -> Result<Verdict> {
         landable: false,
         line: format!("gate-proof: {no} {head}: {why}"),
     };
+    if !crate::gate_map::map_valid() {
+        return Ok(refuse("gate map unavailable; run the hosted gate".into()));
+    }
     if ci_job::git(
         root,
         &[
@@ -1141,7 +1144,7 @@ mod tests {
 
     #[test]
     fn classify_names_the_narrowest_path_mode_that_takes_every_path() {
-        let cases: [(&str, &[&str], &str); 16] = [
+        let cases: [(&str, &[&str], &str); 17] = [
             ("AGENTS.md alone", &["AGENTS.md"], "docs"),
             (
                 "rules and a skill",
@@ -1183,6 +1186,7 @@ mod tests {
                 &["scripts/stable-install.sh", "xtask/src/x.rs"],
                 "hosted",
             ),
+            ("planner data", &[".github/gate-map.json"], "hosted"),
             ("a workflow", &[".github/workflows/x.yml"], "hosted"),
             ("prose under .github", &[".github/README.md"], "hosted"),
             (

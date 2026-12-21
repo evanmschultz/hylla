@@ -478,10 +478,13 @@ pub(crate) fn changed_receipt_fault(doc: &serde_json::Value, head: &str) -> Opti
 
 /// Only changes to contributor rules or inert documentation may advance the base mid-round.
 pub(crate) fn receipt_docs_path(path: &str) -> bool {
+    if !crate::gate_map::map_valid() {
+        return false;
+    }
     matches!(path, "AGENTS.md" | ".hylla/constitutions.json")
         || (path.starts_with(".claude/skills/") && path.ends_with("/SKILL.md"))
         || ((path.ends_with(".md") || path.starts_with(".hylla/explain/"))
-            && !crate::gate_map::READS
+            && !crate::gate_map::reads()
                 .iter()
                 .any(|(_, input)| *input == path)
             && crate::gate_map::rule_for(path).is_some_and(crate::gate_map::is_prose))
